@@ -62,6 +62,9 @@ def render_blueprint_markdown(summary: dict[str, Any]) -> str:
     vt = summary["verification_and_toolchain"]
     cmds = vt["commands"]
     bl = summary["backlog"]
+    sd = summary.get("scion_platform_defaults") or {}
+    sd_gov = sd.get("hub_governance") or {}
+    sd_proj = sd.get("project_and_container_defaults") or {}
 
     lines = [
         f"# Factory Blueprint Summary (`{ident['slug']}`)",
@@ -120,9 +123,15 @@ def render_blueprint_markdown(summary: dict[str, Any]) -> str:
         f"- **Backlog & Guardrails:** `wave_0` open={bl['wave_0_open']} | `wave_1` tasks={bl['wave_1_tasks']} | invariants={len(bl['invariants'])}",
         f"- **Files To Emit:** {', '.join(f'`{p}`' for p in summary['planned_outputs'])}",
         "",
-        "## 7. Sign-Off Gate (Adjust Anything Before Emit)",
-        "- Review both the inferred brownfield facts (Section 1) and the planned factory configuration (Sections 2-6).",
-        "- You can adjust ANY field (inferred commands/binaries, mission, roles, harnesses, per-role models or thinking levels, cost limits, skills, intake, or autonomy) before anything is written or deployed.",
+        f"## 7. Scion Platform Defaults (Read-Only Transparency — {sd.get('hub_scope_note', 'applied automatically')})",
+        f"- **Hub Experiments:** {', '.join(f'`{e}`' for e in (sd.get('hub_experiments') or []))}",
+        f"- **Hub Governance & Telemetry:** IAM `{sd_gov.get('gcp_iam_check_mode', '')}` | identity `{sd_gov.get('default_gcp_identity_mode', '')}` | role `{sd_gov.get('default_agent_role', '')}` | `{sd_gov.get('telemetry', '')}`",
+        f"- **Coordinator & Vertex Env:** `{sd_proj.get('coordinator_startup', '')}` | env `{sd_proj.get('vertex_env_injection', '')}`",
+        f"- **Container & Intake RBAC:** `{sd_proj.get('container_isolation', '')}` | Delta Watcher RBAC: `{sd_proj.get('delta_watcher_rbac', '')}`",
+        "",
+        "## 8. Sign-Off Gate (Adjust Anything Before Emit)",
+        "- Review the inferred brownfield facts (Section 1), planned factory choices (Sections 2-6), and Scion defaults applied automatically (Section 7).",
+        "- You can adjust ANY field in Sections 1-6 (inferred commands/binaries, mission, roles, harnesses, per-role models or thinking levels, cost limits, skills, intake, or autonomy) before anything is written or deployed.",
         "- Reply with adjustments to regenerate this summary, or reply **approve** to proceed to `emit --dry-run` / `emit --pr`.",
     ])
     return "\n".join(lines) + "\n"

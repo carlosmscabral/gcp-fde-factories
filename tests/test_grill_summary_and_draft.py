@@ -152,6 +152,12 @@ def test_blueprint_summary_supports_iterative_po_adjustments_and_shared_hub_warn
     assert "Shared-Hub Warning" in md
     assert "`skills/custom-domain-rules`" in md
     assert "`gcp-kaizen-light`" in md
+    assert "Scion Platform Defaults (Read-Only Transparency" in md
+    assert "inherited from Phase A platform-init" in md
+    assert "`web.decisions`" in md
+    assert "`hub.artifacts`" in md
+    assert "`lifecycle.never_suspend`" in md
+    assert "core.hooksPath=/dev/null" in md
     assert "Adjust Anything Before Emit" in md
 
     proc_json = subprocess.run(
@@ -164,7 +170,18 @@ def test_blueprint_summary_supports_iterative_po_adjustments_and_shared_hub_warn
     assert parsed["editable_before_signoff"] is True
     assert "gcp-kaizen-light" not in parsed["skills"]["project_skills"]
     assert parsed["skills"]["excluded_skills"] == ["gcp-kaizen-light"]
+    assert "web.decisions" in parsed["scion_platform_defaults"]["hub_experiments"]
+    assert "hub.artifacts" in parsed["scion_platform_defaults"]["hub_experiments"]
+    assert "lifecycle.idle_suspend" in parsed["scion_platform_defaults"]["hub_experiments"]
     assert render_blueprint_markdown(parsed) == md
+
+    # Dedicated Hub with intake enabled switches scope note and shows Delta Watcher 2-perm RBAC.
+    draft["existing_hub"] = False
+    draft["intake"]["enabled"] = True
+    dedicated = build_blueprint_summary(draft, repo_dir=repo)
+    assert dedicated["cost_and_limits"]["shared_hub_limits_warning"] is None
+    assert "dedicated Hub" in dedicated["scion_platform_defaults"]["hub_scope_note"]
+    assert "delta-watcher-messenger" in dedicated["scion_platform_defaults"]["project_and_container_defaults"]["delta_watcher_rbac"]
 
 
 def test_factory_onboard_skill_enforces_sanity_check_summary_and_po_adjustment_loop() -> None:

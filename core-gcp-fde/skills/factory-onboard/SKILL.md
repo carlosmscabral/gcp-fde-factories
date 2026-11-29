@@ -47,6 +47,7 @@ description: Wave 2 lean 80/20 onboarding skill (1 Hub -> N Factories) with univ
   4. **Cost Controls & Schedules:** agent `limits` (with Shared-Hub warning when `existing_hub: true`), Kaizen schedule, and External Delta Watcher intake settings.
   5. **Effective Skills:** pack project-wide skills, role-scoped skills, auto/custom `overlay_skills`, and `exclude_skills`.
   6. **Commands, Toolchain & Outputs:** canonical commands, custom Dockerfile / `verify_binaries`, Wave-0/Wave-1 counts, and exact files to be emitted.
+  7. **Scion Platform Defaults (Read-Only Transparency):** Hub experiments (`web.decisions`, `hub.artifacts`, `web.artifact_review_editor`, `hub.artifact_archive`, `lifecycle.*`, `hub.admin_managed_brokers`), IAM/identity/telemetry governance, Coordinator `--never-suspend` standby, Vertex `--always` env vars, container hook lockdown, and Delta Watcher RBAC (clarifying inherited vs. newly applied on `existing_hub: true`).
 - **Allow Arbitrary Post-Summary Adjustments (Iterative Loop):**
   - Explicitly invite the PO to change **anything** in the summary (roles, models, harnesses, thinking levels, cost caps, skills, intake, commands, autonomy, or mission).
   - Whenever the PO requests edits, update `/tmp/factory-draft.yaml`, re-run `factory_onboard.py summary`, and present the updated Blueprint Summary again.

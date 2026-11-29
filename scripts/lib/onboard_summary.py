@@ -194,6 +194,41 @@ def build_blueprint_summary(
         if existing_hub
         else None
     )
+    intake_cfg = profile.get("intake") if isinstance(profile.get("intake"), dict) else {"enabled": False}
+    hub_experiments = [
+        "web.decisions",
+        "hub.artifacts",
+        "web.artifact_review_editor",
+        "hub.artifact_archive",
+        "lifecycle.never_suspend",
+        "hub.admin_managed_brokers",
+    ]
+    if limits.get("auto_suspend_idle", True):
+        hub_experiments.insert(4, "lifecycle.idle_suspend")
+    scion_platform_defaults = {
+        "hub_scope_note": (
+            "inherited from Phase A platform-init (existing_hub=true)"
+            if existing_hub
+            else "applied during Stage 03 apply (dedicated Hub)"
+        ),
+        "hub_experiments": hub_experiments,
+        "hub_governance": {
+            "gcp_iam_check_mode": "enforce (deny_unknown=fail-open)",
+            "default_gcp_identity_mode": "block (project default SA: factory-worker, sandbox_janitor excluded)",
+            "default_agent_role": "baseline (--role full only on coordinator and eng-manager)",
+            "telemetry": "Cloud Telemetry GCP enabled on Hub project",
+        },
+        "project_and_container_defaults": {
+            "coordinator_startup": "--never-suspend in standby (sciontool status blocked until PO confirms)",
+            "vertex_env_injection": "--always (GOOGLE_GENAI_USE_VERTEXAI=true, AGY_ADC_AUTH=true, inference project/location)",
+            "container_isolation": "non-root USER scion, core.hooksPath=/dev/null, HUSKY=0",
+            "delta_watcher_rbac": (
+                "delta-watcher-messenger (2 perms: agent.message, agent.read)"
+                if intake_cfg.get("enabled")
+                else "not registered (intake disabled)"
+            ),
+        },
+    }
 
     return {
         "identity": {
@@ -225,7 +260,7 @@ def build_blueprint_summary(
             "limits": limits,
             "shared_hub_limits_warning": shared_hub_warning,
             "kaizen": kaizen,
-            "intake": profile.get("intake") if isinstance(profile.get("intake"), dict) else {"enabled": False},
+            "intake": intake_cfg,
         },
         "skills": {
             "project_skills": active_project_skills,
@@ -239,6 +274,7 @@ def build_blueprint_summary(
             "toolchain": tc,
             "not_verifiable_in_sandbox": list(profile.get("not_verifiable_in_sandbox") or []),
         },
+        "scion_platform_defaults": scion_platform_defaults,
         "backlog": {
             "wave_0_open": len([g for g in (profile.get("wave_0") or []) if isinstance(g, dict) and g.get("status", "open") != "done"]),
             "wave_1_tasks": len(profile.get("waves") or []),
