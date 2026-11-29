@@ -15,7 +15,7 @@ flowchart LR
   W4 --> W5["Level 5\nNegative IAM, Kaizen\n& Clean Teardown"]
   W5 -->|"Friction found"| FIX["Patch Catalog + Tests\n& Update Ledger"]
   FIX --> W0
-  W5 -->|"100% Core + Additive PASS"| WAVE2["Wave 2 (Future)\nLatency, Cost & Throughput"]
+  W5 -->|"100% Core + Additive PASS"| PHASE2["Qualification Phase 2 (Future)\nLatency, Cost & Throughput"]
 ```
 
 ## Single Source of Truth and Progression Ledger
@@ -41,17 +41,17 @@ Each round computes three longitudinal metrics over `core_v1` (and tracks separa
 | **Manual Friction Count (#)** | `showstoppers_count` + `minor_count` (tracked separately) | Quantifies operator effort required during live execution | `0` Showstoppers, `<= 2` Minor |
 | **Mock-to-Reality Escape Rate (#)** | Count of live failures that passed offline `pytest`, `./build.sh --check`, and `terraform validate` | Measures blind spots in offline unit tests and mocks | `0` escapes |
 
-## Wave 1 Scope: Functional and Operational Qualification
+## Qualification Phase 1 Scope: Functional and Operational Qualification
 
-Wave 1 executes two parallel live qualification tracks in brand-new, ephemeral Google Cloud projects:
+Qualification Phase 1 executes two parallel live qualification tracks in brand-new, ephemeral Google Cloud projects (distinct from product Release Wave 1 and Release Wave 2 milestones):
 
 | Track | Runtime Profile | Domain Pack | Target Published Artifact | Target Live Verification |
 | :--- | :--- | :--- | :--- | :--- |
 | **Track A (VM + GECX)** | Stage 01 + Stage 02 Lite Single-VM (`e2-standard-4`, Cloud NAT, IAP SSH) | `packs/gecx` | Live CES App (`[CI]` prefixed) with agent, tool, and eval | `cxas push`, live `v1beta` `runSession` tool execution, Contract 5 `verify-verdict.py`, `sandbox_janitor.py` |
 | **Track B (GKE + ADK)** | Stage 01 + GKE Cluster (Workload Identity, Shielded Nodes) + Scion Hub Helm Chart (`hub-gke` image) | `packs/adk` | Live Dockerfile-first ADK agent container on Cloud Run / Vertex AI Agent Engine + Gemini Enterprise export bundle | Live HTTP `/list-apps` and `/run` smoke tests, `ge_export.py`, Contract 5 `verify-verdict.py`, `sandbox_janitor.py` |
 
-NOTE: Wave 1 excludes p95 inference latency, token-per-second micro-benchmarks, and multi-replica HA load testing.
-Those metrics belong to Wave 2 after every Level 0 through Level 5 functional metric reaches 100%.
+NOTE: Qualification Phase 1 excludes p95 inference latency, token-per-second micro-benchmarks, and multi-replica HA load testing.
+Those metrics belong to Qualification Phase 2 after every Level 0 through Level 5 functional metric reaches 100%.
 
 ## Immutable `core_v1` Functional Gates (18 Gates, Levels 0 to 5)
 
@@ -200,11 +200,11 @@ For Vertex AI Agent Engine, `adk_sandbox_gate.py` enforces `l2:agent-engine-remo
 
 | Metric ID | Additive Gate | Verification Requirement (`HC-11` Cold-Start Re-Verify, Remote Smoke, Multi-Pack, and GKE 4-KSA) | Target |
 | :--- | :--- | :--- | :--- |
-| **M11.1** | Cold-start GE App creation (`HC10-F6`) | Immediate Discovery Engine `engines:create` on brand-new `demo-hc11-sbx` returns HTTP `200` on Attempt 1 without manual service identity creation | `PASS (HTTP 200 Attempt 1)` |
+| **M11.1** | Cold-start GE App creation (`HC10-F6`) | Immediate Discovery Engine `engines:create` on brand-new `<sbx-project>` returns HTTP `200` on Attempt 1 without manual service identity creation | `PASS (HTTP 200 Attempt 1)` |
 | **M11.2** | Live `adkSandboxRuntime`, remote smoke, and unmodified WIF (`HC10-F7/F8/F9`, `434ffe5`) | Unmodified `adk-eval-runner.sh` passes `l2:agent-engine-remote-smoke` (`async_create_session` plus `async_stream_query`) and `l2:adk-eval` with numeric ReasoningEngine, and GitHub Actions WIF passes GREEN on Attempt 1 plus sweeps to 0 | `PASS (remote smoke + WIF GREEN Attempt 1)` |
 | **M11.3** | Zero-error Lite VM bridge Kaizen (`HC10-F10`) | Autonomous `hc11-kaizen` runs `kaizen_collect.py --enable-gcp-obs` against `http://scion-hub.internal:8080` and returns `source_errors: []` with live Hub plus Tier-B GCP telemetry | `PASS (source_errors=[], 0 tokens)` |
-| **M11.4** | Multi-pack `packs/gecx` live `runSession` on shared Hub | `packs/gecx` bootstraps onto the same `hc11-hub-vm` with `existing_hub=true` (preserving global `default_harness_config`), deploys `[CI]` CES app autonomously, passes live `v1beta runSession` tool call (HTTP `200`) plus negative write `403`, and sweeps to 0 via `sandbox_janitor.py` | `PASS (live CES runSession + Janitor 0)` |
-| **M11.5** | Shielded GKE Standard 4-KSA Workload Identity and `adk_runtime` matrix | Live pods on `hc11-gke` pull Hub AR images via `gke_node` SA across 4 annotated KSAs (`factory-coordinator`, `factory-worker`, `pack-deployer`, `pack-evaluator`, 0 `sandbox-janitor`) and prove expected HTTP `200` and `403` boundaries | `PASS (4/4 GKE pods + 15/15 PT)` |
+| **M11.4** | Multi-pack `packs/gecx` live `runSession` on shared Hub | `packs/gecx` bootstraps onto the same `<hub-vm>` with `existing_hub=true` (preserving global `default_harness_config`), deploys `[CI]` CES app autonomously, passes live `v1beta runSession` tool call (HTTP `200`) plus negative write `403`, and sweeps to 0 via `sandbox_janitor.py` | `PASS (live CES runSession + Janitor 0)` |
+| **M11.5** | Shielded GKE Standard 4-KSA Workload Identity and `adk_runtime` matrix | Live pods on `<gke-cluster>` pull Hub AR images via `gke_node` SA across 4 annotated KSAs (`factory-coordinator`, `factory-worker`, `pack-deployer`, `pack-evaluator`, 0 `sandbox-janitor`) and prove expected HTTP `200` and `403` boundaries | `PASS (4/4 GKE pods + 15/15 PT)` |
 
 ## Mandatory Zero-Silent-403 Runtime Audit Gate (`HC-12+`, `INV-18`)
 
@@ -237,9 +237,39 @@ Every qualification round must run `scripts/audit-silent-403.py` across Hub, Inf
 | **M13.3** | Native GCP Agent Registry CRUD, RBAC, and Delta Watcher boundary probes | Live `gcloud agent-registry services create/list/delete` passes for `deployer` (`agentregistry.editor`) and denies `evaluator` (`agentregistry.viewer`), while `delta-watcher@` proves GCS prefix-only `200`/`403`, Vertex/Sandbox `403`, and Hub 2-permission `agent.read=200` vs `agents:create=403` and `secrets=403` | `PASS (100% Agent Registry + Delta Watcher RBAC)` |
 | **M13.4** | Zero-Silent-403 (`INV-18`) and `$0` teardown across 3 projects | `scripts/audit-silent-403.py` reports `0` unexpected denials across `hub`, `inf`, and `sbx`, and teardown destroys all Stage 02/01 resources plus 3 projects (`DELETE_REQUESTED`) while leaving existing live factories `ACTIVE` | `PASS (0 silent 403 + $0 teardown)` |
 
-## Wave 2 Preview (Deferred Until Wave 1 = 100%)
+## Additive Gates: `additive_gates.v14_wave1_security_and_upstream_alignment` (Qualified in `HC-14`)
 
-Once `core_v1` and active Wave 1 additive blocks reach `100%` with zero Showstoppers, Wave 2 introduces efficiency metrics:
+`HC-14` qualified Release Wave 1 container and harness CVE lockdown (`gh`, `git-lfs`, `core.hooksPath=/dev/null`, `HUSKY=0`, login-shell `PATH` persistence), content-addressed `path@sha256` workspace hazard blocking (`emit --dry-run`/`--pr`), pre-merge Stage 03 landing gates, native `scion v0.4.0-preview.4` CLI alignment (`scion hub env set --always`, `hub.admin_managed_brokers`), hardened External Delta Watcher HTML/Unicode stripping and `H2` active-slot preservation, and `INV-18` Zero-Silent-403 auditing:
+
+| Metric ID | Additive Gate | Verification Requirement (`HC-14` Wave 1 Security and Upstream Alignment) | Target |
+| :--- | :--- | :--- | :--- |
+| **M14.1** | Hostile brownfield workspace hazard gating, CRLF-safe `CLAUDE.md` bridge, and `emit --dry-run`/`--pr` | `scan` ignores `.devcontainer/Dockerfile` and `docker-compose.yml`, hashes `.claude/settings.json` and `.mcp.json` as `path@sha256`, `emit --dry-run` exits `2` with `0` writes, unacknowledged `emit` exits `1`, and acknowledged `emit --pr` preserves CRLF and opens PR #1 | `PASS (0 unacked writes + CRLF PR #1)` |
+| **M14.2** | Pre-merge Stage 03 landing gate and `v0.4.0-preview.4` native CLI alignment | Stage 03 `apply` fails closed before PR #1 merges, succeeds post-merge using `scion hub env set --always`, enables `hub.admin_managed_brokers`, and prints the suspended Coordinator resume hint | `PASS (pre-merge block + native CLI)` |
+| **M14.3** | Container CVE lockdown and runtime CLI verification | Live `generic-antigravity-runtime` container ships `gh`, `git-lfs`, `core.hooksPath=/dev/null`, `HUSKY=0`, persists `/opt/gcp-fde/.venv/bin` across login shells (`HC14-F2`), and executes `gh issue view` autonomously | `PASS (CVE lockdown + login PATH)` |
+| **M14.4** | Hardened Delta Watcher HTML/Unicode sanitization and `H2` active-slot preservation | Unlabeled and held issues emit `0` wakes, HTML comments strip from both wakeup messages and `cursor.json` (`HC14-F3`), and removing `factory:ready` preserves the active open slot so follow-up human comments still wake the Coordinator | `PASS (0 injection + H2 slot kept)` |
+| **M14.5** | `INV-18` Zero-Silent-403 and `$0` teardown | `scripts/audit-silent-403.py` reports `0` unexpected denials across `hub` and `inf`, and teardown leaves `$0` residual | `PASS (0 silent 403 + $0 teardown)` |
+
+## Additive Gates: `additive_gates.v15_wave2_lean_onboarding_and_multifactory` (Qualified in `HC-15`)
+
+`HC-15` qualified Release Wave 2 80/20 lean onboarding (`<2s` zero-`jsonschema` Tier-A scan, 2-block 8-question `/grill-me`, unified `.factory/[<prefix>/]factory.yaml`, `roster.preset: lean` 5-role default, `0` empty Day-0 Knowledge Plane placeholders, `AGENTS.md <= 6 KB`), `1 Hub -> N Factories` (`Phase A platform-init` vs `Phase B apply` with `existing_hub: true`), fail-closed custom `Dockerfile.customer` builds (`--allow-hub-customer-image-build`, `--network=none` `USER scion` binary verify + metadata-only `USER root` PID 1 wrapper `HC15-F2`), and concurrent monorepo coexistence:
+
+| Metric ID | Additive Gate | Verification Requirement (`HC-15` Wave 2 Lean Onboarding and Multi-Factory) | Target |
+| :--- | :--- | :--- | :--- |
+| **M15.1** | Zero-`jsonschema` `<2s` Tier-A scan, 2-block `/grill-me`, dual monorepo emit, and unified `validate` | Bare system `python3` scans in `<2s`, emits 2 non-colliding `.factory/<prefix>/factory.yaml` configs with `0` empty Day-0 Knowledge Plane placeholders and `AGENTS.md <= 6 KB`, and `factory_onboard.py validate` auto-discovers both | `PASS (<2s scan + unified validate)` |
+| **M15.2** | Phase A `platform-init` 1× Hub governance and `existing_hub: true` non-overwrite | `platform-init` locks Hub-global IAM, limits, lifecycle experiments, and telemetry once. Factory 2 (`existing_hub: true`) never overwrites Hub-global defaults | `PASS (Hub defaults preserved)` |
+| **M15.3** | Fail-closed custom Dockerfile build, `--network=none` verify, and PID 1 wrapper (`HC15-F2`) | Unflagged 2-project Hub build fails closed. `--allow-hub-customer-image-build` archives `origin/<base_branch>`, verifies `verify_binaries` as `USER scion` under `--network=none`, appends metadata-only `USER root` wrapper, pins `@sha256`, and verifies binaries under both `zsh` and `bash -lc` (`HC15-F1`) | `PASS (fail-closed + zsh/bash verified)` |
+| **M15.4** | `1 Hub -> 2 Factories` concurrent coexistence (`lean` 5-role + `full`) | Lean 5-role and full 15-role monorepo Coordinators run simultaneously on 1 Hub with isolated harness configs, non-colliding overlay skills, and sibling `daily-kaizen-<coord>` schedules | `PASS (2 concurrent factories)` |
+| **M15.5** | `INV-18` Zero-Silent-403 and verified `$0` teardown | `scripts/audit-silent-403.py` reports `0` unexpected denials across `hub` and `inf`, and teardown destroys all Stage 02/01 resources to `$0` | `PASS (0 silent 403 + $0 teardown)` |
+
+> [!NOTE]
+> **Versioned `core_v1` Interpretation Notes (`HC-14+` / `HC-15+`, immutable `core_v1` definitions preserved):**
+> - **`M2.2` (Lean Preset):** Factories onboarded with Wave 2 `roster.preset: lean` (`ADR-019`) register strictly `5` prefix-scoped templates (`coordinator`, `developer`, `code-reviewer`, `security-auditor`, `test-engineer`) rather than all `15`/`16` full-preset templates.
+> - **`M4.2` (`ADR-014` ADK Routes):** Native `google-agents-cli` (`adk_python`) containers expose `/apps/app/...`, `/run_sse`, `/a2a/app/.well-known/agent-card.json`, `/a2a/app`, and `/api/reasoning_engine` alongside legacy `/list-apps` and `/run` compatibility.
+> - **`M5.2` (Kaizen Snapshot Path):** Live container runs of `kaizen_collect.py` write to `/scion-volumes/scratchpad/kaizen-snapshot.json` via `--out` rather than mutating the tracked `.factory/` tree directly.
+
+## Qualification Phase 2 — Efficiency Horizon (Deferred Until Phase 1 = 100%)
+
+Once `core_v1` and active Qualification Phase 1 additive blocks reach `100%` with zero Showstoppers, Qualification Phase 2 introduces efficiency metrics:
 - Time-to-first-agent (`TTFA`): minutes from empty project to first healthy Scion agent pod.
 - Token budget per merged PR: Vertex AI prompt and output tokens per verified feature wave.
 - First-pass PR acceptance rate: percentage of autonomous PRs passing Contract 5 on attempt 1 without rework.
@@ -258,7 +288,9 @@ Once `core_v1` and active Wave 1 additive blocks reach `100%` with zero Showstop
 | `HC-2026-11-25-07` | 2026-11-25 | `bife` (`v0.5.0`) | `88.9%` (`16/18`) | `17/18 PASS`, `1 PARTIAL` | `2` (`0` / `2`) | `2` | Completed dual-runtime release sanity gate (`v7_release_sanity_gate`: `5/5 PASS`, **0 Showstoppers**, all HC-05/HC-06/`ADR-014`/`ADR-015` fixes cold-start verified on VM + GKE, 2 minor IAM items `HC07-F1`/`HC07-F2` fixed, `$0` teardown) |
 | `HC-2026-11-25-08` | 2026-11-25 | `contrafilé` (`v0.6.0`) | `88.9%` (`16/18`) | `17/18 PASS`, `1 PARTIAL` | `2` (`0` / `2`) | `2` | Completed `packs/generic` (`sw-*`) + 6-pillar Knowledge Plane + 2-project no-Sandbox (`v8_generic_pack_and_no_sandbox`: `5/5 PASS`, **0 Showstoppers**, 2 minor items `HC08-F1`/`HC08-F2` fixed, `$0` teardown) |
 | `HC-2026-11-26-09` | 2026-11-26 | `contrafilé` (`v0.6.0`) | `88.9%` (`16/18`) | `17/18 PASS`, `1 PARTIAL` | `4` (`1` / `3`) | `4` | Completed 5-way parallel real-OSS brownfield `/grill-me` + single shared Hub VM multi-factory stress test (`v9_multi_factory_real_oss_brownfield`: `5/5 PASS`, 45/45 zero-clobber, `HC09-F1..F4` fixed, `$0` teardown) |
-| `HC-2026-11-26-10` | 2026-11-26 | `contrafilé` (`v0.6.0` + `ab9f916`) | `77.8%` (`14/18`) | `17/18 PASS`, `1 PARTIAL` | `5` (`5` / `0`) | `5` | Completed autonomous 4-SA cross-project delegation (`coordinator->worker/deployer/eval/kaizen`, 0 manual spawns) + live Agent Engine + GREEN keyless WIF Verdict Gate (`45897047717`) + dual-layer negative escalation matrix (`v10_autonomous_cross_sa_and_agent_engine`: `4/5 PASS`, `1 PARTIAL` GE GCP Sandbox license + `:query`, caught & fixed 5 deep runtime mock escapes `HC10-F6..F10`, `93/93` pytest green, `$0` teardown) |
+| `HC-2026-11-26-10` | 2026-11-26 | `contrafilé` (`v0.6.0` + `ab9f916`) | `77.8%` (`14/18`) | `17/18 PASS`, `1 PARTIAL` | `5` (`5` / `0`) | `5` | Completed autonomous 4-SA cross-project delegation (`coordinator->worker/deployer/eval/kaizen`, 0 manual spawns) + live Agent Engine + GREEN keyless WIF Verdict Gate (`45897047717`) + dual-layer negative escalation matrix (`v10_autonomous_cross_sa_and_agent_engine`: `4/5 PASS`, `1 PARTIAL` GE GCP sandbox license + `:query`, caught & fixed 5 deep runtime mock escapes `HC10-F6..F10`, `93/93` pytest green, `$0` teardown) |
 | `HC-2026-11-26-11` | 2026-11-26 | `costela` (`RC2`, `434ffe5`) | `77.8%` (`14/18`) | `17/18 PASS`, `1 PARTIAL` | `5` (`3` / `2`) | `5` | Completed cold-start re-verification of `HC10-F6..F10`, live `adkSandboxRuntime` plus `l2:agent-engine-remote-smoke`, Attempt 1 GREEN numeric WIF Verdict Gate (`45908067163`, 37s) plus `source_errors: []` Kaizen (`431` calls), multi-pack `packs/gecx` live `v1beta runSession` (`get_order_status` HTTP `200`) on shared Hub, and 4/4 Shielded GKE WI pods (`v11_coldstart_reverify_and_remote_agent_engine_multipack`: `5/5 PASS`, fixed `HC11-F1..F5`, `100/100` pytest green, `$0` teardown) |
 | `HC-2026-11-26-12` | 2026-11-26 | `costela` (`v0.7.0`) | `88.9%` (`16/18`) | `17/18 PASS`, `1 PARTIAL` | `4` (`2` / `2`) | `4` | Completed post-adversarial (`Claude Opus 5.5`: `0C/4H/6M/13L` fixed) release sanity gate with `46/46` 9-SA matrix, `H3` Sandbox Builder isolation, zero-PII GE license preflight (`rc=2`), permanent `daily-kaizen` `00:00 BRT`, Attempt 1 GREEN hardened WIF Verdict Gate (`45917982495`, 36s) plus Janitor `0`, and `INV-18` Zero-Silent-403 audit proving zero OTLP `403`s while fixing `HC12-F1..F4` (`v12_costela_release_sanity_and_adversarial_gate`: `6/6 PASS`, `107/107` pytest green, `$0` teardown) |
 | `HC-2026-11-28-13` | 2026-11-28 | `costela` (`v0.7.0` + `HC-13`) | `77.8%` (`14/18`) | `17/18 PASS`, `1 PARTIAL` | `7` (`6` / `1`) | `7` | Qualified `/grill-me` External Delta Watcher opt-in, `scion v0.4.0-preview.4` defaults (`web.decisions`, `hub.artifacts`, `web.artifact_review_editor`, `hub.artifact_archive`, `lifecycle.never_suspend`), Gate `M3.7` zero-manual-ping wakeup (6 live ticks, 2-perm `delta-watcher-messenger` OIDC, `0` echo loops incl. Coordinator's own `<!-- scion-factory -->` reply, autonomous branch `e9a85c5`), Antigravity `usage.yaml` token ground truth (`totalApiCalls=31`, `token_types=[]`), live Agent Registry CRUD/RBAC, and `INV-18` `0` unexpected denials while fixing `HC13-F1..F7` (`v13_preview4_delta_watcher_and_registry`: `5/5 PASS`, `124/124` pytest green, `$0` teardown) |
+| `HC-2026-11-28-14` | 2026-11-28 | `costela` (`v0.7.0` + `wave1` + `HC-14`) | `83.3%` (`15/18`) | `17/18 PASS`, `1 PARTIAL` | `3` (`2` / `1`) | `3` | Qualified Release Wave 1 container CVE lockdown (`gh`, `git-lfs`, `core.hooksPath=/dev/null`, `HUSKY=0`, login-shell `PATH` fix `HC14-F2`), blocking `path@sha256` workspace hazards, `emit --dry-run`/`--pr` with CRLF preservation, pre-merge Stage 03 block + native `scion hub env set --always`, hardened Delta Watcher HTML stripping (`HC14-F3`) and `H2` active-slot preservation, and `INV-18` `0` unexpected denials while fixing `HC14-F1..F3` (`v14_wave1_security_and_upstream_alignment`: `5/5 PASS`, `133/133` pytest green, `$0` teardown) |
+| `HC-2026-11-28-15` | 2026-11-28 | `costela` (`v0.7.0` + `wave2` + `HC-15`) | `83.3%` (`15/18`) | `17/18 PASS`, `1 PARTIAL` | `4` (`3` / `1`) | `4` | Qualified Release Wave 2 80/20 lean onboarding (`212ms` zero-`jsonschema` scan, unified `.factory/<prefix>/factory.yaml`, `lean` 5-role default, `0` empty Day-0 KP placeholders, `AGENTS.md` `1199 B`), `Phase A platform-init` 1× Hub defaults + `existing_hub: true` non-overwrite, fail-closed custom `Dockerfile.customer` (`--network=none` `USER scion` verify + metadata-only PID 1 wrapper `HC15-F2` + `zsh`/`bash` `PATH` `HC15-F1`), concurrent 2-factory monorepo coexistence, and `INV-18` `0` unexpected denials while fixing `HC15-F1..F4` (`v15_wave2_lean_onboarding_and_multifactory`: `5/5 PASS`, `143/143` pytest green, `$0` teardown) |

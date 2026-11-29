@@ -22,13 +22,13 @@ agent_team:
 toolchain:
   core_base:
     pip_version: "0.6.0"
-    repository: "GoogleCloudPlatform/scion"
+    repository: "scion-frontiers/agent-team"
     skill_commit: "08faf48269da7d8dd0a20c4e5ca5093afb37495d"
     license: "Apache-2.0"
 
 images:
   # Placeholder digests require Stage 03 --mode rebuild (stage-release-kit.sh rejects --mode mirror on REPLACE_HUB_PROJECT).
-  core-gcp-fde-base: "us-central1-docker.pkg.dev/REPLACE_HUB_PROJECT/factory-images/core-gcp-fde-base@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+  core-gcp-fde-base: "us-central1-docker.pkg.dev/REPLACE_HUB_PROJECT/factory-images/core-gcp-fde-base@sha256:a1cbe2bd7401cff34b6da924428f57646c66004c1024d26e6f38e8c0ecdf9333"
   generic-runtime: "us-central1-docker.pkg.dev/REPLACE_HUB_PROJECT/factory-images/generic-runtime@sha256:0000000000000000000000000000000000000000000000000000000000000000"
 
 models:
@@ -39,6 +39,6 @@ models:
   claude_fast: "claude-sonnet-5-5"
 
 canary:
-  run_id: "HC-2026-11-25-08"
-  date_brt: "2026-11-25"
-  notes: "Live GCP Sandbox HC-08 verified on 2-project no-Sandbox Landing Zone (enable_sandbox_project=false, 55 TF resources) + Lite Single-VM (scion v0.4.0-preview.3): 6-pillar onboarding + kp-check, 12/15 roster-filtered sw-* templates, 2 verified SAs, auto standby sw-coordinator -> PO-approved child sw-dev-w1 -> PR #1 passing root:root 0555 L1 gate + kp-check, 2/2 container IAM 403, 58 Vertex AI invocations in 0-token Tier-B Kaizen (0 errors), 0 Showstoppers, $0 teardown."
+  run_id: "HC-2026-11-28-15"
+  date_brt: "2026-11-28"
+  notes: "Live GCP sandbox HC-15 verified on 2-project no-Sandbox Landing Zone (enable_sandbox_project=false, 74 TF resources) + Lite Single-VM (scion v0.4.0-preview.4): Phase A platform-init (1x), 212 ms zero-jsonschema Tier-A scan, dual monorepo factories (api lean 5-role + custom Dockerfile.customer verified under --network=none, web full agent-team existing_hub=true), concurrent coordinators, sibling daily-kaizen schedules, L1 offline-verified gates, INV-18 0 denials, $0 teardown."

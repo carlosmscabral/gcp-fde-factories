@@ -124,6 +124,11 @@ variable "delta_watcher_image" {
   description = "Digest-pinned Artifact Registry image built from scripts/delta-watcher/Dockerfile."
   type        = string
   default     = ""
+
+  validation {
+    condition     = var.delta_watcher_image == "" || can(regex("@sha256:[0-9a-f]{64}$", var.delta_watcher_image))
+    error_message = "delta_watcher_image must be empty or pinned to an immutable @sha256:<64-hex> digest (INV-06)."
+  }
 }
 
 variable "delta_watcher_sa_email" {

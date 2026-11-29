@@ -15,14 +15,14 @@ Third, Kubernetes runtime requires `https://` for in-cluster Hub endpoints, anno
 
 ## Decision
 
-1. Pin the tested upstream Scion tag (`v0.4.0-preview.3`) and release tarball SHA-256 checksum in `compat.yaml` and `deploy/02-factory-runtime/lite-vm/variables.tf`.
+1. Pin the default tested upstream Scion tag (`v0.4.0-preview.4`, upgraded from the initial `v0.4.0-preview.3` verification) and release tarball SHA-256 checksum in `compat.yaml`, `deploy/02-factory-runtime/lite-vm/variables.tf`, and `deploy/02-factory-runtime/ha-gke/variables.tf`.
 2. Enable `policytroubleshooter.googleapis.com` on `hub_project_id` and enforce Hub IAM controls across both VM and GKE runtimes:
    - `default_gcp_identity_mode: "block"`
    - `default_agent_role: "baseline"`
    - `server.hub.gcp_iam_check_mode: "enforce"`
    - `server.hub.gcp_iam_deny_unknown_policy: "fail-open"` for project-scoped Hub SAs (override to `fail-closed` when org-level `roles/iam.denyReviewer` is granted).
 3. Provision Lite Single-VM instances with Shielded VM enabled, OS Login enabled, zero public IP addresses (outbound via Cloud NAT, operator access via IAP SSH), Docker Artifact Registry credential helper on systemd PATH, `--host 0.0.0.0`, an HTTPS `SCION_SERVER_BASE_URL`, and `server.broker.container_hub_endpoint: "http://scion-hub.internal:8080"`.
-4. Align `deploy/02-factory-runtime/ha-gke` to upstream `deploy/helm/scion-hub` (non-root `scion-hub-gke` image) with GKE DNS control-plane access, persistent Hub DB, RWX shared-dir storage, in-cluster HTTPS termination, annotated Workload Identity KSAs (excluding `sandbox_janitor`), and read-only `serviceaccounts` RBAC.
+4. Implement `deploy/02-factory-runtime/ha-gke` as a validated contract bridge (0 Terraform resources) emitting `normalized_runtime_contract` for upstream `deploy/helm/scion-hub` (non-root `scion-hub-gke` image) with GKE DNS control-plane access, persistent Hub DB, RWX shared-dir storage, in-cluster HTTPS termination, annotated Workload Identity KSAs (excluding `sandbox_janitor`), and read-only `serviceaccounts` RBAC. The operator installs and reconciles the Helm chart against that contract.
 5. Set project-scope Vertex AI environment variables (`GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_LOCATION`, `GOOGLE_GENAI_USE_VERTEXAI=true`) during Stage 03 bootstrap so container-side harness provisioners receive valid `auth-candidates.json`.
 6. Namespace all Scion templates, skills, and harness configs with `<pack_prefix>-` so multiple packs coexist safely on one Hub.
 

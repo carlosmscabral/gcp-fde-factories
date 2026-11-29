@@ -503,7 +503,7 @@ PYEOF
 }
 
 build_and_pin_customer_dockerfile() {
-  # Runs only for schema_version 2 (M4). Builds core Dockerfile.customer (and optional Dockerfile.tester, H2)
+  # Runs only for schema_version 2 (M4). Builds core Dockerfile.customer (and optional Dockerfile.customer-tester, H2)
   # using the isolated Sandbox Cloud Build SA when available, or fails closed on 2-project Hubs unless
   # --allow-hub-customer-image-build is explicitly passed (C1, costela H3).
   local repo_cfg="$1" pack_name="$2" pack_prefix="$3"
@@ -703,7 +703,7 @@ warn_adk_ge_license_preflight() {
   if [[ "$active_cnt" == "0" ]]; then
     echo "WARNING: Sandbox project '${sbx_p}' (${sbx_num:-unknown}) has 0 ACTIVE Gemini Enterprise licenseConfigs." >&2
     echo "  Vertex AI Agent Engine deploys and ge_export.py export will succeed, but live GE App agents:create will return HTTP 400 (licensing, not IAM)." >&2
-    echo "  Distribute an active billingAccountLicenseConfig (or request free GCP Sandbox GE Plus project seats) before expecting live GE App registration." >&2
+    echo "  Distribute an active billingAccountLicenseConfig to the Sandbox project before expecting live GE App registration." >&2
   fi
   return 0
 }

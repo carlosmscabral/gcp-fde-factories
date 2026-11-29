@@ -1,6 +1,6 @@
 # Continuous integration workflow for gcp-fde-factories.
-# Runs static pack checks, Release Kit generation, pytest unit suite, contract canaries,
-# bash and Python syntax checks, and Terraform validation across BOTH packs/gecx and packs/adk.
+# Runs static pack checks, Release Kit generation, pytest unit suites, contract canaries,
+# bash and Python syntax checks, and Terraform validation dynamically across all packs/*/pack.yaml.
 name: Factory Catalog CI
 
 on:
@@ -24,20 +24,25 @@ jobs:
       - name: Install catalog tooling
         run: python3 -m pip install -e ".[dev]"
 
-      - name: Run static pack, lock, budget, TTL, and clean-room checks across all active packs
+      - name: Run static pack, lock, budget, TTL, and clean-room checks across all packs
         run: |
-          ./build.sh --check packs/gecx
-          ./build.sh --check packs/adk
-          ./build.sh --check packs/_template-pack
+          for manifest in packs/*/pack.yaml; do
+            pack_dir="$(dirname "$manifest")"
+            ./build.sh --check "$pack_dir"
+          done
 
-      - name: Build offline Release Kits for all active packs
+      - name: Build offline Release Kits for all packs
         run: |
-          ./build.sh --release-kit packs/gecx --out /tmp/gecx-kit-ci
-          ./build.sh --release-kit packs/adk --out /tmp/adk-kit-ci
-          ./build.sh --release-kit packs/_template-pack --out /tmp/template-kit-ci
+          for manifest in packs/*/pack.yaml; do
+            pack_dir="$(dirname "$manifest")"
+            pack_name="$(basename "$pack_dir")"
+            ./build.sh --release-kit "$pack_dir" --out "/tmp/${pack_name}-kit-ci"
+          done
 
-      - name: Run unit tests
-        run: ./build.sh --test
+      - name: Run unit tests (catalog + ADK scaffold smoke tests)
+        run: |
+          ./build.sh --test
+          pytest -q packs/adk/repo-scaffold/tests
 
       - name: Verify contract canaries (GECX CLI + ADK GE Export)
         run: |
@@ -46,10 +51,10 @@ jobs:
 
       - name: Validate shell and Python syntax across all packs and bootstrap scripts
         run: |
-          for f in build.sh scripts/hands-on-walkthrough.sh deploy/03-hub-bootstrap/*.sh packs/gecx/scripts/*.sh packs/adk/scripts/*.sh; do
-            bash -n "$f"
+          for f in build.sh scripts/hands-on-walkthrough.sh deploy/03-hub-bootstrap/*.sh packs/*/scripts/*.sh; do
+            [ -f "$f" ] && bash -n "$f"
           done
-          python3 -m py_compile $(find core-gcp-fde scripts packs/gecx/scripts packs/adk/scripts deploy/03-hub-bootstrap canaries -name '*.py')
+          python3 -m py_compile $(find core-gcp-fde scripts packs deploy/03-hub-bootstrap canaries -name '*.py')
 
       - uses: hashicorp/setup-terraform@v3
         with:

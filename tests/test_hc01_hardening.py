@@ -1,4 +1,4 @@
-"""Regression tests locking in all HC-2026-11-24-01 live GCP Sandbox E2E findings.
+"""Regression tests locking in all HC-2026-11-24-01 live GCP sandbox E2E findings.
 
 Verifies cross-project Stage 01 IAM boundaries, Stage 02 VM and GKE runtime contracts,
 ADK scaffold defaults, Kaizen GraphQL query limits, Hillclimbing ledger sync,

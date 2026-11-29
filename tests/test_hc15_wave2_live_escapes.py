@@ -1,4 +1,4 @@
-"""Regression tests locking live mock-to-reality escapes caught during HC-15 (Wave 2 GCP Sandbox qualification).
+"""Regression tests locking live mock-to-reality escapes caught during HC-15 (Wave 2 GCP sandbox qualification).
 
 Locks:
 - HC15-F1: base.Dockerfile persists /opt/gcp-fde/.venv/bin in /etc/zsh/zshenv and /etc/zsh/zprofile

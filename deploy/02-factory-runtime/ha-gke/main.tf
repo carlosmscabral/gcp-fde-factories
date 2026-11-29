@@ -1,5 +1,5 @@
 # Stage 02 HA GKE contract bridge for official GoogleCloudPlatform/scion Helm and Terraform stacks.
-# HC-01 live verification (F1/F9/F18/F20/F22/F25) confirmed upstream v0.4.0-preview.3 ships:
+# Verified on HC-01/HC-02/HC-11 (F1/F9/F18/F20/F22/F25) targeting var.scion_version (default v0.4.0-preview.4):
 #   - Helm chart: deploy/helm/scion-hub (non-root hub-gke image from image-build/cloudbuild-hub-gke.yaml)
 #   - Terraform configurations: deploy/terraform/configurations/{shared-infra,hub-gke}
 # Validates Stage 01 inputs and emits the normalized GKE runtime contract for operator deployment.

@@ -1,8 +1,10 @@
 # ADR-016: Structured 6-Pillar Onboarding, Knowledge Plane, Optional No-Sandbox Landing Zone, and Generic Software Pack (`packs/generic`)
 
-- **Status:** Accepted (amends [ADR-008](ADR-008-adopt-first-brownfield-onboarding.md) and [ADR-015](ADR-015-cognitive-brownfield-adaptation-and-contract-validators.md))
+- **Status:** Accepted
 - **Date:** 2026-11-25
-- **Linked Invariants:** [INV-12](../INVARIANTS.md#inv-12-non-destructive-brownfield-onboarding-and-config-schema), [INV-17](../INVARIANTS.md#inv-17-generic-pack-knowledge-plane-and-safe-coordinator-bootstrap)
+- **Invariants:** [INV-12](../INVARIANTS.md#inv-12-non-destructive-brownfield-onboarding-and-strict-day-0-validators), [INV-17](../INVARIANTS.md#inv-17-generic-pack-knowledge-plane-and-safe-coordinator-bootstrap)
+- **Amends:** [ADR-008](ADR-008-adopt-first-brownfield-onboarding.md), [ADR-015](ADR-015-cognitive-brownfield-adaptation-and-contract-validators.md)
+- **Amended by:** [ADR-019](ADR-019-wave2-unified-factory-yaml-and-multifactory-hub.md), [ADR-020](ADR-020-wave1-container-cve-lockdown-and-strict-dockerfile-gate.md)
 - **Triggered By:** Release `v0.6.0` (`contrafile`) review of onboarding depth, multi-pack selection, CI-only Landing Zones, and Day-0 Coordinator bring-up
 
 ## Context
@@ -42,7 +44,7 @@ Three operational gaps also surfaced during live `v0.5.0` operation:
 ## Consequences
 
 - Teams can onboard ADK agents, GECX agents, or arbitrary brownfield software repositories through one unified `factory-onboard` flow, including pure-CI Landing Zones without a Sandbox project.
-- Modular Python libraries keep every module below 300 lines with zero duplicated pack engine.
+- Modular Python libraries target single-responsibility modules with thin composition roots (`~300`-line guideline) and zero duplicated pack engine.
 - Every `v0.6.0+` onboarded factory starts with a live lead Coordinator visible in the Scion Web UI Agents Graph without regressing `v0.5.0` repos or risking duplicate spawns.
 
 ## Enforcement

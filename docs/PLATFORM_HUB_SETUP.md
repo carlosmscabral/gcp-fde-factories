@@ -15,7 +15,7 @@ NOTE: One Scion Hub safely hosts multiple factories across distinct repositories
 
 1. Apply Stage 01 Terraform (`deploy/01-landing-zone`) to create the Hub VPC, Artifact Registry, Staging bucket, and least-privilege Service Accounts.
    - Set `enable_sandbox_project = false` when onboarded repositories use `ci-only` or `deploy_target: none`.
-   - Set `enable_delta_watcher = true` if you want zero-token GitHub Issue polling behind IAP.
+   - Set `enable_delta_watcher = true` if you want zero-token GitHub Issue polling behind IAP (**Lite Single-VM runtime only**; unsupported on `ha-gke`).
 2. Apply Stage 02 Terraform (`deploy/02-factory-runtime/lite-vm` or `deploy/02-factory-runtime/ha-gke`) to boot Scion Hub `v0.4.0-preview.4`.
 3. Configure Hub-global Git authentication once in the Hub Admin UI (`/admin/server-config -> GitHub App`).
    - Recommended (enterprise): Scion GitHub App mints short-lived 1-hour repository-scoped tokens with zero PAT rotation.
@@ -45,6 +45,7 @@ NOTE: One Scion Hub safely hosts multiple factories across distinct repositories
 2. Complete the 2-block `/grill-me` interview (4 PO questions + 4 Engineering questions pre-filled from real CI workflows).
    - Set `confirmed_by` to the human approver's name.
    - Choose `roster.preset: lean` (default 5 roles: fastest setup, lowest token cost) or `roster.preset: full` (full `agent-team` hierarchy for complex multi-stream repositories; can be upgraded on Day 2).
+   - If you are attaching a second or subsequent factory to a shared Hub initialized in Phase A, set `existing_hub: true` in `.factory/[<prefix>/]factory.yaml` so Stage 03 `apply` never overwrites Hub-global limits or experiments.
    - In monorepos with multiple factories, set `monorepo.enabled: true`, `monorepo.subdir`, and a unique `monorepo.agent_prefix`. Config emits to `.factory/<prefix>/factory.yaml` without colliding with sibling factories.
 3. If the repository requires runtimes outside the pack base image, author `.factory/[<prefix>/]Dockerfile.customer` inheriting `ARG BASE_IMAGE` and list every required command in `toolchain.verify_binaries`.
 4. Preview diffs (`emit --dry-run`), open the onboarding PR (`emit --pr`), and verify with one fail-closed command:
@@ -63,7 +64,7 @@ NOTE: One Scion Hub safely hosts multiple factories across distinct repositories
      --repo /path/to/repo \
      [--config .factory/<prefix>/factory.yaml]
    ```
-   - Stage 03 lints `.factory/[<prefix>/]Dockerfile.customer` (and optional `Dockerfile.tester`), archives only committed files from `origin/<base_branch>`, builds via the isolated Sandbox Cloud Build SA (`sandbox_builder` -> `sandbox_images` AR when `enable_sandbox_project = true`), verifies every `toolchain.verify_binaries` command as non-root `scion` inside `docker build --network=none`, and pins the resulting `@sha256` digest into a factory-isolated harness-config.
+   - Stage 03 lints `.factory/[<prefix>/]Dockerfile.customer` (and optional `Dockerfile.customer-tester`), archives only committed files from `origin/<base_branch>`, builds via the isolated Sandbox Cloud Build SA (`sandbox_builder` -> `sandbox_images` AR when `enable_sandbox_project = true`), verifies every `toolchain.verify_binaries` command as non-root `scion` inside `docker build --network=none`, and pins the resulting `@sha256` digest into a factory-isolated harness-config.
    - On 2-project Hubs (`enable_sandbox_project = false`), building a custom customer Dockerfile into Hub Artifact Registry fails closed unless the operator explicitly passes `--allow-hub-customer-image-build`.
 
 ## 4. Honest Boundaries (`best_effort` and Tier-C Escape Hatch)

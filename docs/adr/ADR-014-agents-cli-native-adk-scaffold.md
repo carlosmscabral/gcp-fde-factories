@@ -1,8 +1,9 @@
 # ADR-014: Native `google-agents-cli` (`adk_python`) Layout for `packs/adk`
 
-- **Status:** Accepted (amends [ADR-009](ADR-009-dockerfile-first-adk-and-dual-ge-export.md))
+- **Status:** Accepted
 - **Date:** 2026-11-24
-- **Linked Invariants:** [INV-13](../INVARIANTS.md#inv-13-dockerfile-first-adk-packaging-and-dual-ge-export), [INV-12](../INVARIANTS.md#inv-12-non-destructive-brownfield-onboarding-and-config-schema)
+- **Invariants:** [INV-13](../INVARIANTS.md#inv-13-dockerfile-first-adk-packaging-and-dual-ge-export), [INV-12](../INVARIANTS.md#inv-12-non-destructive-brownfield-onboarding-and-strict-day-0-validators)
+- **Amends:** [ADR-009](ADR-009-dockerfile-first-adk-and-dual-ge-export.md)
 - **Triggered By:** Live Hillclimbing Round 3 (`HC-03 F4`) and Round 4 A2A card audit
 
 ## Context

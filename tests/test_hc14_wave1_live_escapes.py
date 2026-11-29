@@ -1,4 +1,4 @@
-"""Regression tests locking all HC-14 live GCP Sandbox mock-to-reality escapes (HC14-F1..F3).
+"""Regression tests locking all HC-14 live GCP sandbox mock-to-reality escapes (HC14-F1..F3).
 
 Verifies:
 - HC14-F1: Stage 03 bootstrap-hub-project.sh normalizes paths and switches cwd to TARGET_REPO

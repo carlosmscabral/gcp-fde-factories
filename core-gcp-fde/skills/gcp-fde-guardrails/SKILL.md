@@ -5,13 +5,13 @@ description: Core Google Cloud FDE factory guardrails overriding periodic sweeps
 
 # GCP FDE Factory Guardrails
 
-## Rule 1 — Wake Only on External Delta Events or Weekly Kaizen
+## Rule 1 — Wake Only on External Delta Events or Daily Kaizen
 - Do not schedule frequent coordinator sweeps every 15 to 30 minutes.
 - Wait for the external Delta Watcher (`scripts/delta-watcher`), the scheduled `daily-kaizen` message (`--wake`), or a human message to wake the coordinator.
 - source: https://github.com/GoogleCloudPlatform/scion
 
 ## Rule 2 — Enforce Model Diversity at Spawn
-- Read `diversity_profile` from `.factory/hub-project.yaml` before spawning `code-reviewer`.
+- Read `diversity_profile` from `.factory/[<prefix>/]factory.yaml` (or legacy `.factory/hub-project.yaml`) before spawning `code-reviewer`.
 - If `diversity_profile` is `cross-vendor`, spawn `developer` and `code-reviewer` on different model vendors.
 - If `diversity_profile` is `cross-model`, spawn `developer` and `code-reviewer` on distinct models from the same vendor.
 - If `diversity_profile` is `single-family`, record a mandatory human review warning in the PR description.
@@ -24,12 +24,12 @@ description: Core Google Cloud FDE factory guardrails overriding periodic sweeps
 
 ## Rule 4 — Enforce Least-Privilege SA Isolation
 - Never spawn `developer`, `architect`, or `code-reviewer` with a Sandbox Deployer or Evaluator Service Account.
-- Assign `<prefix>-deployer` (`gecx-deployer` or `adk-deployer`) only to `<prefix>-deployer`, and `<prefix>-evaluator` (`gecx-evaluator` or `adk-evaluator`) only to `<prefix>-eval-tester`.
+- Assign `<prefix>-deployer` (`gecx-deployer`, `adk-deployer`, or `sw-deployer`) only to the pack deployer role, and `<prefix>-evaluator` (`gecx-evaluator` or `adk-evaluator`) only to `<prefix>-eval-tester`.
 - Never register DEV, HML, or PRD Service Accounts in the Scion Hub.
 - source: https://cloud.google.com/iam/docs/best-practices-service-accounts
 
 ## Rule 5 — Respect Hard FinOps Bounds
-- If the Inference Project budget guard revokes `roles/aiplatform.user`, halt all retries immediately and escalate to the customer operator.
+- If the Inference Project budget guard revokes `vertexInferencePredict`, halt all retries immediately and escalate to the customer operator.
 - source: https://cloud.google.com/billing/docs/how-to/budgets-programmatic-notifications
 
 ## Rule 6 — Read Root `AGENTS.md` and Protect Container Trust Boundaries

@@ -11,7 +11,7 @@ import yaml
 
 from scripts.lib.budget_engine import check_context_budget
 from scripts.lib.dockerfile_recipes import render_conditional_dockerfile
-from scripts.lib.onboard_emitter import END_MARKER, START_MARKER, check_readiness, emit_layer3_overlay
+from scripts.lib.onboard_emitter import END_MARKER, START_MARKER, emit_layer3_overlay
 from scripts.lib.onboard_scanner import detect_repo_drift, scan_repository_facts
 from scripts.lib.schema_validator import validate_yaml_file
 

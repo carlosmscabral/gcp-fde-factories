@@ -2,7 +2,9 @@
 
 - **Status:** Accepted
 - **Date:** 2026-11-24
-- **Linked Invariants:** INV-02, INV-03, INV-09, INV-13
+- **Invariants:** [INV-02](../INVARIANTS.md#inv-02-additive-iam-and-explicit-stage-contracts), [INV-03](../INVARIANTS.md#inv-03-zero-pii-custom-roles-without-wildcards), [INV-09](../INVARIANTS.md#inv-09-vertex-ai-default-and-generic-model-tiers), [INV-13](../INVARIANTS.md#inv-13-dockerfile-first-adk-packaging-and-dual-ge-export)
+- **Amends:** [ADR-003](ADR-003-zero-pii-custom-roles-and-split-sa-isolation.md)
+- **Amended by:** [ADR-017](ADR-017-coordinator-sa-delegation-and-sandbox-builder-isolation.md)
 - **Triggered By:** Live 3-project Hillclimbing Round 2 (`HC-2026-11-24-02`, findings `HC02-F8`, `HC02-F10`, `HC02-F12`, `HC02-F13`)
 
 ## Context
@@ -31,4 +33,4 @@ In the 3-project enterprise topology (`hub_project_id != inference_project_id !=
 - `deploy/01-landing-zone/iam.tf` and `deploy/01-landing-zone/outputs.tf` (`gke_node`, `adk_runtime`, `sandbox_project_number`, `vpc_name`)
 - `deploy/03-hub-bootstrap/parse_hub_project.py` and `deploy/03-hub-bootstrap/bootstrap-hub-project.sh`
 - `packs/adk/scripts/lib/ge_payload.py`, `packs/adk/scripts/ge_export.py`, and `packs/adk/scripts/adk_sandbox_gate.py`
-- `tests/test_adk_pack_and_ge_export.py` and `tests/test_bootstrap_and_kaizen.py`
+- `tests/test_adk_pack_and_ge_export.py`, `tests/test_hc02_cross_project.py`, and `tests/test_hc10_autonomous_cross_sa.py`

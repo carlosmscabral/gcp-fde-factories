@@ -506,7 +506,7 @@ def test_grill_me_includes_external_delta_watcher_and_emits_intake_overlay(tmp_p
     assert dw_q["prefilled_from_scan"]["provider"] == "github"
 
     draft = build_draft_profile(facts, pack="adk")
-    draft["confirmed_by"] = "Demo Maintainer"
+    draft["confirmed_by"] = "Ana Silva"
     draft["mission"] = "Automate ADK sample agent releases with verified PR gates."
     draft["commands"]["lint"] = "ruff check ."
     draft["intake"]["enabled"] = True

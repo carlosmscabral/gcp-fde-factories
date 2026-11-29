@@ -1,8 +1,10 @@
 # ADR-015: Cognitive Brownfield Adaptation and Advisory Day-0 Contract Validators
 
-- **Status:** Accepted (amends [ADR-008](ADR-008-adopt-first-brownfield-onboarding.md))
+- **Status:** Accepted
 - **Date:** 2026-11-24
-- **Linked Invariants:** [INV-12](../INVARIANTS.md#inv-12-non-destructive-brownfield-onboarding-and-config-schema)
+- **Invariants:** [INV-12](../INVARIANTS.md#inv-12-non-destructive-brownfield-onboarding-and-strict-day-0-validators)
+- **Amends:** [ADR-008](ADR-008-adopt-first-brownfield-onboarding.md)
+- **Amended by:** [ADR-016](ADR-016-structured-onboarding-knowledge-plane-and-generic-pack.md), [ADR-020](ADR-020-wave1-container-cve-lockdown-and-strict-dockerfile-gate.md)
 - **Triggered By:** Live Hillclimbing Round 5 (`HC-2026-11-24-05`, findings `HC05-F3`, `HC05-F4`, `HC05-F5`) and enterprise monorepo onboarding analysis
 
 ## Context

@@ -15,12 +15,12 @@ from scripts.lib.io_utils import load_json, load_yaml
 from scripts.lib.onboard_parsers import (
     detect_binaries_and_commands,
     detect_git_and_ci,
-    detect_hooks_and_ai_divergence,
     detect_knowledge_sources,
     detect_modernization_gaps,
 )
 from scripts.lib.onboard_questions import select_grill_questions
 from scripts.lib.onboard_roles import propose_roles, recommend_pack
+from scripts.lib.onboard_security import detect_hooks_and_ai_divergence
 from scripts.lib.onboard_stack_detectors import detect_extended_signals
 from scripts.lib.onboard_tier_a import scan_tier_a_signals
 

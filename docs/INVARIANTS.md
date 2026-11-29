@@ -10,22 +10,24 @@ If a change breaks an invariant, fix the code or update the linked ADR before me
 | :--- | :--- | :--- | :--- | :--- |
 | INV-01 | No upstream Scion fork and self-contained offline kits | [ADR-001](adr/ADR-001-four-layer-architecture-and-vendoring.md) | `build.sh`, `scripts/lib/release_kit.py` | `tests/test_release_kit_build.py` |
 | INV-02 | Additive IAM only and decoupled stage JSON contracts | [ADR-002](adr/ADR-002-three-stage-deployment-and-project-topologies.md) | `deploy/01-landing-zone/`, `deploy/02-factory-runtime/` | `tests/test_terraform_and_scaffold_parity.py` |
-| INV-03 | Zero-PII custom roles without wildcards | [ADR-003](adr/ADR-003-zero-pii-custom-roles-and-split-sa-isolation.md) | `deploy/01-landing-zone/iam.tf` | `tests/test_terraform_and_scaffold_parity.py` |
-| INV-04 | Split Service Account separation and Janitor exclusion | [ADR-003](adr/ADR-003-zero-pii-custom-roles-and-split-sa-isolation.md) | `deploy/01-landing-zone/iam.tf`, `deploy/03-hub-bootstrap/bootstrap-hub-project.sh` | `tests/test_terraform_and_scaffold_parity.py` |
+| INV-03 | Zero-PII custom roles and Hub RBAC without wildcards | [ADR-003](adr/ADR-003-zero-pii-custom-roles-and-split-sa-isolation.md), [ADR-017](adr/ADR-017-coordinator-sa-delegation-and-sandbox-builder-isolation.md) | `deploy/01-landing-zone/iam.tf`, `deploy/01-landing-zone/iam_generic.tf`, `deploy/03-hub-bootstrap/bootstrap-hub-project.sh` | `tests/test_terraform_and_scaffold_parity.py`, `tests/test_costela_adversarial_fixes.py` |
+| INV-04 | Split Service Account separation and Janitor exclusion | [ADR-003](adr/ADR-003-zero-pii-custom-roles-and-split-sa-isolation.md) | `deploy/01-landing-zone/iam.tf`, `deploy/03-hub-bootstrap/bootstrap-hub-project.sh` | `tests/test_terraform_and_scaffold_parity.py`, `tests/test_hc10_autonomous_cross_sa.py` |
 | INV-05 | Offline Release Kit integrity and SHA-256 checksums | [ADR-004](adr/ADR-004-offline-release-kits-and-image-separation.md) | `scripts/lib/release_kit.py` | `tests/test_release_kit_build.py` |
-| INV-06 | Digest-pinned runtime and harness container images | [ADR-004](adr/ADR-004-offline-release-kits-and-image-separation.md), [ADR-010](adr/ADR-010-scion-hardening-and-pinned-supply-chain.md) | `deploy/03-hub-bootstrap/stage-release-kit.sh`, `deploy/03-hub-bootstrap/bootstrap-hub-project.sh` | `tests/test_release_kit_build.py` |
-| INV-07 | Anti-forgery Verdict readback and commit binding | [ADR-005](adr/ADR-005-anti-forgery-verdicts-and-janitor-teardown.md) | `scripts/verify-verdict.py`, `schemas/verdict.schema.json` | `tests/test_verdict_and_gate.py` |
-| INV-08 | Ephemeral `[CI]` naming prefix and TTL Janitor teardown | [ADR-005](adr/ADR-005-anti-forgery-verdicts-and-janitor-teardown.md) | `packs/gecx/scripts/sandbox_janitor.py`, `packs/adk/scripts/sandbox_janitor.py` | `tests/test_verdict_and_gate.py`, `tests/test_adk_pack_and_ge_export.py` |
-| INV-09 | Vertex AI default routing and generic model tiers | [ADR-006](adr/ADR-006-vertex-ai-generic-tiers-and-fail-closed-claude.md) | `scripts/lib/model_routing.py`, `core-gcp-fde/harness-configs/antigravity-vertex.yaml` | `tests/test_release_kit_build.py` |
-| INV-10 | Fail-closed Claude on Vertex preflight validation | [ADR-006](adr/ADR-006-vertex-ai-generic-tiers-and-fail-closed-claude.md) | `deploy/03-hub-bootstrap/parse_hub_project.py`, `deploy/03-hub-bootstrap/bootstrap-hub-project.sh` | `tests/test_release_kit_build.py` |
-| INV-11 | Zero-token Kaizen collection and human-gated PRs | [ADR-007](adr/ADR-007-closed-loop-zero-token-kaizen-engine.md) | `core-gcp-fde/scripts/kaizen_collect.py`, `scripts/lib/kaizen_verifier.py` | `tests/test_kaizen_v030.py` |
-| INV-12 | Non-destructive brownfield onboarding, cognitive authoring, and advisory Day-0 validators | [ADR-008](adr/ADR-008-adopt-first-brownfield-onboarding.md), [ADR-015](adr/ADR-015-cognitive-brownfield-adaptation-and-contract-validators.md) | `core-gcp-fde/scripts/factory_onboard.py`, `scripts/lib/dockerfile_recipes.py`, `schemas/factory-profile.schema.json` | `tests/test_brownfield_onboard_v040.py`, `tests/test_hc05_brownfield_and_adr015.py` |
-| INV-13 | Native `agents-cli` Dockerfile-first ADK packaging and dual GE export | [ADR-009](adr/ADR-009-dockerfile-first-adk-and-dual-ge-export.md), [ADR-014](adr/ADR-014-agents-cli-native-adk-scaffold.md) | `packs/adk/repo-scaffold/Dockerfile`, `packs/adk/repo-scaffold/app/`, `packs/adk/scripts/ge_export.py` | `tests/test_adk_pack_and_ge_export.py` |
-| INV-14 | Pinned Scion release and fail-closed Hub IAM | [ADR-010](adr/ADR-010-scion-hardening-and-pinned-supply-chain.md) | `compat.yaml`, `deploy/02-factory-runtime/lite-vm/cloud-init.tftpl` | `tests/test_schemas_and_lock.py`, `tests/test_terraform_and_scaffold_parity.py` |
+| INV-06 | Digest-pinned runtime, harness, and Delta Watcher images | [ADR-004](adr/ADR-004-offline-release-kits-and-image-separation.md), [ADR-010](adr/ADR-010-scion-hardening-and-pinned-supply-chain.md), [ADR-020](adr/ADR-020-wave1-container-cve-lockdown-and-strict-dockerfile-gate.md) | `deploy/03-hub-bootstrap/stage-release-kit.sh`, `deploy/03-hub-bootstrap/bootstrap-hub-project.sh`, `deploy/02-factory-runtime/lite-vm/variables.tf` | `tests/test_release_kit_build.py`, `tests/test_hc15_wave2_live_escapes.py` |
+| INV-07 | Anti-forgery Verdict readback and commit binding | [ADR-005](adr/ADR-005-anti-forgery-verdicts-and-janitor-teardown.md) | `scripts/verify-verdict.py`, `schemas/verdict.schema.json` | `tests/test_verdict_and_gate.py`, `tests/test_hc11_multipack_and_gke_cross_sa.py` |
+| INV-08 | Ephemeral `[CI]` naming prefix and TTL Janitor teardown | [ADR-005](adr/ADR-005-anti-forgery-verdicts-and-janitor-teardown.md), [ADR-016](adr/ADR-016-structured-onboarding-knowledge-plane-and-generic-pack.md) | `packs/gecx/scripts/sandbox_janitor.py`, `packs/adk/scripts/sandbox_janitor.py`, `packs/generic/scripts/sandbox_janitor.py` | `tests/test_verdict_and_gate.py`, `tests/test_adk_pack_and_ge_export.py`, `tests/test_hc08_generic_and_no_sandbox.py` |
+| INV-09 | Vertex AI default routing and generic model tiers | [ADR-006](adr/ADR-006-vertex-ai-generic-tiers-and-fail-closed-claude.md) | `scripts/lib/model_routing.py`, `core-gcp-fde/harness-configs/antigravity-vertex.yaml` | `tests/test_release_kit_build.py`, `tests/test_hc02_cross_project.py` |
+| INV-10 | Fail-closed Claude on Vertex preflight validation | [ADR-006](adr/ADR-006-vertex-ai-generic-tiers-and-fail-closed-claude.md) | `deploy/03-hub-bootstrap/parse_hub_project.py`, `scripts/lib/model_routing.py` | `tests/test_release_kit_build.py` |
+| INV-11 | Zero-token Kaizen collection and human-gated PRs | [ADR-007](adr/ADR-007-closed-loop-zero-token-kaizen-engine.md) | `core-gcp-fde/scripts/kaizen_collect.py`, `scripts/lib/kaizen_verifier.py` | `tests/test_kaizen_v030.py`, `tests/test_hc04_day2_resilience.py` |
+| INV-12 | Non-destructive brownfield onboarding and strict Day-0 validators | [ADR-008](adr/ADR-008-adopt-first-brownfield-onboarding.md), [ADR-015](adr/ADR-015-cognitive-brownfield-adaptation-and-contract-validators.md), [ADR-019](adr/ADR-019-wave2-unified-factory-yaml-and-multifactory-hub.md), [ADR-020](adr/ADR-020-wave1-container-cve-lockdown-and-strict-dockerfile-gate.md) | `core-gcp-fde/scripts/factory_onboard.py`, `scripts/lib/onboard_validator.py`, `scripts/lib/dockerfile_recipes.py`, `schemas/factory.schema.json` | `tests/test_brownfield_onboard_v040.py`, `tests/test_hc05_brownfield_and_adr015.py`, `tests/test_wave1_hardening_and_upstream.py`, `tests/test_wave2_lean_onboarding_and_multifactory.py` |
+| INV-13 | Native `agents-cli` Dockerfile-first ADK packaging and dual GE export | [ADR-009](adr/ADR-009-dockerfile-first-adk-and-dual-ge-export.md), [ADR-014](adr/ADR-014-agents-cli-native-adk-scaffold.md) | `packs/adk/repo-scaffold/Dockerfile`, `packs/adk/repo-scaffold/app/`, `packs/adk/scripts/ge_export.py` | `tests/test_adk_pack_and_ge_export.py`, `tests/test_hc03_factory_ops.py` |
+| INV-14 | Pinned Scion release and fail-closed Hub IAM | [ADR-010](adr/ADR-010-scion-hardening-and-pinned-supply-chain.md) | `compat.yaml`, `deploy/02-factory-runtime/lite-vm/cloud-init.tftpl`, `deploy/02-factory-runtime/lite-vm/variables.tf` | `tests/test_schemas_and_lock.py`, `tests/test_terraform_and_scaffold_parity.py`, `tests/test_hc01_hardening.py` |
 | INV-15 | Public clean-room sanitization and secret denylist | [ADR-011](adr/ADR-011-public-clean-room-and-runtime-denylist.md) | `scripts/sanitize-public-check.py`, `scripts/lib/sanitizer.py` | `tests/test_sanitizer.py` |
 | INV-16 | Functional E2E qualification and verified teardown | [ADR-012](adr/ADR-012-functional-hillclimbing-e2e-qualification.md) | `docs/HILLCLIMBING_CHARTER.md` | Live E2E Hillclimbing Scorecard |
-| INV-17 | Generic pack, zero-clobber Knowledge Plane, and safe Coordinator bootstrap | [ADR-016](adr/ADR-016-structured-onboarding-knowledge-plane-and-generic-pack.md) | `scripts/lib/onboard_kp.py`, `packs/generic/`, `deploy/03-hub-bootstrap/bootstrap-hub-project.sh` | `tests/test_v060_onboarding_and_generic_pack.py` |
-| INV-18 | Zero-Silent-403 runtime audit and predefined observability IAM | [ADR-012](adr/ADR-012-functional-hillclimbing-e2e-qualification.md), [ADR-013](adr/ADR-013-cross-project-adc-quota-and-sandbox-runtime-sa.md) | `scripts/audit-silent-403.py`, `deploy/01-landing-zone/iam.tf` | `tests/test_costela_adversarial_fixes.py` |
+| INV-17 | Generic pack, Knowledge Plane, and safe Coordinator bootstrap | [ADR-016](adr/ADR-016-structured-onboarding-knowledge-plane-and-generic-pack.md), [ADR-019](adr/ADR-019-wave2-unified-factory-yaml-and-multifactory-hub.md) | `scripts/lib/onboard_kp.py`, `scripts/lib/onboard_validator.py`, `packs/generic/`, `deploy/03-hub-bootstrap/bootstrap-hub-project.sh` | `tests/test_v060_onboarding_and_generic_pack.py`, `tests/test_wave2_lean_onboarding_and_multifactory.py`, `tests/test_hc09_multi_factory_and_real_repos.py` |
+| INV-18 | Zero-Silent-403 runtime audit and predefined observability IAM | [ADR-017](adr/ADR-017-coordinator-sa-delegation-and-sandbox-builder-isolation.md) | `scripts/audit-silent-403.py`, `deploy/01-landing-zone/iam.tf` | `tests/test_costela_adversarial_fixes.py` |
+| INV-19 | External Delta Watcher least privilege and anti-echo | [ADR-018](adr/ADR-018-external-delta-watcher-and-hub-rbac.md) | `deploy/01-landing-zone/delta_watcher.tf`, `deploy/02-factory-runtime/lite-vm/delta_watcher.tf`, `scripts/delta-watcher/intake_filter.py` | `tests/test_delta_watcher.py`, `tests/test_hc13_delta_watcher_and_preview4.py`, `tests/test_hc14_wave1_live_escapes.py` |
+| INV-20 | Coordinator SA delegation and Sandbox Builder isolation | [ADR-017](adr/ADR-017-coordinator-sa-delegation-and-sandbox-builder-isolation.md) | `deploy/01-landing-zone/iam.tf`, `deploy/01-landing-zone/finops.tf`, `deploy/03-hub-bootstrap/bootstrap-hub-project.sh` | `tests/test_coordinator_sa_and_stage03_hardening.py`, `tests/test_hc10_autonomous_cross_sa.py`, `tests/test_costela_adversarial_fixes.py` |
 
 ## Detailed Invariant Specifications
 
@@ -41,13 +43,13 @@ Stage 02 and Stage 03 must read explicit Stage 01 JSON outputs instead of relyin
 
 ### INV-03: Zero-PII Custom Roles Without Wildcards
 
-Every custom role in `deploy/01-landing-zone/iam.tf` must list explicit permissions only.
+Every custom role across all `deploy/**/*.tf` files (including `iam.tf` and `iam_generic.tf`) and every Hub RBAC role created by Stage 03 must list explicit permissions only.
 No custom role may contain `*`, `contactcenterinsights.*`, or `ces.conversations.*`.
-Worker, Deployer, and Evaluator Service Accounts must use explicit `aiplatform.endpoints.predict` (`vertexInferencePredict`) on `inference_project_id` instead of broad `roles/aiplatform.user`.
+`worker`, `sandbox_deployer`, and `sandbox_evaluator` Service Accounts must use explicit `aiplatform.endpoints.predict` (`vertexInferencePredict`) on `inference_project_id` instead of broad `roles/aiplatform.user`.
 
 ### INV-04: Split SA Separation and Janitor Exclusion
 
-The factory must separate Worker, Deployer, Evaluator, and Janitor duties across distinct Service Accounts.
+The factory must separate `worker`, `sandbox_deployer`, `sandbox_evaluator`, and `sandbox_janitor` duties across distinct Service Accounts.
 The Scion Hub Service Account must never receive `roles/iam.serviceAccountTokenCreator` or GKE `roles/iam.workloadIdentityUser` on `sandbox_janitor`.
 `deploy/03-hub-bootstrap/bootstrap-hub-project.sh` must never register `sandbox_janitor` as an assignable Hub identity.
 
@@ -60,16 +62,18 @@ Every kit must pass `./build.sh --check` without missing templates, skills, or s
 
 `deploy/03-hub-bootstrap/bootstrap-hub-project.sh` must reject placeholder image refs, unpinned tags without `@sha256:`, and mixed lean CI images when agent harness images are required.
 `deploy/03-hub-bootstrap/stage-release-kit.sh` must stamp verified `@sha256:` digests into `manifest.json` and `harness-configs/*/config.yaml`.
+Every Terraform-managed container image reference (including `delta_watcher_image` in `deploy/02-factory-runtime/lite-vm/variables.tf`) must pin an immutable `@sha256:` digest.
 
 ### INV-07: Anti-Forgery Verdict Readback and Commit Binding
 
 `scripts/verify-verdict.py` must reject any Verdict whose `commit_sha` does not match the pull request HEAD commit.
-When verifying `live-gcp-verified` Verdicts, the verifier must read back the live GCP evaluation run or ReasoningEngine resource under the read-only Evaluator SA.
+When verifying `live-gcp-verified` Verdicts, the verifier must read back the live GCP evaluation run or `ReasoningEngine` resource under the read-only `sandbox_evaluator` SA.
 
 ### INV-08: Ephemeral `[CI]` Naming and Janitor Teardown
 
-Every Sandbox app, ReasoningEngine, or Gemini Enterprise registration created by factory automation must carry the `[CI]` display-name prefix.
-Janitor scripts (`packs/gecx/scripts/sandbox_janitor.py` and `packs/adk/scripts/sandbox_janitor.py`) must delete only `[CI]` resources older than the configured TTL and must never delete non-`[CI]` customer resources.
+Every Sandbox app, `ReasoningEngine`, Cloud Run service, or Gemini Enterprise registration created by factory automation must carry the `[CI]` display-name prefix or `factory_ci=true` label.
+Janitor scripts (`packs/gecx/scripts/sandbox_janitor.py`, `packs/adk/scripts/sandbox_janitor.py`, and `packs/generic/scripts/sandbox_janitor.py`) must delete only `[CI]` resources older than the configured TTL.
+Janitor scripts must never delete non-`[CI]` customer resources.
 
 ### INV-09: Vertex AI Default and Generic Model Tiers
 
@@ -78,32 +82,34 @@ Templates, skills, and operational runbooks must reference generic model tier na
 
 ### INV-10: Fail-Closed Claude on Vertex Preflight
 
-If `cross-vendor` or any `claude-vertex` role is configured while `harnesses.claude_model_garden_enabled` is `false`, `deploy/03-hub-bootstrap/parse_hub_project.py` must fail closed.
-If `CLAUDE_CODE_USE_VERTEX=1` is active during `deploy/03-hub-bootstrap/bootstrap-hub-project.sh`, the script must fail closed whenever `ANTHROPIC_VERTEX_PROJECT_ID` is empty.
+If `cross-vendor` or any `claude-vertex` role is configured while `harnesses.claude_model_garden_enabled` is `false`, `deploy/03-hub-bootstrap/parse_hub_project.py` and `scripts/lib/model_routing.py` must fail closed.
+`deploy/03-hub-bootstrap/parse_hub_project.py` must derive `ANTHROPIC_VERTEX_PROJECT_ID` deterministically from `inference_project_id` and must never emit an empty Vertex Claude project value.
 
 ### INV-11: Zero-Token Kaizen Collection and Human-Gated PRs
 
 `core-gcp-fde/scripts/kaizen_collect.py` must run with zero LLM calls and report explicit `sources_status` values (`ok`, `skipped`, `error`) for each telemetry source.
 The `kaizen-analyst` agent must open pull requests for human review and must never push directly to `main`.
 
-### INV-12: Non-Destructive Brownfield Onboarding and Config Schema
+### INV-12: Non-Destructive Brownfield Onboarding and Strict Day-0 Validators
 
 `core-gcp-fde/scripts/factory_onboard.py` must never move, rename, or delete existing customer source files.
-All generated `.factory/factory-profile.yaml` and `.factory/hub-project.yaml` files must validate against `schemas/factory-profile.schema.json` and `schemas/hub-project.schema.json`.
+Unified Wave 2 `.factory/[<prefix>/]factory.yaml` configs must validate against `schemas/factory.schema.json`.
+Legacy v1 `.factory/factory-profile.yaml` and `.factory/hub-project.yaml` configs must validate against `schemas/factory-profile.schema.json` and `schemas/hub-project.schema.json`.
+`factory_onboard.py validate` and Stage 03 `apply` must enforce the 4-rule Dockerfile linter fail-closed unless `--advisory-dockerfile` is passed, and must enforce `AGENTS.md <= 6 KB`.
 
 ### INV-13: Dockerfile-First ADK Packaging and Dual GE Export
 
 `packs/adk` must package agents via a non-root `Dockerfile` following the native `google-agents-cli` (`adk_python`) layout (`app/`, `agents-cli-manifest.yaml`, `pyproject.toml`, `uvicorn app.fast_api_app:app`) and must not default to `cloudpickle` serialization.
 `packs/adk/scripts/ge_export.py` must emit `ge_export_manifest.json` (with `dry_run_curl` and SHA-256 digest) and `ge_registration_payload.json` targeting Discovery Engine `v1alpha`.
 
-### INV-14: Pinned Scion Release and Hardened Hub IAM
+### INV-14: Pinned Scion Release and Fail-Closed Hub IAM
 
-`compat.yaml` and Stage 02 templates must pin an exact Scion release tag and SHA-256 checksum.
+Every `scion.tested` entry in `compat.yaml` must pin a SHA-256 checksum, and Stage 02 default Scion versions must equal `scion.tested[0]`.
 Every Hub runtime must enable `policytroubleshooter.googleapis.com` and configure `default_gcp_identity_mode=block`, `default_agent_role=baseline`, `gcp_iam_check_mode=enforce`, and `gcp_iam_deny_unknown_policy=fail-open` for project-scoped Hub SAs (or `fail-closed` with org-level `roles/iam.denyReviewer`).
 
 ### INV-15: Public Clean-Room Sanitization and Secret Denylist
 
-`scripts/sanitize-public-check.py` must exit 0 across all tracked files on every commit.
+`scripts/sanitize-public-check.py` must exit `0` across all tracked files on every commit.
 No customer names, personal project IDs, billing IDs, corporate email domains, or internal links may appear in tracked repository files.
 
 ### INV-16: Functional E2E Qualification and Clean Teardown
@@ -113,11 +119,25 @@ Every qualification run must delete all ephemeral projects, containers, and test
 
 ### INV-17: Generic Pack, Knowledge Plane, and Safe Coordinator Bootstrap
 
-`packs/generic` (`sw-*`) must reuse the `pack.schema.json` contract, `release_kit.py` builder, and `scion-frontiers/agent-team` (SEP) roles on top of `core-gcp-fde-base` without duplicating the pack engine.
-`scripts/lib/onboard_emitter.py` and `scripts/lib/onboard_kp.py` must refuse symlink escapes before writing any file, preserve custom `.factory/Dockerfile.customer*` and existing `.factory/knowledge/*` or `.factory/waves/wave-1.yaml` files on re-emit unless `--force-knowledge` is passed, and fail closed in `factory_onboard.py kp-check` on broken links, duplicate task IDs, or orphan `REQ-NNN` references.
-`deploy/03-hub-bootstrap/bootstrap-hub-project.sh apply` must filter synced templates by `roster.disabled_roles`, skip Deployer and Evaluator SAs when `deploy_target` is `none`, omit `-w` on Coordinator start, verify idempotency fail-closed via `scion --format json list`, and start the lead Coordinator in PO-gated standby mode only for repositories carrying `.factory/coordinator-bootstrap-brief.md` (or `--start-coordinator`) unless `--no-start-coordinator` is passed.
+- **Generic pack reuse:** `packs/generic` (`sw-*`) must reuse `schemas/pack.schema.json`, `scripts/lib/release_kit.py`, and `vendor/agent-team/` without duplicating the pack engine.
+- **Symlink safety and zero-clobber:** `scripts/lib/onboard_emitter.py` and `scripts/lib/onboard_kp.py` must refuse symlink escapes before writing any file. They must preserve existing `.factory/Dockerfile.customer*`, `.factory/knowledge/*`, and `.factory/waves/wave-1.yaml` files unless `--force-knowledge` is passed.
+- **Unified validation:** `core-gcp-fde/scripts/factory_onboard.py validate` (and `kp-check`) must fail closed on broken Knowledge Plane links, duplicate task IDs, or orphan `REQ-NNN` references.
+- **Roster and SA filtering:** `deploy/03-hub-bootstrap/bootstrap-hub-project.sh apply` must filter synced templates by `roster.disabled_roles` and skip `sandbox_deployer` and `sandbox_evaluator` registration when `deploy_target` is `none`.
+- **Safe Coordinator start:** Stage 03 `apply` must omit `-w` on Coordinator start and verify idempotency fail-closed via `scion --format json list`. It starts the lead Coordinator in PO-gated standby mode only when `.factory/[<prefix>/]coordinator-bootstrap-brief.md` exists (or `--start-coordinator` is passed) unless `--no-start-coordinator` is set.
 
 ### INV-18: Zero-Silent-403 Runtime Audit and Predefined Observability IAM
 
 Every Hillclimbing qualification round must run `scripts/audit-silent-403.py` across Hub, Inference, and Sandbox Cloud Logging streams after live agent execution to catch background `PERMISSION_DENIED` errors hidden behind HTTP `200` responses.
-Stage 01 Terraform (`deploy/01-landing-zone/iam.tf`) must bind official Google Cloud predefined observability roles (`roles/cloudtrace.agent`, `roles/logging.logWriter`, `roles/monitoring.metricWriter`, and `roles/browser` on `adk_runtime`, plus `roles/logging.viewer` on `sandbox_deployer`) rather than hand-maintained telemetry custom-role subsets, while keeping strict Zero-PII and cross-project custom roles on data-plane and privilege boundaries.
+Stage 01 Terraform (`deploy/01-landing-zone/iam.tf`) must bind official Google Cloud predefined observability roles (`roles/cloudtrace.agent`, `roles/logging.logWriter`, `roles/monitoring.metricWriter`, and `roles/browser` on `adk_runtime`, plus `roles/logging.viewer` on `sandbox_deployer`) instead of hand-maintained telemetry custom-role subsets.
+
+### INV-19: External Delta Watcher Least Privilege and Anti-Echo
+
+The Hub-side `delta-watcher-messenger` custom RBAC role created by `deploy/03-hub-bootstrap/bootstrap-hub-project.sh` must grant strictly `agent.message` and `agent.read`.
+The External Delta Watcher Cloud Run service (`deploy/02-factory-runtime/lite-vm/delta_watcher.tf`) must set `INGRESS_TRAFFIC_INTERNAL_ONLY` and run a digest-pinned `@sha256:` container image.
+`scripts/delta-watcher/intake_filter.py` must dispatch new issues only on explicit `factory:ready` opt-in, strip HTML comments and invisible Unicode characters, and suppress comments containing `<!-- scion-factory -->`.
+
+### INV-20: Coordinator SA Delegation and Sandbox Builder Isolation
+
+Stage 01 (`deploy/01-landing-zone/iam.tf`) must restrict `coordinator` `roles/iam.serviceAccountUser` grants strictly to `{worker, sandbox_deployer, sandbox_evaluator, kaizen}`.
+`coordinator` must never hold `roles/iam.serviceAccountUser` on `sandbox_janitor`, `release_builder`, or `sandbox_builder`.
+When `enable_sandbox_project` is `true`, `sandbox_builder` must write only to `sandbox_images` AR in `sandbox_project_id` and must hold zero write permissions on `hub_project_id` Artifact Registry.

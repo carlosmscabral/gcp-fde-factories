@@ -1,6 +1,6 @@
 # Requisitos de Landing Zone para Clientes — Fábricas GCP FDE (`packs/gecx`, `packs/adk` e `packs/generic`)
 
-**Versão:** `v0.6.0` (Release `contra-filé` — 26/11/2026 BRT)
+**Versão:** `v0.7.0+` (Release `costela · Wave 2 / HC-15` — 28/11/2026 BRT)
 **Audiência:** Times de Plataforma GCP, SecOps, IAM, FinOps e Engenharia de IA do Cliente
 **Escopo:** Piloto e operação controlada de fábricas autônomas **GECX (`packs/gecx`)**, **ADK + Gemini Enterprise (`packs/adk`)** e **Software Genérico (`packs/generic`, `sw-*`)** dentro do Google Cloud do cliente
 
@@ -24,7 +24,7 @@ flowchart LR
 | :--- | :--- | :--- | :--- |
 | **01 — `01-landing-zone`** | Plataforma / SecOps do Cliente | Rede (VPC nova ou Shared VPC), Artifact Registry, **4 a 10 SAs** (7 base com Sandbox + até 3 opcionais: `gke-node`, `adk-runtime`, `kaizen`; 4 quando `enable_sandbox_project=false`), **Custom Roles explícitas sem curingas**, opcional GitHub WIF (requer Sandbox ativo), bucket efêmero e Budget Alert + tópico Pub/Sub. | `Owner` temporário nos projetos alvo (ou `Project IAM Admin` + `Service Account Admin` + `Role Administrator` + `Service Usage Admin` + `Compute Network Admin` + `Artifact Registry Admin` + `Storage Admin` + `Pub/Sub Admin` + `Workload Identity Pool Admin`) + `Billing Budgets Admin` na conta de faturamento |
 | **02 — `02-factory-runtime`** | Plataforma ou FDE | Perfil **`lite-vm`** (Shielded VM sem IP público, SHA-256 pinado do binário Scion) **ou** **`ha-gke`** *(Validated Contract Bridge com 0 recursos TF — valida inputs e emite parâmetros para o módulo Terraform/Helm upstream do Scion)*. | Compute Admin (sem IAM Admin) |
-| **03 — `03-hub-bootstrap`** | **Principal do Cliente** (+ FDE) | Rebuild/espelhamento de imagens por `@sha256:`, configurações do Scion Hub, registro de SAs, skills, harness-configs Vertex AI globais, templates filtrados por `roster`, agenda `weekly-kaizen` e start do `<prefix>-coordinator` sob posse do cliente. | Hub Admin + `roles/iam.serviceAccountUser` nas SAs atribuíveis + `cloudbuild.builds.editor` (modo `rebuild`) |
+| **03 — `03-hub-bootstrap`** | **Principal do Cliente** (+ FDE) | Rebuild/espelhamento de imagens por `@sha256:`, Phase A `platform-init` (1× por Hub: governança global, `web.decisions`, `hub.artifacts`, `lifecycle.never_suspend`) + Phase B `apply` (N× por fábrica: registro de SAs, skills, harness-configs Vertex AI globais, templates filtrados por `roster`, agenda `daily-kaizen` às `00:00 BRT` e start do `<prefix>-coordinator` sob posse do cliente). | Hub Admin + `roles/iam.serviceAccountUser` nas SAs atribuíveis + `cloudbuild.builds.editor` (modo `rebuild`) |
 
 > [!IMPORTANT]
 > **Posse obrigatória no Dia 1:** Um **principal do cliente** (nunca um FDE temporário) deve iniciar o agente raiz (`<prefix>-coordinator`). Quando o criador perde acesso ao projeto, o Scion restringe os agentes dele na varredura de standing.
@@ -126,7 +126,7 @@ A arquitetura proíbe chaves estáticas JSON de Service Account. O Scion Hub emi
 
 - **Operadores Humanos (`var.factory_operator_members`):** recebem `roles/iam.serviceAccountUser` nas SAs atribuíveis e na `<prefix>-builder@`, além de `roles/cloudbuild.builds.editor` no Hub para rodar `stage-release-kit.sh --mode rebuild` sem precisar de Editor/Owner.
 - **GitHub Actions WIF (`var.enable_github_wif = true` + `var.github_repository = "org/repo"`):** provisiona pool + provider OIDC restrito por `assertion.repository == var.github_repository` com `roles/iam.workloadIdentityUser` apenas em `<prefix>-eval@` e `<prefix>-janitor@`. **Requer `enable_sandbox_project = true`** (`iam.tf:801` omite o pool quando o Sandbox está desligado).
-- **Jobs agendados fora do Hub:** o Stage 01 provisiona as SAs e permissões, enquanto o agendamento horário do Janitor (`packs/gecx/scripts/sandbox_janitor.py`, `packs/adk/scripts/sandbox_janitor.py`, `packs/generic/scripts/sandbox_janitor.py`) fica sob Cloud Scheduler / CI do operador. O Delta Watcher em `scripts/delta-watcher/watcher.py` é um protótipo offline (deploy nativo Cloud Run rastreado na Issue `#2`).
+- **Jobs agendados fora do Hub:** o Stage 01 provisiona as SAs e permissões, enquanto o agendamento horário do Janitor (`packs/gecx/scripts/sandbox_janitor.py`, `packs/adk/scripts/sandbox_janitor.py`, `packs/generic/scripts/sandbox_janitor.py`) fica sob Cloud Scheduler / CI do operador. O External Delta Watcher (`scripts/delta-watcher/`) é implantado opcionalmente via `enable_delta_watcher = true` em Cloud Run privado + Cloud Scheduler + Direct VPC Egress (qualificado em `HC-13 M3.7`).
 
 ---
 
@@ -194,7 +194,7 @@ done
 
 1. **Projeto de Inferência dedicado** + **cotas explícitas de TPM** por modelo na Vertex AI (freio físico em tempo real).
 2. **Limites determinísticos no Scion Hub:** `default_max_duration=2h`, `default_max_turns=60`, `default_max_model_calls=150` (validado em `HC-04 M5.6` com `exitCode=10`) e `server.hub.auto_suspend_idle=true` *(efetivo apenas quando o experimento upstream `lifecycle.idle_suspend` estiver habilitado no Hub)*.
-3. **Budget Alert 70% / 90% + Tópico Pub/Sub (`finops.tf`):** o Stage 01 cria o orçamento e publica alertas no tópico `<name_prefix>-budget-alerts`. **Não há consumidor automático nem revogação IAM automática implantada pelo Stage 01 na `v0.6.0`.** A revogação de `vertexInferencePredict` de `<name_prefix>-worker@` é executada via runbook manual (`gcloud projects remove-iam-policy-binding`) ou via consumidor Pub/Sub próprio do cliente.
+3. **Budget Alert 70% / 90% + Tópico Pub/Sub (`finops.tf`):** o Stage 01 cria o orçamento e publica alertas no tópico `<name_prefix>-budget-alerts`. **Não há consumidor automático nem revogação IAM automática implantada pelo Stage 01 na `v0.7.0+`.** A revogação de `vertexInferencePredict` de `<name_prefix>-worker@` é executada via runbook manual (`gcloud projects remove-iam-policy-binding`) ou via consumidor Pub/Sub próprio do cliente.
 
 ---
 

@@ -15,16 +15,31 @@ INTERNAL_PATTERNS: dict[str, re.Pattern[str]] = {
     "go_shortlink": re.compile(r"(?<![A-Za-z0-9_/-])go/(?!no-go\b)[A-Za-z0-9][A-Za-z0-9_-]{1,}\b", re.I),
     "buganizer_link": re.compile(r"(?<![A-Za-z0-9_/-])b/\d{5,}\b", re.I),
     "cl_link": re.compile(r"(?<![A-Za-z0-9_/-])cl/\d{6,}\b", re.I),
+    "xid_link": re.compile(r"(?<![A-Za-z0-9_/-])xid/\d{5,}\b", re.I),
     "corp_domain": re.compile(r"\b[a-z0-9-]+\.corp\.google\.com\b", re.I),
     "googlers_host": re.compile(r"\b[a-z0-9-]+\.c\.googlers\.com\b", re.I),
     "google_email": re.compile(r"\b[A-Za-z0-9._%+-]+@(?:corp\.)?google\.com\b", re.I),
+    "altostrat_email": re.compile(r"\b[A-Za-z0-9._%+-]+@(?:[a-z0-9-]+\.)?altostrat\.com\b", re.I),
+    "gtemp_email": re.compile(r"\b[A-Za-z0-9._%+-]+@gtempaccount\.com\b", re.I),
     "google3_path": re.compile(r"(?:/google/src/files/|//depot/google3/)"),
+    "workstation_home_path": re.compile(r"/usr/local/google/home/[a-z0-9._-]+", re.I),
+    "internal_sandbox_org": re.compile(r"\bargolis\b", re.I),
+    "internal_ge_license": re.compile(r"\binternal_gemini_ent(?:_[a-z0-9_]+)?\b", re.I),
+}
+
+SECRET_PATTERNS: dict[str, re.Pattern[str]] = {
+    "gcp_api_key": re.compile(r"\bAIza[0-9A-Za-z\-_]{25,}\b"),
+    "github_pat": re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{12,}\b|\bgithub_pat_[A-Za-z0-9_]{20,}\b"),
+    "oauth_access_token": re.compile(r"\bya29\.[0-9A-Za-z\-_]{15,}\b"),
+    "private_key_block": re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
 }
 
 PII_PATTERNS: dict[str, re.Pattern[str]] = {
     "cpf": re.compile(r"\b\d{3}\.\d{3}\.\d{3}-\d{2}\b"),
     "credit_card": re.compile(r"\b(?:\d{4}[- ]?){3}\d{4}\b"),
 }
+
+TEST_FIXTURE_ALLOW_MARKER = "sanitizer: allow-negative-test"
 
 SOURCE_LINE_RE = re.compile(r"^\s*-\s*source:\s*(https://\S+|canaries/\S+)\s*$")
 TEXT_SUFFIXES = {
@@ -73,9 +88,15 @@ def scan_text_for_leaks(
     findings: list[str] = []
     denylist = load_runtime_denylist() if extra_denylist is None else extra_denylist
     for line_no, line in enumerate(text.splitlines(), 1):
+        # Allow explicitly marked negative-test fixtures strictly inside tests/ so CI can scan all test files.
+        if rel_path.startswith("tests/") and TEST_FIXTURE_ALLOW_MARKER in line:
+            continue
         for label, pat in INTERNAL_PATTERNS.items():
             if pat.search(line):
                 findings.append(f"{rel_path}:{line_no} matched prohibited internal pattern '{label}'.")
+        for label, pat in SECRET_PATTERNS.items():
+            if pat.search(line):
+                findings.append(f"{rel_path}:{line_no} matched prohibited secret pattern '{label}'.")
         for label, pat in PII_PATTERNS.items():
             if pat.search(line):
                 findings.append(f"{rel_path}:{line_no} matched prohibited PII pattern '{label}'.")
@@ -121,7 +142,7 @@ def check_skill_sources(skill_md: pathlib.Path, rel_path: str) -> list[str]:
 
 def scan_repository(
     repo_root: pathlib.Path,
-    scan_tests: bool = False,
+    scan_tests: bool = True,
     denylist_path: pathlib.Path | None = None,
 ) -> list[str]:
     """Scans repository files for public sanitization violations and missing skill citations."""

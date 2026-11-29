@@ -59,7 +59,7 @@ def test_h1_skip_remote_smoke_requires_unit_test_env_and_never_emits_live_verifi
     (repo / "app").mkdir()
     out = tmp_path / "v.json"
     commit = "b" * 40
-    re_name = "projects/111111111111/locations/us-central1/reasoningEngines/1000000000000000002"
+    re_name = "projects/111111111111/locations/us-central1/reasoningEngines/1000000000000000001"
 
     monkeypatch.setenv("ADK_EVALUATOR_OAUTH_TOKEN", "tok")
     monkeypatch.delenv("ADK_GATE_UNIT_TEST", raising=False)
@@ -196,7 +196,7 @@ def test_h4_read_scion_project_id_ignores_nested_keys_and_blocks_path_traversal(
     valid_uuid = "47b3a38e-cb10-4f06-b6ab-fed45d25f602"
     settings = tmp_path / "settings.yaml"
     settings.write_text(
-        f'schema_version: "1"\nruntime:\n  gcp:\n    project_id: customer-agent-pov-dev\nhub:\n  project_id: "{valid_uuid}"\n',
+        f'schema_version: "1"\nruntime:\n  gcp:\n    project_id: example-hub-project\nhub:\n  project_id: "{valid_uuid}"\n',
         encoding="utf-8",
     )
     assert mod.read_scion_project_id(settings) == valid_uuid
@@ -268,7 +268,7 @@ def test_m1_l1_l2_l3_remote_smoke_rejects_error_streams_bad_loc_http_errors_and_
         return 200, "{}"
 
     ok_clean, sess_id = run_remote_agent_engine_smoke(
-        "projects/111111111111/locations/us-central1/reasoningEngines/1000000000000000002",
+        "projects/111111111111/locations/us-central1/reasoningEngines/1000000000000000001",
         "tok",
         "sbx",
         post_fn=track_post,
@@ -286,7 +286,7 @@ def test_ge_license_preflight_classifies_states_and_keeps_zero_pii_iam(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Confirms GE preflight separates IAM vs license gaps and adkSandboxDeployer stays Zero-PII."""
-    active_lc = "projects/222222222222/locations/global/licenseConfigs/enterprise_agent_tier"
+    active_lc = "projects/222222222222/locations/global/licenseConfigs/example_ge_license_config"
 
     # 1. READY when ACTIVE licenseConfig matches defaultLicenseConfig with auto-register enabled.
     def ready_http(method: str, url: str, headers: dict[str, str], body: object) -> tuple[int, dict[str, object]]:

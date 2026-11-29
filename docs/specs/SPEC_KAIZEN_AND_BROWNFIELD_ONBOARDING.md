@@ -1,12 +1,20 @@
 # Especificação Formal — Motor Kaizen Closed-Loop (`v0.3.0`) e Onboarding Dinâmico Brownfield (`v0.4.0`)
 
-**Status:** Implementada no repositório (`packs/gecx v0.4.0` e `packs/adk v0.1.0`), aguardando validação live em ambiente de referência GCP após o smoke test manual da `v0.2.0`
+**Status:** Histórica — Implementada e qualificada live (`HC-01`–`HC-15`); parcialmente substituída por [ADR-017](../adr/ADR-017-coordinator-sa-delegation-and-sandbox-builder-isolation.md) a [ADR-020](../adr/ADR-020-wave1-container-cve-lockdown-and-strict-dockerfile-gate.md)
 **Data:** 24/11/2026 (BRT)
-**Baseline Protegido:** `packs/gecx v0.2.0` (live em ambiente de validação GCP), `scion v0.4.0-preview.3`, `scion-frontiers/agent-team@08faf48`
+**Baseline Original:** `packs/gecx v0.2.0`, `scion v0.4.0-preview.3`, `scion-frontiers/agent-team@08faf48`
 **Escopo:** Evolução de `core-gcp-fde/` (Camada 1), `packs/gecx/` e `packs/adk/` (Camada 2) e Overlay `.factory/` (Camada 3), sem alterações na Camada 0 (`vendor/agent-team/` e `vendor/agents-cli/`).
 
 > [!NOTE]
-> Esta especificação registra decisões arquiteturais e contratos verificáveis para as releases `v0.3.0` e `v0.4.0`. O ambiente live de validação da `v0.2.0` permanece intacto até o término do smoke test manual. O coletor Tier B (`--enable-gcp-obs`) exige um JSON pré-coletado (`--gcp-obs-json`) e falha de forma explícita quando o payload não é fornecido.
+> Este documento é mantido como registro histórico das releases `v0.3.0` e `v0.4.0`. A tabela abaixo indica quais seções foram atualizadas ou substituídas em releases posteriores (`v0.5.0`–`v0.7.0`, Wave 1 e Wave 2).
+
+| Seção nesta Spec | Estado Atual | Substituída / Atualizada por |
+| :--- | :--- | :--- |
+| **§3.2 Tier B (`--gcp-obs-json`)** | Atualizada | `kaizen_collect.py` suporta coleta live Tier B via `--inference-project`, `--sandbox-project` e `--gcp-obs-window-hours`. |
+| **§3.6 Cadência (`weekly-kaizen`)** | Substituída | [ADR-007](../adr/ADR-007-closed-loop-zero-token-kaizen-engine.md) atualizado para `daily-kaizen` (`0 0 * * * America/Sao_Paulo`, `00:00 BRT`). |
+| **§4.3 `Dockerfile.customer`** | Substituída | [ADR-015](../adr/ADR-015-cognitive-brownfield-adaptation-and-contract-validators.md) e [ADR-020](../adr/ADR-020-wave1-container-cve-lockdown-and-strict-dockerfile-gate.md) (linter estrito de 4 regras, verify `--network=none` e wrapper PID 1). |
+| **§4.5 `/grill-me` (Express / Completa)** | Substituída | [ADR-019](../adr/ADR-019-wave2-unified-factory-yaml-and-multifactory-hub.md) (entrevista unificada de 2 blocos / 8 perguntas e preset padrão `lean` de 5 papéis). |
+| **§4.6 Layout `.factory/` (v1 overlay)** | Substituída | [ADR-019](../adr/ADR-019-wave2-unified-factory-yaml-and-multifactory-hub.md) (`.factory/[<prefix>/]factory.yaml` v2 unificado com `schemas/factory.schema.json`; par v1 mantido via shim de compatibilidade). |
 
 ---
 

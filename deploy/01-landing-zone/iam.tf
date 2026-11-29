@@ -1,7 +1,8 @@
-# Least-privilege Service Accounts and explicit non-wildcard Custom Roles for GECX Sandbox.
+# Least-privilege Service Accounts and explicit non-wildcard Custom Roles across
+# multi-pack sandboxes (GECX, ADK, Generic), Hub runtime, and Coordinator delegation.
 # Gate 0 Spike proved all 11 predefined roles/ces.* inherit 79 contactcenterinsights.* perms
 # and ces.conversations.*, while roles/ces.appEditor omits agents, tools, toolsets, and guardrails.
-# These 3 explicit Custom Roles enforce zero-PII isolation and full split-SA separation.
+# These explicit Custom Roles enforce zero-PII isolation and full split-SA separation.
 
 locals {
   unique_target_projects = toset(compact([
@@ -1171,7 +1172,7 @@ resource "google_project_iam_member" "janitor_sandbox_apphub_editor" {
   member  = "serviceAccount:${google_service_account.sandbox_janitor[0].email}"
 }
 
-# --- Optional Tier-B Read-Only Kaizen Observability Service Account (v0.3.0) ---
+# --- Optional Tier-B Read-Only Kaizen Observability Service Account ---
 
 resource "google_service_account" "kaizen_viewer" {
   count = var.enable_kaizen_gcp_obs ? 1 : 0

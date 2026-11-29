@@ -1,4 +1,4 @@
-"""Regression tests locking all HC-13 live GCP Sandbox mock-to-reality escapes (HC13-F1..F7).
+"""Regression tests locking all HC-13 live GCP sandbox mock-to-reality escapes (HC13-F1..F7).
 
 Verifies cold-start Stage 01 IAM API dependencies (F1), Delta Watcher empty Secret Manager
 container provisioning (F2), Cloud Run v2 relative subnetwork path formatting (F3),

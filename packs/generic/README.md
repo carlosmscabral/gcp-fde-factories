@@ -1,4 +1,4 @@
-# `packs/generic` (`sw-*`, `v0.6.0` `contrafile`)
+# `packs/generic` (`sw-*`, `v0.7.0+` `costela · Wave 2`)
 
 Generic software engineering Factory Pack built on `scion-frontiers/agent-team` (SEP) and `core-gcp-fde-base` for arbitrary brownfield or greenfield software repositories (Go, Node/TypeScript, Python, Java, Rust, frontend web apps, APIs, CLIs, libraries, or monorepos).
 
@@ -13,5 +13,6 @@ Generic software engineering Factory Pack built on `scion-frontiers/agent-team` 
 ```bash
 ./build.sh --check packs/generic
 ./build.sh --release-kit packs/generic --out /tmp/generic-kit
-.venv/bin/python core-gcp-fde/scripts/factory_onboard.py scan --repo /path/to/repo --pack generic --emit-draft /tmp/profile-draft.yaml
+python3 core-gcp-fde/scripts/factory_onboard.py scan --repo /path/to/repo --pack generic --roster-preset lean --emit-draft /tmp/factory-draft.yaml
+python3 core-gcp-fde/scripts/factory_onboard.py validate --repo /path/to/repo
 ```

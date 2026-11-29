@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-11-23
-- **Invariants:** [INV-05](../INVARIANTS.md#inv-05-offline-release-kit-integrity-and-sha256-checksums), [INV-06](../INVARIANTS.md#inv-06-digest-pinned-runtime-and-harness-images)
+- **Invariants:** [INV-05](../INVARIANTS.md#inv-05-offline-release-kit-integrity-and-sha-256-checksums), [INV-06](../INVARIANTS.md#inv-06-digest-pinned-runtime-and-harness-images)
 
 ## Context
 

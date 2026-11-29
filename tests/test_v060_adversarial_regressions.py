@@ -15,7 +15,6 @@ import pathlib
 import shlex
 import stat
 import subprocess
-import sys
 
 import pytest
 import yaml

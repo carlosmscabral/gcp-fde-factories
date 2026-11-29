@@ -11,8 +11,6 @@ import re
 import tomllib
 from typing import Any
 
-from scripts.lib.onboard_security import detect_hooks_and_ai_divergence
-
 MAKE_TARGET_RE = re.compile(r"^([A-Za-z0-9_.-]+)\s*:(?!=)", re.MULTILINE)
 
 

@@ -18,7 +18,7 @@
   "additionalProperties": false,
   "properties": {
     "schema_version": { "type": "string", "const": "1" },
-    "pack": { "type": "string", "enum": ["gecx", "adk", "agent-platform"] },
+    "pack": { "type": "string", "enum": ["gecx", "adk", "generic"] },
     "pr_number": { "type": "integer", "minimum": 1 },
     "commit_sha": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
     "diversity_profile": { "type": "string", "enum": ["cross-vendor", "cross-model", "single-family"] },
@@ -102,6 +102,14 @@
                 "properties": { "ge_agent_resource": { "type": "string" } }
               }
             ]
+          },
+          {
+            "required": ["pack", "ephemeral_app_name", "gates_executed"],
+            "properties": {
+              "pack": { "const": "generic" },
+              "ephemeral_app_name": { "type": "string", "pattern": "/services/" },
+              "gates_executed": { "type": "array", "contains": { "const": "l2:live-smoke" } }
+            }
           }
         ]
       }

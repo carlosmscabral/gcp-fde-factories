@@ -16,7 +16,8 @@ Ephemeral Sandbox apps and ReasoningEngines also leak quota and cost if failed r
 2. Bind each Verdict to the exact `commit_sha`, `verification_level` (`live-gcp-verified`, `local-mock-verified`, or `static-only`), and immutable GCP resource identifiers (`sandbox_app_id`, `eval_run_ids`, or `reasoning_engine_id`).
 3. Run an independent CI verifier (`scripts/verify-verdict.py` backed by `scripts/lib/verdict_checker.py`) under the read-only `sandbox_evaluator` SA via keyless GitHub Actions Workload Identity Federation.
 4. Require the verifier to reject stale `commit_sha` values, synthetic fixture IDs, invalid levels, or failed live GCP API readbacks.
-5. Tag every ephemeral Sandbox resource with the `[CI]` naming prefix and execute TTL teardown (`packs/gecx/scripts/sandbox_janitor.py` or `packs/adk/scripts/sandbox_janitor.py`) under the isolated `sandbox_janitor` SA.
+5. Tag every ephemeral Sandbox resource with the `[CI]` naming prefix and execute TTL teardown (`packs/gecx/scripts/sandbox_janitor.py`, `packs/adk/scripts/sandbox_janitor.py`, or `packs/generic/scripts/sandbox_janitor.py`) under the isolated `sandbox_janitor` SA.
+6. Support `packs/generic` (`packs/generic/scripts/generic_sandbox_gate.py`) at `static-only` for Level 1 offline verification and `live-gcp-verified` for Level 2 Sandbox verification. When `enable_sandbox_project` is `false`, no Sandbox WIF verifier identity is provisioned and repositories operate at `static-only` by contract.
 
 ## Consequences
 

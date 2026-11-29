@@ -1,6 +1,6 @@
 ---
 name: gcp-sandbox-contract
-description: Defines the 6-level Verdict ladder, synthetic data requirements, PR Sandbox locking, and Janitor lifecycle rules across GECX and ADK packs.
+description: Defines the 6-level Verdict ladder, synthetic data requirements, PR Sandbox locking, and Janitor lifecycle rules across GECX, ADK, and Generic packs.
 ---
 
 # GCP Sandbox Verification Contract
@@ -16,7 +16,7 @@ Record one exact value in the Verdict JSON (`schemas/verdict.schema.json`):
 - source: https://github.com/GoogleCloudPlatform/cxas-scrapi
 
 ## 2. Anti-Forgery Provenance Rules
-- Include `pack` (`gecx` or `adk`), `pr_number`, `commit_sha`, `diversity_profile`, `ephemeral_app_name`, `ge_agent_resource` (ADK), `evaluation_run_ids` (GECX), `expected_evaluator_sa`, and `evals_tree_sha256`.
+- Include `pack` (`gecx`, `adk`, or `generic`), `pr_number`, `commit_sha`, `diversity_profile`, `ephemeral_app_name`, `ge_agent_resource` (ADK), `evaluation_run_ids` (GECX), `expected_evaluator_sa`, and `evals_tree_sha256`.
 - Name every ephemeral `[CI]` Sandbox resource with `[CI] PR-<pr_number>-<sha7>` so CI readback binds it to the exact PR and commit.
 - Never delete a passing PR's `[CI]` ephemeral resource before GitHub Actions verifies live Sandbox APIs (CES `evaluationRuns`, Vertex AI `reasoningEngines`, or Discovery Engine `agents`).
 - Always delete failed or intermediate iteration resources in a `finally` block.

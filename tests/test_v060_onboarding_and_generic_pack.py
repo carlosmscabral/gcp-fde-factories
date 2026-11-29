@@ -79,7 +79,7 @@ def test_generic_pack_release_kit_and_template_composition(tmp_path: pathlib.Pat
     coord_agents = (out_dir / "templates" / "sw-coordinator" / "agents.md").read_text(encoding="utf-8")
     assert "`sw-*`" in coord_agents
     assert "wave-1.yaml" in coord_agents
-    assert "kp-check" in coord_agents
+    assert "factory_onboard.py validate" in coord_agents
 
 
 def test_brownfield_generic_monorepo_scan_draft_questions_and_roles(tmp_path: pathlib.Path) -> None:

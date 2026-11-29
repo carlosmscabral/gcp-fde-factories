@@ -1,6 +1,6 @@
 # Guia Didático Hands-On — Fábricas Autônomas do Zero ao Teardown (`packs/gecx`, `packs/adk` e `packs/generic`)
 
-**Versão:** `v0.6.0` (`contra-filé`) · **Scion Pinado:** `v0.4.0-preview.3`
+**Versão:** `v0.7.0+` (`costela · Wave 2 / HC-15`) · **Scion Pinado:** `v0.4.0-preview.4`
 **Audiência:** FDEs e engenheiros Google Cloud executando o fluxo completo de `packs/gecx`, `packs/adk` ou `packs/generic` (`sw-*`) do zero até o teardown a `$0`, sem passos ocultos.
 
 ---
@@ -45,12 +45,12 @@ Para inspecionar uma Hub VM já implantada via IAP SSH (**Step 6**):
 
 ### Etapa 0 — Pré-Requisitos Locais & Binário `scion` Pinado
 
-Garanta os binários locais antes de começar: `gcloud`, `terraform` (`>= 1.6`, conforme `deploy/01-landing-zone/versions.tf`), `jq`, `uv`, `python3` com `PyYAML` instalado (usado por `parse_hub_project.py` no Stage 03), `crane` (apenas se usar `--mode mirror`) e o **CLI `scion` exato listado em `compat.yaml`** (`v0.4.0-preview.3` — o `preflight` do Stage 03 aborta se a versão divergir):
+Garanta os binários locais antes de começar: `gcloud`, `terraform` (`>= 1.6`, conforme `deploy/01-landing-zone/versions.tf`), `jq`, `uv`, `python3` com `PyYAML` instalado (usado por `parse_hub_project.py` no Stage 03), `crane` (apenas se usar `--mode mirror`) e o **CLI `scion` exato listado em `compat.yaml`** (`v0.4.0-preview.4` — o `preflight` do Stage 03 aborta se a versão divergir):
 
 ```bash
-# Instale o scion v0.4.0-preview.3 verificando o SHA-256 exato de compat.yaml
-SCION_VER="v0.4.0-preview.3"
-SCION_SHA="d210505c58393f68ae719bc6185e71a3f0455caa1dce6e7798d6bc355663e17f"
+# Instale o scion v0.4.0-preview.4 verificando o SHA-256 exato de compat.yaml
+SCION_VER="v0.4.0-preview.4"
+SCION_SHA="0eaac10191dd948906c0957c78fdfd96eeef0a6e7cc56e3e30d2d728144ca5b9"
 curl -fsSLO "https://github.com/GoogleCloudPlatform/scion/releases/download/${SCION_VER}/scion-linux-amd64.tar.gz"
 echo "${SCION_SHA}  scion-linux-amd64.tar.gz" | sha256sum -c -
 tar -xzf scion-linux-amd64.tar.gz -C ~/.local/bin scion && rm -f scion-linux-amd64.tar.gz
@@ -75,17 +75,16 @@ uv pip install --python .venv/bin/python -e ".[dev]"
 Para repositórios já existentes, rode o `scan` e conduza a entrevista `/grill-me` **antes do Stage 01**, pois as respostas do PO (`deploy_target`, `mode`, `enable_sandbox_project`, `existing_hub`) definem os toggles do Terraform:
 
 ```bash
-.venv/bin/python core-gcp-fde/scripts/factory_onboard.py scan \
+python3 core-gcp-fde/scripts/factory_onboard.py scan \
   --repo /caminho/do/repo-cliente \
   --pack "${PACK}" \
-  --track complete \
-  --emit-draft /tmp/factory-profile-draft.yaml \
+  --roster-preset lean \
+  --emit-draft /tmp/factory-draft.yaml \
   --json
 
-# Conduza o /grill-me de 6 pilares com o PO preenchendo /tmp/factory-profile-draft.yaml,
-# depois valide o portao de prontidao ate "ready": true:
-.venv/bin/python core-gcp-fde/scripts/factory_onboard.py check \
-  --profile /tmp/factory-profile-draft.yaml --json
+# Conduza o /grill-me enxuto de 2 blocos / 8 perguntas (4 de PO + 4 de Engenharia),
+# preenchendo confirmed_by, wave_1 / wave_0 e comandos em /tmp/factory-draft.yaml.
+# O preset padrao e lean (5 papeis); use --roster-preset full quando precisar de todos os especialistas.
 ```
 
 ### Etapa B — Aplicar Stage 01 (`deploy/01-landing-zone`)
@@ -138,26 +137,27 @@ Constrói **a imagem lean de CI (`<pack>-runtime`)** e **a imagem de agente Scio
   --gcloud-config <CONFIG> \
   --kit "/tmp/${PACK}-kit" \
   --landing-zone /tmp/landing-zone-outputs.json \
-  --antigravity-base-image ghcr.io/homebrew-scion/scion-antigravity:v0.4.0-preview.3
+  --antigravity-base-image ghcr.io/homebrew-scion/scion-antigravity:v0.4.0-preview.4
 ```
 
-*(Adicione `--claude-base-image ghcr.io/homebrew-scion/scion-claude:v0.4.0-preview.3` quando `harnesses.claude_model_garden_enabled: true`.)*
+*(Adicione `--claude-base-image ghcr.io/homebrew-scion/scion-claude:v0.4.0-preview.4` quando `harnesses.claude_model_garden_enabled: true`.)*
 
-### Etapa E2 (Pós-Digest) — Emitir Knowledge Plane & Abrir Acesso ao Hub
+### Etapa E2 (Pós-Digest) — Emitir `.factory/[<prefix>/]factory.yaml` & Abrir Acesso ao Hub
 
-Agora que o digest `@sha256:` existe no `manifest.json`, materialize o Layer 3 (`.factory/`) no repositório cliente e abra o túnel IAP + autenticação no Scion Hub:
+Agora que o digest `@sha256:` existe no `manifest.json`, materialize o Layer 3 (`.factory/[<prefix>/]factory.yaml` + `AGENTS.md <= 6 KB`) no repositório cliente, rode o gate unificado `validate` e abra o túnel IAP + autenticação no Scion Hub:
 
 ```bash
-# 1. Leia o digest carimbado na Etapa D e emita o overlay zero-clobber + Knowledge Plane
+# 1. Leia o digest carimbado na Etapa D, emita o overlay Wave 2 (--dry-run / --pr suportados) e valide
 PACK_IMAGE_DIGEST="$(jq -r ".images[\"${PACK}-antigravity-runtime\"]" "/tmp/${PACK}-kit/manifest.json")"
 
-.venv/bin/python core-gcp-fde/scripts/factory_onboard.py emit \
+python3 core-gcp-fde/scripts/factory_onboard.py emit \
   --repo /caminho/do/repo-cliente \
-  --profile /tmp/factory-profile-draft.yaml \
+  --profile /tmp/factory-draft.yaml \
   --pack-image "$PACK_IMAGE_DIGEST"
 
-.venv/bin/python core-gcp-fde/scripts/factory_onboard.py kp-check \
+python3 core-gcp-fde/scripts/factory_onboard.py validate \
   --repo /caminho/do/repo-cliente
+  # Para monorepos com multiplas fabricas: --config .factory/<prefix>/factory.yaml
 
 # 2. Em um terminal separado, abra o tunel IAP SSH para a VM privada do Hub (zero IP publico)
 HUB_VM="$(terraform -chdir=deploy/02-factory-runtime/lite-vm output -raw hub_vm_name)"
@@ -185,11 +185,18 @@ export SCION_HUB_TOKEN="$(scion hub token create --name stage03-bootstrap --expi
 
 ### Etapa F — Reconciliar o Scion Hub no Stage 03 (`bootstrap-hub-project.sh`)
 
-O comando `apply` valida `compat.yaml`, publica skills (idempotente em `409`), sincroniza harness-configs com `GOOGLE_CLOUD_QUOTA_PROJECT`, filtra templates por `roster.disabled_roles`, registra as SAs aplicáveis, agenda `weekly-kaizen` (sextas 17:00 BRT) e **inicia o `<prefix>-coordinator` em standby PO-gated** quando `.factory/coordinator-bootstrap-brief.md` existe *(passe `--no-start-coordinator` em CI headless)*:
+O Stage 03 segue a separação **1 Hub → N Factories** ([PLATFORM_HUB_SETUP.md](PLATFORM_HUB_SETUP.md)): rode **`platform-init` uma única vez por Hub** (Phase A — trava governança global, `web.decisions`, `hub.artifacts`, `lifecycle.never_suspend` e telemetria) e depois **`apply` uma vez por fábrica** (Phase B — valida `compat.yaml`, publica skills, sincroniza harness-configs com `GOOGLE_CLOUD_QUOTA_PROJECT`, filtra templates por `roster.preset` / `roster.disabled_roles`, registra as SAs aplicáveis, agenda `daily-kaizen` às `00:00 BRT` e **inicia o `<prefix>-coordinator` em standby PO-gated**; passe `--no-start-coordinator` em CI headless):
 
 ```bash
 # Se quiser fail-closed (apenas com roles/iam.denyReviewer na org), exporte tambem:
 # export GCP_IAM_DENY_UNKNOWN_POLICY=fail-closed
+
+# Phase A (1x por Hub): inicializa governanca global, Decisions/Artifacts e lifecycle
+"/tmp/${PACK}-kit/bootstrap/bootstrap-hub-project.sh" platform-init \
+  --kit "/tmp/${PACK}-kit" --hub http://127.0.0.1:8080 \
+  --landing-zone /tmp/landing-zone-outputs.json
+
+# Phase B (Nx por fabrica): preflight, plan e apply do repositorio cliente
 "/tmp/${PACK}-kit/bootstrap/bootstrap-hub-project.sh" preflight \
   --kit "/tmp/${PACK}-kit" --hub http://127.0.0.1:8080
 
@@ -200,10 +207,11 @@ O comando `apply` valida `compat.yaml`, publica skills (idempotente em `409`), s
   --kit "/tmp/${PACK}-kit" --hub http://127.0.0.1:8080 \
   --landing-zone /tmp/landing-zone-outputs.json \
   --repo /caminho/do/repo-cliente
+  # Opcional em monorepos com multiplas fabricas: --config .factory/<prefix>/factory.yaml
 ```
 
 > [!TIP]
-> Confira o nome exato do Coordinator com `scion list` (em repos `v0.6.0`, o nome é `<prefix>-coordinator`, ex.: `sw-coordinator`, definido em `kaizen.coordinator_agent` de `.factory/hub-project.yaml`).
+> Confira o nome exato do Coordinator com `scion list` (em repos `v0.7.0+`, o nome é `<prefix>-coordinator`, ex.: `sw-coordinator`, definido em `kaizen.coordinator_agent` de `.factory/[<prefix>/]factory.yaml` ou legado `.factory/hub-project.yaml`).
 
 ### Etapa G — Ciclo Split-SA de PR e Anti-Falsificação (CI Verdict Gate)
 

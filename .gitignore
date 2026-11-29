@@ -22,7 +22,10 @@ dist/
 .gcp/
 *.key
 *.pem
-*token*
+*.token
+.token*
+*secret_token*
+oauth_token*.json
 
 # Local workstation pre-push gate files (strictly prohibited in Git)
 .internal-denylist*

@@ -76,8 +76,8 @@ def test_hc10_f8_verdict_checker_supports_numeric_project_number_and_workflow_wi
         )
         return out
 
-    numeric_re = "projects/111111111111/locations/us-central1/reasoningEngines/1000000000000000005"
-    id_re = "projects/sbx-proj/locations/us-central1/reasoningEngines/1000000000000000005"
+    numeric_re = "projects/111111111111/locations/us-central1/reasoningEngines/1000000000000000003"
+    id_re = "projects/sbx-proj/locations/us-central1/reasoningEngines/1000000000000000003"
     numeric_ge = (
         "projects/111111111111/locations/global/collections/default_collection/"
         "engines/ge-app/assistants/default_assistant/agents/ag-1"
@@ -119,7 +119,7 @@ def test_hc10_f8_verdict_checker_supports_numeric_project_number_and_workflow_wi
     assert errs_mixed == []
 
     # Foreign numeric project number fails closed.
-    foreign_re = "projects/999999999999/locations/us-central1/reasoningEngines/1000000000000000005"
+    foreign_re = "projects/999999999999/locations/us-central1/reasoningEngines/1000000000000000003"
     errs_foreign = verify_verdict(
         write_verdict(foreign_re),
         VERDICT_SCHEMA,
@@ -221,7 +221,7 @@ def test_remote_agent_engine_smoke_catches_session_403_and_empty_stream() -> Non
     """Confirms remote Agent Engine smoke fails closed on session errors or empty SSE streams and passes on real output."""
     from packs.adk.scripts.lib.agent_engine_smoke import run_remote_agent_engine_smoke
 
-    re_name = "projects/222222222222/locations/us-central1/reasoningEngines/1000000000000000003"
+    re_name = "projects/222222222222/locations/us-central1/reasoningEngines/1000000000000000004"
 
     def ok_post(url: str, headers: dict[str, str], body: dict[str, object]) -> tuple[int, str]:
         if url.endswith(":query"):

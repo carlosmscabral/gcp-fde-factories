@@ -24,7 +24,7 @@ flowchart LR
 
     subgraph S3["Stage 03: 03-hub-bootstrap (Customer Principal)"]
         STG["stage-release-kit.sh<br/>--mode rebuild (default)<br/>or --mode mirror (crane)"]
-        BOOT["bootstrap-hub-project.sh<br/>preflight -> plan -> backup -> apply"]
+        BOOT["bootstrap-hub-project.sh<br/>Phase A: platform-init (1x)<br/>Phase B: preflight -> plan -> backup -> apply (Nx)"]
     end
 
     NET -->|"landing-zone-outputs.json"| VM
@@ -59,9 +59,12 @@ Stage 03 distinguishes clearly between two container classes so CI stays fast an
 | Variable | Default | Effect |
 | :--- | :--- | :--- |
 | `create_custom_vpc` | `true` | Creates private VPC + Cloud NAT (exporting `vpc_name` for custom Filestore CSI StorageClass). Set `false` + `existing_subnet_self_link` for customer Shared VPC |
+| `enable_sandbox_project` | `true` | Provisions Sandbox project APIs, staging bucket, Sandbox AR, and Sandbox SAs. Set `false` for 2-Project Generic No-Sandbox setups (`deploy_target: none`) |
 | `enable_gecx_sandbox_roles` | `true` | Enables CES/TTS APIs, materializes the CES service identity, and creates `gecxSandboxDeployer`, `gecxSandboxEvaluator`, `gecxSandboxJanitor` |
 | `enable_adk_sandbox_roles` | `false` | Enables Discovery Engine, Cloud Run, and Cloud Build APIs, provisions same-project `adk_runtime` SA (`HC-02 F10`), grants cross-project Hub AR reader to `sandbox_deployer`, `adk_runtime`, and Sandbox service agents, and creates `adkSandboxDeployer` (with `discoveryengine.agents.manage`), `adkSandboxEvaluator`, and `adkSandboxJanitor` |
+| `enable_generic_sandbox_roles` | `false` | Provisions least-privilege Cloud Run deploy/verify/janitor Custom Roles in `sandbox_project_id` for `packs/generic` when `deploy_target: cloud_run` |
 | `enable_agent_engine_re_ar_reader` | `false` | Grants `roles/artifactregistry.reader` on `hub_project_id` to `service-<sandbox_num>@gcp-sa-aiplatform-re.iam.gserviceaccount.com` once materialized by the first ReasoningEngine API call (`HC-02 F11`) |
+| `enable_budget_pubsub_topic` | `true` | Attaches the `budget_alerts` Pub/Sub topic to the Inference Billing Budget Alert. Set `false` under strict Domain Restricted Sharing (`constraints/iam.allowedPolicyMemberDomains`) to keep email alerts without Pub/Sub IAM mutation |
 | `enable_gke_api` | `false` | Enables `container.googleapis.com` on `hub_project_id` and creates the least-privilege `<prefix>-gke-node@` Node Pool SA (`gke_node_sa_email`, `HC-02 F4`) |
 | `enable_kaizen_gcp_obs` | `false` | Creates optional 8th SA (`<prefix>-kaizen@`) with read-only Monitoring & Logging Viewer |
 | `enable_github_wif` | `false` | Provisions keyless GitHub Actions WIF pool/provider restricted strictly to `github_repository` / `github_repositories` (`owner/repo`) for `sandbox_evaluator` and `sandbox_janitor` |
@@ -79,10 +82,16 @@ Stage 03 distinguishes clearly between two container classes so CI stays fast an
   --landing-zone /tmp/landing-zone-outputs.json \
   --antigravity-base-image ghcr.io/homebrew-scion/scion-antigravity:v0.4.0-preview.4
 
-# 2. Reconcile Hub settings, skills, global harness-configs, templates, SAs, Decisions/Artifacts, Coordinator (--never-suspend), and daily-kaizen
+# 2a. Phase A (1x per Hub): lock Hub-global governance, Decisions/Artifacts, lifecycle, and telemetry
+/tmp/adk-kit/bootstrap/bootstrap-hub-project.sh platform-init \
+  --kit /tmp/adk-kit --hub http://127.0.0.1:8080 \
+  --landing-zone /tmp/landing-zone-outputs.json
+
+# 2b. Phase B (Nx per factory): reconcile per-repo skills, templates, SAs, Coordinator (--never-suspend), and daily-kaizen
 /tmp/adk-kit/bootstrap/bootstrap-hub-project.sh preflight --kit /tmp/adk-kit --hub http://127.0.0.1:8080
 /tmp/adk-kit/bootstrap/bootstrap-hub-project.sh plan      --kit /tmp/adk-kit --hub http://127.0.0.1:8080
 /tmp/adk-kit/bootstrap/bootstrap-hub-project.sh apply     --kit /tmp/adk-kit --hub http://127.0.0.1:8080 \
   --landing-zone /tmp/landing-zone-outputs.json \
   --repo /path/to/customer-repo
+  # Optional for monorepos with multiple factories: --config .factory/<prefix>/factory.yaml
 ```

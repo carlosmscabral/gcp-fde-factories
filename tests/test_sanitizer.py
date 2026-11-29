@@ -1,4 +1,4 @@
-"""Tests for the public clean-room sanitizer gate, PII patterns, runtime denylist, and false-positive corpus."""
+"""Tests for the public clean-room sanitizer gate, secret/PII patterns, and false-positive corpus."""
 from __future__ import annotations
 
 import hashlib
@@ -12,8 +12,8 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 
 def test_repository_passes_public_sanitization() -> None:
-    """Confirms the entire repository has zero internal links, PII, or uncited skill sections."""
-    assert scan_repository(REPO_ROOT) == []
+    """Confirms the full repository including tests has zero internal links, secrets, PII, or uncited skills."""
+    assert scan_repository(REPO_ROOT, scan_tests=True) == []
 
 
 def test_sanitizer_blocks_internal_links_and_pii_but_allows_safe_prose(
@@ -25,8 +25,8 @@ def test_sanitizer_blocks_internal_links_and_pii_but_allows_safe_prose(
     monkeypatch.setenv("SANITIZER_DENYLIST_FILE", str(denylist))
 
     leaks = scan_text_for_leaks(
-        "Check go/internal-doc, b/123456789, cl/6543210, user.c.googlers.com, alice@google.com.\n"
-        "Also internal-lab-codename on line 2 and synthetic-tenant-hub with CPF 123.456.789-00.\n",
+        "Check go/internal-doc, b/123456789, cl/6543210, user.c.googlers.com, alice@google.com.\n"  # sanitizer: allow-negative-test
+        "Also internal-lab-codename on line 2 and synthetic-tenant-hub with CPF 123.456.789-00.\n",  # sanitizer: allow-negative-test
         "sample.md",
     )
     assert len(leaks) == 8
@@ -40,6 +40,40 @@ def test_sanitizer_blocks_internal_links_and_pii_but_allows_safe_prose(
     assert clean == []
 
 
+def test_sanitizer_blocks_extended_internal_and_secret_patterns() -> None:
+    """Verifies hardened internal patterns and secret-shape detectors catch leaks in non-test files."""
+    # Assemble synthetic secret fixtures via concatenation so git-secrets and GitHub push protection stay green.
+    sample = "\n".join([
+        "See xid/987654 and alice@demo.altostrat.com and bob@gtempaccount.com",  # sanitizer: allow-negative-test
+        "Path /usr/local/google/home/devuser/repo inside Argolis with internal_gemini_ent_plus",  # sanitizer: allow-negative-test
+        f"API key {'AIza' + 'SyD1234567890abcdefghijkLMNOPQRS'} and {'ghp' + '_1234567890abcdef123456'}",
+        f"Token {'ya29' + '.a0AfH6SMC_fake_oauth_token_string'}",
+        f"{'-----BEGIN ' + 'RSA PRIVATE KEY-----'}",
+    ])
+    leaks = scan_text_for_leaks(sample, "docs/sample.md", extra_denylist=[])
+    matched_text = "\n".join(leaks)
+    for label in (
+        "xid_link",
+        "altostrat_email",
+        "gtemp_email",
+        "workstation_home_path",
+        "internal_sandbox_org",
+        "internal_ge_license",
+        "gcp_api_key",
+        "github_pat",
+        "oauth_access_token",
+        "private_key_block",
+    ):
+        assert label in matched_text, f"Expected sanitizer to detect '{label}'"
+
+
+def test_allow_marker_applies_only_inside_tests_directory() -> None:
+    """Confirms the inline negative-test escape marker never suppresses leaks in production or doc files."""
+    line = "Look at go/internal-secret # sanitizer: allow-negative-test\n"  # sanitizer: allow-negative-test
+    assert scan_text_for_leaks(line, "tests/test_example.py", extra_denylist=[]) == []
+    assert len(scan_text_for_leaks(line, "docs/guide.md", extra_denylist=[])) == 1
+
+
 def test_sanitizer_scans_dockerfiles_and_tfvars(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -50,7 +84,7 @@ def test_sanitizer_scans_dockerfiles_and_tfvars(
 
     repo = tmp_path / "repo"
     repo.mkdir()
-    (repo / "Dockerfile").write_text("FROM alpine\n# see go/secret-build-doc\n", encoding="utf-8")
+    (repo / "Dockerfile").write_text("FROM alpine\n# see go/secret-build-doc\n", encoding="utf-8")  # sanitizer: allow-negative-test
     (repo / "demo.tfvars").write_text('project = "synthetic-private-hub"\n', encoding="utf-8")
     hits = scan_repository(repo, scan_tests=True)
     assert any("Dockerfile" in h for h in hits)

@@ -153,7 +153,7 @@ def test_unified_factory_yaml_monorepo_coexistence_anti_bloat_and_validate(tmp_p
     draft_api = build_draft_profile(scan, pack="generic", roster_preset="lean", schema_version="2")
     draft_api.update({
         "slug": "mono-api",
-        "confirmed_by": "Demo Maintainer",
+        "confirmed_by": "Ana Silva",
         "deploy_target": "none",
         "mission": "Serve deterministic billing HTTP APIs in Go.",
         "non_goals": ["Never mutate legacy ERP tables directly."],
@@ -255,7 +255,7 @@ def test_four_rule_dockerfile_linter_and_stage03_shim(tmp_path: pathlib.Path) ->
     bad_df = repo / ".factory" / "Dockerfile.bad"
     bad_df.write_text(
         "FROM\tpython:3.12-slim\n"
-        "ENV GITHUB_TOKEN example_secret_fixture_value\n"
+        "ENV GITHUB_TOKEN example_secret_fixture_value\n"  # sanitizer: allow-negative-test
         "COPY .env /app/\n"
         'COPY [".env.production", "/app/cfg/"]\n'
         "COPY --from=evil.example/tools:latest /bin/x /usr/local/bin/x\n"
@@ -310,7 +310,7 @@ def test_four_rule_dockerfile_linter_and_stage03_shim(tmp_path: pathlib.Path) ->
         "slug": "cust-df",
         "pack": "generic",
         "pack_version": "0.6.0",
-        "confirmed_by": "Demo Maintainer",
+        "confirmed_by": "Ana Silva",
         "existing_hub": True,
         "mode": "sandbox-direct",
         "deploy_target": "none",
@@ -424,7 +424,7 @@ def test_wave2_adversarial_hardening_regressions(tmp_path: pathlib.Path) -> None
 
     draft.update({
         "slug": "hardening-app",
-        "confirmed_by": "Demo Maintainer",
+        "confirmed_by": "Ana Silva",
         "deploy_target": "none",
         "mission": "Serve verified HTTP endpoints.",
         "non_goals": ["No direct DB migrations."],

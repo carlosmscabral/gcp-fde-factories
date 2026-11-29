@@ -1,6 +1,6 @@
 # `core-gcp-fde` — Shared FDE Factory Core (Layer 1)
 
-Layer 1 holds every reusable capability shared across all domain packs (`packs/gecx`, `packs/adk`, and future packs): **Vertex AI-first harness configs**, **5 core skills**, **base container image (`/opt/gcp-fde/`)**, **closed-loop Kaizen (`v0.3.0`)**, and **Brownfield dynamic onboarding (`v0.4.0`)**.
+Layer 1 holds every reusable capability shared across all domain packs (`packs/gecx`, `packs/adk`, `packs/generic`, and future packs): **Vertex AI-first harness configs**, **5 core skills**, **base container image (`/opt/gcp-fde/`)**, **closed-loop Kaizen (`daily-kaizen` 00:00 BRT)**, and **Wave 2 lean 80/20 Brownfield onboarding**.
 
 ---
 
@@ -22,7 +22,7 @@ flowchart TB
         S2["gcp-sandbox-contract<br/>(6-level Verdict, Anti-Forgery, Zero-PII)"]
         S3["gcp-kaizen-light<br/>(2nd-occurrence Poka-Yoke)"]
         S4["gcp-kaizen-analyst<br/>(4-Step Ladder, Option A Delegation)"]
-        S5["factory-onboard<br/>(2-Track PO /grill-me, Readiness Gate)"]
+        S5["factory-onboard<br/>(2-Block / 8-Q /grill-me, lean/full, validate)"]
     end
 
     subgraph TPL["Core Template Deltas (templates/)"]
@@ -61,8 +61,8 @@ stateDiagram-v2
 ## 3. Zero-Overwrite Brownfield Onboarding (`factory_onboard.py`)
 
 1. **`scan` (0 tokens):** inspects manifests, linters, tests, Git Flow, CI workflows, existing AI coding files (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.cursorrules`, Copilot), and diffs detected binaries against `packs/<pack>/toolchain-manifest.json` (separating installable recipes from unsupported binaries).
-2. **`check` (Readiness Gate):** validates the PO-confirmed profile against `schemas/factory-profile.schema.json` plus Express/Complete track completeness rules.
-3. **`emit` (Atomic Layer 3):** validates the generated `hub-project.yaml` against `schemas/hub-project.schema.json` **before** touching disk, preserves existing customer files, inserts a CRLF-safe delimited block into `AGENTS.md`, creates `skills/<slug>-repo-conventions/SKILL.md`, and emits `.factory/Dockerfile.customer` only when `missing_binaries` is non-empty.
+2. **`emit` (Atomic Layer 3):** emits a single `.factory/[<prefix>/]factory.yaml` (validated against `schemas/factory.schema.json` with `wave_0` folded in and zero empty Day-0 Knowledge Plane placeholders; v1 `hub-project.yaml`/`factory-profile.yaml` kept as legacy compat shim), surgical `<= 6 KB` `AGENTS.md` + `CLAUDE.md` `@AGENTS.md` bridge, `skills/<slug>-repo-conventions/SKILL.md`, and conditional `.factory/Dockerfile.customer` (`--dry-run` / `--pr`).
+3. **`validate` (Unified Fail-Closed Gate):** single `factory_onboard.py validate --repo <dir> [--config .factory/<prefix>/factory.yaml]` checking schema, human `confirmed_by`, `AGENTS.md <= 6 KB`, links, skill collisions, and strict 4-rule Dockerfile lint.
 
 ---
 
@@ -82,7 +82,7 @@ stateDiagram-v2
   --out /tmp/kaizen-snapshot.json
 
 # Scan any customer repository statically before Day-0 onboarding
-.venv/bin/python core-gcp-fde/scripts/factory_onboard.py scan \
+python3 core-gcp-fde/scripts/factory_onboard.py scan \
   --repo /path/to/repo \
-  --toolchain-manifest packs/gecx/toolchain-manifest.json --json
+  --pack generic --roster-preset lean --emit-draft /tmp/factory-draft.yaml --json
 ```

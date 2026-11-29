@@ -1,4 +1,4 @@
-"""Regression tests locking in all HC-2026-11-24-02 live 3-project GCP Sandbox findings.
+"""Regression tests locking in all HC-2026-11-24-02 live 3-project GCP sandbox findings.
 
 Verifies HC02-F3 (APT timeouts), HC02-F4 (dedicated GKE node SA), HC02-F5 (headless
 SCION_HUB_PROJECT_ID for service-accounts), HC02-F6 (WK-006 + SA OIDC project list),
@@ -98,7 +98,7 @@ def test_hc02_cross_project_quota_project_and_headless_sa_bootstrap(tmp_path: pa
 
 def test_hc02_f13_numeric_project_number_validation_still_blocks_cross_project() -> None:
     """Locks in HC02-F13: accepts real GCP numeric project numbers when matched, rejects mismatched projects."""
-    numeric_re = "projects/111111111111/locations/us-central1/reasoningEngines/1000000000000000004"
+    numeric_re = "projects/111111111111/locations/us-central1/reasoningEngines/1000000000000000002"
     assert _validate_reasoning_engine_project(numeric_re, "demo-sbx", "111111111111") is None
     assert _validate_reasoning_engine_project(numeric_re, "demo-sbx", "999999999999") is not None
     assert _validate_reasoning_engine_project(numeric_re, "demo-sbx", "") is not None
@@ -132,10 +132,10 @@ def test_hc02_f13_numeric_project_number_validation_still_blocks_cross_project()
     assert [m for m, _ in calls] == ["PATCH", "DELETE"]
 
     with pytest.raises(ValueError, match="Refusing cross-project PATCH"):
-        patch_ge_agent(numeric_ge, spec, "tok", "demo-sbx", http_fn=fake_http, quota_project_number="111111111111")
+        patch_ge_agent(numeric_ge, spec, "tok", "demo-sbx", http_fn=fake_http, quota_project_number="999999999999")
 
     with pytest.raises(ValueError, match="Refusing cross-project DELETE"):
-        delete_ge_agent(numeric_ge, "global", "tok", "demo-sbx", http_fn=fake_http, quota_project_number="111111111111")
+        delete_ge_agent(numeric_ge, "global", "tok", "demo-sbx", http_fn=fake_http, quota_project_number="999999999999")
 
 
 def test_hc02_enterprise_prerequisites_and_adr013_ste100_clean() -> None:

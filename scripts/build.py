@@ -27,8 +27,22 @@ def run_check(pack_rel: str) -> int:
     errors.extend(validate_yaml_file(pack_dir / "pack.yaml", schemas_dir / "pack.schema.json"))
     errors.extend(validate_yaml_file(REPO_ROOT / "compat.yaml", schemas_dir / "compat.schema.json"))
 
+    # Verify root compat.yaml stays aligned with its declared default pack.yaml (CON-01).
+    root_compat_path = REPO_ROOT / "compat.yaml"
+    if root_compat_path.exists():
+        root_compat = load_yaml(root_compat_path)
+        root_pack_name = str(root_compat.get("pack") or "")
+        root_pack_yaml = REPO_ROOT / "packs" / root_pack_name / "pack.yaml"
+        if root_pack_name and root_pack_yaml.exists():
+            root_pack_ver = str(load_yaml(root_pack_yaml)["pack"]["version"])
+            if str(root_compat.get("pack_version") or "") != root_pack_ver:
+                errors.append(
+                    f"Root compat.yaml pack_version '{root_compat.get('pack_version')}' does not match "
+                    f"packs/{root_pack_name}/pack.yaml '{root_pack_ver}'."
+                )
+
     pack_compat = pack_dir / "compat.yaml"
-    compat_path = pack_compat if pack_compat.exists() else REPO_ROOT / "compat.yaml"
+    compat_path = pack_compat if pack_compat.exists() else root_compat_path
     if pack_compat.exists():
         errors.extend(validate_yaml_file(pack_compat, schemas_dir / "compat.schema.json"))
 
@@ -56,8 +70,12 @@ def run_check(pack_rel: str) -> int:
     overlay_cfg = pack_dir / "repo-scaffold" / ".factory" / "hub-project.yaml"
     if overlay_cfg.exists():
         errors.extend(validate_yaml_file(overlay_cfg, schemas_dir / "hub-project.schema.json"))
+    v2_overlay_cfg = pack_dir / "repo-scaffold" / ".factory" / "factory.yaml"
+    if v2_overlay_cfg.exists():
+        errors.extend(validate_yaml_file(v2_overlay_cfg, schemas_dir / "factory.schema.json"))
 
     for schema_name in (
+        "factory.schema.json",
         "kaizen-snapshot.schema.json",
         "kaizen-proposal.schema.json",
         "factory-profile.schema.json",

@@ -128,7 +128,7 @@ def preflight_ge_registration(
             "total_license_configs": len(raw_configs),
             "remediation": (
                 "Distribute an active Gemini Enterprise billingAccountLicenseConfig to this project "
-                "(or request free project seats in GCP Sandbox). Export dist/ge-export/ and skip agents:create retries."
+                "from your GCP billing account. Export dist/ge-export/ and skip agents:create retries."
             ),
         }
 

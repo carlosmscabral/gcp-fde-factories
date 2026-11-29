@@ -17,6 +17,8 @@ from urllib.parse import urlparse
 
 import yaml
 
+from scripts.lib.onboard_stack_detectors import SUBPROJECT_MANIFESTS
+
 SKIP_DIRS = frozenset({
     ".git",
     "node_modules",
@@ -63,7 +65,6 @@ ENV_KEY_RE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]{0,63})\s*=")
 GIT_REMOTE_RE = re.compile(r'\[remote\s+"origin"\](.*?)(?:\n\[|\Z)', re.DOTALL)
 GIT_URL_RE = re.compile(r"^\s*url\s*=\s*(.+)$", re.MULTILINE)
 GO_VER_RE = re.compile(r"^(go|toolchain)\s+(\S+)", re.MULTILINE)
-SUBPROJECT_MANIFESTS = ("package.json", "pyproject.toml", "go.mod", "Cargo.toml", "pom.xml", "build.gradle", "build.gradle.kts")
 SUBPROJECT_PARENTS = ("apps", "services", "packages", "libs", "modules", "crates")
 
 

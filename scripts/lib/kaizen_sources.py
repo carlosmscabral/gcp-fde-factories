@@ -1,8 +1,8 @@
-"""Scion Hub HTTP and CLI telemetry adapters for the 0-token Kaizen collector (v0.3.0).
+"""Scion Hub HTTP and CLI telemetry adapters for the 0-token Kaizen collector.
 
-Uses verified Scion v0.4.0-preview.3 flags (--format json for list and artifact list,
---all --json for decisions list), blocks insecure non-loopback HTTP and cross-host redirects,
-and re-exports repository/GitHub adapters from kaizen_repo_sources.
+Uses verified Scion v0.4.0-preview.4 (and preview.3 compatible) flags (--format json for list
+and artifact list, --all --json for decisions list), blocks insecure non-loopback HTTP and
+cross-host redirects, and re-exports repository/GitHub adapters from kaizen_repo_sources.
 """
 from __future__ import annotations
 
@@ -40,6 +40,7 @@ class _NoCrossHostRedirect(urllib.request.HTTPRedirectHandler):
     """Blocks HTTP redirects to a different host so auth headers never leak."""
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
+        """Rejects HTTP redirects that change the target host to protect Bearer tokens."""
         old_host = urllib.parse.urlparse(req.full_url).netloc
         new_host = urllib.parse.urlparse(newurl).netloc
         if old_host != new_host:

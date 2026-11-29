@@ -16,8 +16,8 @@ Direct symlinks between packs and shared directories break inside Docker builds 
 1. Structure the repository in four decoupled layers:
    - **Layer 0 (`vendor/`):** Read-only SHA-40 pinned upstream agent teams (`vendor/agent-team/`, `vendor/agents-cli/`).
    - **Layer 1 (`core-gcp-fde/`):** Domain-agnostic FDE skills, Vertex AI harness configs, Kaizen collector, and brownfield onboarding tools.
-   - **Layer 2 (`packs/`):** Self-contained domain packs (`packs/gecx/`, `packs/adk/`, `packs/_template-pack/`).
-   - **Layer 3 (`.factory/`):** Per-customer repository overlays emitted by `core-gcp-fde/scripts/factory_onboard.py`.
+   - **Layer 2 (`packs/`):** Self-contained domain packs (`packs/gecx/`, `packs/adk/`, `packs/generic/`, `packs/_template-pack/`).
+   - **Layer 3 (`.factory/[<prefix>/]`):** Per-customer or per-monorepo-subproject overlays emitted by `core-gcp-fde/scripts/factory_onboard.py`.
 2. Consume upstream `GoogleCloudPlatform/scion` strictly as a pinned external binary, Helm chart, and container image dependency.
 3. Vendor required `vendor/` and `core-gcp-fde/` files into each Release Kit at build time via `scripts/lib/release_kit.py` (`./build.sh --release-kit`).
 4. Keep each pack isolated by its `pack_prefix` namespace so one Scion Hub can host multiple packs simultaneously.

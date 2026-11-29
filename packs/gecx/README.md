@@ -32,7 +32,7 @@ flowchart TD
         Eval["gecx-eval-tester<br/>SA: gecx-evaluator<br/>Role: gecxSandboxEvaluator"]
     end
 
-    subgraph KAIZEN["Closed-Loop Kaizen (weekly-kaizen --wake)"]
+    subgraph KAIZEN["Closed-Loop Kaizen (daily-kaizen 00:00 BRT --wake)"]
         KZ["gecx-kaizen-analyst<br/>role: baseline • SA: factory-worker"]
     end
 

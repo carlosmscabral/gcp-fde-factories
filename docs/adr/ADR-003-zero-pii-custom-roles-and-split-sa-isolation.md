@@ -3,6 +3,7 @@
 - **Status:** Accepted
 - **Date:** 2026-11-22
 - **Invariants:** [INV-03](../INVARIANTS.md#inv-03-zero-pii-custom-roles-without-wildcards), [INV-04](../INVARIANTS.md#inv-04-split-sa-separation-and-janitor-exclusion)
+- **Amended by:** [ADR-013](ADR-013-cross-project-adc-quota-and-sandbox-runtime-sa.md), [ADR-017](ADR-017-coordinator-sa-delegation-and-sandbox-builder-isolation.md), [ADR-018](ADR-018-external-delta-watcher-and-hub-rbac.md)
 
 ## Context
 
@@ -21,7 +22,7 @@ Allowing a single identity to write agent code, deploy apps, run evaluations, an
    - `sandboxEvaluatorPredict` (`aiplatform.endpoints.predict` only on `sandbox_project_id` when distinct from `inference_project_id`).
    - `adkSandboxDeployer`, `adkSandboxEvaluator`, and `adkSandboxJanitor` (explicit `aiplatform.reasoningEngines.*`, `discoveryengine.agents.*`, `cloudbuild.builds.*`, and `run.services.*` permissions for Dockerfile-first deploys).
 2. Forbid `contactcenterinsights.*`, `ces.conversations.*`, and `*` wildcard permissions in all custom roles.
-3. Isolate duties across dedicated Service Accounts: `hub`, `iap`, `worker`, `deployer`, `eval`, `janitor`, `builder`, and optional read-only `kaizen`.
+3. Isolate duties across dedicated Service Accounts: `hub`, optional `iap` (zero-role identity reserved for Cloud Run IAP proxy deployments), `worker`, `sandbox_deployer`, `sandbox_evaluator`, `sandbox_janitor`, `release_builder`, and optional read-only `kaizen`. See [ADR-013](ADR-013-cross-project-adc-quota-and-sandbox-runtime-sa.md), [ADR-017](ADR-017-coordinator-sa-delegation-and-sandbox-builder-isolation.md), and [ADR-018](ADR-018-external-delta-watcher-and-hub-rbac.md) for `adk_runtime`, `gke_node`, `coordinator`, `sandbox_builder`, `delta-watcher`, `dw-invoker`, and the `adkSandboxRuntime` custom role.
 4. Never grant the Scion Hub `roles/iam.serviceAccountTokenCreator` or GKE `roles/iam.workloadIdentityUser` on `sandbox_janitor`, and never register `sandbox_janitor` on the Hub.
 5. Materialize service agents via `google_project_service_identity` before binding IAM (`ces.googleapis.com` for staging bucket `roles/storage.objectUser`, and `run.googleapis.com` plus `aiplatform.googleapis.com` for `roles/artifactregistry.reader` on `hub_project_id` alongside `sandbox_deployer`).
 6. Grant `release_builder` staging bucket read and write access (`roles/storage.objectAdmin` and `roles/storage.bucketViewer`) for Cloud Build source and log staging.

@@ -11,11 +11,11 @@ Optimizing latency or token cost before proving that end-to-end provisioning, bo
 
 ## Decision
 
-1. Adopt a two-wave Hillclimbing program defined in [HILLCLIMBING_CHARTER.md](../HILLCLIMBING_CHARTER.md).
-2. Prioritize **Wave 1 (Functional and Operational Qualification)** across two real runtime topologies in parallel ephemeral GCP projects:
+1. Adopt a two-phase Hillclimbing program defined in [HILLCLIMBING_CHARTER.md](../HILLCLIMBING_CHARTER.md) (distinct from product Release Wave 1 and Release Wave 2 milestones).
+2. Prioritize **Qualification Phase 1: Functional** across two real runtime topologies in parallel ephemeral GCP projects:
    - **Track A:** Lite Single-VM Factory operating `packs/gecx` to create, push, evaluate, verify, and clean up a real CES agent.
    - **Track B:** GKE Factory operating `packs/adk` to create, build, publish, evaluate, verify, and clean up a real Dockerfile-first ADK agent.
-3. Defer Wave 2 latency, token-cost, and throughput optimizations until every Level 0 through Level 5 functional gate reaches 100% pass rate.
+3. Defer **Qualification Phase 2: Efficiency** (latency, token-cost, and throughput optimizations) until every Level 0 through Level 5 functional gate reaches 100% pass rate.
 4. Feed every real operational defect discovered in live runs back into `gcp-fde-factories` with regression tests and updated ADRs.
 5. Require verified 100% teardown of all ephemeral cloud projects and test repositories after every qualification run.
 

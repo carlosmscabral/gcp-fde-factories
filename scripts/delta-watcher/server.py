@@ -124,6 +124,7 @@ def create_handler(runtime: WatcherRuntime) -> type[BaseHTTPRequestHandler]:
         """Handles Cloud Run health probes and Cloud Scheduler tick invocations."""
 
         def _write_json(self, status: int, body: dict[str, Any]) -> None:
+            """Serializes body as UTF-8 JSON and writes the HTTP status and response."""
             raw = (json.dumps(body, sort_keys=True) + "\n").encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
@@ -135,6 +136,7 @@ def create_handler(runtime: WatcherRuntime) -> type[BaseHTTPRequestHandler]:
             """Suppresses unstructured stderr logs in favor of structured JSON output."""
 
         def do_GET(self) -> None:
+            """Serves /healthz readiness metadata and returns HTTP 404 for unknown paths."""
             if self.path.split("?", 1)[0] == "/healthz":
                 self._write_json(
                     200,
@@ -149,6 +151,7 @@ def create_handler(runtime: WatcherRuntime) -> type[BaseHTTPRequestHandler]:
             self._write_json(404, {"error": "not_found"})
 
         def do_POST(self) -> None:
+            """Executes one optimistic-concurrency polling tick on POST /tick."""
             if self.path.split("?", 1)[0] != "/tick":
                 self._write_json(404, {"error": "not_found"})
                 return

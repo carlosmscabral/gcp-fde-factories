@@ -1,24 +1,24 @@
-# Guia Didático Completo — Plataforma `gcp-fde-factories` (`v0.6.0 contra-filé`) & Scion `v0.4.0-preview.3`
+# Guia Didático Completo — Plataforma `gcp-fde-factories` (`v0.7.0+ costela · Wave 2 / HC-15`) & Scion `v0.4.0-preview.4`
 
-**Versão:** `v0.6.0` (`contra-filé`) · **Scion Pinado:** `v0.4.0-preview.3` · **Upstream SEP:** `scion-frontiers/agent-team@08faf48` · **ADK Scaffold:** `google/agents-cli v1.15.0`
+**Versão:** `v0.7.0+` (`costela · Wave 2 / HC-15`) · **Scion Pinado:** `v0.4.0-preview.4` · **Upstream SEP:** `scion-frontiers/agent-team@08faf48` · **ADK Scaffold:** `google/agents-cli v1.15.0`
 **Audiência:** FDEs, Arquitetos Google Cloud e Tech Leads — mesmo quem **nunca usou o Scion** antes — que precisam entender o modelo mental, operar fábricas multi-pack (`packs/gecx`, `packs/adk`, `packs/generic`) e depurar agentes no Dia 2.
 
 > [!TIP]
 > **Onde começar conforme seu objetivo:**
 > - **Primeira leitura (modelo mental + vocabulário):** comece pela **Parte 0** abaixo (5 minutos).
-> - **Subir a infra do zero ao teardown (com pré-requisitos e comandos passo a passo):** siga [HANDS_ON_WALKTHROUGH.md](HANDS_ON_WALKTHROUGH.md) e [CUSTOMER_LANDING_ZONE_REQUIREMENTS.md](CUSTOMER_LANDING_ZONE_REQUIREMENTS.md).
-> - **Consultar contratos formais:** [INVARIANTS.md](INVARIANTS.md) (`INV-01`–`INV-17`) e [docs/adr/](adr/README.md) (`ADR-001`–`ADR-016`).
+> - **Subir a infra do zero ao teardown (com pré-requisitos e comandos passo a passo):** siga [HANDS_ON_WALKTHROUGH.md](HANDS_ON_WALKTHROUGH.md), [PLATFORM_HUB_SETUP.md](PLATFORM_HUB_SETUP.md) e [CUSTOMER_LANDING_ZONE_REQUIREMENTS.md](CUSTOMER_LANDING_ZONE_REQUIREMENTS.md).
+> - **Consultar contratos formais:** [INVARIANTS.md](INVARIANTS.md) (`INV-01`–`INV-20`) e [docs/adr/](adr/README.md) (`ADR-001`–`ADR-020`).
 
 ### Mapa do Guia
 0. [Parte 0 — Modelo Mental em 1 Página, Convenção dos 3 Prefixos & Glossário](#parte-0--modelo-mental-em-1-página-convenção-dos-3-prefixos--glossário)
-1. [Parte 1 — Scion `v0.4.0-preview.3` por Dentro: Arquitetura, Web UI via IAP e Roles](#parte-1--scion-v040-preview3-por-dentro-arquitetura-web-ui-via-iap-e-roles)
+1. [Parte 1 — Scion `v0.4.0-preview.4` por Dentro: Arquitetura, Web UI via IAP e Roles](#parte-1--scion-v040-preview4-por-dentro-arquitetura-web-ui-via-iap-e-roles)
 2. [Parte 2 — Skills, Comunicação Multi-Agente, Filesystem e Primitivas Nativas (Artifacts & Decisions)](#parte-2--skills-comunicação-multi-agente-filesystem-e-primitivas-nativas-artifacts--decisions)
 3. [Parte 3 — Imagens Docker, Layer 3 Custom (`Dockerfile.customer`) e Roteamento Vertex AI](#parte-3--imagens-docker-layer-3-custom-dockerfilecustomer-e-roteamento-vertex-ai)
 4. [Parte 4 — Arquitetura 4-Camadas, Catálogo Multi-Pack (`gecx`, `adk`, `generic`) e Multi-Fábrica em 1 Hub](#parte-4--arquitetura-4-camadas-catálogo-multi-pack-gecx-adk-generic-e-multi-fábrica-em-1-hub)
-5. [Parte 5 — Onboarding Brownfield Dia 0: `/grill-me` (E1), Knowledge Plane (E2) e Coordinator em Standby](#parte-5--onboarding-brownfield-dia-0-grill-me-e1-knowledge-plane-e2-e-coordinator-em-standby)
+5. [Parte 5 — Onboarding Brownfield Dia 0: `/grill-me` (E1), `factory.yaml` (E2) e Coordinator em Standby](#parte-5--onboarding-brownfield-dia-0-grill-me-e1-factoryyaml-e2-e-coordinator-em-standby)
 6. [Parte 6 — 3 Walkthroughs Concretos de Ponta a Ponta (`gecx`, `adk` e `generic`)](#parte-6--3-walkthroughs-concretos-de-ponta-a-ponta-gecx-adk-e-generic)
 7. [Parte 7 — Topologias GCP (3 / 2 / 1 Projeto + Sem Sandbox), Split-SA e Operação Dia 2](#parte-7--topologias-gcp-3--2--1-projeto--sem-sandbox-split-sa-e-operação-dia-2)
-8. [Parte 8 — Motor Kaizen Closed-Loop, Overlay, Ledger Hillclimbing (`HC-01`–`HC-09`), Roadmap e Referências](#parte-8--motor-kaizen-closed-loop-overlay-ledger-hillclimbing-hc-01hc-09-roadmap-e-referências)
+8. [Parte 8 — Motor Kaizen Closed-Loop, Overlay, Ledger Hillclimbing (`HC-01`–`HC-15`), Roadmap e Referências](#parte-8--motor-kaizen-closed-loop-overlay-ledger-hillclimbing-hc-01hc-15-roadmap-e-referências)
 
 ---
 
@@ -56,7 +56,7 @@ Para evitar confusão entre nomes no GCP, no Scion Hub e nos templates, guarde e
 | **Level 1 / Level 2** | **Level 1:** testes determinísticos 100% offline (ambiente limpo de credenciais). **Level 2:** validação live contra recursos efêmeros `[CI]` no Sandbox GCP. |
 | **Tier A / Tier B (Kaizen)** | **Tier A:** telemetria 0-token local (Hub, Git, verdicts, workarounds). **Tier B:** leitura opcional de Cloud Monitoring/Logging via SA `<name_prefix>-kaizen@`. |
 | **`[CI]`, Verdict & Janitor** | Recursos efêmeros de teste levam prefixo `[CI]` (ou label `factory_ci=true`). O **Verdict** (`.factory/verdicts/pr-N.json`) amarra a prova ao `commit_sha` do PR. O **Janitor** remove recursos `[CI]` expirados. |
-| **`sandbox-direct` vs. `ci-only`** | Valores de `mode` em `.factory/hub-project.yaml`: `sandbox-direct` registra SAs de Sandbox no Hub; `ci-only` omite SAs de Sandbox (toda verificação ocorre no CI). |
+| **`sandbox-direct` vs. `ci-only`** | Valores de `mode` em `.factory/[<prefix>/]factory.yaml` (ou legado `.factory/hub-project.yaml`): `sandbox-direct` registra SAs de Sandbox no Hub; `ci-only` omite SAs de Sandbox (toda verificação ocorre no CI). |
 | **Durability Push** | Regra SEP de enviar commits ao branch remoto continuamente — commits que ficam só dentro do container somem quando o container é removido. |
 | **Prove-It** | Prática SEP de escrever testes que falham sem a correção e provam o comportamento real em vez de mocks vazios. |
 | **CriticMarkup** | Sintaxe leve usada pelo editor gráfico de Track Changes do Scion Hub (`{~~antigo~>novo~~}`, `{>>comentário<<}`). |
@@ -64,7 +64,7 @@ Para evitar confusão entre nomes no GCP, no Scion Hub e nos templates, guarde e
 
 ---
 
-## Parte 1 — Scion `v0.4.0-preview.3` por Dentro: Arquitetura, Web UI via IAP e Roles
+## Parte 1 — Scion `v0.4.0-preview.4` por Dentro: Arquitetura, Web UI via IAP e Roles
 
 O **Scion** é uma plataforma open-source de orquestração de times de agentes de IA que separa rigorosamente o **plano de controle (Hub)** da **camada de execução (Runtime Broker + Containers)**. O mesmo CLI (`scion`) e os mesmos templates rodam no seu laptop, em uma VM única ou em GKE.
 
@@ -83,7 +83,7 @@ Na `v0.4`, **todo comando `scion` passa por um Hub** (`choosing-a-mode.md`):
 ### 1.2 As 4 Peças da Arquitetura Interna
 
 1. **`scion` CLI & Web Dashboard:** sua interface de comando. Em modo hosted, o CLI fala HTTPS/WebSocket com o Hub (via túnel IAP SSH em `http://127.0.0.1:8080` ou via Cloud Run IAP Proxy).
-2. **Scion Hub (Control Plane):** detém identidade, autenticação, projetos, **Skill Bank**, **Message Plane**, **notificações SSE**, **Schedules (`weekly-kaizen`)**, **Native Artifacts & Decisions** e o motor de autorização **AK1 Kernel**. Emite JWTs de 10 h com *provenance claims* e troca tokens curtos de Service Account GCP via `serviceAccountTokenCreator` sem nenhuma chave JSON estática.
+2. **Scion Hub (Control Plane):** detém identidade, autenticação, projetos, **Skill Bank**, **Message Plane**, **notificações SSE**, **Schedules (`daily-kaizen`, `00:00 BRT`)**, **Native Artifacts & Decisions** e o motor de autorização **AK1 Kernel**. Emite JWTs de 10 h com *provenance claims* e troca tokens curtos de Service Account GCP via `serviceAccountTokenCreator` sem nenhuma chave JSON estática.
 3. **Runtime Broker:** conectado ao Hub, provisiona o workspace (worktree ou clone Git), baixa skills validando SHA-256, injeta variáveis de ambiente (como `GOOGLE_CLOUD_QUOTA_PROJECT`, `ADR-013`) e sobe o container (Docker, Podman ou Kubernetes).
 4. **Container do Agente (non-root `UID 1000`):** executa o *harness* (`antigravity`, `claude`, `gemini`, `opencode` ou `codex`) dentro de uma sessão **`tmux`** supervisionada pelo binário **`sciontool`**.
 
@@ -167,7 +167,7 @@ scion delete teste-1 --preserve-branch
 | **`baseline`** | `project:read`, `agent:status:update`, `agent:token:refresh`, `project:agent:notify`, `agent:port:forward` | **Todos os especialistas** (`developer`, `code-reviewer`, `architect`, `investigator`, `security-auditor`, `test-engineer`, `deployer`, `eval-tester`, `kaizen-analyst` e apoio). |
 | **`full`** | Tudo do `baseline` + `project:agent:create`, `project:agent:sa_assign`, `project:agent:lifecycle`, `project:secret:read` | **Apenas os 2 orquestradores:** `<pack_prefix>-coordinator` e `<pack_prefix>-eng-manager`. |
 
-**Regra *No-Escalation* e duas pegadinhas reais do `v0.4.0-preview.3`:**
+**Regra *No-Escalation* e duas pegadinhas reais do `v0.4.0-preview.4`:**
 - **Fórmula:** humano cria com `min(--role, scion.io/max-agent-role)`; pai cria filho com `min(--role, role_do_pai, scion.io/max-agent-role)`. Tentativa de escalação retorna `403 Forbidden`.
 - **Pegadinha #1 (`default_agent_role`):** é **read-only via API `scion hub settings set`**. Por isso, o Stage 02 grava `default_agent_role: "baseline"` e `default_gcp_identity_mode: "block"` direto em `/home/scion/.scion/settings.yaml` (`cloud-init.tftpl`, `INV-14`).
 - **Pegadinha #2 (`gcp_iam_deny_unknown_policy` tem 2 controles!):** o Stage 02 grava a variável TF `gcp_iam_deny_unknown_policy` no `settings.yaml`, mas o Stage 03 (`bootstrap-hub-project.sh:514`) regrava esse campo usando `${GCP_IAM_DENY_UNKNOWN_POLICY:-fail-open}`. Se sua org concede `roles/iam.denyReviewer` e você quer `fail-closed`, **defina ambos de forma coerente** (a var TF no Stage 02 **e** `export GCP_IAM_DENY_UNKNOWN_POLICY=fail-closed` em todo `apply` do Stage 03).
@@ -252,7 +252,7 @@ scion decisions list --made -q "auth"
 ```
 
 > [!IMPORTANT]
-> **Ativação no Scion Hub:** tanto Artifacts quanto Decisions vêm **desligados por padrão**. Habilite em **Admin → Server Config → Experiments** (ou `scion hub experiments enable`) as flags `hub.artifacts`, `web.artifact_review_editor`, `hub.artifact_sponsor_review_grant` e `web.decisions`.
+> **Ativação no Scion Hub:** no `v0.4.0-preview.4`, o Stage 03 (`bootstrap-hub-project.sh platform-init` / `apply`) habilita automaticamente `web.decisions`, `hub.artifacts`, `web.artifact_review_editor`, `hub.artifact_archive` e `lifecycle.never_suspend` no Hub (sem exigir ativação manual na Web UI).
 
 ---
 
@@ -331,7 +331,7 @@ Todos os packs usam **Vertex AI** (`auth_selected_type: vertex-ai`, zero API key
 
 ![Arquitetura em 4 Camadas & Release Kit Offline](assets/scion_template_anatomy.png)
 
-### 4.1 Comparativo dos 3 Packs Ativos (`v0.6.0 contra-filé`)
+### 4.1 Comparativo dos 3 Packs Ativos (`v0.7.0+ costela`)
 
 | Dimensão | `packs/gecx` (`v0.5.0`) | `packs/adk` (`v0.5.0`) | `packs/generic` (`v0.6.0`) |
 | :--- | :--- | :--- | :--- |
@@ -350,7 +350,7 @@ Todos os packs usam **Vertex AI** (`auth_selected_type: vertex-ai`, zero API key
 | **`developer` · `code-reviewer` · `test-engineer`** | `gecx-` / `adk-` / `sw-` | `baseline` | `factory-worker` | Implementação isolada, revisão cega em modelo distinto (`reviewer_replicas: 2` com `max_wip >= 4`) e testes *Prove-It*. |
 | **`security-auditor`** | `gecx-` / `adk-` / `sw-` | `baseline` | `factory-worker` | Passada única pré-PR (§4 SEP): auth, secrets, PII, IAM e `validate-dockerfile --strict`. *(CodeMender: Issue `#3`.)* |
 | **`qa-tester`, `doc-writer`, `release-notes`, `web-builder`** | `gecx-` / `adk-` / `sw-` | `baseline` | `factory-worker` | Apoio opcional; papéis fora do escopo entram em `roster.disabled_roles`. |
-| **`kaizen-analyst`** | `gecx-` / `adk-` / `sw-` | `baseline` | `factory-worker` *(ou `kaizen`)* | Ciclo semanal (`weekly-kaizen`): `kaizen_collect.py` (0 tokens) + PRs de melhoria humana. |
+| **`kaizen-analyst`** | `gecx-` / `adk-` / `sw-` | `baseline` | `factory-worker` *(ou `kaizen`)* | Ciclo diário (`daily-kaizen`, `00:00 BRT`): `kaizen_collect.py` (0 tokens) + PRs de melhoria humana. |
 | **`deployer`** *(domínio)* | `gecx-deployer` / `adk-deployer` / `sw-generic-deployer` | `baseline` | **`<pack_prefix>-deployer`** | Único com escrita `[CI]` no Sandbox (omitido se `deploy_target: none` ou `mode: ci-only`). |
 | **`eval-tester`** *(domínio)* | `gecx-eval-tester` / `adk-eval-tester` *(não existe em `generic`)* | `baseline` | **`<pack_prefix>-evaluator`** | Executa evals live sob SA somente leitura/execução e emite Veredito. |
 
@@ -360,20 +360,20 @@ Um único Scion Hub (`lite-vm` ou `ha-gke`) hospeda **N repositórios heterogên
 
 ---
 
-## Parte 5 — Onboarding Brownfield Dia 0: `/grill-me` (E1), Knowledge Plane (E2) e Coordinator em Standby
+## Parte 5 — Onboarding Brownfield Dia 0: `/grill-me` (E1), `factory.yaml` (E2) e Coordinator em Standby
 
 ![Onboarding Brownfield Dia 0 & Multi-Fábrica em 1 Hub](assets/brownfield_onboarding_and_kp.png)
 
-### 5.1 Ordem Correta Sem Paradoxo: E1 (Antes do Stage 01) → Infra/Digest → E2 (Emit + Standby)
+### 5.1 Ordem Correta Sem Paradoxo: E1 (Antes do Stage 01) → Infra/Digest → E2 (`factory.yaml` + `validate`) → Phase A / Phase B
 
-1. **Fase E1 (antes do Stage 01):** rode `scan --emit-draft`, conduza o `/grill-me` de 6 pilares (`express` ~10 min ou `complete` ~25 min) e valide `check` até `"ready": true`. As decisões do PO (`deploy_target`, `mode`, `enable_sandbox_project`, `existing_hub`) geram os toggles exatos do Stage 01!
+1. **Fase E1 (antes do Stage 01):** rode `factory_onboard.py scan --pack <pack> --roster-preset lean --emit-draft /tmp/factory-draft.yaml --json` e conduza o `/grill-me` enxuto de **2 blocos / 8 perguntas** (4 de PO + 4 de Engenharia). Escolha `roster.preset: lean` (**5 papéis** padrão) ou `full` quando precisar de todos os especialistas. As decisões do PO (`deploy_target`, `mode`, `enable_sandbox_project`, `existing_hub`) definem os toggles exatos do Stage 01.
 2. **Infra & Build (Stages 01, 02 e D):** provisione Terraform + imagens `@sha256:`.
-3. **Fase E2 (após a Etapa D):** leia o digest real em `manifest.json`, rode `emit --pack-image "$PACK_IMAGE_DIGEST"` (atômico, anti-symlink, zero-clobber) e confirme `kp-check` = 0 erros.
-4. **Stage 03 (`apply`):** filtra `roster.disabled_roles`, omite `-w` no `scion start` (mantendo `.factory/` e `AGENTS.md` em `/workspace`), valida idempotência via `scion --format json list` e sobe **`<prefix>-coordinator`** em **standby PO-gated** (passe `--no-start-coordinator` em CI headless).
+3. **Fase E2 (após a Etapa D):** leia o digest real em `manifest.json`, rode `emit --pack-image "$PACK_IMAGE_DIGEST"` (`--dry-run` / `--pr`) para gerar `.factory/[<prefix>/]factory.yaml` (com `wave_0` dobrado no arquivo e **zero placeholders vazios de Knowledge Plane no Dia 0**), `AGENTS.md <= 6 KB` + bridge `CLAUDE.md`, e confirme `factory_onboard.py validate --repo .` = 0 erros (`kp-check` mantido como alias legado).
+4. **Stage 03 — Phase A (`platform-init`, 1× por Hub) → Phase B (`apply`, N× por fábrica):** rode `platform-init` uma única vez por Hub para travar governança global, `web.decisions`, `hub.artifacts` e `lifecycle.never_suspend`; depois rode `apply` por repositório (`--config .factory/<prefix>/factory.yaml` em monorepos), filtrando `roster.preset` / `roster.disabled_roles`, agendando `daily-kaizen` (`00:00 BRT`) e subindo **`<prefix>-coordinator`** em **standby PO-gated** (passe `--no-start-coordinator` em CI headless). Veja [PLATFORM_HUB_SETUP.md](PLATFORM_HUB_SETUP.md).
 
-### 5.2 Por Que Equilíbrio Cognitivo > Heurísticas Infinitas (Lição do `HC-09`)
+### 5.2 Por Que Equilíbrio Cognitivo > Heurísticas Infinitas (Lição do `HC-09` e Wave 2 `HC-15`)
 
-Testando 5 repos públicos brownfield em paralelo (`trigger.dev`, `ruff`, `adk-samples`, `scion`, `spring-petclinic`), firmamos a fronteira limpa: **determinismo** cobre contratos estruturais (schemas, anti-symlink, zero-clobber, `kp-check`, `409` concorrente); **raciocínio cognitivo (`/grill-me`)** interpreta regras contraditórias em `CLAUDE.md`/`.cursorrules`/hooks legados e monorepos arbitrários sem heurísticas frágeis.
+Testando 5 repos públicos brownfield em paralelo (`trigger.dev`, `ruff`, `adk-samples`, `scion`, `spring-petclinic`) e consolidando na Wave 2 (`HC-15`), firmamos a fronteira limpa: **determinismo** cobre contratos estruturais (`schemas/factory.schema.json`, `AGENTS.md <= 6 KB`, anti-symlink, zero-clobber, `factory_onboard.py validate`, `409` concorrente); **raciocínio cognitivo (`/grill-me`)** interpreta regras contraditórias em `CLAUDE.md`/`.cursorrules`/hooks legados e monorepos arbitrários sem heurísticas frágeis.
 
 ---
 
@@ -461,7 +461,7 @@ sequenceDiagram
 ### 6.3 Cenário C (`packs/generic`, `ADR-016`) — Repositório Brownfield (Cloud Run ou CLI/Lib Sem Sandbox)
 
 1. **Fase E1:** rode `factory_onboard.py scan --pack generic` + `/grill-me`. Em Stage 01, **sempre passe `enable_gecx_sandbox_roles = false`**; para biblioteca/CLI sem Sandbox use `enable_sandbox_project = false` (`deploy_target: none`, `mode: ci-only`); para API Cloud Run use `enable_generic_sandbox_roles = true`.
-2. **Fase E2 + Stage 03:** emita `.factory/`, rode `kp-check` e `bootstrap-hub-project.sh apply`. Confirme `@sw-coordinator` em standby com `scion list` e aprove a Wave-1 no Chat.
+2. **Fase E2 + Stage 03:** emita `.factory/[<prefix>/]factory.yaml`, rode `factory_onboard.py validate --repo .`, execute Phase A `bootstrap-hub-project.sh platform-init` (1× por Hub) e Phase B `bootstrap-hub-project.sh apply` (N× por fábrica). Confirme `@sw-coordinator` em standby com `scion list` e aprove a Wave-1 no Chat.
 3. **Gate Anti-Auto-Certificação:** `packs/generic/scripts/generic_sandbox_gate.py --base-ref origin/main` lê `commands` e `deploy_target` do commit base (impedindo que o PR enfraqueça seus próprios testes), executa Level 1 sem credenciais e exige `e2e` fail-closed se `deploy_target != none`.
 
 ---
@@ -503,22 +503,22 @@ stateDiagram-v2
 | **Próximo `start`/`resume`** | Sessão **nova** (limpa) | **Continua** a conversa (`--continue` / `--resume`) |
 | **Auto-wake** | Nunca | Suspensos por `idle`/`stalled` acordam com mensagem *(requer experimento `lifecycle.idle_suspend` habilitado no Hub)*. Suspensos por `user` não acordam sozinhos. |
 
-### 7.3 Painel Rápido de Comandos (`scion v0.4.0-preview.3` & Catálogo `v0.6.0`)
+### 7.3 Painel Rápido de Comandos (`scion v0.4.0-preview.4` & Catálogo `v0.7.0+`)
 
-| Objetivo | Comando (sintaxe upstream `v0.4.0-preview.3` / scripts do catálogo) |
+| Objetivo | Comando (sintaxe upstream `v0.4.0-preview.4` / scripts do catálogo) |
 | :--- | :--- |
 | **Ver árvore e descobrir nome exato do Coordinator** | `scion list` (`scion list --activity waiting_for_input` ou `scion --format json list`) |
 | **Espiar tela sem interromper** | `scion look <agente> -n 50 --plain` ou `scion logs <agente>` |
-| **Aprovar Wave-1 / design no Coordinator (`v0.6.0`)** | `scion message @<prefix>-coordinator "Wave-1 aprovada. Pode iniciar W1-01."` *(ex.: `@sw-coordinator`)* |
+| **Aprovar Wave-1 / design no Coordinator (`v0.7.0+`)** | `scion message @<prefix>-coordinator "Wave-1 aprovada. Pode iniciar W1-01."` *(ex.: `@sw-coordinator`)* |
 | **Enviar brief grande (> 5 KB)** | `scion message @<agente> --body-file /tmp/brief.md` |
 | **Destravar prompt `y/n` no TTY** | `scion keys <agente> "Enter"` *(uma tecla por chamada; nunca `--raw`)* |
 | **Ver decisões abertas / histórico** | `scion decisions list --all-projects` · `scion decisions list --made -q "auth"` |
 | **Assumir terminal tmux ao vivo** | `scion attach <agente>` (`Ctrl-b d` para sair mantendo rodando) |
-| **Validar Knowledge Plane do repo** | `.venv/bin/python core-gcp-fde/scripts/factory_onboard.py kp-check --repo .` |
+| **Validar `.factory/` e Knowledge Plane do repo** | `python3 core-gcp-fde/scripts/factory_onboard.py validate --repo .` |
 | **Coletar telemetria Kaizen (0 tokens)** | `.venv/bin/python core-gcp-fde/scripts/kaizen_collect.py --repo . --out /tmp/kaizen.json` |
 | **Pausar / retomar o Coordinator** | `scion suspend <prefix>-coordinator` / `scion resume <prefix>-coordinator` |
 
-### 7.4 Tabela de Triage Rápido (Achados Empíricos de `HC-01`–`HC-09`)
+### 7.4 Tabela de Triage Rápido (Achados Empíricos de `HC-01`–`HC-15`)
 
 > [!IMPORTANT]
 > **Regra #1 de Triage:** nunca delete e recrie um agente travado como primeira reação (destrói alterações não enviadas). Inspecione antes com `scion look <agente>` e `scion logs <agente>`.
@@ -551,24 +551,24 @@ Exporte `SCION_HUB_TOKEN` em um `HOME` isolado (login interativo em `~/.scion/` 
 
 ---
 
-## Parte 8 — Motor Kaizen Closed-Loop, Overlay, Ledger Hillclimbing (`HC-01`–`HC-09`), Roadmap e Referências
+## Parte 8 — Motor Kaizen Closed-Loop, Overlay, Ledger Hillclimbing (`HC-01`–`HC-15`), Roadmap e Referências
 
-### 8.1 Motor Kaizen Closed-Loop (`v0.3.0`–`v0.6.0`, `INV-11`, `ADR-007`)
+### 8.1 Motor Kaizen Closed-Loop (`v0.3.0`–`v0.7.0+`, `INV-11`, `ADR-007`)
 
-1. **Agenda padrão (`weekly-kaizen`):** Stage 03 agenda `0 17 * * 5` (`America/Sao_Paulo` — sextas 17:00 BRT) acordando o agente configurado em `kaizen.coordinator_agent` (`<prefix>-coordinator`, `--wake`) *(desabilitável via `kaizen.enabled: false`)*.
+1. **Agenda padrão (`daily-kaizen`):** Stage 03 agenda `0 0 * * *` (`America/Sao_Paulo` — diariamente às `00:00 BRT`) acordando o agente configurado em `kaizen.coordinator_agent` (`<prefix>-coordinator`, `--wake`) *(desabilitável via `kaizen.enabled: false`)*.
 2. **Coleta 0-Token (`kaizen_collect.py`):**
    - **Tier A (sempre ativo):** Hub API, Git, `.factory/verdicts/`, `WORKAROUNDS.yaml` (TTL 90d), scratchpad e toolchain manifest (`schemas/kaizen-snapshot.schema.json`).
-   - **Tier B (opcional — exige 2 flags!):** ligue `enable_kaizen_gcp_obs = true` no Stage 01 **e** `kaizen.enable_gcp_obs: true` em `.factory/hub-project.yaml` para registrar `<name_prefix>-kaizen@` e consultar Cloud Monitoring/Logging read-only.
-3. **Verificação Closed-Loop (`kaizen_verifier.py`):** PRs de melhoria carregam `Kaizen-Ref: <id>`; na semana seguinte o verificador mede o resultado e marca `verified_pass` ou `rollback_triggered`.
+   - **Tier B (opcional — exige 2 flags!):** ligue `enable_kaizen_gcp_obs = true` no Stage 01 **e** `kaizen.enable_gcp_obs: true` em `.factory/[<prefix>/]factory.yaml` (ou legado `.factory/hub-project.yaml`) para registrar `<name_prefix>-kaizen@` e consultar Cloud Monitoring/Logging read-only.
+3. **Verificação Closed-Loop (`kaizen_verifier.py`):** PRs de melhoria carregam `Kaizen-Ref: <id>`; no ciclo seguinte o verificador mede o resultado e marca `verified_pass` ou `rollback_triggered`.
 4. **Escada de 4 Degraus:** (1) 1ª ocorrência → PR/REQ; (2) 2ª ocorrência → **teste/linter determinístico** (nunca empilhe mais texto no prompt!); (3) ajuste cirúrgico de skill/roster (teto 1.800 linhas); (4) destilação clean-room para o catálogo com `- source:`.
 
 ### 8.2 Overlay de Skills Sem Forkar o Pack
 
-Declare regras exclusivas do cliente em `.factory/hub-project.yaml` (`overlay_skills` + opcional `exclude_skills`) e sincronize com `bootstrap-hub-project.sh overlay-sync --kit /tmp/<pack>-kit --hub http://127.0.0.1:8080 --repo /caminho/do/repo`.
+Declare regras exclusivas do cliente em `.factory/[<prefix>/]factory.yaml` (ou legado `.factory/hub-project.yaml`, `overlay_skills` + opcional `exclude_skills`) e sincronize com `bootstrap-hub-project.sh overlay-sync --kit /tmp/<pack>-kit --hub http://127.0.0.1:8080 --repo /caminho/do/repo`.
 
-### 8.3 Ledger de Qualificação Live em GCP (`HC-01`–`HC-09`, `INV-16`)
+### 8.3 Ledger de Qualificação Live em GCP (`HC-01`–`HC-15`, `INV-16`)
 
-9 campanhas reais em projetos GCP efêmeros com 73 findings resolvidos e teardown verificado a `$0` ([HILLCLIMBING_CHARTER.md](HILLCLIMBING_CHARTER.md)):
+15 campanhas reais em projetos GCP efêmeros com `143+` testes unitários passando e teardown verificado a `$0` ([HILLCLIMBING_CHARTER.md](HILLCLIMBING_CHARTER.md)):
 
 | Campanha | Release | Cenário Validado ao Vivo | Principais Evoluções |
 | :--- | :--- | :--- | :--- |
@@ -581,16 +581,20 @@ Declare regras exclusivas do cliente em `.factory/hub-project.yaml` (`overlay_sk
 | **`HC-07`** | **`bife v0.5.0`** | Dual-runtime cold-start sanity gate (VM + GKE) | `0` Showstoppers, `5/5` gates PASS, teardown `$0`. |
 | **`HC-08`** | **`contra-filé v0.6.0`** | 2 projetos **sem Sandbox** (`enable_sandbox_project=false`) + `packs/generic` | 2 findings → qualificação E2E de `sw-*`, Knowledge Plane e Coordinator standby. |
 | **`HC-09`** | **`contra-filé v0.6.0`** | **5 repos públicos brownfield em paralelo no mesmo Hub** | 4 findings → resiliência a `409` concorrente e equilíbrio cognitivo `/grill-me`. |
+| **`HC-10`–`HC-12`** | **`costela v0.7.0`** | Cross-SA autônomo, multi-pack GKE/VM e isolamento de Sandbox Builder (`H3`) | `sandbox_builder` isolado no Sandbox, `ADK_AGENT_ENGINE_REGION`, `ge_export.py preflight` e `INV-18` Zero-Silent-403. |
+| **`HC-13`** | **`costela v0.7.0`** | `scion v0.4.0-preview.4` + External Delta Watcher (`M3.7`) + `daily-kaizen` | `web.decisions`/`hub.artifacts`/`lifecycle.never_suspend` nativos, Delta Watcher em Cloud Run privado + Scheduler + Direct VPC Egress. |
+| **`HC-14`** | **`costela + Wave 1`** | Hardening de segurança Wave 1 + alinhamento upstream (`M14.1`–`M14.5`) | `16/18` first-pass, 3 findings resolvidos, login-shell `PATH` no `base.Dockerfile`. |
+| **`HC-15`** | **`costela + Wave 2`** | Lean onboarding (`factory.yaml`, `lean` 5 papéis, 2-block `/grill-me`, `validate`) + `1 Hub → N Factories` (`platform-init` vs. `apply`) | `15/18` first-pass, 4 findings resolvidos, `143/143` testes verdes e teardown `$0`. |
 
 ### 8.4 Roadmap Público
 
 - **Issue `#1` — Automated Upstream Dependency Upgrades & Live Canaries** (`https://github.com/carlosmscabral/gcp-fde-factories/issues/1`): sync semanal de `scion`, `agent-team`, `agents-cli`, `cxas-scrapi` + checker live para `canaries/scion/`.
-- **Issue `#2` — Provider-Agnostic External Delta Watcher (Cloud Run + Cloud Scheduler)** (`https://github.com/carlosmscabral/gcp-fde-factories/issues/2`): evolui o protótipo `scripts/delta-watcher/watcher.py` para serviço Cloud Run 0-token (GitHub, ADO, GitLab, Jira).
+- **Issue `#2` — Provider-Agnostic External Delta Watcher (Cloud Run + Cloud Scheduler)** (`https://github.com/carlosmscabral/gcp-fde-factories/issues/2`): **Implementada e qualificada em `HC-13 M3.7`** — serviço Cloud Run privado 0-token + Cloud Scheduler + Direct VPC Egress + `delta-watcher-messenger` OIDC (habilitado via `enable_delta_watcher = true`).
 - **Issue `#3` — Integração CodeMender na Camada de Segurança** (`https://github.com/carlosmscabral/gcp-fde-factories/issues/3`): adoção opt-in do `cm` CLI (Gemini Enterprise Agent Platform — Public Preview) no `security-auditor` e CI WIF (SARIF v2.1.0), com SA dedicada preservando `INV-03`/`INV-04`.
 
 ### 8.5 Referências Oficiais
 
-- **Scion `v0.4.0-preview.3`:** [Overview](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.3/docs-site/src/content/docs/overview.md), [Choosing a Mode](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.3/docs-site/src/content/docs/choosing-a-mode.md), [Core Concepts](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.3/docs-site/src/content/docs/concepts.md), [Workspaces](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.3/docs-site/src/content/docs/local/workspace.md), [Artifacts](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.3/docs-site/src/content/docs/hosted/user/artifacts.md), [Messaging & Decisions](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.3/docs-site/src/content/docs/hosted/user/messaging.md), [Permissions & Roles](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.3/docs-site/src/content/docs/hosted/ha/permissions.md), [Custom Images](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.3/docs-site/src/content/docs/local/custom-images.md), [Lifecycle & Triage](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.3/docs-site/src/content/docs/local/agent-lifecycle.md) e [Coding Agent CLI](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.3/docs-site/src/content/docs/hosted/user/coding-agent-cli.md).
+- **Scion `v0.4.0-preview.4`:** [Overview](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.4/docs-site/src/content/docs/overview.md), [Choosing a Mode](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.4/docs-site/src/content/docs/choosing-a-mode.md), [Core Concepts](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.4/docs-site/src/content/docs/concepts.md), [Workspaces](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.4/docs-site/src/content/docs/local/workspace.md), [Artifacts](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.4/docs-site/src/content/docs/hosted/user/artifacts.md), [Messaging & Decisions](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.4/docs-site/src/content/docs/hosted/user/messaging.md), [Permissions & Roles](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.4/docs-site/src/content/docs/hosted/ha/permissions.md), [Custom Images](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.4/docs-site/src/content/docs/local/custom-images.md), [Lifecycle & Triage](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.4/docs-site/src/content/docs/local/agent-lifecycle.md) e [Coding Agent CLI](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.4/docs-site/src/content/docs/hosted/user/coding-agent-cli.md).
 - **Hierarquia SEP (`scion-frontiers/agent-team`):** [Repositório @ `08faf48`](https://github.com/scion-frontiers/agent-team/tree/08faf48269da7d8dd0a20c4e5ca5093afb37495d) e [SEP `SKILL.md`](https://github.com/scion-frontiers/agent-team/blob/08faf48269da7d8dd0a20c4e5ca5093afb37495d/skills/software-engineering-process/SKILL.md).
 - **ADK & `google/agents-cli`:** [google/agents-cli](https://github.com/google/agents-cli) e [ADK Docs](https://google.github.io/adk-docs/).
 - **Documentação Normativa deste Catálogo:** [INVARIANTS.md](INVARIANTS.md), [docs/adr/README.md](adr/README.md), [deploy/ENTERPRISE_PREREQUISITES.md](../deploy/ENTERPRISE_PREREQUISITES.md) e [HILLCLIMBING_CHARTER.md](HILLCLIMBING_CHARTER.md).

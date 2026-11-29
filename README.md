@@ -2,7 +2,7 @@
 
 **Reusable Autonomous Software Factories for Google Cloud Forward Deployed Engineers (FDEs)** — built on **Google Cloud Scion (`v0.4.0-preview.4`)**, **`scion-frontiers/agent-team` (SEP)**, **Vertex AI-first generic model tiers**, **split-SA Sandbox verification**, **zero-token External Delta Watcher (`M3.7`)**, **closed-loop Kaizen**, and **zero-overwrite Brownfield onboarding**.
 
-> **Release `costela` (`v0.7.0` + `HC-13`):** Adds `scion v0.4.0-preview.4` defaults (`web.decisions`, `hub.artifacts`, `web.artifact_review_editor`, `hub.artifact_archive`, `lifecycle.never_suspend`), opt-in zero-token External Delta Watcher (Cloud Scheduler + Private Cloud Run + GCS `ifGenerationMatch` + Direct VPC Egress + 2-permission `delta-watcher-messenger` OIDC), default Sandbox Agent Registry & App Hub APIs/RBAC, Sandbox Builder isolation (`H3`), permanent `daily-kaizen` (`00:00 BRT`), and `INV-18` Zero-Silent-403 runtime auditing ([Enterprise GCP Prerequisites Checklist](deploy/ENTERPRISE_PREREQUISITES.md) | [Hillclimbing Qualification Ledger](docs/HILLCLIMBING_CHARTER.md)).
+> **Release `costela` (`v0.7.0` + Wave 1 `HC-14` + Wave 2 `HC-15`):** Verified across **15 live Hillclimbing runs** (`HC-01`–`HC-15`) and **143+ passing tests**. Adds `scion v0.4.0-preview.4` defaults (`web.decisions`, `hub.artifacts`, `web.artifact_review_editor`, `hub.artifact_archive`, `lifecycle.never_suspend`), **1 Hub → N Factories** separation (Phase A `platform-init` 1× vs. Phase B `apply` N×), unified `.factory/[<prefix>/]factory.yaml` config, 2-block / 8-question `/grill-me`, `roster.preset: lean` (5 roles default) vs. `full`, unified `factory_onboard.py validate`, opt-in zero-token External Delta Watcher (`M3.7`), Sandbox Builder isolation (`H3`), permanent `daily-kaizen` (`00:00 BRT`), and `INV-18`–`INV-20` guardrails ([Enterprise GCP Prerequisites Checklist](deploy/ENTERPRISE_PREREQUISITES.md) | [Platform Hub Setup](docs/PLATFORM_HUB_SETUP.md) | [Hillclimbing Qualification Ledger](docs/HILLCLIMBING_CHARTER.md)).
 
 ---
 
@@ -31,7 +31,7 @@ flowchart TB
     end
 
     subgraph L3["Layer 3 — Customer Repo Overlay (.factory/)"]
-        OV["hub-project.yaml • factory-profile.yaml<br/>knowledge-index.yaml • knowledge/* • waves/wave-1.yaml<br/>Conditional Dockerfile.customer"]
+        OV[".factory/[&lt;prefix&gt;/]factory.yaml (v2 primary)<br/>AGENTS.md &lt;= 6 KB • wave_0 folded • Conditional Dockerfile.customer<br/>(v1 hub-project.yaml / factory-profile.yaml compat shim)"]
     end
 
     subgraph DELIV["3-Stage Customer GCP Delivery (deploy/)"]
@@ -65,13 +65,13 @@ flowchart TB
 | **Hub Skill Bank** | **11** skills (5 project + 6 role-scoped) | **18** skills (5 project + 13 role-scoped incl. 7 `agents-cli`) | **10** skills (4 project + 6 role-scoped SEP/Kaizen) | `0` |
 | **Pinned Toolchain** | `cxas-scrapi==1.11.0` + `/opt/gecx-foundry` | `google-adk[eval,a2a]==2.15.0` + `google-agents-cli==1.15.0` | Lean `core-gcp-fde-base` + `.factory/Dockerfile.customer` | `core-gcp-fde-base` |
 | **Verification & Janitor** | CES `evaluationRuns` + `sandbox_janitor.py` | Vertex AI `reasoningEngines` + Discovery Engine `v1alpha` + `sandbox_janitor.py` | Profile-driven `generic_sandbox_gate.py` L1/L2 (`--base-ref`) + Cloud Run `sandbox_janitor.py` | Custom runner |
-| **CI PR Gate & Tracker** | `gecx-verdict-gate.yml` (GitHub Issues/PRs) | `adk-verdict-gate.yml` (GitHub Issues/PRs) | `generic_sandbox_gate.py` + `kp-check` (GitHub Issues or `.factory/waves/wave-1.yaml` seed for ADO/GitLab/Git) | — |
+| **CI PR Gate & Tracker** | `gecx-verdict-gate.yml` (GitHub Issues/PRs) | `adk-verdict-gate.yml` (GitHub Issues/PRs) | `generic_sandbox_gate.py` + `factory_onboard.py validate` (GitHub Issues or `wave_1`/`wave_0` in `.factory/[<prefix>/]factory.yaml` for ADO/GitLab/Git) | — |
 
 ---
 
 ## 3. Opinionated Vertex AI Model Routing (Generic Scion Tiers)
 
-All packs default to **Vertex AI** (`auth_selected_type: vertex-ai`, zero static API keys, `global` endpoint with regional override) and route roles through Scion's **generic semantic tiers** (`small`, `medium`, `large`, `extra-large`) plus canonical `thinking_level` (`0–100`). Concrete model IDs evolve automatically as upstream Scion releases update their alias table, while any role may still pin an explicit Vertex AI model ID in `.factory/hub-project.yaml`.
+All packs default to **Vertex AI** (`auth_selected_type: vertex-ai`, zero static API keys, `global` endpoint with regional override) and route roles through Scion's **generic semantic tiers** (`small`, `medium`, `large`, `extra-large`) plus canonical `thinking_level` (`0–100`). Concrete model IDs evolve automatically as upstream Scion releases update their alias table, while any role may still pin an explicit Vertex AI model ID in `.factory/[<prefix>/]factory.yaml` (or legacy `.factory/hub-project.yaml`).
 
 | Diversity Profile | Default? | Builder / Architect | Code Reviewer / Security Auditor | Doc Writer | Model Garden Requirement |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -87,14 +87,14 @@ All packs default to **Vertex AI** (`auth_selected_type: vertex-ai`, zero static
 
 ```mermaid
 flowchart LR
-    D0["Day-0 Brownfield Scan<br/>factory_onboard.py scan<br/>(0 tokens)"] --> GRILL["PO /grill-me Interview<br/>Express 10m or Complete 25m"]
-    GRILL --> READY{"Readiness Gate<br/>check --json"}
-    READY -->|"ready=false"| GRILL
-    READY -->|"ready=true"| EMIT["Emit Layer 3 Overlay<br/>.factory/ + AGENTS.md block"]
-    EMIT --> BOOT["Stage 03 Apply<br/>Harnesses + Templates + SAs<br/>+ weekly-kaizen cron"]
+    D0["Day-0 Brownfield Scan<br/>factory_onboard.py scan<br/>(0 tokens)"] --> GRILL["2-Block / 8-Q /grill-me<br/>lean (5 roles) or full"]
+    GRILL --> EMIT["Emit Layer 3 Overlay<br/>.factory/[&lt;prefix&gt;/]factory.yaml<br/>+ AGENTS.md &lt;= 6 KB"]
+    EMIT --> READY{"Unified Gate<br/>factory_onboard.py validate"}
+    READY -->|"fail"| GRILL
+    READY -->|"pass"| BOOT["Phase A platform-init (1x)<br/>-> Phase B Stage 03 apply (Nx)<br/>+ daily-kaizen (00:00 BRT)"]
     BOOT --> BUILD["SEP Agent Team<br/>Investigate -> Design -> Code<br/>-> Blind Review -> Split-SA Sandbox"]
     BUILD --> PR["GitHub PR + Verdict Gate<br/>Live API Proof + always() Janitor"]
-    PR -->|"Merge + Kaizen-Ref"| KZ["Weekly Closed-Loop Kaizen<br/>kaizen_collect.py + kaizen_verifier.py<br/>verified_pass / rollback_triggered"]
+    PR -->|"Merge + Kaizen-Ref"| KZ["Daily Closed-Loop Kaizen (00:00 BRT)<br/>kaizen_collect.py + kaizen_verifier.py<br/>verified_pass / rollback_triggered"]
     KZ -.->|"Approved Hygiene PR"| BUILD
 ```
 
@@ -121,10 +121,10 @@ uv pip install --python .venv/bin/python -e ".[dev]"
 ./build.sh --release-kit packs/adk     --out /tmp/adk-kit
 ./build.sh --release-kit packs/generic --out /tmp/generic-kit
 
-# 5. Scan an existing customer repository and emit a pre-filled draft profile (0 tokens)
+# 5. Scan an existing customer repository and emit a pre-filled Wave 2 factory draft (0 tokens)
 .venv/bin/python core-gcp-fde/scripts/factory_onboard.py scan \
   --repo /path/to/customer-repo \
-  --pack generic --track complete --emit-draft /tmp/profile-draft.yaml --json
+  --pack generic --roster-preset lean --emit-draft /tmp/factory-draft.yaml --json
 ```
 
 ---
@@ -133,18 +133,19 @@ uv pip install --python .venv/bin/python -e ".[dev]"
 
 | Area | Guide / Sub-README | What You Will Find |
 | :--- | :--- | :--- |
-| **Core Layer (Layer 1)** | [`core-gcp-fde/README.md`](core-gcp-fde/README.md) | 5 core skills, 6-pillar `/grill-me` bank, Vertex AI harness configs, Kaizen collector/verifier, Brownfield scanner & emitter |
+| **Core Layer (Layer 1)** | [`core-gcp-fde/README.md`](core-gcp-fde/README.md) | 5 core skills, 2-block / 8-question `/grill-me` bank, Vertex AI harness configs, Kaizen collector/verifier, Brownfield scanner & emitter |
 | **GECX Pack (Layer 2)** | [`packs/gecx/README.md`](packs/gecx/README.md) | 16 `gecx-*` templates, 11 skills, `cxas 1.11.0`, split-SA CES Sandbox sequence, audio `BidiRunSession` |
 | **ADK Pack (Layer 2)** | [`packs/adk/README.md`](packs/adk/README.md) | 16 `adk-*` templates, 18 skills (`agents-cli`), Dockerfile-first deploy, dual `GE App` export (`agent_engine` & `a2a`) |
-| **Generic Pack (Layer 2)** | [`packs/generic/README.md`](packs/generic/README.md) | 15 `sw-*` SEP templates, 10 skills, lean `core-gcp-fde-base` image, profile-driven `generic_sandbox_gate.py`, non-GitHub `wave-1.yaml` queue |
-| **3-Stage Deployment** | [`deploy/README.md`](deploy/README.md) | Stage 01 Terraform Landing Zone, Stage 02 `lite-vm` / `ha-gke` (Preview), Stage 03 image rebuild vs. mirror & Hub bootstrap |
-| **JSON Contracts** | [`schemas/README.md`](schemas/README.md) | Producer-to-consumer contract map across all 8 JSON Schemas (`Draft 2020-12`) |
-| **Drift Canaries** | [`canaries/README.md`](canaries/README.md) | Upstream CLI/API snapshot guards for `scion`, `cxas-scrapi`, and Discovery Engine `v1alpha` |
-| **Operations Manual** | [`docs/AGENT_AUTHORING_AND_OPERATIONS.md`](docs/AGENT_AUTHORING_AND_OPERATIONS.md) | Comprehensive Scion `v0.4.0-preview.3+` & multi-pack (`gecx`, `adk`, `generic`) didactic guide: IAP Web UI, filesystem, Artifacts/Decisions, `/grill-me`, Knowledge Plane, Kaizen, HC-01–12 & Day-2 triage |
+| **Generic Pack (Layer 2)** | [`packs/generic/README.md`](packs/generic/README.md) | 15 `sw-*` SEP templates (`lean` 5-role default or `full`), 10 skills, lean `core-gcp-fde-base` image, profile-driven `generic_sandbox_gate.py`, folded `wave_1`/`wave_0` queue |
+| **3-Stage Deployment** | [`deploy/README.md`](deploy/README.md) | Stage 01 Terraform Landing Zone, Stage 02 `lite-vm` / `ha-gke` (Preview), Stage 03 image rebuild vs. mirror, Phase A `platform-init` (1×) & Phase B `apply` (N×) |
+| **Platform / Hub Setup (1 Hub → N Factories)** | [`docs/PLATFORM_HUB_SETUP.md`](docs/PLATFORM_HUB_SETUP.md) | Phase A 1× `platform-init` vs. Phase B N× per-factory onboarding and multi-factory isolation |
+| **JSON Contracts** | [`schemas/README.md`](schemas/README.md) | Producer-to-consumer contract map across all 9 JSON Schemas (`Draft 2020-12`, incl. `factory.schema.json`) |
+| **Drift Canaries** | [`canaries/README.md`](canaries/README.md) | Upstream CLI/API snapshot guards for `scion v0.4.0-preview.4`, `cxas-scrapi`, and Discovery Engine `v1alpha` |
+| **Operations Manual** | [`docs/AGENT_AUTHORING_AND_OPERATIONS.md`](docs/AGENT_AUTHORING_AND_OPERATIONS.md) | Comprehensive Scion `v0.4.0-preview.4` & multi-pack (`gecx`, `adk`, `generic`) didactic guide: IAP Web UI, filesystem, Artifacts/Decisions, 2-block `/grill-me`, Knowledge Plane, `daily-kaizen`, `HC-01`–`HC-15` & Day-2 triage |
 | **GCP Setup Architectures (Interactive HTML)** | [`docs/gcp-factory-architectures.html`](docs/gcp-factory-architectures.html) | Self-contained offline interactive white-paper walkthrough of every GCP component, IAM boundary, and network flow across all 3 setups: 2-Project Generic No-Sandbox, 3-Project Lite VM + Sandbox (ADK/GECX), and 3-Project Enterprise HA GKE |
 | **Landing Zone & Org Policies** | [`docs/CUSTOMER_LANDING_ZONE_REQUIREMENTS.md`](docs/CUSTOMER_LANDING_ZONE_REQUIREMENTS.md) | 3/2/1-project & optional no-Sandbox topologies, APIs, Split-SA isolation (`vertexInferencePredict`, `adk_runtime`, `generic`), Org Policy matrix & FinOps guardrails |
 | **Hands-On Walkthrough** | [`docs/HANDS_ON_WALKTHROUGH.md`](docs/HANDS_ON_WALKTHROUGH.md) | Step-by-step zero-to-teardown walkthrough across `gecx`, `adk`, and `generic` paired with `./scripts/hands-on-walkthrough.sh` |
-| **Formal Kaizen & Brownfield Spec** | [`docs/specs/SPEC_KAIZEN_AND_BROWNFIELD_ONBOARDING.md`](docs/specs/SPEC_KAIZEN_AND_BROWNFIELD_ONBOARDING.md) | Formal ASD-STE100 baseline specification for `v0.3.0` + `v0.4.0` (extended by `ADR-014`–`ADR-016` for `v0.5.0`/`v0.6.0`) |
-| **Architecture Decision Records** | [`docs/adr/README.md`](docs/adr/README.md) | Formal traceable ADRs (`ADR-001`–`ADR-016`) governing boundaries, IAM, Vertex AI, native ADK, cognitive onboarding, and `packs/generic` |
-| **Architectural Invariants** | [`docs/INVARIANTS.md`](docs/INVARIANTS.md) | 18 enforceable invariants (`INV-01`–`INV-18`) traced to `ADR-001`–`ADR-016`, code paths, and automated tests |
-| **Hillclimbing Charter** | [`docs/HILLCLIMBING_CHARTER.md`](docs/HILLCLIMBING_CHARTER.md) | Functional-first live GCP qualification program (`HC-01`–`HC-13`, VM+GECX, GKE+ADK, Generic no-Sandbox, 5-repo shared Hub, `M3.7` Delta Watcher, Agent Registry, `INV-18` Zero-Silent-403, `$0` teardown proof) |
+| **Formal Kaizen & Brownfield Spec** | [`docs/specs/SPEC_KAIZEN_AND_BROWNFIELD_ONBOARDING.md`](docs/specs/SPEC_KAIZEN_AND_BROWNFIELD_ONBOARDING.md) | Formal ASD-STE100 baseline specification for `v0.3.0` + `v0.4.0` (extended by `ADR-014`–`ADR-020` for `v0.5.0`–`v0.7.0+`) |
+| **Architecture Decision Records** | [`docs/adr/README.md`](docs/adr/README.md) | Formal traceable ADRs (`ADR-001`–`ADR-020`) governing boundaries, IAM, Vertex AI, native ADK, cognitive onboarding, `packs/generic`, and Wave 1/Wave 2 |
+| **Architectural Invariants** | [`docs/INVARIANTS.md`](docs/INVARIANTS.md) | 20 enforceable invariants (`INV-01`–`INV-20`) traced to `ADR-001`–`ADR-020`, code paths, and automated tests |
+| **Hillclimbing Charter** | [`docs/HILLCLIMBING_CHARTER.md`](docs/HILLCLIMBING_CHARTER.md) | Functional-first live GCP qualification program (`HC-01`–`HC-15`, 15 live runs, 143+ tests: VM+GECX, GKE+ADK, Generic no-Sandbox, 5-repo shared Hub, `M3.7` Delta Watcher, Wave 1 `HC-14`, Wave 2 `HC-15`, `$0` teardown proof) |

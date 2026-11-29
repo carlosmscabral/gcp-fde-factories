@@ -109,13 +109,13 @@ def test_hc11_f5_remote_smoke_rejects_error_code_even_in_multi_event_stream() ->
     assert _stream_has_non_empty_content(f"data: {ok_event}\ndata: {err_404}\n") is False
     assert _stream_has_non_empty_content(f"data: {ok_event}\n") is True
 
-    re_name = "projects/111111111111/locations/us-central1/reasoningEngines/1000000000000000002"
+    re_name = "projects/111111111111/locations/us-central1/reasoningEngines/1000000000000000001"
 
     def post_404(url: str, headers: dict[str, str], body: dict[str, object]) -> tuple[int, str]:
         if url.endswith(":query"):
             return 200, json.dumps({"output": {"id": "7701880318923374592"}})
         return 200, err_404
 
-    ok, detail = run_remote_agent_engine_smoke(re_name, "tok", "demo-hc11-sbx", post_fn=post_404)
+    ok, detail = run_remote_agent_engine_smoke(re_name, "tok", "example-sbx", post_fn=post_404)
     assert ok is False
     assert "NOT_FOUND" in detail

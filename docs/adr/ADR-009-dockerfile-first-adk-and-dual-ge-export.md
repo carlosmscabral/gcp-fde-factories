@@ -1,8 +1,9 @@
 # ADR-009: Dockerfile-First ADK and Dual Gemini Enterprise Export
 
-- **Status:** Accepted (amended by [ADR-014](ADR-014-agents-cli-native-adk-scaffold.md))
+- **Status:** Accepted
 - **Date:** 2026-11-24
 - **Invariants:** [INV-13](../INVARIANTS.md#inv-13-dockerfile-first-adk-packaging-and-dual-ge-export)
+- **Amended by:** [ADR-014](ADR-014-agents-cli-native-adk-scaffold.md)
 
 ## Context
 

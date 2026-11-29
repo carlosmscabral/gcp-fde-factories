@@ -31,8 +31,6 @@ from scripts.lib.schema_validator import validate_against_schema
 
 START_MARKER = "<!-- gcp-fde-factory:start -->"
 END_MARKER = "<!-- gcp-fde-factory:end -->"
-START_LINE_RE = re.compile(r"^[ \t]*<!-- gcp-fde-factory:start -->[ \t]*$", re.MULTILINE)
-END_LINE_RE = re.compile(r"^[ \t]*<!-- gcp-fde-factory:end -->[ \t]*$", re.MULTILINE)
 GENERATED_DOCKERFILE_HEADER = "# Conditional Layer 3 derived customer image"
 
 

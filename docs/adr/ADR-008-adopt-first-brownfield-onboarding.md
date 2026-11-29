@@ -1,8 +1,9 @@
 # ADR-008: Adopt-First Brownfield Onboarding
 
-- **Status:** Accepted (amended by [ADR-015](ADR-015-cognitive-brownfield-adaptation-and-contract-validators.md))
+- **Status:** Accepted
 - **Date:** 2026-11-23
-- **Invariants:** [INV-12](../INVARIANTS.md#inv-12-non-destructive-brownfield-onboarding-and-config-schema)
+- **Invariants:** [INV-12](../INVARIANTS.md#inv-12-non-destructive-brownfield-onboarding-and-strict-day-0-validators)
+- **Amended by:** [ADR-015](ADR-015-cognitive-brownfield-adaptation-and-contract-validators.md), [ADR-016](ADR-016-structured-onboarding-knowledge-plane-and-generic-pack.md), [ADR-019](ADR-019-wave2-unified-factory-yaml-and-multifactory-hub.md)
 
 ## Context
 
