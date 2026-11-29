@@ -116,10 +116,11 @@ def test_parse_hub_project_sets_agy_adc_auth_for_antigravity(tmp_path: pathlib.P
 def test_stage03_bootstrap_resolves_dot_scion_project_id_and_hardening_helpers() -> None:
     """Confirms Stage 03 reads .scion/project-id, registers coordinator SA, checks GITHUB_TOKEN, and prints CI vars."""
     script_path = REPO_ROOT / "deploy/03-hub-bootstrap/bootstrap-hub-project.sh"
-    text = script_path.read_text(encoding="utf-8")
+    hub_api_path = REPO_ROOT / "deploy/03-hub-bootstrap/lib/hub_api.sh"
+    text = script_path.read_text(encoding="utf-8") + "\n" + hub_api_path.read_text(encoding="utf-8")
 
     # Syntax check via bash -n.
-    res = subprocess.run(["bash", "-n", str(script_path)], capture_output=True, text=True, check=False)
+    res = subprocess.run(["bash", "-n", str(script_path), str(hub_api_path)], capture_output=True, text=True, check=False)
     assert res.returncode == 0, res.stderr
 
     assert ".scion/project-id" in text

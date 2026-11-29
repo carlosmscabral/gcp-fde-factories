@@ -7,6 +7,8 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=lib/hub_api.sh
+source "${SCRIPT_DIR}/lib/hub_api.sh"
 ACTION="${1:-}"
 KIT_DIR=""
 LANDING_ZONE_JSON=""
@@ -15,14 +17,18 @@ PROJECT_SLUG=""
 TARGET_REPO=""
 CONFIG_PATH=""
 GCLOUD_CONFIG=""
+BROKER_ID_OVERRIDE=""
 SKIP_CUSTOMER_IMAGE_BUILD="false"
 ALLOW_HUB_CUSTOMER_IMAGE_BUILD="false"
+ALLOW_HUB_EXPERIMENT_ENABLE="false"
+ALLOW_MISSING_PROJECT_LIMITS="false"
 HARNESS_IMAGE_TESTER=""
 BACKUP_DIR=""
 HARNESS_IMAGE_ANTIGRAVITY=""
 HARNESS_IMAGE_CLAUDE=""
 START_COORDINATOR="auto"
 ALLOW_UNPUSHED_FACTORY="false"
+RESOLVED_HUB_PROJECT_ID=""
 TMP_CLEANUP_DIRS=()
 PROJ_FLAGS=()
 
@@ -42,7 +48,8 @@ usage() {
 Usage: bootstrap-hub-project.sh <platform-init|preflight|plan|backup|apply|rollback|overlay-sync> \
   --kit <release-kit-dir> --hub <https-or-loopback-url> \
   [--landing-zone <landing-zone-outputs.json>] [--repo <target-repo-dir>] [--config <.factory/[<prefix>/]factory.yaml>] \
-  [--backup-dir <dir>] [--gcloud-config <name>] [--skip-customer-image-build] [--allow-hub-customer-image-build] \
+  [--project <slug>] [--broker <broker-id>] [--backup-dir <dir>] [--gcloud-config <name>] \
+  [--skip-customer-image-build] [--allow-hub-customer-image-build] [--allow-hub-experiment-enable] [--allow-missing-project-limits] \
   [--harness-image-antigravity <digest-or-registry-ref>] [--harness-image-claude <digest-or-registry-ref>] \
   [--start-coordinator | --no-start-coordinator] [--allow-unpushed-factory]
 EOF
@@ -59,8 +66,11 @@ while [[ $# -gt 0 ]]; do
     --repo) TARGET_REPO="$2"; shift 2 ;;
     --config) CONFIG_PATH="$2"; shift 2 ;;
     --gcloud-config) GCLOUD_CONFIG="$2"; shift 2 ;;
+    --broker) BROKER_ID_OVERRIDE="$2"; shift 2 ;;
     --skip-customer-image-build) SKIP_CUSTOMER_IMAGE_BUILD="true"; shift ;;
     --allow-hub-customer-image-build) ALLOW_HUB_CUSTOMER_IMAGE_BUILD="true"; shift ;;
+    --allow-hub-experiment-enable) ALLOW_HUB_EXPERIMENT_ENABLE="true"; shift ;;
+    --allow-missing-project-limits) ALLOW_MISSING_PROJECT_LIMITS="true"; shift ;;
     --backup-dir) BACKUP_DIR="$2"; shift 2 ;;
     --harness-image-antigravity) HARNESS_IMAGE_ANTIGRAVITY="$2"; shift 2 ;;
     --harness-image-claude) HARNESS_IMAGE_CLAUDE="$2"; shift 2 ;;
@@ -143,9 +153,28 @@ do_preflight() {
   fi
   echo "PREFLIGHT OK: Scion $version_out matched compat.yaml tested list."
   if [[ ! -d ".scion" && ( -z "$TARGET_REPO" || ! -d "$TARGET_REPO/.scion" ) ]]; then
-    echo "PREFLIGHT NOTE: No local .scion grove detected in $(pwd). Run apply from a linked Scion project directory so project-scoped commands succeed."
+    if [[ -n "$TARGET_REPO" && -n "${SCION_HUB_TOKEN:-}" ]]; then
+      echo "PREFLIGHT NOTE: No local .scion grove detected in $(pwd). Apply will register and link the remote Hub project via API (Dockerless mode)."
+    else
+      echo "PREFLIGHT NOTE: No local .scion grove detected in $(pwd). Run apply from a linked Scion project directory or export SCION_HUB_TOKEN for Dockerless remote linking."
+    fi
   fi
   scion hub status --hub "$HUB_URL"
+  if [[ "$ACTION" == "preflight" ]]; then
+    if [[ -n "$TARGET_REPO" && ( -n "$CONFIG_PATH" || -f "$TARGET_REPO/.factory/factory.yaml" || -f "$TARGET_REPO/.factory/hub-project.yaml" ) ]]; then
+      local pre_pack pre_cfg pre_existing_hub
+      pre_pack="$(jq -re '.pack' "$KIT_DIR/manifest.json")"
+      pre_cfg="$(parse_repo_cfg "$pre_pack")"
+      pre_existing_hub="$(jq -r '(.existing_hub // false) | tostring' <<< "$pre_cfg")"
+      if [[ "$pre_existing_hub" == "true" ]]; then
+        check_never_suspend_experiment "check"
+      else
+        echo "PREFLIGHT NOTE: Dedicated Hub (existing_hub=false) enables lifecycle.never_suspend during Stage 03 apply."
+      fi
+    else
+      check_never_suspend_experiment "check"
+    fi
+  fi
 }
 
 do_plan() {
@@ -189,10 +218,10 @@ do_plan() {
   else
     echo "sandbox_service_accounts=skip"
   fi
-  if [[ "$START_COORDINATOR" == "false" || -z "$TARGET_REPO" || ( "$START_COORDINATOR" == "auto" && "$has_brief" != "true" ) ]]; then
-    echo "coordinator_auto_start=skip (${coord_tpl})"
-  else
+  if will_start_coordinator_for_cfg "$pack_prefix" "$repo_cfg"; then
     echo "coordinator_auto_start=enabled (${coord_tpl}, standby via --task-file)"
+  else
+    echo "coordinator_auto_start=skip (${coord_tpl})"
   fi
   echo "=== PLAN: Current Hub Template Status ==="
   scion templates status --hub "$HUB_URL" || true
@@ -222,74 +251,16 @@ do_backup() {
   echo "BACKUP COMPLETE: $dir (templates_backed_up=$pulled)"
 }
 
-UUID_REGEX='^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
-
-validate_uuid_or_fail() {
-  local val="$1" src="$2"
-  if [[ ! "$val" =~ $UUID_REGEX ]]; then
-    echo "ERROR: Invalid Hub project UUID '${val}' from ${src}." >&2
-    return 1
-  fi
-}
-
-resolve_project_id() {
-  # Resolves and UUID-validates the Hub project UUID with strict precedence and mismatch checks (HC-10 F3, HC-11 F3, costela H4).
-  # If TARGET_REPO is provided, reads only TARGET_REPO/.scion/ (never CWD).
-  # If --project <slug> is provided, verifies the slug resolves to the exact same UUID so writes never split-brain.
-  local env_pid="${SCION_HUB_PROJECT_ID:-}" file_pid="" slug_pid=""
-  if [[ -n "$env_pid" ]]; then
-    echo "WARNING: Inherited SCION_HUB_PROJECT_ID='${env_pid}' from parent shell; validating before use." >&2
-    validate_uuid_or_fail "$env_pid" "SCION_HUB_PROJECT_ID" || return 1
-  fi
-
-  local base_dir="."
-  if [[ -n "$TARGET_REPO" ]]; then
-    base_dir="$TARGET_REPO"
-  fi
-  if [[ -f "${base_dir}/.scion/settings.yaml" ]]; then
-    require_cmd python3
-    file_pid="$(python3 "$SCRIPT_DIR/parse_hub_project.py" --read-scion-project-id "${base_dir}/.scion/settings.yaml")"
-  elif [[ -f "${base_dir}/.scion/project-id" ]]; then
-    file_pid="$(tr -d '[:space:]' < "${base_dir}/.scion/project-id")"
-  fi
-  if [[ -n "$file_pid" ]]; then
-    validate_uuid_or_fail "$file_pid" "${base_dir}/.scion" || return 1
-  fi
-
-  if [[ -n "$PROJECT_SLUG" && -n "${SCION_HUB_TOKEN:-}" ]]; then
-    slug_pid="$(curl -sf -H "Authorization: Bearer ${SCION_HUB_TOKEN}" "${HUB_URL%/}/api/v1/projects" \
-      | jq -r --arg s "$PROJECT_SLUG" '((if type == "array" then . else (.projects // .items // []) end)[] | select(.slug == $s or .name == $s) | .id) // empty' | head -n 1 || true)"
-    if [[ -n "$slug_pid" ]]; then
-      validate_uuid_or_fail "$slug_pid" "--project ${PROJECT_SLUG}" || return 1
-    fi
-  fi
-
-  if [[ -n "$slug_pid" && -n "$env_pid" && "$slug_pid" != "$env_pid" ]]; then
-    echo "ERROR: --project '${PROJECT_SLUG}' (${slug_pid}) conflicts with inherited SCION_HUB_PROJECT_ID (${env_pid})." >&2
-    return 1
-  fi
-  if [[ -n "$slug_pid" && -n "$file_pid" && "$slug_pid" != "$file_pid" ]]; then
-    echo "ERROR: --project '${PROJECT_SLUG}' (${slug_pid}) conflicts with ${base_dir}/.scion (${file_pid})." >&2
-    return 1
-  fi
-
-  local chosen="${slug_pid:-${file_pid:-$env_pid}}"
-  if [[ -n "$chosen" ]]; then
-    export SCION_HUB_PROJECT_ID="$chosen"
-    echo "$chosen"
-    return 0
-  fi
-  echo ""
-}
-
 warn_github_token_injection_mode() {
   # Checks whether the Hub project already uses an active Scion GitHub App (zero-PAT short-lived tokens)
   # before warning about missing GITHUB_TOKEN with injectionMode=always (HC-10 F4, Scion v0.4.0-preview.4, H3).
   local proj_id="$1"
   [[ -n "$proj_id" && -n "${SCION_HUB_TOKEN:-}" ]] || return 0
   validate_uuid_or_fail "$proj_id" "warn_github_token_injection_mode" || return 0
-  local proj_json gh_install_id="" gh_app_state=""
-  proj_json="$(curl -sf -H "Authorization: Bearer ${SCION_HUB_TOKEN}" "${HUB_URL%/}/api/v1/projects/${proj_id}" 2>/dev/null || true)"
+  local proj_json="" gh_install_id="" gh_app_state=""
+  if hub_api_request "GET" "/api/v1/projects/${proj_id}" 2>/dev/null && [[ "$HUB_HTTP_STATUS" =~ ^2[0-9][0-9]$ ]]; then
+    proj_json="$HUB_HTTP_BODY"
+  fi
   if [[ -n "$proj_json" ]]; then
     gh_install_id="$(jq -r '(.githubInstallationId // .github_installation_id // .project.githubInstallationId // .project.github_installation_id // "") | tostring' <<< "$proj_json" 2>/dev/null || echo "")"
     gh_app_state="$(jq -r '
@@ -301,8 +272,10 @@ warn_github_token_injection_mode() {
       return 0
     fi
   fi
-  local sec_json mode
-  sec_json="$(curl -sf -H "Authorization: Bearer ${SCION_HUB_TOKEN}" "${HUB_URL%/}/api/v1/secrets?scope=project&scopeId=${proj_id}" 2>/dev/null || true)"
+  local sec_json="" mode=""
+  if hub_api_request "GET" "/api/v1/secrets?scope=project&scopeId=${proj_id}" 2>/dev/null && [[ "$HUB_HTTP_STATUS" =~ ^2[0-9][0-9]$ ]]; then
+    sec_json="$HUB_HTTP_BODY"
+  fi
   [[ -n "$sec_json" ]] || return 0
   mode="$(jq -r '((.secrets // .)[]? | select(.key == "GITHUB_TOKEN") | (.injectionMode // .injection_mode)) // empty' <<< "$sec_json" | head -n 1 || true)"
   if [[ "$mode" != "always" ]]; then
@@ -629,9 +602,11 @@ ensure_delta_watcher_hub_rbac() {
   dw_sa="$(jq -r '.delta_watcher_sa_email.value // empty' "$LANDING_ZONE_JSON")"
   [[ -n "$dw_sa" ]] || return 0
 
-  # Provision user idempotently or look up an already-federated user record by email.
+  # Provision user idempotently or look up an already-federated user record by email (L1: zero argv token).
   local dw_uid="" users_json=""
-  users_json="$(curl -sf -H "Authorization: Bearer ${SCION_HUB_TOKEN}" "${HUB_URL%/}/api/v1/users" 2>/dev/null || true)"
+  if hub_api_request "GET" "/api/v1/users" 2>/dev/null && [[ "$HUB_HTTP_STATUS" =~ ^2[0-9][0-9]$ ]]; then
+    users_json="$HUB_HTTP_BODY"
+  fi
   if [[ -n "$users_json" ]]; then
     dw_uid="$(jq -r --arg e "$dw_sa" '(.users // .items // [])[] | select(.email == $e) | .id' <<< "$users_json" | head -n 1 || true)"
   fi
@@ -645,17 +620,16 @@ ensure_delta_watcher_hub_rbac() {
 
   # Ensure the custom 2-permission project role exists (agent.message + agent.read only).
   local roles_json="" role_id=""
-  roles_json="$(curl -sf -H "Authorization: Bearer ${SCION_HUB_TOKEN}" "${HUB_URL%/}/api/v1/admin/roles" 2>/dev/null || true)"
+  if hub_api_request "GET" "/api/v1/admin/roles" 2>/dev/null && [[ "$HUB_HTTP_STATUS" =~ ^2[0-9][0-9]$ ]]; then
+    roles_json="$HUB_HTTP_BODY"
+  fi
   if [[ -n "$roles_json" ]]; then
     role_id="$(jq -r '(.roles // .items // [])[] | select(.name == "delta-watcher-messenger") | .id' <<< "$roles_json" | head -n 1 || true)"
   fi
   if [[ -z "$role_id" ]]; then
-    role_id="$(curl -sf -X POST \
-      -H "Authorization: Bearer ${SCION_HUB_TOKEN}" \
-      -H "Content-Type: application/json" \
-      "${HUB_URL%/}/api/v1/admin/roles" \
-      -d '{"name":"delta-watcher-messenger","description":"Least-privilege External Delta Watcher wake-only role","scopeType":"project","permissions":["agent.message","agent.read"]}' 2>/dev/null \
-      | jq -r '.id // .role.id // empty' || true)"
+    if hub_api_request "POST" "/api/v1/admin/roles" '{"name":"delta-watcher-messenger","description":"Least-privilege External Delta Watcher wake-only role","scopeType":"project","permissions":["agent.message","agent.read"]}' 2>/dev/null && [[ "$HUB_HTTP_STATUS" =~ ^2[0-9][0-9]$ ]]; then
+      role_id="$(jq -r '.id // .role.id // empty' <<< "$HUB_HTTP_BODY" || true)"
+    fi
   fi
   if [[ -z "$role_id" ]]; then
     echo "WARNING: Hub /api/v1/admin/roles unavailable; bind delta-watcher-messenger manually for '${dw_sa}'." >&2
@@ -664,8 +638,9 @@ ensure_delta_watcher_hub_rbac() {
 
   # Bind delta-watcher-messenger strictly to this project UUID if not already present.
   local bindings_json="" existing_binding=""
-  bindings_json="$(curl -sf -H "Authorization: Bearer ${SCION_HUB_TOKEN}" \
-    "${HUB_URL%/}/api/v1/admin/role-bindings?principalType=user&principalId=${dw_uid}" 2>/dev/null || true)"
+  if hub_api_request "GET" "/api/v1/admin/role-bindings?principalType=user&principalId=${dw_uid}" 2>/dev/null && [[ "$HUB_HTTP_STATUS" =~ ^2[0-9][0-9]$ ]]; then
+    bindings_json="$HUB_HTTP_BODY"
+  fi
   if [[ -n "$bindings_json" ]]; then
     existing_binding="$(jq -r --arg rid "$role_id" --arg pid "$proj_id" \
       '(.bindings // .items // [])[] | select(.roleDefinitionId == $rid and .scopeType == "project" and .scopeId == $pid) | .id' \
@@ -675,29 +650,36 @@ ensure_delta_watcher_hub_rbac() {
     echo "EXISTING DELTA WATCHER RBAC: ${dw_sa} -> delta-watcher-messenger on project ${proj_id} (${existing_binding})"
     return 0
   fi
-  curl -sf -X POST \
-    -H "Authorization: Bearer ${SCION_HUB_TOKEN}" \
-    -H "Content-Type: application/json" \
-    "${HUB_URL%/}/api/v1/admin/role-bindings" \
-    -d "{\"principalType\":\"user\",\"principalId\":\"${dw_uid}\",\"roleDefinitionId\":\"${role_id}\",\"scopeType\":\"project\",\"scopeId\":\"${proj_id}\"}" >/dev/null
+  local bind_payload
+  bind_payload="$(jq -n --arg u "$dw_uid" --arg r "$role_id" --arg p "$proj_id" \
+    '{principalType:"user",principalId:$u,roleDefinitionId:$r,scopeType:"project",scopeId:$p}')"
+  hub_api_request "POST" "/api/v1/admin/role-bindings" "$bind_payload"
+  if [[ ! "$HUB_HTTP_STATUS" =~ ^2[0-9][0-9]$ ]]; then
+    echo "WARNING: Binding delta-watcher-messenger returned HTTP ${HUB_HTTP_STATUS}." >&2
+    return 0
+  fi
   echo "BOUND DELTA WATCHER RBAC: ${dw_sa} -> delta-watcher-messenger (agent.message, agent.read) on project ${proj_id}"
 }
 
 warn_adk_ge_license_preflight() {
   # Checks Discovery Engine project licenseConfigs on ADK sandboxes before waves start (HC-12 GE preflight).
-  # Uses operator gcloud credentials best-effort; never fails offline tests or blocks Agent Engine deploys.
+  # Uses operator gcloud credentials via 0600 curl config (zero argv token exposure, L1).
   local pack_name="$1"
   [[ "$pack_name" == "adk" && -n "$LANDING_ZONE_JSON" && -f "$LANDING_ZONE_JSON" ]] || return 0
   command -v gcloud >/dev/null 2>&1 || return 0
   command -v curl >/dev/null 2>&1 || return 0
-  local sbx_p sbx_num token lc_json active_cnt
+  local sbx_p sbx_num token lc_json active_cnt auth_cfg
   sbx_p="$(jq -r '.sandbox_project_id.value // empty' "$LANDING_ZONE_JSON")"
   sbx_num="$(jq -r '.sandbox_project_number.value // empty' "$LANDING_ZONE_JSON")"
   [[ -n "$sbx_p" ]] || return 0
   token="$(gcloud auth print-access-token 2>/dev/null || true)"
   [[ -n "$token" ]] || return 0
-  lc_json="$(curl -sf -H "Authorization: Bearer ${token}" -H "x-goog-user-project: ${sbx_p}" \
+  auth_cfg="$(mktemp)"
+  chmod 0600 "$auth_cfg"
+  printf 'header = "Authorization: Bearer %s"\n' "$token" > "$auth_cfg"
+  lc_json="$(curl -sf --max-time 15 -K "$auth_cfg" -H "x-goog-user-project: ${sbx_p}" \
     "https://discoveryengine.googleapis.com/v1alpha/projects/${sbx_num:-$sbx_p}/locations/global/licenseConfigs" 2>/dev/null || true)"
+  rm -f "$auth_cfg"
   [[ -n "$lc_json" ]] || return 0
   active_cnt="$(jq -r '[(.licenseConfigs // [])[] | select((.state // "") == "ACTIVE")] | length' <<< "$lc_json" 2>/dev/null || echo "")"
   if [[ "$active_cnt" == "0" ]]; then
@@ -892,8 +874,8 @@ ensure_coordinator_started() {
     return 0
   fi
 
-  # Protect the long-lived Coordinator from bulk `scion suspend --all` when running Scion v0.4.0-preview.4+.
-  if scion help start 2>&1 | grep -q -- '--never-suspend'; then
+  # Protect the long-lived Coordinator from bulk `scion suspend --all` when running Scion v0.4.0-preview.4+ (L3).
+  if scion_supports_never_suspend; then
     start_args+=(--never-suspend)
   fi
 
@@ -952,13 +934,23 @@ do_platform_init() {
 
 do_apply() {
   do_preflight
-  local pack_name pack_prefix repo_cfg mode max_dur max_turns max_calls auto_susp exclude_json
+  local pack_name pack_prefix repo_cfg mode max_dur max_turns max_calls auto_susp exclude_json existing_hub_pre
   pack_name="$(jq -re '.pack' "$KIT_DIR/manifest.json")"
   pack_prefix="$(jq -re '.pack_prefix // .pack' "$KIT_DIR/manifest.json")"
   repo_cfg="$(parse_repo_cfg "$pack_name")"
+  existing_hub_pre="$(jq -r '(.existing_hub // false) | tostring' <<< "$repo_cfg")"
   if [[ -n "$TARGET_REPO" ]]; then
     check_remote_factory_landed "$repo_cfg"
   fi
+  # Enforce lifecycle.never_suspend check on shared Hubs only when apply will actually start a Coordinator (M3).
+  if [[ "$existing_hub_pre" == "true" ]] && will_start_coordinator_for_cfg "$pack_prefix" "$repo_cfg"; then
+    if [[ "$ALLOW_HUB_EXPERIMENT_ENABLE" == "true" ]]; then
+      check_never_suspend_experiment "auto-enable"
+    else
+      check_never_suspend_experiment "check"
+    fi
+  fi
+  ensure_remote_hub_project "$repo_cfg"
 
   mode="$(jq -re '.mode' <<< "$repo_cfg")"
   max_dur="$(jq -re '.limits.default_max_duration' <<< "$repo_cfg")"
@@ -1167,6 +1159,7 @@ do_apply() {
   deploy_target="$(jq -r '.deploy_target // ""' <<< "$repo_cfg")"
   resolved_proj_id="$(resolve_project_id)"
   if [[ -n "$resolved_proj_id" ]]; then
+    RESOLVED_HUB_PROJECT_ID="$resolved_proj_id"
     export SCION_HUB_PROJECT_ID="$resolved_proj_id"
   fi
   if [[ -n "$LANDING_ZONE_JSON" ]]; then
@@ -1214,9 +1207,15 @@ do_apply() {
   fi
 
   # 5. Apply Hub-global security, FinOps, and telemetry settings ONLY on dedicated Hubs (existing_hub=false, H4).
-  # Shared Hubs manage these once via Phase A `bootstrap-hub-project.sh platform-init`.
+  # On shared Hubs (existing_hub=true), preserve Hub globals and apply per-project cost ceilings fail-closed (M1).
   if [[ "$existing_hub" == "true" ]]; then
     echo "SKIP Hub-global settings, experiments, and telemetry updates (existing_hub=true; managed once via platform-init)."
+    local proj_limit_target="${PROJECT_SLUG:-${RESOLVED_HUB_PROJECT_ID:-${resolved_proj_id:-}}}"
+    local isolated_hc=""
+    if [[ "$hc_prefix" != "$pack_prefix" ]]; then
+      isolated_hc="${hc_prefix}-${default_harness}"
+    fi
+    apply_project_scoped_limits "$proj_limit_target" "$max_dur" "$max_turns" "$max_calls" "$isolated_hc"
   else
     apply_hub_global_governance "$max_dur" "$max_turns" "$max_calls" "$auto_susp"
   fi
@@ -1224,25 +1223,24 @@ do_apply() {
   # Set project-scope Vertex AI env vars (--always) via native Scion CLI (fallback to REST PUT only if CLI lacks --always)
   # so container-side harness provisioners receive inference_project_id across Lite VM and GKE topologies (HC-01 F24, HC-02 F8).
   if [[ -n "$inf_proj" ]]; then
-    local proj_id="${resolved_proj_id:-}"
+    local proj_id="${RESOLVED_HUB_PROJECT_ID:-${resolved_proj_id:-}}"
     if [[ -z "$proj_id" && -n "$PROJECT_SLUG" ]]; then
       proj_id="$(resolve_project_id)"
     fi
     local env_target="${PROJECT_SLUG:-$proj_id}"
     if [[ -n "$env_target" ]]; then
-      local kv k v
+      local kv k v env_payload
       for kv in "GOOGLE_CLOUD_PROJECT=${inf_proj}" "GOOGLE_CLOUD_QUOTA_PROJECT=${inf_proj}" "GOOGLE_CLOUD_LOCATION=${gemini_loc}" "GOOGLE_GENAI_USE_VERTEXAI=true" "AGY_ADC_AUTH=true"; do
         k="${kv%%=*}"; v="${kv#*=}"
         if scion hub env set --project="$env_target" --always "${k}=${v}" --hub "$HUB_URL" >/dev/null 2>&1; then
           echo "SET PROJECT ENV: ${k}=${v}"
         elif [[ -n "$proj_id" && -n "${SCION_HUB_TOKEN:-}" ]]; then
-          curl -sf -X PUT \
-            -H "Authorization: Bearer ${SCION_HUB_TOKEN}" \
-            -H "Content-Type: application/json" \
-            "${HUB_URL%/}/api/v1/projects/${proj_id}/env/${k}" \
-            -d "{\"value\":\"${v}\",\"injectionMode\":\"always\"}" >/dev/null \
-            && echo "SET PROJECT ENV: ${k}=${v}" \
-            || echo "WARNING: Failed to set project env ${k} via REST fallback." >&2
+          env_payload="$(jq -n --arg val "$v" '{value:$val,injectionMode:"always"}')"
+          if hub_api_request "PUT" "/api/v1/projects/${proj_id}/env/${k}" "$env_payload" && [[ "$HUB_HTTP_STATUS" =~ ^2[0-9][0-9]$ ]]; then
+            echo "SET PROJECT ENV: ${k}=${v}"
+          else
+            echo "WARNING: Failed to set project env ${k} via REST fallback (HTTP ${HUB_HTTP_STATUS:-err})." >&2
+          fi
         else
           echo "WARNING: Failed to set project env ${k} via 'scion hub env set' and SCION_HUB_TOKEN is unset for REST fallback." >&2
         fi

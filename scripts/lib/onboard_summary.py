@@ -13,7 +13,11 @@ from typing import Any
 from scripts.lib.io_utils import load_yaml
 from scripts.lib.model_routing import build_default_harnesses_and_routing
 from scripts.lib.onboard_factory_v2 import (
+    DEFAULT_FACTORY_KAIZEN,
+    DEFAULT_FACTORY_LIMITS,
+    check_v2_readiness,
     compute_harness_config_prefix,
+    merge_factory_v2_config,
     resolve_conventions_skill_dir,
     resolve_factory_dir_rel,
 )
@@ -24,19 +28,37 @@ from scripts.lib.onboard_summary_md import (
 )
 from scripts.lib.onboard_tier_a import read_git_origin_url, scan_tier_a_signals
 
-DEFAULT_LIMITS: dict[str, Any] = {
-    "default_max_duration": "2h",
-    "default_max_turns": 60,
-    "default_max_model_calls": 150,
-    "auto_suspend_idle": True,
-}
+DEFAULT_LIMITS: dict[str, Any] = dict(DEFAULT_FACTORY_LIMITS)
+DEFAULT_KAIZEN: dict[str, Any] = dict(DEFAULT_FACTORY_KAIZEN)
 
-DEFAULT_KAIZEN: dict[str, Any] = {
-    "enabled": True,
-    "schedule_cron": "0 0 * * *",
-    "time_zone": "America/Sao_Paulo",
-    "enable_gcp_obs": False,
-}
+
+def _safe_bool(val: Any, default: bool = False) -> bool:
+    """Parses booleans safely so string 'false' or '0' never evaluates truthy (L9)."""
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, str):
+        low = val.strip().lower()
+        if low in ("true", "yes", "1", "on"):
+            return True
+        if low in ("false", "no", "0", "off", ""):
+            return False
+    if isinstance(val, (int, float)):
+        return bool(val)
+    return default
+
+
+def _safe_int(val: Any, default: int, field_name: str, warnings: list[str]) -> int:
+    """Parses integer fields without crashing summary rendering and records invalid inputs (L9)."""
+    if val is None or val == "":
+        return default
+    if isinstance(val, bool):
+        warnings.append(f"{field_name}: expected integer, got boolean {val!r}; showing default {default}.")
+        return default
+    try:
+        return int(val)
+    except (TypeError, ValueError):
+        warnings.append(f"{field_name}: invalid integer {val!r}; showing default {default}.")
+        return default
 
 
 def find_pack_manifest(pack: str, explicit_manifest: pathlib.Path | None = None) -> pathlib.Path | None:
@@ -122,35 +144,93 @@ def build_blueprint_summary(
     *,
     repo_dir: pathlib.Path | None = None,
     pack_manifest: pathlib.Path | None = None,
+    replace_existing: bool = False,
 ) -> dict[str, Any]:
-    """Builds a structured Factory Blueprint Summary from a draft or emitted factory.yaml."""
-    pack = str(profile.get("pack") or "generic")
+    """Builds a structured Factory Blueprint Summary matching the exact v2 merge used by `emit` (H3, M6, L7-L9, L12)."""
+    validation_warnings: list[str] = []
+    preserved_day2_overrides: list[str] = []
+
+    raw_pack = str(profile.get("pack") or "generic")
+    raw_slug = str(profile.get("slug") or "app-factory")
+    profile_with_defaults = {**profile, "pack": raw_pack, "slug": raw_slug}
+    factory_dir_rel = resolve_factory_dir_rel(profile_with_defaults)
+    conv_dir_rel = resolve_conventions_skill_dir(profile_with_defaults)
+
+    # Run the exact same v2 Day-2 merge as `emit` so the signed-off summary never diverges from emitted factory.yaml (H3).
+    effective = dict(profile_with_defaults)
+    merged_coord = ""
+    if str(profile.get("schema_version") or "2") == "2":
+        effective, merged_coord, preserved_day2_overrides, routing_errs = merge_factory_v2_config(
+            repo_dir.resolve() if (repo_dir and repo_dir.is_dir()) else None,
+            profile_with_defaults,
+            factory_dir_rel=factory_dir_rel,
+            conv_dir_rel=conv_dir_rel,
+            replace_existing=replace_existing,
+            strict_routing=False,
+        )
+        validation_warnings.extend(routing_errs)
+        # Validate schema readiness proactively so invalid drafts surface warnings before PO sign-off (L9).
+        v2_schema = pathlib.Path(__file__).resolve().parent.parent.parent / "schemas" / "factory.schema.json"
+        if v2_schema.is_file():
+            try:
+                readiness = check_v2_readiness(effective, v2_schema)
+                if not readiness.get("ready"):
+                    for msg in readiness.get("missing_or_weak") or []:
+                        if msg not in validation_warnings:
+                            validation_warnings.append(str(msg))
+            except ImportError:
+                pass
+
+    pack = str(effective.get("pack") or "generic")
     pack_prefix = PACK_PREFIXES.get(pack, pack)
-    slug = str(profile.get("slug") or "app-factory")
-    diversity = str(profile.get("diversity_profile") or "cross-model")
+    slug = str(effective.get("slug") or "app-factory")
+    diversity = str(effective.get("diversity_profile") or "cross-model")
 
-    harnesses, routing = build_default_harnesses_and_routing(
-        diversity_profile=diversity,
-        raw_harnesses=profile.get("harnesses") if isinstance(profile.get("harnesses"), dict) else None,
-        raw_routing=profile.get("model_routing") if isinstance(profile.get("model_routing"), dict) else None,
-    )
-    limits = {**DEFAULT_LIMITS, **(profile.get("limits") if isinstance(profile.get("limits"), dict) else {})}
-    mono = profile.get("monorepo") if isinstance(profile.get("monorepo"), dict) else {}
-    mono_enabled = bool(mono.get("enabled"))
+    if isinstance(effective.get("harnesses"), dict) and isinstance(effective.get("model_routing"), dict) and merged_coord:
+        harnesses = dict(effective["harnesses"])
+        routing = dict(effective["model_routing"])
+    else:
+        try:
+            harnesses, routing = build_default_harnesses_and_routing(
+                diversity_profile=diversity,
+                raw_harnesses=effective.get("harnesses") if isinstance(effective.get("harnesses"), dict) else None,
+                raw_routing=effective.get("model_routing") if isinstance(effective.get("model_routing"), dict) else None,
+            )
+        except ValueError as exc:
+            validation_warnings.append(str(exc))
+            harnesses = dict(effective.get("harnesses") or {"default": "antigravity-vertex", "claude_model_garden_enabled": False})
+            routing = dict(effective.get("model_routing") or {})
+
+    limits = {**DEFAULT_LIMITS, **(effective.get("limits") if isinstance(effective.get("limits"), dict) else {})}
+    limits["auto_suspend_idle"] = _safe_bool(limits.get("auto_suspend_idle"), default=True)
+    mono = effective.get("monorepo") if isinstance(effective.get("monorepo"), dict) else {}
+    mono_enabled = _safe_bool(mono.get("enabled"), default=False)
     coord_prefix = str(mono.get("agent_prefix") or pack_prefix) if mono_enabled else pack_prefix
-    raw_kaizen = profile.get("kaizen") if isinstance(profile.get("kaizen"), dict) else {}
-    kaizen = {**DEFAULT_KAIZEN, "coordinator_agent": str(raw_kaizen.get("coordinator_agent") or f"{coord_prefix}-coordinator"), **raw_kaizen}
+    raw_kaizen = effective.get("kaizen") if isinstance(effective.get("kaizen"), dict) else {}
+    kaizen = {
+        **DEFAULT_KAIZEN,
+        "coordinator_agent": str(merged_coord or raw_kaizen.get("coordinator_agent") or f"{coord_prefix}-coordinator"),
+        **raw_kaizen,
+    }
+    kaizen["enabled"] = _safe_bool(kaizen.get("enabled"), default=True)
+    kaizen["enable_gcp_obs"] = _safe_bool(kaizen.get("enable_gcp_obs"), default=False)
 
-    roster = profile.get("roster") if isinstance(profile.get("roster"), dict) else {}
+    roster = effective.get("roster") if isinstance(effective.get("roster"), dict) else {}
     enabled_roles = [str(r) for r in (roster.get("enabled_roles") or [])]
     disabled_roles = _normalize_disabled_roles(list(roster.get("disabled_roles") or []))
     role_table = [
         {"role": role, "template": f"{pack_prefix}-{role}", **_resolve_role_routing(role, routing, str(harnesses.get("default") or "antigravity-vertex"))}
         for role in enabled_roles
     ]
+    # Warn when cross-vendor diversity has zero enabled roles routed to claude-vertex (L12).
+    if diversity == "cross-vendor" and role_table and not any(row["harness"] == "claude-vertex" for row in role_table):
+        validation_warnings.append(
+            "diversity_profile is 'cross-vendor' but 0 enabled roles route to 'claude-vertex'. "
+            "Assign a reviewer/auditor role to 'claude-vertex' or switch diversity_profile to 'cross-model'."
+        )
 
     catalog = load_pack_skill_catalog(pack, pack_manifest)
-    excluded = [str(s) for s in (profile.get("exclude_skills") or [])]
+    excluded = [str(s) for s in (effective.get("exclude_skills") or [])]
     excluded_set = set(excluded)
     active_project_skills = [s for s in catalog["project_skills"] if s not in excluded_set]
     active_role_skills = {
@@ -159,17 +239,21 @@ def build_blueprint_summary(
         if catalog["role_skills"].get(role)
     }
 
-    factory_dir_rel = resolve_factory_dir_rel(profile)
-    conv_dir_rel = resolve_conventions_skill_dir(profile)
     custom_overlays = [
         str(ov["dir"])
-        for ov in (profile.get("overlay_skills") or [])
+        for ov in (effective.get("overlay_skills") or [])
         if isinstance(ov, dict) and ov.get("dir") and str(ov["dir"]) != conv_dir_rel
     ]
     overlay_skills = [f"{conv_dir_rel} (auto)", *custom_overlays]
 
-    tc = profile.get("toolchain") if isinstance(profile.get("toolchain"), dict) else {}
-    has_custom_df = bool(tc.get("dockerfile") or tc.get("tester_dockerfile") or profile.get("missing_binaries"))
+    tc = effective.get("toolchain") if isinstance(effective.get("toolchain"), dict) else {}
+    # Mirror emitter logic: heavy_test_binaries also builds an isolated tester image (L8).
+    has_custom_df = bool(
+        tc.get("dockerfile")
+        or tc.get("tester_dockerfile")
+        or effective.get("missing_binaries")
+        or effective.get("heavy_test_binaries")
+    )
     origin_url = read_git_origin_url(repo_dir.resolve()) if (repo_dir and repo_dir.is_dir()) else ""
     hc_prefix = compute_harness_config_prefix(pack, slug, mono, has_custom_df, origin_url=origin_url)
 
@@ -179,22 +263,24 @@ def build_blueprint_summary(
         f"{conv_dir_rel}/SKILL.md",
         "AGENTS.md (surgical <= 6 KB block)",
     ]
-    if tc.get("dockerfile") or profile.get("missing_binaries"):
+    if tc.get("dockerfile") or effective.get("missing_binaries"):
         planned_outputs.append(str(tc.get("dockerfile") or f"{factory_dir_rel}/Dockerfile.customer"))
-    if tc.get("tester_dockerfile") or profile.get("heavy_test_binaries"):
+    if tc.get("tester_dockerfile") or effective.get("heavy_test_binaries"):
         planned_outputs.append(str(tc.get("tester_dockerfile") or f"{factory_dir_rel}/Dockerfile.customer-tester"))
     for key, fname in (("requirements", "requirements.md"), ("decisions", "decisions.md"), ("glossary", "glossary.md")):
-        if profile.get(key):
+        if effective.get(key):
             planned_outputs.append(f"{factory_dir_rel}/knowledge/{fname}")
 
-    existing_hub = bool(profile.get("existing_hub", False))
+    existing_hub = _safe_bool(effective.get("existing_hub"), default=False)
+    # Reflect Stage 03 fail-closed per-project limit enforcement vs Hub-inherited auto_suspend_idle (L7).
     shared_hub_warning = (
-        "existing_hub=true preserves Hub-global limits so sibling factories stay intact. "
-        "Pass tighter per-factory limits on agent start or in coordinator instructions."
+        "existing_hub=true preserves Hub-global settings so sibling factories stay intact. "
+        "Stage 03 enforces default_max_duration, default_max_turns, and default_max_model_calls per project (fail-closed; "
+        "override with --allow-missing-project-limits). auto_suspend_idle and lifecycle.* experiments are inherited from Phase A platform-init."
         if existing_hub
         else None
     )
-    intake_cfg = profile.get("intake") if isinstance(profile.get("intake"), dict) else {"enabled": False}
+    intake_cfg = effective.get("intake") if isinstance(effective.get("intake"), dict) else {"enabled": False}
     hub_experiments = [
         "web.decisions",
         "hub.artifacts",
@@ -203,7 +289,8 @@ def build_blueprint_summary(
         "lifecycle.never_suspend",
         "hub.admin_managed_brokers",
     ]
-    if limits.get("auto_suspend_idle", True):
+    # On shared Hubs, lifecycle.idle_suspend is managed once by Phase A platform-init rather than per-factory limits (L7).
+    if existing_hub or limits.get("auto_suspend_idle", True):
         hub_experiments.insert(4, "lifecycle.idle_suspend")
     scion_platform_defaults = {
         "hub_scope_note": (
@@ -224,35 +311,38 @@ def build_blueprint_summary(
             "container_isolation": "non-root USER scion, core.hooksPath=/dev/null, HUSKY=0",
             "delta_watcher_rbac": (
                 "delta-watcher-messenger (2 perms: agent.message, agent.read)"
-                if intake_cfg.get("enabled")
+                if _safe_bool(intake_cfg.get("enabled"), default=False)
                 else "not registered (intake disabled)"
             ),
         },
     }
 
+    max_wip = _safe_int(roster.get("max_wip"), 3, "roster.max_wip", validation_warnings)
+    reviewer_replicas = _safe_int(roster.get("reviewer_replicas"), 1, "roster.reviewer_replicas", validation_warnings)
+
     return {
         "identity": {
             "slug": slug,
             "pack": pack,
-            "pack_version": str(profile.get("pack_version") or ""),
-            "confirmed_by": str(profile.get("confirmed_by") or "(pending human sign-off)"),
+            "pack_version": str(effective.get("pack_version") or ""),
+            "confirmed_by": str(effective.get("confirmed_by") or "(pending human sign-off)"),
             "existing_hub": existing_hub,
-            "mode": str(profile.get("mode") or "sandbox-direct"),
-            "deploy_target": str(profile.get("deploy_target") or "none"),
-            "autonomy": str(profile.get("autonomy") or "supervised"),
+            "mode": str(effective.get("mode") or "sandbox-direct"),
+            "deploy_target": str(effective.get("deploy_target") or "none"),
+            "autonomy": str(effective.get("autonomy") or "supervised"),
             "diversity_profile": diversity,
-            "git_support_tier": str(profile.get("git_support_tier") or "native_github"),
-            "mission": str(profile.get("mission") or "(pending)"),
-            "non_goals": list(profile.get("non_goals") or []),
+            "git_support_tier": str(effective.get("git_support_tier") or "native_github"),
+            "mission": str(effective.get("mission") or "(pending)"),
+            "non_goals": list(effective.get("non_goals") or []),
             "monorepo": mono if mono_enabled else {"enabled": False},
             "harness_config_prefix": hc_prefix,
         },
-        "brownfield_inferred": _collect_brownfield_inferred(profile, repo_dir),
+        "brownfield_inferred": _collect_brownfield_inferred(effective, repo_dir),
         "harnesses": harnesses,
         "roles_and_models": {
             "preset": str(roster.get("preset") or "lean"),
-            "max_wip": int(roster.get("max_wip") or 3),
-            "reviewer_replicas": int(roster.get("reviewer_replicas") or 1),
+            "max_wip": max_wip,
+            "reviewer_replicas": reviewer_replicas,
             "enabled": role_table,
             "disabled": disabled_roles,
         },
@@ -269,18 +359,20 @@ def build_blueprint_summary(
             "excluded_skills": excluded,
         },
         "verification_and_toolchain": {
-            "commands": profile.get("commands") or {},
-            "evaluation_pyramid": profile.get("evaluation_pyramid") or {},
+            "commands": effective.get("commands") or {},
+            "evaluation_pyramid": effective.get("evaluation_pyramid") or {},
             "toolchain": tc,
-            "not_verifiable_in_sandbox": list(profile.get("not_verifiable_in_sandbox") or []),
+            "not_verifiable_in_sandbox": list(effective.get("not_verifiable_in_sandbox") or []),
         },
         "scion_platform_defaults": scion_platform_defaults,
         "backlog": {
-            "wave_0_open": len([g for g in (profile.get("wave_0") or []) if isinstance(g, dict) and g.get("status", "open") != "done"]),
-            "wave_1_tasks": len(profile.get("waves") or []),
-            "invariants": list(profile.get("invariants") or []),
+            "wave_0_open": len([g for g in (effective.get("wave_0") or []) if isinstance(g, dict) and g.get("status", "open") != "done"]),
+            "wave_1_tasks": len(effective.get("waves") or []),
+            "invariants": list(effective.get("invariants") or []),
         },
         "planned_outputs": planned_outputs,
+        "preserved_day2_overrides": preserved_day2_overrides,
+        "validation_warnings": validation_warnings,
         "editable_before_signoff": True,
     }
 

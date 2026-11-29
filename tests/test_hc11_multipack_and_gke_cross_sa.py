@@ -56,20 +56,16 @@ def test_hc11_f3_bootstrap_resolves_project_id_from_scion_settings_yaml(tmp_path
         encoding="utf-8",
     )
 
-    script = REPO_ROOT / "deploy/03-hub-bootstrap/bootstrap-hub-project.sh"
-    src = script.read_text(encoding="utf-8")
-    fn_start = src.index("UUID_REGEX=")
-    fn_end = src.index("\nwarn_github_token_injection_mode()", fn_start)
-    fn_body = src[fn_start:fn_end]
-
+    hub_api = REPO_ROOT / "deploy/03-hub-bootstrap/lib/hub_api.sh"
     cmd = (
         f"set -euo pipefail\n"
         f"SCRIPT_DIR={str(REPO_ROOT / 'deploy/03-hub-bootstrap')!r}\n"
         f"require_cmd() {{ command -v \"$1\" >/dev/null 2>&1; }}\n"
         f"TARGET_REPO={str(repo_dir)!r}\n"
         f"PROJECT_SLUG=''\n"
+        f"RESOLVED_HUB_PROJECT_ID=''\n"
         f"unset SCION_HUB_PROJECT_ID || true\n"
-        f"{fn_body}\n"
+        f"source {str(hub_api)!r}\n"
         f"resolve_project_id\n"
     )
     res = subprocess.run(["bash", "-c", cmd], text=True, capture_output=True, check=True)

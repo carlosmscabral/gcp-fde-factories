@@ -85,12 +85,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p_summary.add_argument("--repo", type=pathlib.Path, default=None)
     p_summary.add_argument("--format", choices=("markdown", "json"), default="markdown")
     p_summary.add_argument("--json", action="store_true", help="Emit structured JSON summary (alias for --format json).")
+    p_summary.add_argument("--replace-existing", action="store_true", help="Preview overwriting Day-2 values in existing factory.yaml with draft values.")
 
     p_emit = sub.add_parser("emit")
     p_emit.add_argument("--repo", type=pathlib.Path, required=True)
     p_emit.add_argument("--profile", type=pathlib.Path, required=True)
-    p_emit.add_argument("--pack-image", required=True)
+    p_emit.add_argument(
+        "--pack-image",
+        default="",
+        help="Digest-pinned pack image (@sha256:...). Required only when emitting a Layer-3 Dockerfile for missing or heavy binaries.",
+    )
     p_emit.add_argument("--force-knowledge", action="store_true", help="Overwrite existing .factory/knowledge/* files.")
+    p_emit.add_argument("--replace-existing", action="store_true", help="Overwrite Day-2 values in existing factory.yaml with explicit draft values.")
     p_emit.add_argument("--dry-run", action="store_true", help="Preview unified diffs without writing any files.")
     p_emit.add_argument("--pr", action="store_true", help="Commit emitted files on a branch, push origin, and open a PR via gh.")
     p_emit.add_argument("--acknowledge-workspace-hazards", action="store_true", help="Confirm untrusted workspace hooks/MCP were reviewed and neutralized.")
@@ -184,7 +190,11 @@ def main(argv: list[str] | None = None) -> int:
             raise ValueError(f"Profile must be a YAML mapping: {args.profile}")
 
         if args.cmd == "summary":
-            summary = build_blueprint_summary(profile, repo_dir=args.repo)
+            summary = build_blueprint_summary(
+                profile,
+                repo_dir=args.repo,
+                replace_existing=args.replace_existing,
+            )
             if args.json or args.format == "json":
                 print(json.dumps(summary, indent=2))
             else:
@@ -208,6 +218,7 @@ def main(argv: list[str] | None = None) -> int:
             force_knowledge=args.force_knowledge,
             dry_run=args.dry_run,
             acknowledge_hazards=args.acknowledge_workspace_hazards,
+            replace_existing=args.replace_existing,
         )
         if args.pr and args.dry_run:
             result["pr_landing"] = {"status": "skipped", "reason": "dry_run"}

@@ -142,18 +142,16 @@ Constrói **a imagem lean de CI (`<pack>-runtime`)** e **a imagem de agente Scio
 
 *(Adicione `--claude-base-image ghcr.io/homebrew-scion/scion-claude:v0.4.0-preview.4` quando `harnesses.claude_model_garden_enabled: true`.)*
 
-### Etapa E2 (Pós-Digest) — Emitir `.factory/[<prefix>/]factory.yaml` & Abrir Acesso ao Hub
+### Etapa E2 — Emitir `.factory/[<prefix>/]factory.yaml` & Abrir Acesso ao Hub
 
-Agora que o digest `@sha256:` existe no `manifest.json`, materialize o Layer 3 (`.factory/[<prefix>/]factory.yaml` + `AGENTS.md <= 6 KB`) no repositório cliente, rode o gate unificado `validate` e abra o túnel IAP + autenticação no Scion Hub:
+Materialize o Layer 3 (`.factory/[<prefix>/]factory.yaml` + `AGENTS.md <= 6 KB`) no repositório cliente, rode o gate unificado `validate` e abra o túnel IAP + autenticação no Scion Hub. Passe `--pack-image "$PACK_IMAGE_DIGEST"` apenas quando `missing_binaries` ou `heavy_test_binaries` exigir um `Dockerfile.customer` gerado automaticamente (quando não há binários extras, o `emit` dispensa `--pack-image` e pode rodar antes mesmo do Cloud Build da Etapa D):
 
 ```bash
-# 1. Leia o digest carimbado na Etapa D, emita o overlay Wave 2 (--dry-run / --pr suportados) e valide
-PACK_IMAGE_DIGEST="$(jq -r ".images[\"${PACK}-antigravity-runtime\"]" "/tmp/${PACK}-kit/manifest.json")"
-
+# 1. Emita o overlay Wave 2 (--dry-run / --pr suportados) e valide
+#    Se houver missing_binaries/heavy_test_binaries, adicione: --pack-image "$(jq -r ".images[\"${PACK}-antigravity-runtime\"]" "/tmp/${PACK}-kit/manifest.json")"
 python3 core-gcp-fde/scripts/factory_onboard.py emit \
   --repo /caminho/do/repo-cliente \
-  --profile /tmp/factory-draft.yaml \
-  --pack-image "$PACK_IMAGE_DIGEST"
+  --profile /tmp/factory-draft.yaml
 
 python3 core-gcp-fde/scripts/factory_onboard.py validate \
   --repo /caminho/do/repo-cliente
@@ -167,11 +165,14 @@ gcloud --configuration=<CONFIG> compute ssh "$HUB_VM" \
   --project="$HUB_PROJECT" --zone="$HUB_ZONE" --tunnel-through-iap \
   -- -N -L 8080:127.0.0.1:8080
 
-# 3. No terminal principal, conecte o CLI, autentique e linke o repositorio cliente
+# 3. No terminal principal, conecte o CLI e autentique
 scion hub add fde-hub http://127.0.0.1:8080
 scion hub auth login --hub fde-hub
 scion use --hub fde-hub
-cd /caminho/do/repo-cliente && scion init && scion hub link
+# Em estacoes com Docker local:
+#   cd /caminho/do/repo-cliente && scion init && scion hub link
+# Em estacoes sem Docker local (ex.: Cloudtop), exporte SCION_HUB_TOKEN no passo 5:
+#   o proprio `bootstrap-hub-project.sh apply --repo ...` cria e vincula o projeto remoto via API!
 
 # 4. Para repos privados no GitHub, grave GITHUB_TOKEN e GH_TOKEN com injectionMode=always (no Scion v0.4 o default e as_needed)
 scion hub secret set --project GITHUB_TOKEN "$(gh auth token)" --hub http://127.0.0.1:8080
@@ -179,8 +180,11 @@ scion hub secret update --project GITHUB_TOKEN --injection-mode always --hub htt
 scion hub secret set --project GH_TOKEN "$(gh auth token)" --hub http://127.0.0.1:8080
 scion hub secret update --project GH_TOKEN --injection-mode always --hub http://127.0.0.1:8080
 
-# 5. Exporte SCION_HUB_TOKEN para o Stage 03 injetar GOOGLE_CLOUD_QUOTA_PROJECT e AGY_ADC_AUTH no projeto do Hub
+# 5. Exporte SCION_HUB_TOKEN sem gravar no historico do shell (use apenas sobre https:// ou tunel loopback 127.0.0.1)
+#    O Stage 03 envia o bearer token via arquivo temporario 0600 (`curl -K`), nunca na linha de comando.
+set +o history
 export SCION_HUB_TOKEN="$(scion hub token create --name stage03-bootstrap --expires 1h --format json | jq -r '.token')"
+set -o history
 ```
 
 ### Etapa F — Reconciliar o Scion Hub no Stage 03 (`bootstrap-hub-project.sh`)

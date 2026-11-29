@@ -182,22 +182,28 @@ def _ensure_scion_gitignore_bytes(existing: bytes | None) -> bytes | None:
 def emit_layer3_overlay(
     repo_dir: pathlib.Path,
     profile: dict[str, Any],
-    pack_image_ref: str,
-    profile_schema_path: pathlib.Path,
+    pack_image_ref: str = "",
+    profile_schema_path: pathlib.Path | None = None,
     *,
     force_knowledge: bool = False,
     dry_run: bool = False,
     acknowledge_hazards: bool = False,
+    replace_existing: bool = False,
 ) -> dict[str, Any]:
     """Pre-validates security hazards, paths, and symlinks, then emits or previews Layer 3 files.
 
     When profile.schema_version == '2' (Wave 2 unified format), emits a single consolidated
     .factory/[<prefix>/]factory.yaml, surgical <6 KB AGENTS.md block, and zero empty Day-0
     Knowledge Plane placeholders. Legacy schema_version == '1' profiles retain v0.6.0 emission.
+    Requires a digest-pinned pack_image_ref only when missing_binaries or heavy_test_binaries
+    actually triggers Layer-3 Dockerfile generation.
     """
     repo = repo_dir.resolve()
     if not repo.is_dir():
         raise ValueError(f"Target repository directory does not exist: {repo}")
+
+    if profile_schema_path is None:
+        profile_schema_path = pathlib.Path(__file__).resolve().parent.parent.parent / "schemas" / "factory-profile.schema.json"
 
     is_v2 = str(profile.get("schema_version") or "1") == "2"
     effective_schema = (profile_schema_path.parent / "factory.schema.json") if is_v2 else profile_schema_path
@@ -227,6 +233,10 @@ def emit_layer3_overlay(
     custom_df_declared = bool(is_v2 and (profile.get("toolchain") or {}).get("dockerfile"))
     recipe_missing = [b for b in (profile.get("missing_binaries") or []) if not custom_df_declared]
     recipe_heavy = [b for b in (profile.get("heavy_test_binaries") or []) if not custom_df_declared]
+    if (recipe_missing or recipe_heavy) and not pack_image_ref:
+        raise ValueError(
+            "--pack-image (<registry>/<image>@sha256:<64-hex>) is required when missing_binaries or heavy_test_binaries generates a Layer-3 Dockerfile."
+        )
     core_df_text = render_conditional_dockerfile(pack_image_ref, recipe_missing, tester_only=False) if recipe_missing else None
     core_df_rel = f"{factory_dir_rel}/Dockerfile.customer" if core_df_text else None
     tester_base = f"{slug}-customer:local" if core_df_text else pack_image_ref
@@ -256,6 +266,7 @@ def emit_layer3_overlay(
             core_df_rel=core_df_rel,
             tester_df_rel=tester_df_rel,
             factory_schema_path=effective_schema,
+            replace_existing=replace_existing,
         )
         kp_plan = plan_optional_v2_knowledge_files(
             repo,

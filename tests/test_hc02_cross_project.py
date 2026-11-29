@@ -91,7 +91,11 @@ def test_hc02_cross_project_quota_project_and_headless_sa_bootstrap(tmp_path: pa
     assert rendered["env"]["GOOGLE_CLOUD_PROJECT"] == "demo-inf"
     assert rendered["env"]["GOOGLE_CLOUD_QUOTA_PROJECT"] == "demo-inf"
 
-    boot_sh = (REPO_ROOT / "deploy/03-hub-bootstrap/bootstrap-hub-project.sh").read_text(encoding="utf-8")
+    boot_sh = (
+        (REPO_ROOT / "deploy/03-hub-bootstrap/bootstrap-hub-project.sh").read_text(encoding="utf-8")
+        + "\n"
+        + (REPO_ROOT / "deploy/03-hub-bootstrap/lib/hub_api.sh").read_text(encoding="utf-8")
+    )
     assert "resolve_project_id()" in boot_sh
     assert "GOOGLE_CLOUD_QUOTA_PROJECT=" in boot_sh
 

@@ -67,7 +67,7 @@ questions:
     applies_to_packs: ["all"]
     prompt: "Confirm execution mode (sandbox-direct or ci-only), deploy_target (cloud-run, gke, agent-engine, ces, custom, or none), harnesses and diversity_profile (cross-model 1P Gemini default, cross-vendor if Claude Model Garden is enabled, or single-family), per-role model_routing tiers (small, medium, large, extra-large) plus thinking_level (0-100), and cost limits (default_max_duration, default_max_turns, default_max_model_calls, auto_suspend_idle, and kaizen schedule)."
     why_we_ask: "Controls Sandbox SA registration, Level 2 deploy verification, explicit per-role model cost and reasoning balance, and hard turn/token ceilings before any agent starts."
-    challenge_prompt: "Never leave extra-large + thinking_level 100 or loose 2h/150-call limits unreviewed on budget-sensitive or high-WIP factories. Never set cross-vendor unless Claude Model Garden is enabled on inference_project_id, and note that existing_hub: true requires tighter limits to be passed per agent."
+    challenge_prompt: "Never leave extra-large + thinking_level 100 or loose 2h/150-call limits unreviewed on budget-sensitive or high-WIP factories. Never set cross-vendor unless Claude Model Garden is enabled on inference_project_id, and note that existing_hub: true enforces default_max_* per project fail-closed while auto_suspend_idle stays inherited from Phase A platform-init."
 
   - id: conventions_and_hazards
     block: engineering

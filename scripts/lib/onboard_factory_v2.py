@@ -27,9 +27,12 @@ from scripts.lib.schema_validator import validate_against_schema
 
 __all__ = [
     "AGENTS_MD_MAX_BYTES",
+    "DEFAULT_FACTORY_KAIZEN",
+    "DEFAULT_FACTORY_LIMITS",
     "build_unified_factory_yaml",
     "check_v2_readiness",
     "compute_harness_config_prefix",
+    "merge_factory_v2_config",
     "plan_optional_v2_knowledge_files",
     "render_surgical_agents_block",
     "resolve_conventions_skill_dir",
@@ -37,6 +40,27 @@ __all__ = [
     "validate_confirmed_by",
     "validate_factory_repo",
 ]
+
+DEFAULT_FACTORY_LIMITS: dict[str, Any] = {
+    "default_max_duration": "2h",
+    "default_max_turns": 60,
+    "default_max_model_calls": 150,
+    "auto_suspend_idle": True,
+}
+
+DEFAULT_FACTORY_KAIZEN: dict[str, Any] = {
+    "enabled": True,
+    "schedule_cron": "0 0 * * *",
+    "time_zone": "America/Sao_Paulo",
+    "enable_gcp_obs": False,
+}
+
+DEFAULT_FACTORY_HARNESSES: dict[str, Any] = {
+    "default": "antigravity-vertex",
+    "claude_model_garden_enabled": False,
+    "vertex_gemini_location": "global",
+    "vertex_claude_region": "global",
+}
 
 
 def resolve_factory_dir_rel(profile: dict[str, Any]) -> str:
@@ -79,59 +103,134 @@ def compute_harness_config_prefix(
     return base
 
 
-def build_unified_factory_yaml(
-    repo: pathlib.Path,
+def _merge_section_preserving_day2(
+    section_name: str,
+    defaults: dict[str, Any],
+    existing_sec: dict[str, Any],
+    profile_sec: dict[str, Any],
+    preserved_notes: list[str],
+) -> dict[str, Any]:
+    """Merges one config section so explicit PO overrides win while untouched draft defaults keep Day-2 edits."""
+    merged: dict[str, Any] = {}
+    for k, dval in defaults.items():
+        if k in profile_sec and (k not in existing_sec or profile_sec[k] != dval):
+            merged[k] = profile_sec[k]
+        elif k in existing_sec:
+            merged[k] = existing_sec[k]
+            if k in profile_sec and existing_sec[k] != profile_sec[k]:
+                preserved_notes.append(
+                    f"{section_name}.{k}: kept Day-2 '{existing_sec[k]}' over draft default '{profile_sec[k]}'"
+                )
+        else:
+            merged[k] = dval
+    return merged
+
+
+def merge_factory_v2_config(
+    repo: pathlib.Path | None,
     profile: dict[str, Any],
     *,
     factory_dir_rel: str,
     conv_dir_rel: str,
-    skill_ver: str,
-    core_df_rel: str | None,
-    tester_df_rel: str | None,
-    factory_schema_path: pathlib.Path,
-) -> tuple[dict[str, Any], str]:
-    """Builds and validates consolidated .factory/[<prefix>/]factory.yaml preserving Day-2 overrides (M6, H3)."""
-    cfg_rel = f"{factory_dir_rel}/factory.yaml"
-    cfg_path = assert_no_symlink_escape(repo, repo / cfg_rel)
-    existing = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) if cfg_path.is_file() else {}
-    existing = existing if isinstance(existing, dict) else {}
+    skill_ver: str = "1.0.0",
+    core_df_rel: str | None = None,
+    tester_df_rel: str | None = None,
+    replace_existing: bool = False,
+    strict_routing: bool = True,
+) -> tuple[dict[str, Any], str, list[str], list[str]]:
+    """Computes the exact merged v2 factory.yaml shared by both `summary` sign-off and `emit` (H3, M6, L12).
 
-    # Preserve Day-2 overlay_skills and include newly declared profile.overlay_skills without duplicating conv_dir_rel.
+    Returns `(merged_cfg, coordinator_name, preserved_day2_notes, routing_errors)`.
+    """
+    existing: dict[str, Any] = {}
+    if repo is not None and repo.is_dir() and not replace_existing:
+        cfg_rel = f"{factory_dir_rel}/factory.yaml"
+        cfg_path = assert_no_symlink_escape(repo, repo / cfg_rel)
+        if cfg_path.is_file():
+            loaded = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                existing = loaded
+
+    preserved_notes: list[str] = []
+    routing_errors: list[str] = []
+
+    # Preserve Day-2 overlay_skills unless replace_existing=True and record every kept overlay for PO sign-off (H3).
+    profile_overlay_dirs = {
+        str(ov["dir"])
+        for ov in (profile.get("overlay_skills") or [])
+        if isinstance(ov, dict) and ov.get("dir")
+    }
     merged_overlays_map: dict[str, dict[str, Any]] = {}
-    for source_list in (existing.get("overlay_skills") or [], profile.get("overlay_skills") or []):
-        for ov in source_list:
-            if isinstance(ov, dict) and ov.get("dir") and str(ov["dir"]) != conv_dir_rel:
-                merged_overlays_map[str(ov["dir"])] = {
-                    "dir": str(ov["dir"]),
-                    "version": str(ov.get("version") or "1.0.0"),
-                }
+    for ov in (existing.get("overlay_skills") or []):
+        if isinstance(ov, dict) and ov.get("dir") and str(ov["dir"]) != conv_dir_rel:
+            ov_dir = str(ov["dir"])
+            merged_overlays_map[ov_dir] = {"dir": ov_dir, "version": str(ov.get("version") or "1.0.0")}
+            if ov_dir not in profile_overlay_dirs:
+                preserved_notes.append(f"overlay_skills: kept Day-2 '{ov_dir}' from existing factory.yaml")
+    for ov in (profile.get("overlay_skills") or []):
+        if isinstance(ov, dict) and ov.get("dir") and str(ov["dir"]) != conv_dir_rel:
+            ov_dir = str(ov["dir"])
+            merged_overlays_map[ov_dir] = {"dir": ov_dir, "version": str(ov.get("version") or "1.0.0")}
     preserved_overlays = list(merged_overlays_map.values())
     preserved_overlays.append({"dir": conv_dir_rel, "version": skill_ver})
 
-    default_limits = {
-        "default_max_duration": "2h",
-        "default_max_turns": 60,
-        "default_max_model_calls": 150,
-        "auto_suspend_idle": True,
-    }
     existing_limits = existing.get("limits") if isinstance(existing.get("limits"), dict) else {}
     profile_limits = profile.get("limits") if isinstance(profile.get("limits"), dict) else {}
-    # Preserve Day-2 operational limit edits when re-emitting with unmodified draft defaults (M6).
-    merged_limits: dict[str, Any] = {}
-    for k, dval in default_limits.items():
-        if k in profile_limits and (k not in existing_limits or profile_limits[k] != dval):
-            merged_limits[k] = profile_limits[k]
-        elif k in existing_limits:
-            merged_limits[k] = existing_limits[k]
-        else:
-            merged_limits[k] = dval
-    harnesses_cfg, model_routing_cfg = build_default_harnesses_and_routing(
-        diversity_profile=str(profile["diversity_profile"]),
-        raw_harnesses={**(existing.get("harnesses") or {}), **(profile.get("harnesses") or {})} or None,
-        raw_routing={**(existing.get("model_routing") or {}), **(profile.get("model_routing") or {})} or None,
+    merged_limits = _merge_section_preserving_day2(
+        "limits", DEFAULT_FACTORY_LIMITS, existing_limits, profile_limits, preserved_notes
     )
 
-    pack = str(profile["pack"])
+    diversity_profile = str(profile.get("diversity_profile") or "cross-model")
+    existing_h = existing.get("harnesses") if isinstance(existing.get("harnesses"), dict) else {}
+    profile_h = profile.get("harnesses") if isinstance(profile.get("harnesses"), dict) else {}
+    merged_raw_h = _merge_section_preserving_day2(
+        "harnesses", DEFAULT_FACTORY_HARNESSES, existing_h, profile_h, preserved_notes
+    )
+
+    # Apply the same Day-2 preservation rule to model_routing so re-emit never reverts cost tuning (M6)
+    # and auto-upgrades untouched cross-model draft presets when PO switches to cross-vendor (L12).
+    _, cross_model_defaults = build_default_harnesses_and_routing("cross-model")
+    _, target_defaults = build_default_harnesses_and_routing(
+        diversity_profile,
+        raw_harnesses={"claude_model_garden_enabled": True} if diversity_profile == "cross-vendor" else None,
+    )
+    existing_r = existing.get("model_routing") if isinstance(existing.get("model_routing"), dict) else {}
+    profile_r = profile.get("model_routing") if isinstance(profile.get("model_routing"), dict) else {}
+    if diversity_profile == "cross-vendor" and profile_r == cross_model_defaults:
+        profile_r = dict(target_defaults)
+
+    merged_raw_r: dict[str, dict[str, Any]] = {}
+    all_roles = list(dict.fromkeys([*target_defaults.keys(), *existing_r.keys(), *profile_r.keys()]))
+    for role in all_roles:
+        p_spec = profile_r.get(role) if isinstance(profile_r.get(role), dict) else None
+        e_spec = existing_r.get(role) if isinstance(existing_r.get(role), dict) else None
+        d_spec = target_defaults.get(role) or cross_model_defaults.get(role)
+        p_is_default = p_spec is not None and (p_spec == d_spec or (diversity_profile == "cross-vendor" and p_spec == cross_model_defaults.get(role)))
+        if p_spec is not None and (e_spec is None or not p_is_default):
+            merged_raw_r[role] = dict(p_spec)
+        elif e_spec is not None:
+            merged_raw_r[role] = dict(e_spec)
+            if p_spec is not None and e_spec != p_spec:
+                preserved_notes.append(
+                    f"model_routing.{role}: kept Day-2 {e_spec.get('harness')}/{e_spec.get('model')}/thinking={e_spec.get('thinking_level')} over draft default"
+                )
+        elif d_spec is not None:
+            merged_raw_r[role] = dict(d_spec)
+
+    try:
+        harnesses_cfg, model_routing_cfg = build_default_harnesses_and_routing(
+            diversity_profile=diversity_profile,
+            raw_harnesses=merged_raw_h or None,
+            raw_routing=merged_raw_r or None,
+        )
+    except ValueError as exc:
+        if strict_routing:
+            raise
+        routing_errors.append(str(exc))
+        harnesses_cfg = dict(merged_raw_h)
+        model_routing_cfg = dict(merged_raw_r or target_defaults)
+
+    pack = str(profile.get("pack") or "generic")
     pack_prefix = PACK_PREFIXES.get(pack, pack)
     mono_cfg = profile.get("monorepo") if isinstance(profile.get("monorepo"), dict) else None
     mono_enabled = bool(mono_cfg and mono_cfg.get("enabled"))
@@ -167,28 +266,26 @@ def build_unified_factory_yaml(
 
     existing_kz = existing.get("kaizen") if isinstance(existing.get("kaizen"), dict) else {}
     profile_kz = profile.get("kaizen") if isinstance(profile.get("kaizen"), dict) else {}
-    default_kz = {
-        "enabled": True,
-        "schedule_cron": "0 0 * * *",
-        "time_zone": "America/Sao_Paulo",
-        "enable_gcp_obs": False,
-    }
-    # Preserve Day-2 kaizen edits from existing config when re-emitting with default draft values (M6).
-    kaizen_cfg: dict[str, Any] = {"coordinator_agent": coordinator_name}
-    for k, dval in default_kz.items():
-        if k in profile_kz and (k not in existing_kz or profile_kz[k] != dval):
-            kaizen_cfg[k] = profile_kz[k]
-        elif k in existing_kz:
-            kaizen_cfg[k] = existing_kz[k]
-        else:
-            kaizen_cfg[k] = dval
+    kaizen_merged = _merge_section_preserving_day2(
+        "kaizen", DEFAULT_FACTORY_KAIZEN, existing_kz, profile_kz, preserved_notes
+    )
     kaizen_cfg = {
-        "enabled": bool(kaizen_cfg["enabled"]),
-        "schedule_cron": str(kaizen_cfg["schedule_cron"]),
-        "time_zone": str(kaizen_cfg["time_zone"]),
+        "enabled": bool(kaizen_merged["enabled"]),
+        "schedule_cron": str(kaizen_merged["schedule_cron"]),
+        "time_zone": str(kaizen_merged["time_zone"]),
         "coordinator_agent": coordinator_name,
-        "enable_gcp_obs": bool(kaizen_cfg["enable_gcp_obs"]),
+        "enable_gcp_obs": bool(kaizen_merged["enable_gcp_obs"]),
     }
+
+    profile_excl = list(profile.get("exclude_skills") or [])
+    existing_excl = list(existing.get("exclude_skills") or [])
+    if profile_excl:
+        merged_excl = profile_excl
+    elif existing_excl:
+        merged_excl = existing_excl
+        preserved_notes.append(f"exclude_skills: kept Day-2 {existing_excl} over empty draft list")
+    else:
+        merged_excl = []
 
     # Merge existing -> profile so Day-2 edited fields survive re-emission without clobbering (M6).
     unified = {**existing, **profile}
@@ -197,13 +294,39 @@ def build_unified_factory_yaml(
         "limits": merged_limits,
         "harnesses": harnesses_cfg,
         "model_routing": model_routing_cfg,
-        "exclude_skills": list(profile.get("exclude_skills") or existing.get("exclude_skills") or []),
+        "exclude_skills": merged_excl,
         "overlay_skills": preserved_overlays,
         "toolchain": toolchain_cfg,
         "kaizen": kaizen_cfg,
         "wave_0": merged_w0,
     })
+    return unified, coordinator_name, preserved_notes, routing_errors
 
+
+def build_unified_factory_yaml(
+    repo: pathlib.Path,
+    profile: dict[str, Any],
+    *,
+    factory_dir_rel: str,
+    conv_dir_rel: str,
+    skill_ver: str,
+    core_df_rel: str | None,
+    tester_df_rel: str | None,
+    factory_schema_path: pathlib.Path,
+    replace_existing: bool = False,
+) -> tuple[dict[str, Any], str]:
+    """Builds and validates consolidated .factory/[<prefix>/]factory.yaml preserving Day-2 overrides (M6, H3)."""
+    unified, coordinator_name, _, _ = merge_factory_v2_config(
+        repo,
+        profile,
+        factory_dir_rel=factory_dir_rel,
+        conv_dir_rel=conv_dir_rel,
+        skill_ver=skill_ver,
+        core_df_rel=core_df_rel,
+        tester_df_rel=tester_df_rel,
+        replace_existing=replace_existing,
+        strict_routing=True,
+    )
     if factory_schema_path.is_file():
         errs = validate_against_schema(unified, factory_schema_path)
         if errs:
