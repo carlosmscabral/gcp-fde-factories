@@ -96,10 +96,16 @@ def build_unified_factory_yaml(
     existing = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) if cfg_path.is_file() else {}
     existing = existing if isinstance(existing, dict) else {}
 
-    preserved_overlays = [
-        ov for ov in (existing.get("overlay_skills") or [])
-        if isinstance(ov, dict) and ov.get("dir") != conv_dir_rel
-    ]
+    # Preserve Day-2 overlay_skills and include newly declared profile.overlay_skills without duplicating conv_dir_rel.
+    merged_overlays_map: dict[str, dict[str, Any]] = {}
+    for source_list in (existing.get("overlay_skills") or [], profile.get("overlay_skills") or []):
+        for ov in source_list:
+            if isinstance(ov, dict) and ov.get("dir") and str(ov["dir"]) != conv_dir_rel:
+                merged_overlays_map[str(ov["dir"])] = {
+                    "dir": str(ov["dir"]),
+                    "version": str(ov.get("version") or "1.0.0"),
+                }
+    preserved_overlays = list(merged_overlays_map.values())
     preserved_overlays.append({"dir": conv_dir_rel, "version": skill_ver})
 
     default_limits = {
@@ -108,7 +114,17 @@ def build_unified_factory_yaml(
         "default_max_model_calls": 150,
         "auto_suspend_idle": True,
     }
-    merged_limits = {**default_limits, **(existing.get("limits") or {}), **(profile.get("limits") or {})}
+    existing_limits = existing.get("limits") if isinstance(existing.get("limits"), dict) else {}
+    profile_limits = profile.get("limits") if isinstance(profile.get("limits"), dict) else {}
+    # Preserve Day-2 operational limit edits when re-emitting with unmodified draft defaults (M6).
+    merged_limits: dict[str, Any] = {}
+    for k, dval in default_limits.items():
+        if k in profile_limits and (k not in existing_limits or profile_limits[k] != dval):
+            merged_limits[k] = profile_limits[k]
+        elif k in existing_limits:
+            merged_limits[k] = existing_limits[k]
+        else:
+            merged_limits[k] = dval
     harnesses_cfg, model_routing_cfg = build_default_harnesses_and_routing(
         diversity_profile=str(profile["diversity_profile"]),
         raw_harnesses={**(existing.get("harnesses") or {}), **(profile.get("harnesses") or {})} or None,
@@ -151,13 +167,27 @@ def build_unified_factory_yaml(
 
     existing_kz = existing.get("kaizen") if isinstance(existing.get("kaizen"), dict) else {}
     profile_kz = profile.get("kaizen") if isinstance(profile.get("kaizen"), dict) else {}
-    # Preserve Day-2 kaizen settings from existing config unless explicitly overridden in profile (M6).
+    default_kz = {
+        "enabled": True,
+        "schedule_cron": "0 0 * * *",
+        "time_zone": "America/Sao_Paulo",
+        "enable_gcp_obs": False,
+    }
+    # Preserve Day-2 kaizen edits from existing config when re-emitting with default draft values (M6).
+    kaizen_cfg: dict[str, Any] = {"coordinator_agent": coordinator_name}
+    for k, dval in default_kz.items():
+        if k in profile_kz and (k not in existing_kz or profile_kz[k] != dval):
+            kaizen_cfg[k] = profile_kz[k]
+        elif k in existing_kz:
+            kaizen_cfg[k] = existing_kz[k]
+        else:
+            kaizen_cfg[k] = dval
     kaizen_cfg = {
-        "enabled": bool(profile_kz["enabled"] if "enabled" in profile_kz else existing_kz.get("enabled", True)),
-        "schedule_cron": str(profile_kz.get("schedule_cron") or existing_kz.get("schedule_cron") or "0 0 * * *"),
-        "time_zone": str(profile_kz.get("time_zone") or existing_kz.get("time_zone") or "America/Sao_Paulo"),
+        "enabled": bool(kaizen_cfg["enabled"]),
+        "schedule_cron": str(kaizen_cfg["schedule_cron"]),
+        "time_zone": str(kaizen_cfg["time_zone"]),
         "coordinator_agent": coordinator_name,
-        "enable_gcp_obs": bool(profile_kz.get("enable_gcp_obs", existing_kz.get("enable_gcp_obs", False))),
+        "enable_gcp_obs": bool(kaizen_cfg["enable_gcp_obs"]),
     }
 
     # Merge existing -> profile so Day-2 edited fields survive re-emission without clobbering (M6).

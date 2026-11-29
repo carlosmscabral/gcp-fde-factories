@@ -62,18 +62,18 @@ questions:
 
   - id: cloud_and_models
     block: engineering
-    pillar: "Block 2 (Engineering): Cloud Boundary and Vertex Diversity"
+    pillar: "Block 2 (Engineering): Cloud Boundary, Harnesses, Models, and Cost Limits"
     field_path: mode
     applies_to_packs: ["all"]
-    prompt: "Confirm execution mode (sandbox-direct or ci-only), deploy_target (cloud-run, gke, agent-engine, ces, custom, or none), and diversity_profile (cross-model 1P Gemini default, or cross-vendor only if Anthropic Claude is enabled in Vertex Model Garden)."
-    why_we_ask: "Controls Stage 03 Sandbox SA registration, Level 2 deploy verification, and fail-closed Vertex Model Garden routing."
-    challenge_prompt: "Never set cross-vendor unless Claude Model Garden is already enabled on inference_project_id; set deploy_target: none for libraries/CLIs."
+    prompt: "Confirm execution mode (sandbox-direct or ci-only), deploy_target (cloud-run, gke, agent-engine, ces, custom, or none), harnesses and diversity_profile (cross-model 1P Gemini default, cross-vendor if Claude Model Garden is enabled, or single-family), per-role model_routing tiers (small, medium, large, extra-large) plus thinking_level (0-100), and cost limits (default_max_duration, default_max_turns, default_max_model_calls, auto_suspend_idle, and kaizen schedule)."
+    why_we_ask: "Controls Sandbox SA registration, Level 2 deploy verification, explicit per-role model cost and reasoning balance, and hard turn/token ceilings before any agent starts."
+    challenge_prompt: "Never leave extra-large + thinking_level 100 or loose 2h/150-call limits unreviewed on budget-sensitive or high-WIP factories. Never set cross-vendor unless Claude Model Garden is enabled on inference_project_id, and note that existing_hub: true requires tighter limits to be passed per agent."
 
   - id: conventions_and_hazards
     block: engineering
-    pillar: "Block 2 (Engineering): Existing AI Files, Collisions, and Hazards"
+    pillar: "Block 2 (Engineering): Skills, AI Conventions, Collisions, and Hazards"
     field_path: absorbed_conventions
     applies_to_packs: ["all"]
-    prompt: "Confirm absorbed_conventions synthesized from existing AI files (AGENTS.md, CLAUDE.md, .cursor/rules/, Copilot instructions), resolve any flagged skill_collisions, and explicitly acknowledge blocking workspace hazards (path@sha256)."
-    why_we_ask: "Preserves non-discoverable team conventions without bloating AGENTS.md (>6 KB) and neutralizes untrusted hooks/MCP before emit."
-    challenge_prompt: "Confirm exact path@sha256 digests for every blocking workspace hazard and resolve any pack skill name collision."
+    prompt: "Review the pack's attached project skills, confirm any custom overlay_skills or exclude_skills, confirm absorbed_conventions synthesized from existing AI files (AGENTS.md, CLAUDE.md, .cursor/rules/, Copilot instructions), resolve any flagged skill_collisions, and explicitly acknowledge blocking workspace hazards (path@sha256)."
+    why_we_ask: "Makes every active and excluded skill transparent before emit, preserves team conventions without bloating AGENTS.md (>6 KB), and neutralizes untrusted hooks/MCP."
+    challenge_prompt: "Confirm which pack skills stay active or excluded, list exact path@sha256 digests for every blocking workspace hazard, and resolve any pack skill name collision."

@@ -12,11 +12,13 @@ from typing import Any
 
 from scripts.lib.dockerfile_recipes import INSTALL_RECIPES
 from scripts.lib.io_utils import load_yaml
+from scripts.lib.model_routing import build_default_harnesses_and_routing
 from scripts.lib.onboard_roles import (
     PACK_DEFAULT_VERSIONS,
     propose_roles,
     recommend_pack,
 )
+from scripts.lib.onboard_summary import DEFAULT_KAIZEN, DEFAULT_LIMITS, load_pack_skill_catalog
 
 SLUG_CLEAN_RE = re.compile(r"[^a-z0-9-]+")
 
@@ -75,6 +77,8 @@ def _default_intake_from_scan(scan_facts: dict[str, Any]) -> dict[str, Any]:
 def _prefill_for_field(field_path: str, scan_facts: dict[str, Any], pack: str, roster: dict[str, Any]) -> Any:
     """Extracts pre-filled Tier-A scan evidence so /grill-me never re-asks discovered facts."""
     tier_a = scan_facts.get("tier_a") or {}
+    default_harnesses, default_routing = build_default_harnesses_and_routing("cross-model")
+    pack_skills = load_pack_skill_catalog(pack)
     mapping: dict[str, Any] = {
         "mission": {
             "recommended_pack": pack,
@@ -100,6 +104,9 @@ def _prefill_for_field(field_path: str, scan_facts: dict[str, Any], pack: str, r
             "tier_c_warnings": tier_a.get("tier_c_warnings", []),
         },
         "absorbed_conventions": {
+            "pack_project_skills": pack_skills["project_skills"],
+            "overlay_skills": [],
+            "exclude_skills": [],
             "ai_files_detected": scan_facts.get("ai_files_detected", []),
             "skill_collisions": scan_facts.get("skill_collisions", []),
             "advisory_findings": scan_facts.get("advisory_findings", []),
@@ -108,6 +115,10 @@ def _prefill_for_field(field_path: str, scan_facts: dict[str, Any], pack: str, r
             "mode": "sandbox-direct",
             "deploy_target": scan_facts.get("suggested_deploy_target"),
             "diversity_profile": "cross-model",
+            "harnesses": default_harnesses,
+            "model_routing": default_routing,
+            "limits": dict(DEFAULT_LIMITS),
+            "kaizen": dict(DEFAULT_KAIZEN),
         },
         "roster": roster,
         "intake": _default_intake_from_scan(scan_facts),
@@ -255,6 +266,7 @@ def build_draft_profile(
                 cmd = " ".join(part.strip().split())
                 if cmd and cmd not in verify_bins:
                     verify_bins.append(cmd)
+    default_harnesses, default_routing = build_default_harnesses_and_routing("cross-model")
     draft: dict[str, Any] = {
         "schema_version": "2",
         "slug": slug,
@@ -299,6 +311,15 @@ def build_draft_profile(
             "disabled_roles": proposed["disabled_roles"],
             "max_wip": proposed["max_wip"],
             "reviewer_replicas": proposed["reviewer_replicas"],
+        },
+        "limits": dict(DEFAULT_LIMITS),
+        "harnesses": default_harnesses,
+        "model_routing": default_routing,
+        "exclude_skills": [],
+        "overlay_skills": [],
+        "kaizen": {
+            **DEFAULT_KAIZEN,
+            "coordinator_agent": f"{proposed['pack_prefix']}-coordinator",
         },
         "wave_0": list(scan_facts.get("modernization_gaps") or []),
         "waves": [],

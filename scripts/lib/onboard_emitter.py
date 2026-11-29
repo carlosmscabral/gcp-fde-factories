@@ -27,6 +27,7 @@ from scripts.lib.onboard_git_ops import compute_unified_diffs
 from scripts.lib.onboard_hub_config import build_hub_project_overlay, merge_modernization_backlog
 from scripts.lib.onboard_kp import plan_knowledge_plane
 from scripts.lib.onboard_security import compute_hazard_digests, detect_hooks_and_ai_divergence
+from scripts.lib.onboard_summary import build_blueprint_summary
 from scripts.lib.schema_validator import validate_against_schema
 
 START_MARKER = "<!-- gcp-fde-factory:start -->"
@@ -370,7 +371,7 @@ def emit_layer3_overlay(
     config_rel = f"{factory_dir_rel}/factory.yaml" if is_v2 else ".factory/hub-project.yaml"
     if dry_run:
         diffs = compute_unified_diffs(repo, writes, unlinks)
-        return {
+        dry_report: dict[str, Any] = {
             "dry_run": True,
             "config_path": config_rel,
             "would_emit_files": [rel for _, _, rel in writes],
@@ -383,6 +384,9 @@ def emit_layer3_overlay(
             "coordinator_agent": coordinator_name,
             "diffs": diffs,
         }
+        if is_v2:
+            dry_report["blueprint_summary"] = build_blueprint_summary(unified_cfg, repo_dir=repo)
+        return dry_report
 
     # Phase 2: All checks passed. Commit atomically via temp-file rename.
     created: list[str] = []

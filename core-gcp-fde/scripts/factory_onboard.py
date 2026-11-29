@@ -28,6 +28,11 @@ from scripts.lib.onboard_git_ops import open_onboarding_pr
 from scripts.lib.onboard_kp import check_knowledge_plane
 from scripts.lib.onboard_questions import build_draft_profile
 from scripts.lib.onboard_scanner import detect_repo_drift, scan_repository_facts
+from scripts.lib.onboard_summary import (
+    build_blueprint_summary,
+    render_blueprint_markdown,
+    render_scan_sanity_check_markdown,
+)
 
 
 def _resolve_toolchain_manifest(explicit: pathlib.Path | None, pack: str | None) -> pathlib.Path | None:
@@ -60,6 +65,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p_scan.add_argument("--emit-draft", type=pathlib.Path, default=None)
     p_scan.add_argument("--config", type=pathlib.Path, default=None, help="Explicit factory.yaml path for --drift.")
     p_scan.add_argument("--drift", action="store_true")
+    p_scan.add_argument("--summary", action="store_true", help="Print Markdown Brownfield Discovery Sanity Check instead of raw JSON.")
     p_scan.add_argument("--json", action="store_true", help="Emit JSON output (default behavior).")
     p_scan.add_argument("--out", type=pathlib.Path, default=None)
 
@@ -73,6 +79,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p_check.add_argument("--profile", type=pathlib.Path, required=True)
     p_check.add_argument("--json", action="store_true", help="Emit JSON output (default behavior).")
     p_check.add_argument("--schema", type=pathlib.Path, default=None)
+
+    p_summary = sub.add_parser("summary", help="Render a human-readable or JSON Factory Blueprint Summary for PO sign-off before emit.")
+    p_summary.add_argument("--profile", type=pathlib.Path, required=True)
+    p_summary.add_argument("--repo", type=pathlib.Path, default=None)
+    p_summary.add_argument("--format", choices=("markdown", "json"), default="markdown")
+    p_summary.add_argument("--json", action="store_true", help="Emit structured JSON summary (alias for --format json).")
 
     p_emit = sub.add_parser("emit")
     p_emit.add_argument("--repo", type=pathlib.Path, required=True)
@@ -155,7 +167,11 @@ def main(argv: list[str] | None = None) -> int:
                 args.emit_draft.parent.mkdir(parents=True, exist_ok=True)
                 args.emit_draft.write_text(yaml.safe_dump(draft, sort_keys=False), encoding="utf-8")
                 payload["draft_profile_path"] = str(args.emit_draft)
-            encoded = json.dumps(payload, indent=2) + "\n"
+            encoded = (
+                render_scan_sanity_check_markdown(payload)
+                if (args.summary and not args.drift and not args.json)
+                else json.dumps(payload, indent=2) + "\n"
+            )
             if args.out:
                 args.out.parent.mkdir(parents=True, exist_ok=True)
                 args.out.write_text(encoded, encoding="utf-8")
@@ -166,6 +182,14 @@ def main(argv: list[str] | None = None) -> int:
         profile = load_yaml(args.profile)
         if not isinstance(profile, dict):
             raise ValueError(f"Profile must be a YAML mapping: {args.profile}")
+
+        if args.cmd == "summary":
+            summary = build_blueprint_summary(profile, repo_dir=args.repo)
+            if args.json or args.format == "json":
+                print(json.dumps(summary, indent=2))
+            else:
+                print(render_blueprint_markdown(summary), end="")
+            return 0
 
         if args.cmd == "check":
             is_v2 = str(profile.get("schema_version") or "1") == "2"

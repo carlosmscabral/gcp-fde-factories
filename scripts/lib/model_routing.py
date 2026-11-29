@@ -1,4 +1,4 @@
-"""Opinionated Vertex AI-first harness and per-role model routing presets (Scion v0.4.0-preview.3).
+"""Opinionated Vertex AI-first harness and per-role model routing presets (Scion v0.4.0-preview.4).
 
 Uses Scion's generic semantic tier aliases (`small`, `medium`, `large`, `extra-large`) and
 canonical `thinking_level` (`0-100`) instead of hardcoded model versions so concrete models
