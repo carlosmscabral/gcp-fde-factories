@@ -47,7 +47,7 @@ TEXT_SUFFIXES = {
     ".sh", ".py", ".txt", ".toml", ".lock", ".Dockerfile",
 }
 TEXT_FILENAMES = {"Dockerfile", "NOTICE", "Makefile", ".gitignore"}
-SKIP_DIRS = {".git", ".venv", "__pycache__", ".terraform", "dist", ".pytest_cache"}
+SKIP_DIRS = {".git", ".venv", "__pycache__", ".terraform", "dist", ".pytest_cache", "node_modules", ".astro"}
 
 
 def _is_scannable_file(path: pathlib.Path) -> bool:

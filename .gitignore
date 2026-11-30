@@ -7,6 +7,12 @@ __pycache__/
 # Build & release outputs
 dist/
 .backups/
+docs-site/node_modules/
+docs-site/package-lock.json
+docs-site/dist/
+docs-site/.astro/
+docs-site/public/assets/
+docs-site/public/interactive/
 
 # Terraform local state & provider cache
 **/.terraform/

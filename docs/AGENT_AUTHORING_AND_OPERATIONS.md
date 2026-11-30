@@ -387,15 +387,16 @@ O Scion separa claramente **saúde do container** (`Phase`) de **o que o modelo 
 
 ```mermaid
 stateDiagram-v2
-    [*] --> created: scion create
-    created --> running: scion start
-    running --> suspended: scion suspend ou auto_suspend_idle
-    suspended --> running: scion resume ou mensagem com wake
-    running --> stopped: scion stop ou limits_exceeded
-    stopped --> running: scion start nova sessao
-    running --> error: crash exit nao-zero ou OOM
-    error --> running: scion resume --force
-    stopped --> [*]: scion delete
+    direction LR
+    [*] --> created: create
+    created --> running: start
+    running --> suspended: suspend / idle
+    suspended --> running: resume / wake
+    running --> stopped: stop / limit
+    stopped --> running: start
+    running --> error: crash / OOM
+    error --> running: resume --force
+    stopped --> [*]: delete
 ```
 
 Quando `Phase = running`, o `Activity` mostra o estado cognitivo exato:

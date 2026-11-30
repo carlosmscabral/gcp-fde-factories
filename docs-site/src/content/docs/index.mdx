@@ -1,0 +1,75 @@
+---
+title: gcp-fde-factories
+description: Fábricas Autônomas de Software reutilizáveis sobre Google Cloud Scion v0.4.0-preview.4 — guia didático visual (0 → 100), segurança Zero-Key Split-SA e onboarding guiado via AI Coding Agent.
+template: splash
+hero:
+  title: Fábricas Autônomas no Google Cloud sobre Scion
+  tagline: Aprenda o Google Cloud Scion do zero à anatomia interna do container e monte fábricas multi-agente seguras no GCP com 3 packs prontos, Split-SA Zero-Key e onboarding guiado por AI Coding Agent.
+  actions:
+    - text: Começar o Guia (0 → 100)
+      link: /gcp-fde-factories/fundamentos/o-que-e-scion/
+      icon: right-arrow
+      variant: primary
+    - text: Configurar com AI Coding Agent
+      link: /gcp-fde-factories/plataforma/onboarding-ai-agent/
+      icon: rocket
+      variant: secondary
+    - text: Ver no GitHub
+      link: https://github.com/carlosmscabral/gcp-fde-factories
+      icon: external
+      variant: minimal
+---
+
+import { Card, CardGrid, LinkCard } from '@astrojs/starlight/components';
+
+<div class="hero-badges">
+  <span class="hero-badge">Scion v0.4.0-preview.4</span>
+  <span class="hero-badge">Release v0.7.0+ (costela · Wave 2)</span>
+  <span class="hero-badge">1 Hub → N Factories</span>
+  <span class="hero-badge">15 Campanhas Live GCP (HC-01–HC-15)</span>
+  <span class="hero-badge">160+ Testes Automatizados</span>
+</div>
+
+![Scion e gcp-fde-factories — Visão de Alto Nível](/gcp-fde-factories/assets/01_what_is_scion_and_factories.png)
+
+## Escolha Sua Trilha
+
+<CardGrid>
+  <LinkCard
+    title="Bloco I · Visão Geral & Ciclo de Vida"
+    description="Nunca usou Scion? Entenda em 10 minutos o modelo mental, os 3 tipos de Hub e a diferença entre Scion nativo e nossa linha de montagem."
+    href="/gcp-fde-factories/fundamentos/o-que-e-scion/"
+  />
+  <LinkCard
+    title="Bloco II · Dominando o Scion & Raio-X do Agente"
+    description="Arquitetura interna, Projeto vs. Repo, Templates/Skills, Raio-X do nascimento de um agente (imagens upstream + sciontool init + 10 skills nativas), Web UI e Harnesses."
+    href="/gcp-fde-factories/scion/arquitetura/"
+  />
+  <LinkCard
+    title="Bloco III · Segurança Zero-Key & Split-SA"
+    description="Os 4 Eixos Ortogonais, AK1 Kernel No-Escalation, emissão de tokens curtos via Policy Troubleshooter, matriz Split-SA e bloqueio absoluto de DEV/HML/PRD."
+    href="/gcp-fde-factories/seguranca/modelo-de-seguranca/"
+  />
+  <LinkCard
+    title="Bloco IV · Setup via AI Coding Agent (/grill-me)"
+    description="Veja passo a passo como usar Jetski, Antigravity, Gemini CLI ou Claude Code com a skill factory-onboard, Blueprint Summary sign-off e operação Dia 2."
+    href="/gcp-fde-factories/plataforma/onboarding-ai-agent/"
+  />
+</CardGrid>
+
+## O Que Vem Pronto na Plataforma
+
+<CardGrid>
+  <Card title="3 Packs 100% Offline" icon="puzzle">
+    `packs/generic` (qualquer stack, `sw-*`), `packs/adk` (ADK 2.15 + GE App, `adk-*`) e `packs/gecx` (CX Agent Studio texto/áudio, `gecx-*`). Escolha entre `lean` (5 papéis) ou `full` (15–16 papéis).
+  </Card>
+  <Card title="Zero Chaves Estáticas no GCP" icon="approve-check-circle">
+    Autenticação de agentes via Scion Hub `assign` + Policy Troubleshooter (`enforce`) e GitHub Actions via **WIF OIDC keyless** com Janitor automático em `if: always()`.
+  </Card>
+  <Card title="Onboarding Sem Escrever YAML na Mão" icon="laptop">
+    Scan brownfield em `<2 s` (0 tokens), entrevista `/grill-me` em 2 blocos, **HARD GATE Blueprint Summary** editável antes de emitir e validação unificada fail-closed.
+  </Card>
+  <Card title="Walkthroughs & Dashboards Interativos" icon="open-book">
+    Explore as [Arquiteturas GCP passo a passo](/gcp-fde-factories/interactive/gcp-factory-architectures.html) e o [Dashboard de Qualificação HC-01–HC-15](/gcp-fde-factories/interactive/hillclimbing-dashboard.html) direto no navegador.
+  </Card>
+</CardGrid>

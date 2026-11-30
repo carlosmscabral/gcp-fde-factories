@@ -96,7 +96,7 @@ def test_all_tracked_markdown_relative_links_resolve() -> None:
     """Confirms every relative Markdown link across tracked .md files resolves to an existing path."""
     broken: list[str] = []
     for rel_path in sorted(_tracked_files()):
-        if not rel_path.endswith(".md"):
+        if not rel_path.endswith(".md") or rel_path.startswith("docs-site/"):
             continue
         md_file = REPO_ROOT / rel_path
         if not md_file.is_file():

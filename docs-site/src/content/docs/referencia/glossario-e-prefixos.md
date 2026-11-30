@@ -1,0 +1,53 @@
+---
+title: "Glossário, Prefixos & Ledger HC-01–15"
+description: "Convenção dos 3 prefixos (GCP, Hub e Templates), glossário alfabético, histórico das 15 campanhas live e referências oficiais do Scion."
+---
+Esta seção fica no final de propósito: consulte apenas quando precisar decifrar uma sigla, conferir o nome exato de um recurso ou consultar o histórico de provas reais no GCP.
+
+### A.1 Convenção dos 3 Prefixos (GCP vs. Scion Hub vs. Templates)
+
+| Onde Aparece | Convenção Real | Exemplo (`packs/generic`) |
+| :--- | :--- | :--- |
+| **E-mail da SA no GCP (Terraform)** | `<name_prefix>-<papel>@<proj>.iam.gserviceaccount.com` | `gecx-factory-worker@...` *(default `name_prefix = "gecx-factory"`)* |
+| **Label da SA no Hub (`--service-account`)** | **`factory-worker`** (fixo em todos os packs) · `factory-coordinator` · `<pack_prefix>-deployer` · `<pack_prefix>-evaluator` | `factory-worker` · `sw-deployer` |
+| **Template & Coordinator (`-t`, `@...`)** | Template `<pack_prefix>-<papel>` · Coordinator `<prefix>-coordinator` | `sw-coordinator` · `@sw-coordinator` *(confira com `scion list`)* |
+
+### A.2 Glossário Rápido (Ordem Alfabética)
+
+| Termo | Significado Direto |
+| :--- | :--- |
+| **AK1 Kernel & Provenance Claims** | Motor de autorização do Scion Hub que impõe regras monotônicas (*No-Escalation*) e grava o criador humano (`creator_user_id`) no JWT. |
+| **`[CI]`, Verdict & Janitor** | Recursos efêmeros de teste levam prefixo `[CI]` ou label `factory_ci=true`. O **Verdict** (`.factory/verdicts/pr-N.json`) prova o teste no `commit_sha`. O **Janitor** apaga recursos `[CI]` expirados. |
+| **CriticMarkup** | Sintaxe leve usada pelo editor gráfico de Track Changes dos Artifacts do Scion (`{~~antigo~>novo~~}`, `{>>comentário<<}`). |
+| **Depth-1 / Depth-2 / Depth-3** | Escala SEP de delegação: tarefas pequenas (`Depth-1`), médias (`Depth-2`) ou grandes (`Depth-3`, com *Dedicated Issue Owner* coordenando `investigator`, `architect` e `eng-manager`). |
+| **Durability Push** | Regra de enviar commits ao branch remoto continuamente para nada se perder se o container for removido. |
+| **L0 / L1 / L2 / L3** | As 4 camadas do catálogo: **L0** upstream vendored, **L1** core compartilhado, **L2** packs de domínio, **L3** overlay do repo cliente (`.factory/`). |
+| **Level 1 / Level 2** | **Level 1:** testes determinísticos offline sem credenciais GCP. **Level 2:** validação real em recursos `[CI]` no Sandbox GCP. |
+| **Mode Spine** | Os 3 modos oficiais do Scion `v0.4`: `Workstation`, `Single-node Hosted` e `HA Hosted`. |
+| **Modo `assign` (GCP SA)** | Modo do Scion onde o Hub intercepta metadados do container e emite tokens OAuth curtos da Service Account atribuída (zero chave JSON). |
+| **Prove-It** | Prática de escrever testes que falham sem a correção e validam comportamento real em vez de mocks vazios. |
+| **`sandbox-direct` vs. `ci-only`** | `sandbox-direct` registra SAs de Sandbox no Hub; `ci-only` omite SAs de Sandbox (toda verificação ocorre no CI). |
+| **SEP** (*Software Engineering Process*) | Metodologia multi-agente upstream (`scion-frontiers/agent-team`): design direto ao humano, auditoria pré-PR de segurança e revisão de código cega. |
+| **Tier A / Tier B (Kaizen)** | **Tier A:** coleta 0-token local (Hub, Git, verdicts). **Tier B:** leitura opcional de Cloud Monitoring/Logging via SA `kaizen-viewer`. |
+| **WIF & DRS** | **WIF:** *Workload Identity Federation* (OIDC keyless no GitHub Actions). **DRS:** *Domain Restricted Sharing* (`constraints/iam.allowedPolicyMemberDomains`). |
+
+### A.3 Ledger de Qualificação Live no GCP (`HC-01`–`HC-15`)
+
+Todas as decisões deste guia foram validadas em **15 campanhas reais** sobre projetos GCP efêmeros com teardown verificado a `$0` ([HILLCLIMBING_CHARTER.md](https://github.com/carlosmscabral/gcp-fde-factories/blob/main/docs/HILLCLIMBING_CHARTER.md), [hillclimbing-dashboard.html](/gcp-fde-factories/interactive/hillclimbing-dashboard.html)):
+
+| Campanha | Marco / Release | O Que Foi Provado ao Vivo |
+| :--- | :--- | :--- |
+| **`HC-01`–`HC-03`** | `acém v0.4.0` | Lite VM + GKE, 3 projetos (`hub/inf/sbx`), `ADR-013` (`GOOGLE_CLOUD_QUOTA_PROJECT`, `adk_runtime`), brownfield zero-clobber, WIF keyless. |
+| **`HC-04`–`HC-06`** | `acém` | Upgrade/rollback de Hub, `max_model_calls` (`exitCode=10`), `ADR-014` (ADK `agents-cli`), `ADR-015` (onboarding cognitivo), endurance soak contínuo de **11,68 h**. |
+| **`HC-07`** | **`bife v0.5.0`** | Dual-runtime cold-start sanity gate (Lite VM + GKE) com `0` showstoppers e `5/5` gates PASS. |
+| **`HC-08`–`HC-09`** | **`contra-filé v0.6.0`** | 2 projetos **sem Sandbox** + `packs/generic` (`sw-*`); **5 repos públicos brownfield em paralelo no mesmo Hub VM**. |
+| **`HC-10`–`HC-12`** | **`costela v0.7.0`** | Delegação 4-SA 100% autônoma, multi-pack GKE/VM, isolamento `sandbox_builder`, `46/46` probes Policy Troubleshooter e `INV-18` Zero-Silent-403. |
+| **`HC-13`–`HC-15`** | **`costela` + Wave 1 & 2** | Scion `v0.4.0-preview.4`, External Delta Watcher (`M3.7`), `daily-kaizen`, hardening de containers, lean onboarding (`factory.yaml`, `lean` 5 papéis, 2-block `/grill-me`, Blueprint Summary sign-off) e `1 Hub → N Factories` (`platform-init` vs. `apply`). |
+
+### A.4 Referências Oficiais & Roadmap
+
+- **Scion `v0.4.0-preview.4` (Upstream):** [Overview](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.4/docs-site/src/content/docs/overview.md), [Choosing a Mode](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.4/docs-site/src/content/docs/choosing-a-mode.md), [Core Concepts](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.4/docs-site/src/content/docs/concepts.md), [Workspaces](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.4/docs-site/src/content/docs/local/workspace.md), [Artifacts](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.4/docs-site/src/content/docs/hosted/user/artifacts.md), [Messaging & Decisions](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.4/docs-site/src/content/docs/hosted/user/messaging.md), [Permissions & Roles](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.4/docs-site/src/content/docs/hosted/ha/permissions.md), [Custom Images](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.4/docs-site/src/content/docs/local/custom-images.md), [Lifecycle & Triage](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.4/docs-site/src/content/docs/local/agent-lifecycle.md) e [Coding Agent CLI](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.4/docs-site/src/content/docs/hosted/user/coding-agent-cli.md).
+- **SEP (`scion-frontiers/agent-team`):** [Repositório @ `08faf48`](https://github.com/scion-frontiers/agent-team/tree/08faf48269da7d8dd0a20c4e5ca5093afb37495d) e [SEP `SKILL.md`](https://github.com/scion-frontiers/agent-team/blob/08faf48269da7d8dd0a20c4e5ca5093afb37495d/skills/software-engineering-process/SKILL.md).
+- **ADK & `google/agents-cli`:** [google/agents-cli](https://github.com/google/agents-cli) e [ADK Docs](https://google.github.io/adk-docs/).
+- **Guias Irmãos deste Repositório:** [HANDS_ON_WALKTHROUGH.md](https://github.com/carlosmscabral/gcp-fde-factories/blob/main/docs/HANDS_ON_WALKTHROUGH.md), [PLATFORM_HUB_SETUP.md](https://github.com/carlosmscabral/gcp-fde-factories/blob/main/docs/PLATFORM_HUB_SETUP.md), [CUSTOMER_LANDING_ZONE_REQUIREMENTS.md](https://github.com/carlosmscabral/gcp-fde-factories/blob/main/docs/CUSTOMER_LANDING_ZONE_REQUIREMENTS.md), [INVARIANTS.md](https://github.com/carlosmscabral/gcp-fde-factories/blob/main/docs/INVARIANTS.md), [docs/adr/README.md](https://github.com/carlosmscabral/gcp-fde-factories/blob/main/docs/adr/README.md), [deploy/ENTERPRISE_PREREQUISITES.md](https://github.com/carlosmscabral/gcp-fde-factories/blob/main/deploy/ENTERPRISE_PREREQUISITES.md) e [gcp-factory-architectures.html](/gcp-fde-factories/interactive/gcp-factory-architectures.html).
+- **Roadmap Público:** Issue `#1` (sync automatizado de upstream + canaries live), Issue `#2` (External Delta Watcher — implementada e qualificada em `HC-13 M3.7`) e Issue `#3` (integração opt-in do CodeMender na camada de segurança).

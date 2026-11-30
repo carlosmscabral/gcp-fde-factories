@@ -1,0 +1,95 @@
+/* Google Cloud Editorial styling layered onto Astro Starlight.
+   Keeps diagram sheets and Mermaid SVGs on clean white paper even when outer chrome uses dark mode. */
+:root {
+  --sl-font: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --sl-font-mono: 'JetBrains Mono', 'Roboto Mono', ui-monospace, monospace;
+  --sl-color-accent-low: #e8f0fe;
+  --sl-color-accent: #1a73e8;
+  --sl-color-accent-high: #174ea6;
+  --sl-content-width: 56rem;
+}
+
+:root[data-theme='dark'] {
+  --sl-color-accent-low: #16294a;
+  --sl-color-accent: #669df6;
+  --sl-color-accent-high: #d2e3fc;
+}
+
+.sl-markdown-content img {
+  display: block;
+  width: 100%;
+  height: auto;
+  background: #ffffff;
+  border: 1px solid #dadce0;
+  border-radius: 12px;
+  box-shadow: 0 2px 10px rgba(32, 33, 36, 0.06);
+  margin: 1.25rem 0;
+}
+
+.mermaid-card {
+  background: #ffffff;
+  border: 1px solid #dadce0;
+  border-radius: 12px;
+  padding: 1.25rem;
+  margin: 1.25rem 0;
+  overflow-x: auto;
+  display: flex;
+  justify-content: center;
+  box-shadow: 0 2px 10px rgba(32, 33, 36, 0.05);
+}
+
+.mermaid-card svg {
+  max-width: 100%;
+  height: auto;
+}
+
+.hero-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin: 0.75rem 0 1.25rem 0;
+}
+
+.hero-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.25rem 0.7rem;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  border: 1px solid #aecbfa;
+  background: #e8f0fe;
+  color: #174ea6;
+}
+
+:root[data-theme='dark'] .hero-badge {
+  background: #16294a;
+  border-color: #3b63a8;
+  color: #d2e3fc;
+}
+
+.sl-markdown-content table {
+  font-size: 0.92rem;
+}
+
+/* Full-width balanced hero on splash landing page (pulls badges + diagram above the fold). */
+[data-template='splash'] .hero,
+.hero {
+  grid-template-columns: 1fr;
+  padding-block: 2.25rem 1rem;
+  gap: 1.5rem;
+}
+
+.hero .copy,
+.hero .stack {
+  max-width: 60rem;
+}
+
+.hero h1 {
+  font-size: clamp(2.1rem, 4vw, 3.1rem);
+  line-height: 1.12;
+}
+
+.hero .tagline {
+  max-width: 54rem;
+}

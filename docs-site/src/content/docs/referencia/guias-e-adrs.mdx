@@ -1,0 +1,40 @@
+---
+title: ADRs, Invariantes & Dashboards Interativos
+description: Índice direto para os 20 Architecture Decision Records, 20 Invariantes, guias operacionais de provisionamento GCP e páginas HTML interativas.
+---
+
+import { CardGrid, LinkCard } from '@astrojs/starlight/components';
+
+## Páginas Interativas (Abertas Direto Neste Site)
+
+<CardGrid>
+  <LinkCard
+    title="Walkthrough Interativo de Arquiteturas GCP"
+    description="Tour visual passo a passo comparando 2-Project Generic No-Sandbox, 3-Project Lite VM + Sandbox (ADK/GECX) e Enterprise HA GKE."
+    href="/gcp-fde-factories/interactive/gcp-factory-architectures.html"
+  />
+  <LinkCard
+    title="Dashboard de Qualificação Hillclimbing (HC-01–HC-15)"
+    description="Métricas reais das 15 campanhas live no GCP, evolução do cold-start first-pass, quedas de fricção e provas de teardown a $0."
+    href="/gcp-fde-factories/interactive/hillclimbing-dashboard.html"
+  />
+</CardGrid>
+
+## Guias Operacionais & Provisionamento GCP (no GitHub)
+
+| Documento | Quando Usar |
+| :--- | :--- |
+| [Hands-On Walkthrough (`HANDS_ON_WALKTHROUGH.md`)](https://github.com/carlosmscabral/gcp-fde-factories/blob/main/docs/HANDS_ON_WALKTHROUGH.md) | Comandos completos do zero ao teardown `$0` para `generic`, `adk` e `gecx`. |
+| [Platform Hub Setup (`PLATFORM_HUB_SETUP.md`)](https://github.com/carlosmscabral/gcp-fde-factories/blob/main/docs/PLATFORM_HUB_SETUP.md) | Separação **1 Hub → N Factories**: Phase A (`platform-init`, 1×) vs. Phase B (`apply`, N×). |
+| [Landing Zone & Org Policies (`CUSTOMER_LANDING_ZONE_REQUIREMENTS.md`)](https://github.com/carlosmscabral/gcp-fde-factories/blob/main/docs/CUSTOMER_LANDING_ZONE_REQUIREMENTS.md) | Topologias 3/2/1 projetos, matriz de APIs, Service Accounts, Custom Roles e FinOps. |
+| [Enterprise GCP Prerequisites (`deploy/ENTERPRISE_PREREQUISITES.md`)](https://github.com/carlosmscabral/gcp-fde-factories/blob/main/deploy/ENTERPRISE_PREREQUISITES.md) | Checklist pré-voo de Org Policies (`DRS`, `requireShieldedVm`, `disableCrossProjectServiceAccountUsage`). |
+| [Guia Didático em Arquivo Único (`AGENT_AUTHORING_AND_OPERATIONS.md`)](https://github.com/carlosmscabral/gcp-fde-factories/blob/main/docs/AGENT_AUTHORING_AND_OPERATIONS.md) | Versão consolidada em um único Markdown (fonte sincronizada automaticamente com este site). |
+
+## Governança Formal (`INV-01`–`INV-20` & `ADR-001`–`ADR-020`)
+
+- **[20 Invariantes Arquiteturais (`docs/INVARIANTS.md`)](https://github.com/carlosmscabral/gcp-fde-factories/blob/main/docs/INVARIANTS.md):** contratos verificáveis ligando regras de segurança/isolamento aos caminhos de código e testes automatizados.
+- **[Índice Completo de ADRs (`docs/adr/README.md`)](https://github.com/carlosmscabral/gcp-fde-factories/blob/main/docs/adr/README.md):**
+  - `ADR-001`–`ADR-005`: 4 camadas & vendoring, deploy em 3 estágios, Split-SA Zero-PII, Release Kits offline e Verdict Gate anti-falsificação.
+  - `ADR-006`–`ADR-010`: Roteamento Vertex AI semântico, Kaizen closed-loop, onboarding brownfield, ADK Dockerfile-first e hardening do Scion.
+  - `ADR-011`–`ADR-015`: Clean-room público, Hillclimbing live, ADC quota cross-project (`GOOGLE_CLOUD_QUOTA_PROJECT`), `agents-cli` nativo e validadores de contrato.
+  - `ADR-016`–`ADR-020`: `packs/generic` & Knowledge Plane, delegação Coordinator SA + Sandbox Builder, External Delta Watcher (`M3.7`), Wave 2 `factory.yaml` / multi-fábrica e lockdown CVE de containers.
