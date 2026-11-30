@@ -7,7 +7,7 @@
 > [!TIP]
 > **Como navegar este guia:**
 > - **Nunca usou Scion?** Leia em sequência a partir do **Capítulo 1** (Bloco I leva ~10 minutos).
-> - **Quer ir direto configurar uma fábrica com seu AI Coding Agent?** Pule para o **[Capítulo 10](#capítulo-10--como-um-usuário-configura-e-opera-uma-fábrica-usando-um-ai-coding-agent)**.
+> - **Quer ir direto configurar uma fábrica com seu AI Coding Agent?** Pule para o **[Capítulo 11](#capítulo-11--como-um-usuário-configura-e-opera-uma-fábrica-usando-um-ai-coding-agent)**.
 > - **Quer comandos de provisionamento GCP do zero ao teardown?** Veja [HANDS_ON_WALKTHROUGH.md](HANDS_ON_WALKTHROUGH.md) e [PLATFORM_HUB_SETUP.md](PLATFORM_HUB_SETUP.md).
 > - **Quer contratos formais e decisões arquiteturais?** Veja [INVARIANTS.md](INVARIANTS.md) (`INV-01`–`INV-20`) e [docs/adr/](adr/README.md) (`ADR-001`–`ADR-020`).
 
@@ -21,13 +21,14 @@
   4. [Capítulo 4 — Arquitetura do Scion por Dentro](#capítulo-4--arquitetura-do-scion-por-dentro)
   5. [Capítulo 5 — Projeto no Scion vs. Repositório Git, Workspaces e Escopos](#capítulo-5--projeto-no-scion-vs-repositório-git-workspaces-e-escopos)
   6. [Capítulo 6 — Definindo Agentes: Templates, Skills e Gerenciamento via CLI & `tmux`](#capítulo-6--definindo-agentes-templates-skills-e-gerenciamento-via-cli--tmux)
-  7. [Capítulo 7 — Interfaces, Estados (`Phase × Activity`) e Primitivas Nativas](#capítulo-7--interfaces-estados-phase--activity-e-primitivas-nativas)
-  8. [Capítulo 8 — Harnesses, Configuração de Harnesses, Modelos e Imagens Docker](#capítulo-8--harnesses-configuração-de-harnesses-modelos-e-imagens-docker)
+  7. [Capítulo 7 — Anatomia de Um Agente do Scion por Dentro (Raio-X de `dev-pix`)](#capítulo-7--anatomia-de-um-agente-do-scion-por-dentro-raio-x-de-dev-pix)
+  8. [Capítulo 8 — Interfaces, Estados (`Phase × Activity`) e Primitivas Nativas](#capítulo-8--interfaces-estados-phase--activity-e-primitivas-nativas)
+  9. [Capítulo 9 — Harnesses, Configuração de Harnesses, Modelos e Imagens Docker](#capítulo-9--harnesses-configuração-de-harnesses-modelos-e-imagens-docker)
 - **Bloco III — Segurança, Identidade GCP e Isolamento em Profundidade**
-  9. [Capítulo 9 — Modelo de Segurança: 4 Eixos Ortogonais, Zero-Key e Split-SA](#capítulo-9--modelo-de-segurança-4-eixos-ortogonais-zero-key-e-split-sa)
+  10. [Capítulo 10 — Modelo de Segurança: 4 Eixos Ortogonais, Zero-Key e Split-SA](#capítulo-10--modelo-de-segurança-4-eixos-ortogonais-zero-key-e-split-sa)
 - **Bloco IV — Usando o `gcp-fde-factories` na Prática (Do AI Coding Agent ao Dia 2)**
-  10. [Capítulo 10 — Como Um Usuário Configura e Opera Uma Fábrica Usando Um AI Coding Agent](#capítulo-10--como-um-usuário-configura-e-opera-uma-fábrica-usando-um-ai-coding-agent)
-  11. [Capítulo 11 — Conceitos do `gcp-fde-factories` (Alto Nível → Detalhes & Dia 2)](#capítulo-11--conceitos-do-gcp-fde-factories-alto-nível--detalhes--dia-2)
+  11. [Capítulo 11 — Como Um Usuário Configura e Opera Uma Fábrica Usando Um AI Coding Agent](#capítulo-11--como-um-usuário-configura-e-opera-uma-fábrica-usando-um-ai-coding-agent)
+  12. [Capítulo 12 — Conceitos do `gcp-fde-factories` (Alto Nível → Detalhes & Dia 2)](#capítulo-12--conceitos-do-gcp-fde-factories-alto-nível--detalhes--dia-2)
 - **Apêndice — Consulta Rápida**
   - [Apêndice A — Convenção dos 3 Prefixos, Glossário, Ledger `HC-01`–`HC-15` e Referências](#apêndice-a--convenção-dos-3-prefixos-glossário-ledger-hc-01hc-15-e-referências)
 
@@ -209,7 +210,7 @@ env:
 ```
 
 > [!WARNING]
-> **Pegadinha clássica do Scion:** nunca coloque `image:` esperando trocar o container dentro de um Template — o Scion **ignora `image:` no template**. A imagem Docker sempre mora no **Harness Config** (veja o Capítulo 8).
+> **Pegadinha clássica do Scion:** nunca coloque `image:` esperando trocar o container dentro de um Template — o Scion **ignora `image:` no template**. A imagem Docker sempre mora no **Harness Config** (veja o Capítulo 9).
 
 ### 6.2 Skills: As 4 Origens e Onde Elas Pousam no Container
 
@@ -279,13 +280,94 @@ scion delete dev-pix --preserve-branch # sem --preserve-branch, o branch local e
 
 ---
 
-## Capítulo 7 — Interfaces, Estados (`Phase × Activity`) e Primitivas Nativas
+## Capítulo 7 — Anatomia de Um Agente do Scion por Dentro (Raio-X de `dev-pix`)
+
+Agora que você já viu como disparar e gerenciar um agente (`scion start dev-pix`), vamos **abrir o container `dev-pix` no meio** para responder cinco perguntas concretas: *de onde vem a imagem oficial? O que acontece no boot antes do modelo receber o primeiro token? Quais arquivos/diretórios o agente lê? Que tools e skills já vêm de fábrica dentro dele — e como chegam lá?*
+
+![Anatomia Completa de Um Agente Scion — Imagens Upstream, Boot PID 1, Leitura e Skills Nativas](assets/07_agent_anatomy_xray.png)
+
+### 7.1 De Onde Vêm as Imagens Formais do Upstream (`GoogleCloudPlatform/scion`)
+
+O Scion não usa uma imagem Docker monolítica misteriosa: no repositório upstream (`GoogleCloudPlatform/scion`, pastas `image-build/` e `harnesses/<nome>/`), as imagens formais são construídas em **uma cadeia de 3 camadas oficiais**, publicadas no GitHub Container Registry (`ghcr.io/homebrew-scion/`):
+
+1. **`core-base` (`image-build/core-base/Dockerfile`):** parte de `node:24-trixie-slim` (Debian 13), instala Node, Python e Go e copia o **`git >= 2.48` vendored de `chainguard/git`** (obrigatório porque o Scion exige `git worktree add --relative-paths`). *(Para ambientes Cloud Workstations existe a fundação alternativa `thick-prep` em Ubuntu 24.04.)*
+2. **`scion-base` (`image-build/scion-base/Dockerfile`):** herda `core-base` e acrescenta o binário **`/usr/local/bin/sciontool`**, o binário `scion` CLI, `tmux` e o usuário non-root **`scion` (`UID 1000`)**. Detalhe crucial: o Dockerfile termina intencionalmente em **`USER root` (`FINAL_USER=root`)** para que `sciontool init` possa inicializar rede/UID como PID 1 e então **dropar privilégios para `scion`** antes de rodar o agente!
+3. **Imagens de Harness (`harnesses/<nome>/Dockerfile` → `ghcr.io/homebrew-scion/scion-<harness>:v0.4.0-preview.4`):** herdam `scion-base` e instalam o CLI de cada agente + o provisioner (`provision.py`) + o mapa de hooks (`dialect.yaml`):
+   - **Default upstream:** `scion-claude` e `scion-gemini`.
+   - **Bundles opt-in upstream:** `scion-antigravity`, `scion-codex`, `scion-opencode`, `scion-pi`, `scion-copilot` (além das imagens auxiliares `scion-hub` e `scion-omni`).
+4. **O que o `gcp-fde-factories` acrescenta em cima:** `stage-release-kit.sh` puxa a imagem oficial (`ghcr.io/homebrew-scion/scion-antigravity:v0.4.0-preview.4` e, quando habilitado, `scion-claude`), instala `uv`, `gh`, `git-lfs`, configura `core.hooksPath=/dev/null` e `HUSKY=0`, copia `/opt/gcp-fde/` + SDK do pack, preserva `FINAL_USER=root` para `sciontool init` e salva no Artifact Registry privado do Hub pinada por `@sha256:`.
+
+### 7.2 Como o Agente `dev-pix` É Criado e Hidratado (Do `scion start` ao Turno 1)
+
+Criar `dev-pix` acontece em **duas fases distintas** — primeiro o Runtime Broker monta o cenário no host, depois o `sciontool init` liga o container:
+
+**Fase A — Hidratação pelo Runtime Broker (antes do container nascer):**
+1. **Workspace Git:** clona `loja-pagamentos` no branch `scion/dev-pix` (em Hub remoto) ou abre um `git worktree` (local). Monta `/workspace/.scion` em somente leitura (`:ro`) e cobre `/workspace/.scion/agents/` com um `tmpfs` vazio.
+2. **Home do Agente:** prepara `/home/scion/` copiando arquivos `home/` do Harness Config (na criação ou `scion reincarnate`) + `home/` do Template (`.gitconfig`, `.tmux.conf`, `.zshrc`, `.geminiignore`).
+3. **Injeção de Skills:** grava todas as **Platform Skills nativas** elegíveis + skills do **Hub Skill Bank** (verificando SHA-256) + skills do Template diretamente na pasta de skills do harness (`/home/scion/.gemini/antigravity-cli/skills/` ou `/home/scion/.claude/skills/`).
+4. **Brief & Instruções:** grava o prompt ou `--task-file` em **`/home/scion/.scion/task.md`** e combina as instruções base do Scion (`sciontool status`) com o `agents.md` e `system-prompt.md` do template `sw-developer`.
+5. **Identidade & Ambiente:** injeta variáveis (`SCION_AGENT_NAME=dev-pix`, `SCION_HUB_ENDPOINT`, `SCION_MAX_TURNS`, `GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_QUOTA_PROJECT`, `AGY_ADC_AUTH`), secrets com `injectionMode=always` e o **JWT de 10 h** do agente (restrito ao `--role baseline`).
+
+**Fase B — Boot dentro do Container (`PID 1 = sciontool init`):**
+1. **Milissegundos iniciais como `root`:** `sciontool init` inicia o **metadata interceptor** (para emitir tokens curtos da Service Account `factory-worker`), remapeia `SCION_HOST_UID`/`SCION_HOST_GID` em `/workspace` e `/home/scion`, abre o **conduit** (canal seguro com o Hub para `attach`, `look`, `keys` e `expose`) e liga o watchdog de *liveness*.
+2. **Queda permanente de privilégio (`USER scion`, `UID 1000`):** antes de rodar qualquer código do repositório ou do LLM, `sciontool` faz `setuid/setgid` definitivo para `scion`. O agente **nunca** executa como `root`.
+3. **Provisioner `provision.py` (roda em todo `scion start`):** configura o arquivo de settings do harness (`settings.json`), registrando os **hooks nativos do `sciontool`** (via `dialect.yaml`), a autenticação `vertex-ai` (zero API key) e a telemetria OTel.
+4. **Sessão `tmux` + Harness CLI:** finalmente, sobe o `tmux` com o CLI (`antigravity` / `claude` / `gemini`) apontando para `/workspace` e entrega o system prompt + `task.md`.
+
+### 7.3 O Que `dev-pix` Lê na Partida (Ordem Real de Dados e Diretórios)
+
+No instante em que o modelo inicia o Turno 1 para implementar o webhook Pix, ele consome **seis camadas de contexto** em ordem:
+
+| Ordem | O Que Lê (Caminho Real no Container) | Exemplo Concreto na `loja-pagamentos` |
+| :--- | :--- | :--- |
+| **1** | **Protocolo base do Scion** *(injetado pelo Broker)* | Regras obrigatórias de encerramento de turno (`sciontool status blocked / idle / task_completed / ask_user`). |
+| **2** | **Template `sw-developer`** (`system-prompt.md` + `agents.md`) | *"Você é um dev backend; rode `pytest`, faça durability push e não altere `evals/`."* |
+| **3** | **Brief da tarefa** (`/home/scion/.scion/task.md`, até 96 KiB) | *"Implemente `POST /webhooks/pix` validando HMAC-SHA256 e janela anti-replay de 5 min (ADR-001)."* |
+| **4** | **Arquivos do repositório** (`/workspace/AGENTS.md`, `CLAUDE.md`, `.factory/factory.yaml`, código) | Comandos oficiais (`ruff check .`, `pytest -q`), invariantes da fábrica e código existente em `src/pix/`. |
+| **5** | **Catálogo de Skills (descoberta progressiva)** (`~/.gemini/antigravity-cli/skills/*/SKILL.md`) | Lê primeiro só nome + descrição curta de cada skill e carrega o corpo inteiro sob demanda quando precisar. |
+| **6** | **Estado durável & variáveis de ambiente** (`/scion-volumes/scratchpad/`, `env`) | Anotações de turnos anteriores (se retomado de `suspend`) + `GOOGLE_CLOUD_QUOTA_PROJECT`, `SCION_MAX_TURNS`. |
+
+### 7.4 Quais Tools, Hooks e Skills São Inseridas Nativamente pelo Scion (e Como)
+
+Mesmo antes de você adicionar uma única skill do `gcp-fde-factories`, todo container Scion já nasce equipado com **2 binários nativos, hooks automáticos e até 10 Platform Skills embutidas**:
+
+#### A. Tools & Hooks Nativos Dentro do Container
+- **`sciontool` (`/usr/local/bin/sciontool`):** o "sistema nervoso" do agente dentro do container:
+  - `sciontool status <estado> "<motivo>"` — chamado pelo LLM no fim do turno para informar `blocked`, `idle`, `task_completed` ou `ask_user`.
+  - **`sciontool hook`** — chamado **automaticamente pelo próprio harness** (via hooks gravados por `provision.py` no `settings.json`, sem depender da boa vontade do LLM!). É assim que o Hub detecta em tempo real quando `dev-pix` muda de `thinking` → `executing` → `waiting_for_input`, conta turnos/chamadas e dispara `LIMITS_EXCEEDED` (`exitCode=10`) se bater o teto.
+  - `sciontool credential-helper` & `sciontool gh-wrapper` — fornecem autenticação Git/`gh` de forma segura sem gravar tokens em texto claro em `.git/config`.
+  - `sciontool metadata` — intercepta pedidos de credencial GCP do SDK e pede tokens curtos de 1 h ao Hub.
+  - `sciontool expose` & `sciontool doctor` — expõem portas HTTP locais pelo proxy do Hub e rodam autodiagnóstico de ambiente.
+- **`scion` CLI (dentro do container):** permite ao agente falar com a API do Hub usando seu próprio JWT de 10 h — sempre limitado pelo `--role`: com `baseline`, `dev-pix` consegue usar `scion message`, `scion artifact` e `scion decisions`, mas recebe `403` se tentar `scion start` (reservado a `--role full`).
+
+#### B. As 10 Platform Skills Nativas (`resources/platform_skills/` no Upstream `v0.4.0-preview.4`)
+O binário do Scion carrega essas 10 skills embutidas (`embed.FS`). Na hora de subir `dev-pix`, o Broker filtra as condicionais e copia automaticamente as pastas para o diretório de skills do harness:
+
+| Categoria | Platform Skill Nativa | Como / Quando Entra no Container | Exemplo de Uso por `dev-pix` (ou `sw-coordinator`) |
+| :--- | :--- | :--- | :--- |
+| **Git & Workspace** | `git-operations` | Sempre injetada | Evita `git reset` destrutivo e erros em shallow clones/rebases. |
+| **Git & Workspace** | `git-sandbox` | Condicional (`inject_when: git_workspace`) | Ensina protocolo de branch/worktree isolado sem conflito. |
+| **Comunicação** | `scion-messaging` | Sempre injetada | `dev-pix` usa `scion message @sw-coordinator` para avisar que o PR #42 subiu. |
+| **Comunicação** | `scion-conversation` | Sempre injetada | Recupera histórico da thread após um `scion resume`. |
+| **Comunicação** | `scion-cli-operations` | Sempre injetada | Lista comandos permitidos e proibidos dentro do sandbox containerizado. |
+| **Orquestração** | `scion-agent-manage` | Sempre injetada *(ações respeitam `--role`)* | `sw-coordinator` (`--role full`) usa para spawnar `dev-pix` e destravar workers. |
+| **Orquestração** | `scion-scheduler` | Sempre injetada | Agendar self-callbacks ou crons (`--type message` ou `--type exec`). |
+| **Orquestração** | `team-creation` | Sempre injetada | Criar ou estender templates de times multi-agente. |
+| **Docs & Preview** | `scion-artifacts` | Condicional (`experiment: hub.artifacts`) | `sw-architect` publica `ADR-001` (`scion://artifact/...`) para revisão Track Changes. |
+| **Docs & Preview** | `scion-web-serving` | Sempre injetada | `dev-pix` roda `scion expose 8000` para o PO testar a Swagger UI da `loja-pagamentos`. |
+
+> [!TIP]
+> **Exemplo real de um turno de `dev-pix` juntando tudo:** o Broker hidrata `dev-pix` com a imagem `generic-antigravity-runtime@sha256` + `git-sandbox` + `scion-messaging` + `gcp-fde-guardrails` + `loja-pagamentos-repo-conventions`. Durante o código, o hook `sciontool hook` reporta `executing` a cada comando `pytest` (e conta chamadas de modelo no Hub), `sciontool credential-helper` autentica o `git push origin feat/42-pix-webhook` sem vazar token em disco, e ao terminar `dev-pix` executa `sciontool status task_completed "PR #42 pronto"` — disparando a notificação automática para `@sw-coordinator` na Web UI.
+
+---
+
+## Capítulo 8 — Interfaces, Estados (`Phase × Activity`) e Primitivas Nativas
 
 Você não precisa viver no terminal para acompanhar sua fábrica. O Scion `v0.4` traz uma **Web UI completa** com atualização em tempo real (SSE) e primitivas feitas sob medida para trabalho assíncrono humano + agentes.
 
 ![Mockup do Scion Web Dashboard, Estados Phase × Activity e Acesso IAP](assets/scion_web_dashboard_map.png)
 
-### 7.1 As 3 Visões da Web UI (e Como Acessar Sem IP Público)
+### 8.1 As 3 Visões da Web UI (e Como Acessar Sem IP Público)
 
 Dentro da Web UI do projeto `loja-pagamentos`, três atalhos cobrem toda a operação:
 - **`Ctrl+1` Console (Agents Graph):** árvore viva mostrando quem criou quem (`sw-coordinator` → `dev-pix`, `rev-pix`, `sec-pr42`), o status em tempo real de cada um, Skill Bank, Schedules e fila de Decisions.
@@ -299,7 +381,7 @@ Dentro da Web UI do projeto `loja-pagamentos`, três atalhos cobrem toda a opera
 > [!CAUTION]
 > **Nunca suba um Hub de produção com `--dev-auth`:** essa flag força bind em `127.0.0.1` e quebra a rede bridge Docker necessária para os containers pegarem tokens GCP de Service Accounts em modo `assign` (lição empírica de `HC-01` e `HC-07`). Nosso Stage 02 usa sempre `--hosted --host 0.0.0.0` + `container_hub_endpoint: "http://scion-hub.internal:8080"`.
 
-### 7.2 Máquina de Estados: `Phase` (Infra) × `Activity` (Cabeça do Agente)
+### 8.2 Máquina de Estados: `Phase` (Infra) × `Activity` (Cabeça do Agente)
 
 O Scion separa claramente **saúde do container** (`Phase`) de **o que o modelo está fazendo agora** (`Activity`):
 
@@ -337,7 +419,7 @@ Quando `Phase = running`, o `Activity` mostra o estado cognitivo exato:
 > [!TIP]
 > **Por que o Coordinator usa `--never-suspend`?** Se você rodar `scion suspend --all` para pausar todos os workers no fim do dia, o Coordinator raiz com `--never-suspend` permanece acordado e responsivo no Chat e para o Delta Watcher.
 
-### 7.3 Primitivas Nativas: Decisions, Artifacts, Schedules & Delta Watcher
+### 8.3 Primitivas Nativas: Decisions, Artifacts, Schedules & Delta Watcher
 
 Em vez de misturar aprovações importantes no meio de centenas de linhas de chat, o Scion oferece primitivas estruturadas:
 
@@ -374,13 +456,13 @@ scion artifact publish .design/adr-001.md --version-of scion://artifact/5f1c2d3e
 
 ---
 
-## Capítulo 8 — Harnesses, Configuração de Harnesses, Modelos e Imagens Docker
+## Capítulo 9 — Harnesses, Configuração de Harnesses, Modelos e Imagens Docker
 
 No Scion, **Template** diz *o que o agente deve fazer*, enquanto **Harness Config** diz *qual motor de IA, qual imagem Docker e quais credenciais Vertex AI ele vai usar*.
 
 ![Harness Configs, Roteamento de Modelos Vertex AI e Pilha Docker em 3 Camadas](assets/05_harnesses_models_and_images.png)
 
-### 8.1 Harness vs. Harness Config (`config.yaml` Anotado)
+### 9.1 Harness vs. Harness Config (`config.yaml` Anotado)
 
 Um **Harness** é o runtime do agente dentro do container (`antigravity`, `claude`, `gemini`, `opencode`, `codex`). Um **Harness Config** é a receita nomeada salva no Hub que une esse harness a uma imagem Docker `@sha256:` imutável e às variáveis Vertex AI:
 
@@ -400,7 +482,7 @@ env:
 > [!IMPORTANT]
 > **Isolamento em Hubs Compartilhados:** se a `loja-pagamentos` declarar um `Dockerfile.customer` próprio, o Stage 03 cria um harness-config com prefixo exclusivo da fábrica (ex.: `sw-loja-pagamentos-a1b2c3-antigravity-vertex`) para nunca sobrescrever a imagem de outras fábricas no mesmo Hub.
 
-### 8.2 Roteamento de Modelos Vertex AI (`small`..`extra-large` + `thinking_level`)
+### 9.2 Roteamento de Modelos Vertex AI (`small`..`extra-large` + `thinking_level`)
 
 Em vez de fixar versões de modelo no YAML que envelhecem rápido, usamos **tiers semânticos** (`small`, `medium`, `large`, `extra-large`) + `thinking_level` (`0–100`) e **perfis de diversidade**:
 
@@ -412,7 +494,7 @@ Em vez de fixar versões de modelo no YAML que envelhecem rápido, usamos **tier
 
 Você pode ajustar **qualquer papel** livremente em `.factory/factory.yaml` (ou durante o `/grill-me`, como colocar `developer` em `medium` com `thinking_level: 30` para reduzir custo/latência). Por segurança (*fail-closed*, `INV-10`), tentar usar `cross-vendor` ou `claude-vertex` com `claude_model_garden_enabled: false` falha antes mesmo de tocar o Hub.
 
-### 8.3 Pilha Docker em 3 Camadas e `.factory/Dockerfile.customer`
+### 9.3 Pilha Docker em 3 Camadas e `.factory/Dockerfile.customer`
 
 1. **Camada 1 — Imagem Lean de CI (`<pack>-runtime@sha256`):** baseada em `python:3.12-slim-bookworm`, usada só pelos Verdict Gates e Janitors no GitHub Actions.
 2. **Camada 2 — Imagem de Harness do Pack (`<pack>-antigravity-runtime@sha256`):** gerada por `stage-release-kit.sh` no Cloud Build, contendo `sciontool`, `git >= 2.48`, `USER scion` (`UID 1000`) e as ferramentas do pack.
@@ -441,7 +523,7 @@ No `apply`, o Stage 03 baixa o contexto direto de `origin/<base_branch>` (`git a
 
 # Bloco III — Segurança, Identidade GCP e Isolamento em Profundidade
 
-## Capítulo 9 — Modelo de Segurança: 4 Eixos Ortogonais, Zero-Key e Split-SA
+## Capítulo 10 — Modelo de Segurança: 4 Eixos Ortogonais, Zero-Key e Split-SA
 
 Dar permissão de administrador a um agente de IA é um risco clássico: se uma issue maliciosa ou um arquivo do repositório injetar instruções (*prompt injection*), o agente poderia criar recursos caros, exfiltrar segredos ou mexer em produção.
 
@@ -449,7 +531,7 @@ O Scion + `gcp-fde-factories` neutralizam esse risco combinando **quatro frontei
 
 ![Landing Zone GCP, 4 Eixos Ortogonais e Isolamento Split-SA Zero-PII](assets/gcp_landing_zone_and_split_sa.png)
 
-### 9.1 Os 4 Eixos Ortogonais na Prática (`loja-pagamentos`)
+### 10.1 Os 4 Eixos Ortogonais na Prática (`loja-pagamentos`)
 
 | Eixo | O Que Controla | Exemplo Concreto |
 | :--- | :--- | :--- |
@@ -467,14 +549,14 @@ Veja como os 4 eixos se combinam em 4 agentes reais da mesma fábrica:
 | **`dep-pr42`** | `sw-generic-deployer` | **`baseline`** | **`sw-deployer`** | `branch` | Pode subir um Cloud Run efêmero `[CI]` no Sandbox, mas tem **zero** poder para criar agentes no Hub ou aprovar o próprio Veredito. |
 | **`eval-pr42`** *(packs ADK/GECX)* | `adk-eval-tester` | **`baseline`** | **`adk-evaluator`** | `branch` | Só executa testes/evals read-only no Sandbox; recebe **`403`** em qualquer operação de escrita ou deleção. |
 
-### 9.2 AK1 Kernel, Regra *No-Escalation* e 2 Pegadinhas Reais do `v0.4.0-preview.4`
+### 10.2 AK1 Kernel, Regra *No-Escalation* e 2 Pegadinhas Reais do `v0.4.0-preview.4`
 
 - **Fórmula *No-Escalation*:** um agente pai nunca pode criar um filho com mais poder do que ele mesmo (`min(--role, role_do_pai, scion.io/max-agent-role)`). Tentativas de escalação retornam `HTTP 403`.
 - **Posse Humana (*Provenance Claims*):** o JWT grava `creator_user_id`. Sempre inicie o Coordinator raiz com um **usuário do cliente** (nunca um consultor temporário), pois se o criador perder acesso ao projeto, o Scion restringe os agentes daquela sub-árvore.
 - **Pegadinha #1 (`default_agent_role`):** é read-only via API `scion hub settings set`. Nosso Stage 02 já grava `default_agent_role: "baseline"` e `default_gcp_identity_mode: "block"` direto no `settings.yaml` da VM (`INV-14`).
 - **Pegadinha #2 (`gcp_iam_deny_unknown_policy`):** em clientes sem `roles/iam.denyReviewer` na org, usamos `fail-open` mantendo `gcp_iam_check_mode: enforce` (assim o Policy Troubleshooter valida os *Allows* sem falso bloqueio). Se a org conceder `denyReviewer` e você quiser `fail-closed`, ajuste tanto a var Terraform no Stage 02 quanto `export GCP_IAM_DENY_UNKNOWN_POLICY=fail-closed` no Stage 03.
 
-### 9.3 Fluxo Zero-Key (`assign`) e Matriz Split-SA no GCP
+### 10.3 Fluxo Zero-Key (`assign`) e Matriz Split-SA no GCP
 
 Quando `dev-pix` chama a API do Vertex AI dentro do container:
 1. O SDK pede um token ao endpoint de metadados local (interceptado pelo Scion).
@@ -491,19 +573,19 @@ Quando `dev-pix` chama a API do Vertex AI dentro do container:
 
 # Bloco IV — Usando o `gcp-fde-factories` na Prática
 
-## Capítulo 10 — Como Um Usuário Configura e Opera Uma Fábrica Usando Um AI Coding Agent
+## Capítulo 11 — Como Um Usuário Configura e Opera Uma Fábrica Usando Um AI Coding Agent
 
 Você **não** precisa decorar o schema de `.factory/factory.yaml` nem montar arquivos de onboarding na mão. O fluxo oficial da plataforma foi desenhado para você operar **junto com o seu AI Coding Agent favorito** (Jetski, Antigravity, Gemini CLI, Claude Code ou Cursor) usando a skill [core-gcp-fde/skills/factory-onboard/SKILL.md](../core-gcp-fde/skills/factory-onboard/SKILL.md).
 
 ![Jornada Completa com AI Coding Agent + /grill-me + Blueprint Summary](assets/06_ai_coding_agent_onboarding_flow.png)
 
-### 10.1 Pré-Requisitos em 30 Segundos
+### 11.1 Pré-Requisitos em 30 Segundos
 1. Clone `gcp-fde-factories` e o repositório do cliente (ex.: `~/loja-pagamentos`) na sua máquina.
 2. Abra seu **AI Coding Agent** com acesso a ambos os diretórios (ou instale a skill `core-gcp-fde/skills/factory-onboard/SKILL.md` no agente).
 3. Envie um prompt direto como:
    > *"Siga a skill `core-gcp-fde/skills/factory-onboard/SKILL.md` deste repositório para configurar uma fábrica autônoma para o repositório `~/loja-pagamentos`."*
 
-### 10.2 Passo a Passo de Uma Sessão Real (Exemplo `loja-pagamentos`)
+### 11.2 Passo a Passo de Uma Sessão Real (Exemplo `loja-pagamentos`)
 
 #### Passo 1 — Scan `< 2 s` & Brownfield Sanity Check (0 Tokens, Sem `jsonschema`)
 O agente cria um diretório temporário privado (`mktemp -d`) e roda o scanner determinístico:
@@ -590,13 +672,13 @@ Exporte `SCION_HUB_TOKEN` sem gravar no histórico do shell (`set +o history; ex
 
 ---
 
-## Capítulo 11 — Conceitos do `gcp-fde-factories` (Alto Nível → Detalhes & Dia 2)
+## Capítulo 12 — Conceitos do `gcp-fde-factories` (Alto Nível → Detalhes & Dia 2)
 
 Agora que você domina o Scion e o fluxo com AI Coding Agent, aqui está o mapa estrutural completo do que existe dentro deste repositório — começando do alto nível e descendo até a operação do Dia 2.
 
 ![Arquitetura em 4 Camadas, Packs lean vs. full e Motor Kaizen Closed-Loop](assets/scion_template_anatomy.png)
 
-### 11.1 Visão de Alto Nível: 4 Camadas, 3 Packs e Topologias GCP
+### 12.1 Visão de Alto Nível: 4 Camadas, 3 Packs e Topologias GCP
 
 **Arquitetura em 4 Camadas (sem forkar upstream):**
 - **L0 — Upstream Vendored (`vendor/`):** templates SEP (`scion-frontiers/agent-team@08faf48`) e scaffold ADK (`agents-cli v1.15.0`) pinados por commit SHA.
@@ -624,7 +706,7 @@ Agora que você domina o Scion e o fluxo com AI Coding Agent, aqui está o mapa 
 > [!NOTE]
 > **FinOps Honesto (`finops.tf`):** o Stage 01 cria Budget Alerts (70% / 90%) em Pub/Sub (para notificação/alerta — sob DRS use `enable_budget_pubsub_topic = false`). O **freio rígido em tempo real** vem dos limites por projeto (`default_max_turns`, `default_max_model_calls`, `default_max_duration` — encerrando com `exitCode=10` quando atingidos) somados às cotas TPM do `inference_project_id`.
 
-### 11.2 Como o Time Trabalha em Uma Entrega (Exemplo de Fluxo SEP Supervisionado)
+### 12.2 Como o Time Trabalha em Uma Entrega (Exemplo de Fluxo SEP Supervisionado)
 
 No preset **`lean` (5 papéis)**, o `coordinator` coordena diretamente `developer`, `code-reviewer`, `security-auditor` e `test-engineer` (mais `deployer`/`eval-tester` se houver Sandbox). No preset **`full` (15–16 papéis)**, entram também `investigator`, `architect` e `eng-manager` para demandas grandes (*Depth-3*):
 
@@ -658,7 +740,7 @@ sequenceDiagram
 - **`packs/adk` (`ADR-014`):** `adk_sandbox_gate.py --mode level1-only` valida `pytest`, `Dockerfile` (`USER appuser`, `uvicorn app.fast_api_app:app`, zero `cloudpickle`) e `ge_export.py`; em `--mode sandbox-live`, usa a SA same-project `<name_prefix>-adk-runtime@<sbx>` (compatível com orgs que proíbem SAs cross-project) e `adk-verdict-gate.yml` valida o readback por `SANDBOX_PROJECT_NUMBER` + limpa ReasoningEngines/Cloud Run `factory_ci=true` no `always()`.
 - **`packs/gecx`:** suporta CX Agent Studio (texto e áudio `BidiRunSession`), separa `gecx-deployer` (push `[CI]`) de `gecx-eval-tester` (execução de `evaluationRuns`) e sinaliza dependências externas (ex.: CCaaS) como `not-verifiable-in-sandbox`.
 
-### 11.3 Motor Kaizen Closed-Loop e Overlay de Skills Sem Forkar o Pack
+### 12.3 Motor Kaizen Closed-Loop e Overlay de Skills Sem Forkar o Pack
 
 - **Agenda padrão (`daily-kaizen`, `00:00 BRT`):** acorda `<prefix>-coordinator` (`--wake`) uma vez por dia (desabilitável via `kaizen.enabled: false`).
 - **Coleta 0-Token (`kaizen_collect.py`):** **Tier A** (sempre ativo) lê Hub API, Git, `.factory/verdicts/`, `WORKAROUNDS.yaml` e scratchpad; **Tier B** (opt-in com `enable_kaizen_gcp_obs = true` no Stage 01 + `kaizen.enable_gcp_obs: true` no `factory.yaml`) consulta Cloud Monitoring/Logging read-only via SA `kaizen-viewer`.
@@ -666,7 +748,7 @@ sequenceDiagram
 - **Escada de 4 Degraus:** (1) 1ª ocorrência → corrige no PR; (2) 2ª ocorrência → **teste ou linter determinístico** (nunca empilhe texto infinito no prompt!); (3) recorrência estrutural → ajuste cirúrgico em skill (teto 1.800 linhas); (4) aprendizado universal → destila no catálogo L1/L2.
 - **Overlay sem fork:** quer adicionar uma regra exclusiva do seu time (ex.: normas internas de Pix)? Declare em `overlay_skills` no `.factory/factory.yaml` e rode `bootstrap-hub-project.sh overlay-sync`.
 
-### 11.4 Painel de Bolso & Triage Rápido do Dia 2
+### 12.4 Painel de Bolso & Triage Rápido do Dia 2
 
 > [!IMPORTANT]
 > **Regra #1 de Triage:** nunca delete e recrie um agente travado como primeira reação (você pode perder alterações não enviadas). Inspecione sempre com `scion look <agente>` e `scion logs <agente>` primeiro.
