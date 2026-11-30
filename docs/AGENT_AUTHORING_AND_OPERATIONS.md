@@ -1,600 +1,740 @@
-# Guia Didático Completo — Plataforma `gcp-fde-factories` (`v0.7.0+ costela · Wave 2 / HC-15`) & Scion `v0.4.0-preview.4`
+# Guia Didático & Visual — Scion `v0.4.0-preview.4` + Plataforma `gcp-fde-factories` (`v0.7.0+`)
 
-**Versão:** `v0.7.0+` (`costela · Wave 2 / HC-15`) · **Scion Pinado:** `v0.4.0-preview.4` · **Upstream SEP:** `scion-frontiers/agent-team@08faf48` · **ADK Scaffold:** `google/agents-cli v1.15.0`
-**Audiência:** FDEs, Arquitetos Google Cloud e Tech Leads — mesmo quem **nunca usou o Scion** antes — que precisam entender o modelo mental, operar fábricas multi-pack (`packs/gecx`, `packs/adk`, `packs/generic`) e depurar agentes no Dia 2.
+**Para quem é este guia:** FDEs, Arquitetos Google Cloud, Tech Leads e Engenheiros — **mesmo quem nunca ouviu falar de Scion**. Você começa entendendo o conceito em 3 minutos e avança gradualmente até arquitetura interna, segurança Zero-Key no GCP, onboarding via AI Coding Agent (`/grill-me`) e operação no Dia 2.
+
+**Fio condutor único:** ao longo de todo o guia, usamos um exemplo fictício concreto — uma API Python/FastAPI chamada **`loja-pagamentos`** (que implementa webhooks de Pix) — para ilustrar cada comando, arquivo YAML, tela e decisão arquitetural.
 
 > [!TIP]
-> **Onde começar conforme seu objetivo:**
-> - **Primeira leitura (modelo mental + vocabulário):** comece pela **Parte 0** abaixo (5 minutos).
-> - **Subir a infra do zero ao teardown (com pré-requisitos e comandos passo a passo):** siga [HANDS_ON_WALKTHROUGH.md](HANDS_ON_WALKTHROUGH.md), [PLATFORM_HUB_SETUP.md](PLATFORM_HUB_SETUP.md) e [CUSTOMER_LANDING_ZONE_REQUIREMENTS.md](CUSTOMER_LANDING_ZONE_REQUIREMENTS.md).
-> - **Consultar contratos formais:** [INVARIANTS.md](INVARIANTS.md) (`INV-01`–`INV-20`) e [docs/adr/](adr/README.md) (`ADR-001`–`ADR-020`).
+> **Como navegar este guia:**
+> - **Nunca usou Scion?** Leia em sequência a partir do **Capítulo 1** (Bloco I leva ~10 minutos).
+> - **Quer ir direto configurar uma fábrica com seu AI Coding Agent?** Pule para o **[Capítulo 10](#capítulo-10--como-um-usuário-configura-e-opera-uma-fábrica-usando-um-ai-coding-agent)**.
+> - **Quer comandos de provisionamento GCP do zero ao teardown?** Veja [HANDS_ON_WALKTHROUGH.md](HANDS_ON_WALKTHROUGH.md) e [PLATFORM_HUB_SETUP.md](PLATFORM_HUB_SETUP.md).
+> - **Quer contratos formais e decisões arquiteturais?** Veja [INVARIANTS.md](INVARIANTS.md) (`INV-01`–`INV-20`) e [docs/adr/](adr/README.md) (`ADR-001`–`ADR-020`).
 
-### Mapa do Guia
-0. [Parte 0 — Modelo Mental em 1 Página, Convenção dos 3 Prefixos & Glossário](#parte-0--modelo-mental-em-1-página-convenção-dos-3-prefixos--glossário)
-1. [Parte 1 — Scion `v0.4.0-preview.4` por Dentro: Arquitetura, Web UI via IAP e Roles](#parte-1--scion-v040-preview4-por-dentro-arquitetura-web-ui-via-iap-e-roles)
-2. [Parte 2 — Skills, Comunicação Multi-Agente, Filesystem e Primitivas Nativas (Artifacts & Decisions)](#parte-2--skills-comunicação-multi-agente-filesystem-e-primitivas-nativas-artifacts--decisions)
-3. [Parte 3 — Imagens Docker, Layer 3 Custom (`Dockerfile.customer`) e Roteamento Vertex AI](#parte-3--imagens-docker-layer-3-custom-dockerfilecustomer-e-roteamento-vertex-ai)
-4. [Parte 4 — Arquitetura 4-Camadas, Catálogo Multi-Pack (`gecx`, `adk`, `generic`) e Multi-Fábrica em 1 Hub](#parte-4--arquitetura-4-camadas-catálogo-multi-pack-gecx-adk-generic-e-multi-fábrica-em-1-hub)
-5. [Parte 5 — Onboarding Brownfield Dia 0: `/grill-me` (E1), `factory.yaml` (E2) e Coordinator em Standby](#parte-5--onboarding-brownfield-dia-0-grill-me-e1-factoryyaml-e2-e-coordinator-em-standby)
-6. [Parte 6 — 3 Walkthroughs Concretos de Ponta a Ponta (`gecx`, `adk` e `generic`)](#parte-6--3-walkthroughs-concretos-de-ponta-a-ponta-gecx-adk-e-generic)
-7. [Parte 7 — Topologias GCP (3 / 2 / 1 Projeto + Sem Sandbox), Split-SA e Operação Dia 2](#parte-7--topologias-gcp-3--2--1-projeto--sem-sandbox-split-sa-e-operação-dia-2)
-8. [Parte 8 — Motor Kaizen Closed-Loop, Overlay, Ledger Hillclimbing (`HC-01`–`HC-15`), Roadmap e Referências](#parte-8--motor-kaizen-closed-loop-overlay-ledger-hillclimbing-hc-01hc-15-roadmap-e-referências)
+### Mapa do Guia (Progressão 0 → 100)
 
----
-
-## Parte 0 — Modelo Mental em 1 Página, Convenção dos 3 Prefixos & Glossário
-
-### 0.1 O Que É uma Fábrica Autônoma em 60 Segundos
-
-Uma fábrica em `gcp-fde-factories` junta **quatro peças independentes**:
-
-1. **Catálogo Local (`packs/gecx`, `packs/adk` ou `packs/generic`):** empacota papéis especializados de engenharia (desenvolvedor, arquiteto, revisor cego, auditor de segurança, deployer) e skills em um **Release Kit 100% offline** (`./build.sh --release-kit`).
-2. **Infraestrutura GCP do Cliente (Stages 01 e 02):** Terraform cria VPC privada, Artifact Registry, Service Accounts segregadas (sem chaves JSON) e sobe o servidor **Scion Hub** (plano de controle) em VM sem IP público.
-3. **Overlay do Repositório Cliente (`.factory/`):** o onboarding (`/grill-me`) captura requisitos, comandos de build/test e regras do repositório sem alterar código existente.
-4. **Ciclo de Entrega Supervisionado (Stage 03 → PR):** o Stage 03 reconcilia o Hub e inicia um agente líder (`<prefix>-coordinator`) em **standby**. Após aceite do PO, o time investiga, projeta (design aprovado por humano), implementa, faz revisão cega em modelo distinto, valida no Sandbox (ou CI-only) e para em um **Pull Request com aprovação humana obrigatória** (nunca auto-merge).
-
-### 0.2 Convenção dos 3 Prefixos (Leia Antes de Copiar Comandos!)
-
-Para evitar confusão entre nomes no GCP, no Scion Hub e nos templates, guarde esta tabela:
-
-| Onde Aparece | Convenção Real no Código | Exemplo (`packs/generic`) | Fonte no Código |
-| :--- | :--- | :--- | :--- |
-| **E-mail da SA no GCP (Terraform)** | `<name_prefix>-<papel>@<proj>.iam.gserviceaccount.com` | `gecx-fac-worker@...` *(default `name_prefix = "gecx-factory"`)* | `deploy/01-landing-zone/variables.tf` |
-| **Label da SA no Scion Hub (`--service-account`)** | **`factory-worker`** (fixo para todos os packs!) · `<pack_prefix>-deployer` · `<pack_prefix>-evaluator` | `factory-worker` · `sw-deployer` | `deploy/03-hub-bootstrap/bootstrap-hub-project.sh:480-490` |
-| **Template & Coordinator (`-t`, `@...`)** | Template: `<pack_prefix>-<papel>` · Agente raiz `v0.6.0`: **`<prefix>-coordinator`** | Template `sw-coordinator` · Agente `@sw-coordinator` *(confira com `scion list`)* | `scripts/lib/onboard_hub_config.py:59-65` |
-
-### 0.3 Glossário Rápido (Termos Usados Neste Guia)
-
-| Termo | Significado Direto |
-| :--- | :--- |
-| **SEP** (*Software Engineering Process*) | Metodologia multi-agente upstream (`scion-frontiers/agent-team`): **§2** design vai direto ao humano; **§4** passada única pré-PR de `security-auditor`; **§5** revisão de código cega pelo `code-reviewer`. |
-| **Depth-1 / Depth-2 / Depth-3 & Issue Owner** | Escala SEP de delegação: tarefas pequenas (`Depth-1`), médias (`Depth-2`) ou grandes (`Depth-3`, onde o Coordinator cria um *Dedicated Issue Owner* para coordenar `investigator`, `architect` e `eng-manager`). |
-| **Mode Spine** | Os 3 modos oficiais do Scion v0.4 (`Workstation`, `Single-node Hosted`, `HA Hosted`) — todo comando passa por um Hub. |
-| **AK1 Kernel & Provenance Claims** | Motor de autorização do Scion Hub que cruza permissões positivas com restrições monotônicas e grava no JWT quem criou o agente (`creator_user_id`), impedindo escalação de privilégio. |
-| **Modo `assign` (GCP SA)** | Modo do Scion onde o Hub intercepta o endpoint de metadados do container e emite tokens curtos da Service Account atribuída (zero chaves JSON no disco). |
-| **L0 / L1 / L2 / L3** | As 4 camadas do catálogo: **L0** upstream vendored (`vendor/`), **L1** core compartilhado (`core-gcp-fde/`), **L2** packs de domínio (`packs/*`), **L3** overlay do repo cliente (`.factory/`). |
-| **Level 1 / Level 2** | **Level 1:** testes determinísticos 100% offline (ambiente limpo de credenciais). **Level 2:** validação live contra recursos efêmeros `[CI]` no Sandbox GCP. |
-| **Tier A / Tier B (Kaizen)** | **Tier A:** telemetria 0-token local (Hub, Git, verdicts, workarounds). **Tier B:** leitura opcional de Cloud Monitoring/Logging via SA `<name_prefix>-kaizen@`. |
-| **`[CI]`, Verdict & Janitor** | Recursos efêmeros de teste levam prefixo `[CI]` (ou label `factory_ci=true`). O **Verdict** (`.factory/verdicts/pr-N.json`) amarra a prova ao `commit_sha` do PR. O **Janitor** remove recursos `[CI]` expirados. |
-| **`sandbox-direct` vs. `ci-only`** | Valores de `mode` em `.factory/[<prefix>/]factory.yaml` (ou legado `.factory/hub-project.yaml`): `sandbox-direct` registra SAs de Sandbox no Hub; `ci-only` omite SAs de Sandbox (toda verificação ocorre no CI). |
-| **Durability Push** | Regra SEP de enviar commits ao branch remoto continuamente — commits que ficam só dentro do container somem quando o container é removido. |
-| **Prove-It** | Prática SEP de escrever testes que falham sem a correção e provam o comportamento real em vez de mocks vazios. |
-| **CriticMarkup** | Sintaxe leve usada pelo editor gráfico de Track Changes do Scion Hub (`{~~antigo~>novo~~}`, `{>>comentário<<}`). |
-| **WIF & DRS** | **WIF:** *Workload Identity Federation* (OIDC keyless para GitHub Actions). **DRS:** *Domain Restricted Sharing* (`constraints/iam.allowedPolicyMemberDomains`). |
+- **Bloco I — Visão de Alto Nível & Linha do Tempo**
+  1. [Capítulo 1 — O Que É o Scion (em 3 Minutos, Sem Jargão)](#capítulo-1--o-que-é-o-scion-em-3-minutos-sem-jargão)
+  2. [Capítulo 2 — Como o `gcp-fde-factories` Complementa o Scion](#capítulo-2--como-o-gcp-fde-factories-complementa-o-scion)
+  3. [Capítulo 3 — Linha do Tempo & Ciclo de Vida: Do Repositório Zero ao Primeiro PR](#capítulo-3--linha-do-tempo--ciclo-de-vida-do-repositório-zero-ao-primeiro-pr)
+- **Bloco II — Dominando o Scion na Prática (Com Exemplos e Mockups)**
+  4. [Capítulo 4 — Arquitetura do Scion por Dentro](#capítulo-4--arquitetura-do-scion-por-dentro)
+  5. [Capítulo 5 — Projeto no Scion vs. Repositório Git, Workspaces e Escopos](#capítulo-5--projeto-no-scion-vs-repositório-git-workspaces-e-escopos)
+  6. [Capítulo 6 — Definindo Agentes: Templates, Skills e Gerenciamento via CLI & `tmux`](#capítulo-6--definindo-agentes-templates-skills-e-gerenciamento-via-cli--tmux)
+  7. [Capítulo 7 — Interfaces, Estados (`Phase × Activity`) e Primitivas Nativas](#capítulo-7--interfaces-estados-phase--activity-e-primitivas-nativas)
+  8. [Capítulo 8 — Harnesses, Configuração de Harnesses, Modelos e Imagens Docker](#capítulo-8--harnesses-configuração-de-harnesses-modelos-e-imagens-docker)
+- **Bloco III — Segurança, Identidade GCP e Isolamento em Profundidade**
+  9. [Capítulo 9 — Modelo de Segurança: 4 Eixos Ortogonais, Zero-Key e Split-SA](#capítulo-9--modelo-de-segurança-4-eixos-ortogonais-zero-key-e-split-sa)
+- **Bloco IV — Usando o `gcp-fde-factories` na Prática (Do AI Coding Agent ao Dia 2)**
+  10. [Capítulo 10 — Como Um Usuário Configura e Opera Uma Fábrica Usando Um AI Coding Agent](#capítulo-10--como-um-usuário-configura-e-opera-uma-fábrica-usando-um-ai-coding-agent)
+  11. [Capítulo 11 — Conceitos do `gcp-fde-factories` (Alto Nível → Detalhes & Dia 2)](#capítulo-11--conceitos-do-gcp-fde-factories-alto-nível--detalhes--dia-2)
+- **Apêndice — Consulta Rápida**
+  - [Apêndice A — Convenção dos 3 Prefixos, Glossário, Ledger `HC-01`–`HC-15` e Referências](#apêndice-a--convenção-dos-3-prefixos-glossário-ledger-hc-01hc-15-e-referências)
 
 ---
 
-## Parte 1 — Scion `v0.4.0-preview.4` por Dentro: Arquitetura, Web UI via IAP e Roles
+# Bloco I — Visão de Alto Nível & Linha do Tempo
 
-O **Scion** é uma plataforma open-source de orquestração de times de agentes de IA que separa rigorosamente o **plano de controle (Hub)** da **camada de execução (Runtime Broker + Containers)**. O mesmo CLI (`scion`) e os mesmos templates rodam no seu laptop, em uma VM única ou em GKE.
+## Capítulo 1 — O Que É o Scion (em 3 Minutos, Sem Jargão)
+
+Quando você usa um agente de código no seu laptop (um chat no terminal ou IDE), você tem **um único assistente sentado na sua cadeira**: ele edita arquivos na sua pasta local, usa as **suas** credenciais pessoais e, se você pedir duas tarefas ao mesmo tempo, um agente atropela os arquivos do outro. Se você fechar o notebook, tudo para.
+
+O **Scion** é uma plataforma open-source de orquestração que resolve exatamente isso. Em vez de 1 chat no seu laptop, pense no Scion como **um escritório remoto seguro para um time de engenheiros de IA**:
+
+- Cada agente ganha **sua própria sala isolada** (um container Docker/Kubernetes) com **sua própria mesa de código** (um branch Git independente).
+- Vários agentes trabalham **ao mesmo tempo** sem conflitar arquivos (ex.: `dev-pix` escrevendo o webhook, `rev-pix` revisando um PR e `sec-pr42` rodando auditoria de segurança).
+- Cada agente recebe apenas as **credenciais mínimas** da sua função — nunca a sua credencial pessoal de administrador.
+- Você acompanha, conversa, aprova decisões e revisa documentos pela **Web UI** ou pelo **CLI (`scion`)** sem precisar deixar seu laptop ligado.
+
+![Scion e gcp-fde-factories — Visão de Alto Nível](assets/01_what_is_scion_and_factories.png)
+
+### Os 4 Conceitos Básicos do Scion (Guarde Só Estes por Enquanto)
+
+| Conceito | Analogia do Escritório | Exemplo na `loja-pagamentos` |
+| :--- | :--- | :--- |
+| **Hub** | A **recepção / coordenação** central | O servidor Scion rodando em uma VM privada no GCP. Guarda projetos, skills, mensagens, agendas e permissões. |
+| **Projeto** | A **sala de um time** dentro do Hub | O projeto `loja-pagamentos`, com seu próprio `GITHUB_TOKEN`, Service Accounts, limites de custo e lista de agentes. |
+| **Template** | A **descrição de cargo** de um papel | `sw-developer` (escreve código e testes), `sw-code-reviewer` (revisa PRs), `sw-coordinator` (coordena o time). |
+| **Agente** | Um **profissional vivo** trabalhando em uma tarefa | `dev-pix` — um container criado a partir do template `sw-developer` trabalhando no branch `feat/42-pix-webhook`. |
+
+> [!NOTE]
+> O Scion é **agnóstico ao modelo e ao harness**: ele sabe rodar containers com Antigravity, Claude Code, Gemini CLI, OpenCode ou Codex usando os mesmos comandos `scion`.
+
+---
+
+## Capítulo 2 — Como o `gcp-fde-factories` Complementa o Scion
+
+Se o **Scion** é o **motor e o escritório vazio**, o **`gcp-fde-factories`** é a **linha de montagem pronta para ambientes corporativos no Google Cloud**.
+
+Instalar o Scion puro já te dá containers, Git isolado e comunicação entre agentes — mas você ainda teria de responder sozinho a dezenas de perguntas difíceis antes de rodar em um cliente real: *como subir o Hub sem IP público? Como impedir que um dev de IA mexa em produção ou vaze chaves JSON? Quais papéis criar e quais prompts funcionam bem juntos? Como evitar que o agente frauda os próprios testes? Como evitar gastos descontrolados de tokens?*
+
+Veja lado a lado o que cada camada entrega:
+
+| Necessidade | Scion Nativo (Upstream) | O Que o `gcp-fde-factories` Acrescenta |
+| :--- | :--- | :--- |
+| **Infraestrutura GCP** | Você provisiona rede, VM/GKE, IAP e IAM manualmente. | **Stages 01 & 02 (Terraform):** VPC privada sem IP público, IAP, Artifact Registry, Secret Manager, Budget Alerts e Hub pronto. |
+| **Time de Agentes & Prompts** | Você escreve seus templates e skills do zero. | **3 Packs prontos e offline (`generic`, `adk`, `gecx`):** times calibrados (`lean` 5 papéis ou `full` 15–16 papéis) com revisão cega e segurança. |
+| **Configuração de um Repo** | Você cria configs, secrets, skills e limites na mão. | **Onboarding guiado via AI Coding Agent (`/grill-me`):** escaneia o repo em `< 2 s`, entrevista PO + Engenharia, pede sign-off no resumo e gera `.factory/factory.yaml`. |
+| **Segurança na Nuvem** | Suporta anexar Service Accounts via modo `assign`. | **Isolamento Split-SA Zero-PII:** quem escreve código não faz deploy; quem faz deploy não avalia; `DEV/HML/PRD` nunca entram no Hub. |
+| **Qualidade & Anti-Falsificação** | Agentes abrem PRs normalmente. | **Verdict Gate no CI (WIF keyless) + Janitor:** o CI confere o resultado real no Sandbox amarrado ao `commit_sha` e destrói recursos `[CI]` temporários. |
+| **Automação Dia 2** | Agentes aguardam comando manual ou schedule simples. | **External Delta Watcher** (acorda a fábrica por label `factory:ready` com 0 tokens de polling) + **`daily-kaizen`** fechado às `00:00 BRT`. |
+
+---
+
+## Capítulo 3 — Linha do Tempo & Ciclo de Vida: Do Repositório Zero ao Primeiro PR
+
+Antes de entrar nos comandos, vale visualizar **a história completa no tempo** — desde o instante em que você tem um repositório até a fábrica entregar Pull Requests com segurança.
+
+![Linha do Tempo — Tipos de Hub e Scion Nativo vs. gcp-fde-factories](assets/02_lifecycle_timeline_native_vs_fde.png)
+
+### Momento 0 — Ponto de Partida (Brownfield ou Greenfield)
+Você tem um repositório Git no GitHub, GitLab ou Azure DevOps — pode ser um sistema existente com anos de código e regras em `AGENTS.md`/`CLAUDE.md` (*brownfield*, como nossa `loja-pagamentos`), ou um repositório novo (*greenfield*). O importante é: **a fábrica se adapta ao repositório**, sem sobrescrever arquivos legados.
+
+### Momento 1 — Provisionar o Hub (Os 3 Cenários de Hub em Alto Nível)
+No Scion `v0.4`, **todo comando passa por um Hub**. Você escolhe 1 entre 3 modos conforme a maturidade do projeto — e os mesmos comandos e templates funcionam nos três:
+
+1. **Workstation (Local — 1 pessoa):** você roda `scion server start` no seu laptop (Docker/OrbStack + SQLite local). Ótimo para estudar o Scion ou testar um template em 5 minutos sem nuvem.
+2. **Single-node Hosted (`lite-vm` — nosso padrão ágil):** 1 Shielded VM privada no GCP (sem IP público, acesso via IAP) + SQLite em disco. Apesar de simples e barata, **uma única VM hospeda várias fábricas ao mesmo tempo** (validada com 5 repositórios simultâneos em `HC-09`).
+3. **HA Hosted (`ha-gke` — escala corporativa):** múltiplas réplicas no GKE atrás de Load Balancer + Cloud SQL Postgres + Filestore NFS. Indicado quando dezenas de times compartilham a mesma plataforma com exigência de alta disponibilidade.
+
+### Momento 2 — Criar Projetos e Fábricas: Scion Nativo vs. Nosso Setup
+
+É aqui que a separação **1 Hub → N Fábricas** brilha:
+
+- **No Scion Nativo (manual):** para cada novo repositório, você entra na pasta, roda `scion init`, `scion hub link`, sobe manualmente templates (`scion templates sync`), publica skills (`scion skills publish`), cadastra segredos (`scion hub secret set`), registra Service Accounts (`scion service-accounts add`), monta `harness-config` e dispara agentes com `scion start`.
+- **No `gcp-fde-factories` (automatizado em 2 fases):**
+  - **Phase A — Plataforma (roda 1× por Hub):** o time de plataforma provisiona Stages 01 & 02 via Terraform e roda `bootstrap-hub-project.sh platform-init` uma única vez para travar governança global (`enforce` de IAM, `web.decisions`, `hub.artifacts`, `lifecycle.never_suspend` e telemetria GCP).
+  - **Phase B — Fábrica (roda N×, uma vez por repositório):** você abre seu AI Coding Agent com `/grill-me`, aprova o **Blueprint Summary**, faz merge do PR com `.factory/factory.yaml` e roda `bootstrap-hub-project.sh apply`. Em 1 comando, o script cria/vincula o projeto no Hub (mesmo sem Docker local), trava limites por projeto, sincroniza skills/templates/SAs e sobe o agente líder (`@sw-coordinator`) em **standby** aguardando aprovação do PO.
+
+### Momento 3 — Dia a Dia Operacional (Ciclo de Entrega & Kaizen)
+1. **Gatilho:** o PO aprova a tarefa no Web Chat (ou aplica a label `factory:ready` em uma issue do GitHub para o Delta Watcher acordar a fábrica).
+2. **Execução supervisionada:** o Coordinator delega implementação (`dev-pix`), revisão cega em modelo diferente (`rev-pix`), auditoria de segurança (`sec-pr42`) e validação no Sandbox.
+3. **Fronteira humana:** o time **nunca faz auto-merge**. Ele para em um Pull Request com testes, evidência de verificação (*Verdict*) e aprovação humana obrigatória.
+4. **Evolução contínua:** todo dia às `00:00 BRT`, o `daily-kaizen` coleta métricas com **0 tokens** e propõe melhorias cirúrgicas via PR.
+
+---
+
+# Bloco II — Dominando o Scion na Prática
+
+Agora que o mapa geral está claro, vamos abrir o capô do **Scion `v0.4.0-preview.4`** peça por peça, sempre com exemplos da nossa API fictícia **`loja-pagamentos`**.
+
+## Capítulo 4 — Arquitetura do Scion por Dentro
+
+A regra arquitetural mais importante do Scion é a separação total entre **quem coordena** (o Hub) e **quem executa código** (o Runtime Broker + Containers). O servidor do Hub **nunca** executa código do seu repositório.
 
 ![Arquitetura Interna do Scion v0.4 — Control Plane vs. Execução](assets/scion_architecture_and_comms.png)
 
-### 1.1 Os 3 Modos de Execução (*Mode Spine*)
+### As 4 Peças na Prática
 
-Na `v0.4`, **todo comando `scion` passa por um Hub** (`choosing-a-mode.md`):
+1. **Clientes (`scion` CLI & Web Dashboard):** sua janela de controle. Em ambientes hospedados no GCP, você fala com o Hub via Cloud Run IAP Proxy (no browser) ou túnel IAP SSH em `127.0.0.1:8080` (no terminal).
+2. **Scion Hub (Control Plane):** detém usuários, projetos, o **Skill Bank** (com verificação SHA-256), o **Message Plane** (fila de mensagens SSE), **Schedules** (`daily-kaizen`), **Native Artifacts & Decisions**, o motor de permissões (**AK1 Kernel**) e o **GCP SA Token Broker** (emite tokens curtos sem chave JSON).
+3. **Runtime Broker:** conecta-se ao Hub, prepara o workspace Git (worktree ou clone), baixa skills validando hash SHA-256, injeta variáveis de ambiente e sobe o container isolado (Docker, Podman ou Kubernetes).
+4. **Container do Agente (usuário non-root `scion`, `UID 1000`):** executa o *harness* LLM (`antigravity`, `claude`, `gemini`, `opencode` ou `codex`) dentro de uma sessão **`tmux`**, supervisionado pelo binário **`sciontool`** (que roda como PID 1, remapeia UID/GID e envia status/telemetria ao Hub).
 
-| Modo | Control Plane + Banco | Multiusuário | Como Nossa Plataforma Implanta |
-| :--- | :--- | :--- | :--- |
-| **Workstation** | *Combo server* local (`Hub + Broker + Web`) em `127.0.0.1`, SQLite local | Não (só você) | Experimentação local com `scion server start`. |
-| **Single-node Hosted** | 1 Hub em rede (VM única) + SQLite em disco | Sim (OAuth / IAP) | **`deploy/02-factory-runtime/lite-vm`:** Shielded VM sem IP público, capaz de hospedar **várias fábricas em paralelo** (validado com 5 repos simultâneos no `HC-09`). |
-| **HA Hosted** | Múltiplas réplicas atrás de LB + Cloud SQL Postgres + Filestore NFS | Sim (OAuth / Groups) | **`deploy/02-factory-runtime/ha-gke`** é uma **ponte de contrato validada** (0 blocos `resource` TF): ela valida outputs do Stage 01 e emite parâmetros para o módulo Terraform/Helm **upstream** do Scion (a validação atual da ponte usa SQLite em PVC `ReadWriteOnce`; o HA multi-réplica com Cloud SQL vem do módulo upstream). |
+### Passo a Passo: Os 10 Segundos Após `scion start dev-pix`
 
-### 1.2 As 4 Peças da Arquitetura Interna
-
-1. **`scion` CLI & Web Dashboard:** sua interface de comando. Em modo hosted, o CLI fala HTTPS/WebSocket com o Hub (via túnel IAP SSH em `http://127.0.0.1:8080` ou via Cloud Run IAP Proxy).
-2. **Scion Hub (Control Plane):** detém identidade, autenticação, projetos, **Skill Bank**, **Message Plane**, **notificações SSE**, **Schedules (`daily-kaizen`, `00:00 BRT`)**, **Native Artifacts & Decisions** e o motor de autorização **AK1 Kernel**. Emite JWTs de 10 h com *provenance claims* e troca tokens curtos de Service Account GCP via `serviceAccountTokenCreator` sem nenhuma chave JSON estática.
-3. **Runtime Broker:** conectado ao Hub, provisiona o workspace (worktree ou clone Git), baixa skills validando SHA-256, injeta variáveis de ambiente (como `GOOGLE_CLOUD_QUOTA_PROJECT`, `ADR-013`) e sobe o container (Docker, Podman ou Kubernetes).
-4. **Container do Agente (non-root `UID 1000`):** executa o *harness* (`antigravity`, `claude`, `gemini`, `opencode` ou `codex`) dentro de uma sessão **`tmux`** supervisionada pelo binário **`sciontool`**.
-
-> [!NOTE]
-> **Containerizados vs. Managed Agents (`--profile managed-agents`):** o Scion também suporta *Managed Agents* sem container (bons para pesquisa pura). Em `gcp-fde-factories`, usamos **sempre agentes containerizados no Runtime Broker** porque precisamos de Git isolado, toolchains pinados (`cxas`, `uv`, `adk`, `go`, `cargo`, `mvn`, `pnpm`) e `suspend`/`resume`.
-
-### 1.3 Modelo de Estado (`Phase` × `Activity` × `Detail`) e `sciontool status`
-
-O Scion separa infraestrutura de cognição (`concepts.md`):
-- **`Phase` (container):** `created` → `provisioning` → `cloning` → `starting` → `running` → `stopping` → `stopped`, além de `suspended`, `error` (exit não-zero ou OOM) e `halted`.
-- **`Activity` (dentro de `running`):** `initializing`, `working`, `thinking`, `executing`, `waiting_for_input`, `blocked`, `idle`, `completed`, `limits_exceeded`, `stalled`, `offline`, `harness_error`.
-- **Encerramento de turno (`sciontool status`):**
-  - `sciontool status blocked "<motivo>"` — aguardando filho, resposta ou **job em background** (build/testes). **Nunca sinalize `idle` enquanto um job background roda**, senão o auto-suspend encerra o container.
-  - `sciontool status idle` — nada pendente (elegível a auto-suspend quando `lifecycle.idle_suspend` está ativo).
-  - `sciontool status task_completed "<resumo>"` — entregou o artefato pedido.
-  - `sciontool status ask_user "<pergunta>"` — alerta no Web Dashboard e aparece em `scion list --activity waiting_for_input`.
-
-### 1.4 Workspaces & Modos de Compartilhamento (`workspaces-and-sharing.md`)
-
-| Modo | Como Isola Agentes | Onde é Padrão | Detalhe Importante |
-| :--- | :--- | :--- | :--- |
-| **`Worktree-per-agent`** | Linked git worktree em `.scion/agents/<nome>/workspace` no branch `<nome>` | Hub Workstation local | Exige **Git >= 2.48**. Copia apenas commits do `HEAD`. Nunca dê ao agente o nome do branch em checkout (`main`). |
-| **`Clone-per-agent`** | Clone HTTPS próprio no branch `scion/<nome>` | **Hub Remoto / Hosted** | Usa secret `GITHUB_TOKEN` (`Contents: Read/Write`) do projeto no Hub. |
-| **`Shared-plain`** | Todos montam a mesma pasta sem isolamento | Projetos sem Git | Bom para pastas de documentos compartilhados. |
-| **`Empty-per-agent`** | Diretório vazio privado por agente | Projetos Hub-managed sem Git | Sem repositório externo. |
-
-> [!CAUTION]
-> **Diretório `.scion/` é somente leitura dentro do agente:** o Broker monta `.scion/` em `RO` e mascara `.scion/agents/` com `tmpfs` vazio. Por isso, nossos arquivos de configuração editáveis vivem em `.factory/` e `packs/*/templates/`.
-
-### 1.5 Mini-Tutorial Prático do Scion CLI + Tmux + Web Dashboard via IAP
-
-```bash
-# 1. Conectar o CLI ao Hub (apos abrir tunel IAP em 127.0.0.1:8080 — veja HANDS_ON_WALKTHROUGH.md Etapa E2)
-scion hub add fde-hub http://127.0.0.1:8080
-scion hub auth login --hub fde-hub
-scion use --hub fde-hub
-
-# 2. Inicializar e linkar um repositorio Git ao Hub (ou criar 100% remoto por URL Git)
-cd ~/src/meu-repo-cliente
-scion init
-scion hub link
-# Alternativa remota:
-# scion hub project create https://github.com/org/meu-repo-cliente.git --slug meu-repo
-# scion hub secret set --project=meu-repo GITHUB_TOKEN ghp_xxxx
-scion use meu-repo
-
-# 3. Disparar um agente simples e acompanhar sem bloquear o terminal
-scion start teste-1 "Liste os servicos de entrada e crie um resumo em docs/mapa.md"
-scion list
-scion look teste-1 -n 40 --plain
-scion logs teste-1
-
-# 4. Entrar no terminal ao vivo do agente (tmux) e sair sem matar o processo
-scion attach teste-1
-# Dentro do tmux:
-#   Ctrl-b d   -> desconecta mantendo o agente rodando (NUNCA use Ctrl-c para sair!)
-#   Ctrl-b [   -> modo scroll com setas (aperte 'q' para voltar)
-
-# 5. Limpar preservando o branch Git local (por padrao 'scion delete' apaga o branch local!)
-scion delete teste-1 --preserve-branch
-```
-
-> [!TIP]
-> **Scion dentro do Cloud Shell ou de outro `tmux`?** O prefixo `Ctrl-b` será capturado pelo `tmux` externo (`local/tmux.md`). Edite `.scion/templates/default/home/.tmux.conf` trocando o prefixo para `Ctrl-a`.
-
-![Scion Web Dashboard & Perímetro IAP](assets/scion_web_dashboard_map.png)
-
-- **Web UI ao vivo com SAs `assign` (origem `HC-01`, reconfirmada em `HC-07`/`HC-08`):** nunca use `--dev-auth` com SAs em modo `assign`, pois `--dev-auth` força `--host 127.0.0.1` e quebra o bridge networking Docker exigido pelo metadata interceptor. Nosso `deploy/02-factory-runtime/lite-vm/cloud-init.tftpl` usa `--hosted --host 0.0.0.0 --web-port 8080` na VPC privada (`zero IP público`) + `container_hub_endpoint: "http://scion-hub.internal:8080"`. Para expor a Web UI no browser, faça deploy do proxy Cloud Run IAP localizado no **repositório upstream do Scion** (`GoogleCloudPlatform/scion`, `extras/cloudrun-iap-proxy`, fora deste repo) com `--iap` + Direct VPC Egress e `server.auth.mode: proxy` (`provider: iap`) + `federation`.
-
-### 1.6 Os 4 Eixos Ortogonais (`Template` × `--role` × `--service-account` × `--message-mode`)
-
-1. **Template:** define *como o agente pensa* (`agents.md` + `system-prompt.md`), sem dar permissão na API do Hub.
-2. **Agent Authorization Role (`--role`):** define os escopos do JWT no Scion Hub (`none`, `readonly`, `baseline`, `full`).
-3. **Identidade GCP (`--service-account`):** define o que o container chama no GCP (usando os **labels do Hub**: `factory-worker`, `<pack_prefix>-deployer`, `<pack_prefix>-evaluator`).
-4. **Escopo de Mensagens (`--message-mode`):** define com quem o agente conversa no Message Plane.
-
-| `--role` | Escopos JWT no Hub | Quem Usa na Fábrica |
-| :--- | :--- | :--- |
-| **`none`** | *(nenhum)* | Jobs batch desconectados da API do Hub. |
-| **`readonly`** | `project:read`, `agent:status:update` | Consultas curtas somente leitura (sem refresh de token). |
-| **`baseline`** | `project:read`, `agent:status:update`, `agent:token:refresh`, `project:agent:notify`, `agent:port:forward` | **Todos os especialistas** (`developer`, `code-reviewer`, `architect`, `investigator`, `security-auditor`, `test-engineer`, `deployer`, `eval-tester`, `kaizen-analyst` e apoio). |
-| **`full`** | Tudo do `baseline` + `project:agent:create`, `project:agent:sa_assign`, `project:agent:lifecycle`, `project:secret:read` | **Apenas os 2 orquestradores:** `<pack_prefix>-coordinator` e `<pack_prefix>-eng-manager`. |
-
-**Regra *No-Escalation* e duas pegadinhas reais do `v0.4.0-preview.4`:**
-- **Fórmula:** humano cria com `min(--role, scion.io/max-agent-role)`; pai cria filho com `min(--role, role_do_pai, scion.io/max-agent-role)`. Tentativa de escalação retorna `403 Forbidden`.
-- **Pegadinha #1 (`default_agent_role`):** é **read-only via API `scion hub settings set`**. Por isso, o Stage 02 grava `default_agent_role: "baseline"` e `default_gcp_identity_mode: "block"` direto em `/home/scion/.scion/settings.yaml` (`cloud-init.tftpl`, `INV-14`).
-- **Pegadinha #2 (`gcp_iam_deny_unknown_policy` tem 2 controles!):** o Stage 02 grava a variável TF `gcp_iam_deny_unknown_policy` no `settings.yaml`, mas o Stage 03 (`bootstrap-hub-project.sh:514`) regrava esse campo usando `${GCP_IAM_DENY_UNKNOWN_POLICY:-fail-open}`. Se sua org concede `roles/iam.denyReviewer` e você quer `fail-closed`, **defina ambos de forma coerente** (a var TF no Stage 02 **e** `export GCP_IAM_DENY_UNKNOWN_POLICY=fail-closed` em todo `apply` do Stage 03).
-
-#### Exemplo Concreto: Os 4 Eixos Ortogonais em Operação (`packs/gecx`)
-
-| Agente Vivo | Template | `--role` Hub | `--service-account` (Label no Hub) | `--message-mode` | Por Que Essa Combinação Existe |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| **`gecx-coordinator`** | `gecx-coordinator` | **`full`** | `factory-worker` (`vertexInferencePredict`) | `project` | Cria `eng-manager` e Issue Owners no Hub, mas recebe `403` em escrita no Sandbox ou `ReasoningEngine`. |
-| **`em-wave1`** | `gecx-eng-manager` | **`full`** | `factory-worker` (`vertexInferencePredict`) | `project` | Spawna devs (`baseline`), suspende no review e delega `--service-account gecx-deployer` (`sa_assign`). |
-| **`dev-billing`** | `gecx-developer` | **`baseline`** | `factory-worker` (`vertexInferencePredict`) | `project` | Mesmo sob prompt injection, recebe `403` ao tentar spawnar filhos, ler secrets ou dar push no Sandbox. |
-| **`dep-pr12`** | `gecx-deployer` | **`baseline`** | **`gecx-deployer`** (escrita `[CI]`) | `branch` | Tem poder no Sandbox GCP, mas zero poder no Hub para criar ou alterar outros agentes. |
+Quando você (ou o Coordinator) roda `scion start dev-pix -t sw-developer --project loja-pagamentos`:
+1. **Autorização:** o Hub verifica seu JWT, garante que `--role` não excede seu teto e consulta o GCP Policy Troubleshooter para confirmar que o Hub pode emitir tokens da Service Account solicitada.
+2. **Workspace Git:** o Runtime Broker clona o repositório `loja-pagamentos` em um branch isolado `scion/dev-pix` (ou cria um `git worktree` se for Workstation local).
+3. **Montagem de Contexto:** o Broker monta o template `sw-developer`, baixa as skills anexadas validando SHA-256, grava o brief em `/home/scion/.scion/task.md` e injeta as variáveis Vertex AI (`--always`).
+4. **Inicialização do Container:** o container sobe non-root (`UID 1000`), neutraliza hooks Git (`core.hooksPath=/dev/null`), inicia o `tmux` e entrega o prompt ao harness.
+5. **Estado Vivo & Auto-Subscription:** o `sciontool` publica `Phase: running`, `Activity: working` no Hub e inscreve automaticamente o agente pai para ser notificado quando `dev-pix` concluir, travar ou pedir ajuda (`ask_user`).
 
 > [!NOTE]
-> **Posse Humana & Ancestralidade:** um **principal do cliente** (nunca um FDE temporário) deve iniciar o `<prefix>-coordinator` raiz. A cadeia de ancestralidade concede acesso transitivo na sub-árvore; quando o criador perde acesso ao projeto, o Scion restringe os agentes dele na varredura de standing.
+> **Agentes Containerizados vs. Managed Agents:** o Scion também oferece *Managed Agents* sem container (`--profile managed-agents`), úteis para pesquisa pura. No `gcp-fde-factories`, usamos sempre **agentes containerizados** para ter Git isolado, toolchains pinados (`pytest`, `go`, `ruff`, `adk`, `cxas`) e `suspend`/`resume`.
 
 ---
 
-## Parte 2 — Skills, Comunicação Multi-Agente, Filesystem e Primitivas Nativas (Artifacts & Decisions)
+## Capítulo 5 — Projeto no Scion vs. Repositório Git, Workspaces e Escopos
 
-### 2.1 Onde Ficam as Skills no Scion (4 Origens + Montagem Física)
+Uma das maiores fontes de confusão para quem começa no Scion é achar que **"Projeto no Scion" e "Repositório Git" são a mesma coisa**. Eles não são!
 
-Uma **skill** segue a spec [Agent Skills](https://agentskills.io/home) (pasta `kebab-case` com `SKILL.md` + `references/` e `scripts/`):
+- **Repositório Git:** vive no GitHub/GitLab/Azure DevOps e guarda código-fonte e histórico de commits.
+- **Projeto no Scion:** é a **unidade de isolamento dentro do Hub**. Cada projeto tem seu próprio slug (ex.: `loja-pagamentos`), seu UUID, seus segredos (`GITHUB_TOKEN`), suas Service Accounts, suas variáveis de ambiente, seus limites de custo (`default_max_*`) e sua árvore de agentes.
 
-1. **Platform Skills:** embutidas no binário `scion` (`git-sandbox`, `scion-messaging`).
-2. **Hub Skill Bank (padrão offline):** registro versionado no Hub (`global`, `project`, `user`) com hash SHA-256 (`scion skills publish <dir>` usa o nome da pasta, não o `name:` do YAML). Dividimos em skills anexadas ao projeto (`attach_to_project: true`) e skills montadas sob demanda por papel (`skill://scion/global/<nome>`) para respeitar o teto de 1.800 linhas.
-3. **Template-mounted `skills/`:** viajam dentro da pasta do template.
-4. **Federadas (`gh://`, `gcp-skill://`):** bloqueadas no Release Kit offline (`INV-01`, `INV-05`).
+![Projeto no Scion vs. Repositório Git, Workspaces e Cascata de Escopos](assets/03_projects_repos_and_scopes.png)
 
-**Caminho físico das skills montadas dentro do container:**
+### Os 3 Relacionamentos Reais Entre Repositório, Projeto e Hub
+
+1. **1 Repo → 1 Projeto (caso mais comum):** o repo `org/loja-pagamentos` tem `.factory/factory.yaml` na raiz e vira o projeto `loja-pagamentos` no Hub.
+2. **1 Monorepo → N Projetos (múltiplas fábricas no mesmo repo):** imagine um monorepo `org/commerce-mono` com `apps/pagamentos` e `apps/checkout`. Cada subprojeto tem sua própria pasta de config (`.factory/pix/factory.yaml` e `.factory/web/factory.yaml`), seu `monorepo.agent_prefix` (`pix`, `web`), seu próprio Coordinator (`pix-coordinator`, `web-coordinator`) e seu próprio slug de projeto no Hub (`commerce-mono-pix` e `commerce-mono-web`) — mesmo compartilhando o mesmo `git remote`! Por segurança, nosso Stage 03 casa projetos no Hub **estritamente por `.slug` exato** (nunca por `gitRemote` solto), impedindo que uma fábrica sequestre o projeto da irmã.
+3. **N Repos → 1 Hub Compartilhado (`existing_hub: true`):** uma única VM Hub pode rodar `loja-pagamentos` (`packs/generic`), `assistente-adk` (`packs/adk`) e `ura-gecx` (`packs/gecx`) ao mesmo tempo. Cada projeto mantém seus próprios limites de custo, segredos e templates sem interferir nos vizinhos.
+
+### Workspaces: Como o Scion Evita Conflito de Arquivos
+
+| Modo de Workspace | Como Funciona | Onde É Padrão | Ponto de Atenção |
+| :--- | :--- | :--- | :--- |
+| **`Worktree-per-agent`** | Cria um `git worktree` em `.scion/agents/<nome>/workspace` | Workstation (local) | Exige **Git >= 2.48**. Enxerga apenas commits do `HEAD` (mudanças não commitadas não entram). |
+| **`Clone-per-agent`** | Faz clone HTTPS próprio no branch `scion/<nome>` | **Hub Remoto / Hosted** | Usa o GitHub App do Hub (recomendado, zero PAT) ou `GITHUB_TOKEN` com `injectionMode=always`. |
+| **`Shared-plain`** / **`Empty-per-agent`** | Pasta compartilhada ou diretório vazio privado | Projetos sem Git | Bons para pastas de documentação ou pesquisa isolada. |
+
+### Cascata de Configuração: Default (Hub) → Projeto → Agente
+
+Entender **onde cada configuração mora** evita 90% dos sustos em Hubs compartilhados:
+
+- **Nível 1 — Global do Hub (aplicado 1× em `platform-init`):** política de IAM (`gcp_iam_check_mode=enforce`, `default_gcp_identity_mode=block`), teto padrão `default_agent_role=baseline`, experimentos (`web.decisions`, `hub.artifacts`, `lifecycle.never_suspend`, `lifecycle.idle_suspend`), `server.hub.auto_suspend_idle`, telemetria GCP e Skill Bank `global`. Em projetos com `existing_hub: true`, **o Stage 03 nunca sobrescreve esses globais**.
+- **Nível 2 — Escopo do Projeto (aplicado por fábrica no `apply`):** `default_max_duration`, `default_max_turns`, `default_max_model_calls`, env vars Vertex AI (`--always`), `GITHUB_TOKEN`, Service Accounts, templates do pack, skills anexadas e `default_harness_config` (quando a fábrica tem imagem customizada).
+- **Nível 3 — Agente Individual (`scion start ...`):** qualquer flag passada explicitamente no spawn (`-t`, `--model`, `--thinking-level`, `--role`, `--service-account`, `--message-mode`, `--never-suspend`) prevalece para aquele agente.
+
+---
+
+## Capítulo 6 — Definindo Agentes: Templates, Skills e Gerenciamento via CLI & `tmux`
+
+Como você ensina um agente a trabalhar do jeito do seu time? No Scion, isso nasce da combinação de **Template** (o cargo) + **Skills** (procedimentos reutilizáveis) + **Task/Brief** (a missão específica).
+
+![Templates, Skills das 4 Origens e Controle via CLI & tmux](assets/04_agents_templates_skills_cli.png)
+
+### 6.1 Anatomia de Um Template (Exemplo Real Simplificado)
+
+Um template é apenas uma pasta com 3 arquivos. Veja como seria um template `sw-developer` simplificado para a `loja-pagamentos`:
+
+```text
+templates/sw-developer/
+├── system-prompt.md   # Identidade curta: "Você é um desenvolvedor backend Python..."
+├── agents.md          # Checklist operacional: rodar pytest, fazer git push contínuo, encerrar via sciontool status
+└── scion-agent.yaml   # Quais role_skills montar e limites do papel (SCION_MAX_TURNS, etc.)
+```
+
+Exemplo enxuto de `scion-agent.yaml`:
+
+```yaml
+name: sw-developer
+description: "Implementa slices verticais com testes Prove-It e durability push."
+skills:
+  - skill://scion/global/software-engineering-process@1.0.0
+  - skill://scion/global/agent-state-continuity@1.0.0
+env:
+  SCION_MAX_DURATION: "2h"
+  SCION_MAX_TURNS: "60"
+```
+
+> [!WARNING]
+> **Pegadinha clássica do Scion:** nunca coloque `image:` esperando trocar o container dentro de um Template — o Scion **ignora `image:` no template**. A imagem Docker sempre mora no **Harness Config** (veja o Capítulo 8).
+
+### 6.2 Skills: As 4 Origens e Onde Elas Pousam no Container
+
+Uma **Skill** segue o padrão aberto [Agent Skills](https://agentskills.io/home): uma pasta `kebab-case` com `SKILL.md` + `references/` e `scripts/` opcionais. No Scion, skills vêm de 4 origens:
+
+1. **Platform Skills:** já vêm embutidas no binário `scion` (ex.: `git-sandbox`, `scion-messaging`).
+2. **Hub Skill Bank (padrão offline da nossa plataforma):** skills versionadas publicadas no Hub com validação SHA-256 (`scion skills publish <pasta> --scope global --version 1.0.0`). Podemos anexar uma skill ao **projeto inteiro** (`scion project skills add`) ou carregá-la só em **papéis específicos** (para manter o contexto enxuto abaixo de 1.800 linhas por agente).
+3. **Template-mounted (`skills/` dentro do template):** viaja acoplada àquela pasta de template.
+4. **Federadas (`gh://...`, `gcp-skill://...`):** puxadas da internet em tempo de execução — **bloqueadas** nos nossos Release Kits offline (`INV-01`, `INV-05`) para evitar risco de supply chain.
+
+Quando o Runtime Broker sobe o container, ele grava as skills fisicamente em:
 - **Antigravity:** `/home/scion/.gemini/antigravity-cli/skills/<nome>/SKILL.md`
 - **Claude Code:** `/home/scion/.claude/skills/<nome>/SKILL.md`
 - **Gemini CLI:** `/home/scion/.gemini/skills/<nome>/SKILL.md`
 
-### 2.2 Comunicação Multi-Agente & Matriz `--message-mode`
-
-1. **Hub Message Plane (`scion message`):** coordenação assíncrona. Acima de 5 KB, use `--body-file brief.md` ou `--task-file` (até 96 KiB).
-2. **Auto-Subscription:** criar filho inscreve o pai automaticamente em `COMPLETED`, `STALLED`, `ERROR` e `ask_user`.
-3. **Storage Durável:** código → branch Git com *durability push*; estado e filas (`wave-state.jsonl`) → `/scion-volumes/scratchpad/`; specs/ADRs → Hub Artifacts.
-
-| `--message-mode` | Quem Fala Com Quem | Uso Recomendado |
-| :--- | :--- | :--- |
-| **`project`** *(padrão)* | Todos os agentes e humanos do projeto | Padrão para times SEP (workers continuam passando pelo `eng-manager` por regra SEP). |
-| **`branch`** | Apenas pai ↔ filho direto + ancestralidade humana | Impede workers de pular o `eng-manager` ou conversar lateralmente. |
-| **`lineage`** | Apenas humanos da cadeia de ancestralidade | Agentes isolados supervisionados só por humanos (zero agente ↔ agente). |
-| **`none`** / **`hub`** | Selado (admin) / cross-project (3 gates) | Execuções batch fechadas (`none`) ou coordenação multi-repo autorizada (`hub`). |
-
-> [!WARNING]
-> **Padrão SEP (`eng-manager/agents.md`):** mesmo com `--message-mode project`, `developer` e `code-reviewer` não debatem entre si; o `eng-manager` (ou *Issue Owner*) media os achados objetivos (`arquivo:linha`).
-
-### 2.3 Anatomia Completa do Filesystem no Scion
+### 6.3 O Que Existe no Disco Dentro do Container (Anatomia do Filesystem)
 
 ![Anatomia do Filesystem no Scion — Isolamento por Container](assets/scion_filesystem_anatomy.png)
 
-**Quatro regras práticas do filesystem:**
-1. **`control_path_mount`:** o Broker recusa mounts (mesmo `:ro`) que resolvam (após symlinks) para `/`, `~` ou arquivos de controle em `~/.scion/` (`hub.db`, `dev-token`, `broker-credentials.json`, `settings.yaml`, `plugins/`).
-2. **`home/` vs. `provision.py`:** arquivos em `home/` do harness-config entram só na criação (ou `scion reincarnate`); `provision.py` e `config.yaml` rodam em todo `scion start`.
-3. **Limpeza segura no Git:** use sempre `git clean -fd`, nunca `git clean -fdx`.
-4. **Onde gravar cada coisa:** código/testes → branch Git + `git push`; caches e `.<agente>-state.md` → `/scion-volumes/scratchpad`; specs/ADRs → Hub Artifacts.
+Quatro regras práticas do filesystem para nunca perder trabalho:
+1. **`.scion/` é somente leitura (`RO`)** dentro do container, e `.scion/agents/` é mascarado com `tmpfs` vazio — um agente **nunca** enxerga arquivos de outro agente. Por isso nossos arquivos editáveis ficam em `.factory/`.
+2. **Commit + `git push` contínuo (*Durability Push*):** se um container for deletado, código que ficou só no disco local some. Sempre empurre para o branch remoto.
+3. **Estado temporário entre turnos:** filas, caches e anotações de progresso vivem em `/scion-volumes/scratchpad/` (sobrevive a `suspend`/`resume`).
+4. **Limpeza Git segura:** use `git clean -fd` (nunca `git clean -fdx`, para não destruir arquivos ignorados úteis de ambiente).
 
-### 2.4 Primitivas Nativas do Hub: Artifacts e Decisions
+### 6.4 Como Gerenciar Agentes na Prática (Mini-Tutorial CLI + `tmux`)
 
-![Primitivas Nativas do Hub — Artifacts e Decisions](assets/scion_artifacts_and_decisions.png)
-
-```bash
-# A. Native Artifacts: publicar v1, revisar com Track Changes na Web UI e aplicar v2
-scion artifact publish .design/adr-001.md --title "ADR-001: Auth e Fronteiras" --key adr-001
-scion message @tech-lead "ADR-001 pronto para revisao." --artifact scion://artifact/5f1c2d3e-...
-scion artifact comments scion://artifact/5f1c2d3e-...
-scion artifact get scion://artifact/5f1c2d3e-... --accept > .design/adr-001.md
-scion artifact publish .design/adr-001.md --version-of scion://artifact/5f1c2d3e-... --note "Revisoes aplicadas"
-
-# B. Native Decisions (enviado por agentes; humanos consultam com --all-projects / --made)
-scion message @lead@cliente.com "Preciso de 2 decisoes:" --decisions '[
-  {"id":"D1","question":"Onde impor bloqueio de auth?","default":"callback","choices":[
-    {"id":"callback","label":"Callback Python auth_guard","description":"Deterministico, 0 tokens"},
-    {"id":"prompt","label":"Instrucao no prompt","description":"Sujeito a drift"}
-  ]}
-]'
-scion decisions list --all-projects
-scion decisions list --made -q "auth"
-```
-
-> [!IMPORTANT]
-> **Ativação no Scion Hub:** no `v0.4.0-preview.4`, o Stage 03 (`bootstrap-hub-project.sh platform-init` / `apply`) habilita automaticamente `web.decisions`, `hub.artifacts`, `web.artifact_review_editor`, `hub.artifact_archive` e `lifecycle.never_suspend` no Hub (sem exigir ativação manual na Web UI).
-
----
-
-## Parte 3 — Imagens Docker, Layer 3 Custom (`Dockerfile.customer`) e Roteamento Vertex AI
-
-![Hierarquia SEP Multi-Pack & Pilha de Imagens Docker](assets/sep_hierarchy_and_images.png)
-
-### 3.1 Separação de 3 Camadas de Imagens (`ADR-004`, `INV-06`, `ADR-015`)
-
-1. **Imagem Lean de CI (`<pack>-runtime`):** sobre `python:3.12-slim-bookworm` para Verdict Gates e Janitors no GitHub Actions (sem `sciontool`).
-2. **Imagem de Harness Scion (`<pack>-antigravity-runtime` / `<pack>-claude-runtime`):** construída por `stage-release-kit.sh --mode rebuild` via Cloud Build no `hub_project_id`, preservando Chainguard `git >= 2.48`, `sciontool` e `USER scion (UID 1000)`, carimbando `@sha256:` no `manifest.json` e `harness-configs/*/config.yaml`.
-3. **Layer 3 Condicional (`.factory/Dockerfile.customer` e `.factory/Dockerfile.customer-tester`):** para stacks específicos do cliente (`go`, `rust`, `nx`, `pnpm`, `mvn`, `sox`, `playwright`) sem tocar nas Layers 0–2.
-
-### 3.2 Receita Executável em 4 Passos: Construir e Ligar `.factory/Dockerfile.customer`
-
-`stage-release-kit.sh` constrói as imagens do **pack** (`<pack>-runtime` e `<pack>-*-runtime`). Quando seu repositório usa um `.factory/Dockerfile.customer` (ou `-tester`), construa e conecte-o em 4 passos (validado no `HC-05 M1.4`):
-
-```dockerfile
-# .factory/Dockerfile.customer — herda da imagem do pack por @sha256:
-FROM us-central1-docker.pkg.dev/SEU-HUB/factory-images/generic-antigravity-runtime@sha256:<DIGEST_DO_PACK>
-
-USER root
-RUN apt-get update && apt-get install -y --no-install-recommends golang-go \
-    && rm -rf /var/lib/apt/lists/*
-
-# OBRIGATORIO: retornar para USER scion (UID 1000) + smoke check
-USER scion
-RUN go version && sciontool --version
-```
+Abaixo está o kit de sobrevivência completo do CLI `scion` no dia a dia (usando a nossa `loja-pagamentos`):
 
 ```bash
-# 1. Valide o Dockerfile (advisory no Dia 0; security-auditor exige --strict no PR)
-.venv/bin/python core-gcp-fde/scripts/factory_onboard.py validate-dockerfile \
-  --dockerfile .factory/Dockerfile.customer --strict
+# 1. Conectar o CLI ao Hub (apos abrir o tunel IAP para 127.0.0.1:8080)
+scion hub add fde-hub http://127.0.0.1:8080
+scion hub auth login --hub fde-hub
+scion use --hub fde-hub
+scion use loja-pagamentos
 
-# 2. Construa e publique no Artifact Registry do Hub via Cloud Build (sem Docker local)
-AR_REPO="us-central1-docker.pkg.dev/<HUB_PROJECT>/factory-images"
-gcloud builds submit --project="<HUB_PROJECT>" --region="us-central1" \
-  --service-account="projects/<HUB_PROJECT>/serviceAccounts/<name_prefix>-builder@<HUB_PROJECT>.iam.gserviceaccount.com" \
-  --config=/dev/stdin . <<EOF
-steps:
-  - name: gcr.io/cloud-builders/docker
-    args: ["build", "-f", ".factory/Dockerfile.customer", "-t", "${AR_REPO}/<slug>-customer:v1", "."]
-images: ["${AR_REPO}/<slug>-customer:v1"]
-options:
-  logging: CLOUD_LOGGING_ONLY
-EOF
+# 2. Disparar um agente descartavel para testar um endpoint sem bloquear o terminal
+scion start dev-pix \
+  -t sw-developer \
+  --model medium --thinking-level 30 \
+  "Crie o endpoint POST /webhooks/pix com validacao HMAC e testes pytest."
 
-# 3. Capture o digest imutavel @sha256:
-CUSTOM_DIGEST="$(gcloud artifacts docker images describe "${AR_REPO}/<slug>-customer:v1" --format='value(image_summary.digest)')"
-CUSTOM_IMAGE="${AR_REPO}/<slug>-customer@${CUSTOM_DIGEST}"
+# 3. Ver a arvore de agentes vivos e o estado (Phase x Activity)
+scion list
 
-# 4. Crie um harness-config dedicado e sincronize globalmente no Hub (lembre: image: no template eh ignorado!)
-cp -r /tmp/<pack>-kit/harness-configs/antigravity-vertex "/tmp/<slug>-customer"
-sed -i "s|^image:.*|image: \"${CUSTOM_IMAGE}\"|" "/tmp/<slug>-customer/config.yaml"
-scion harness-config sync "/tmp/<slug>-customer" --global
-# Use no spawn: scion start dev-1 -t sw-developer --harness-config <slug>-customer ...
+# 4. Espiar a tela do agente SEM interromper o trabalho dele
+scion look dev-pix -n 40 --plain
+scion logs dev-pix
+
+# 5. Mandar uma mensagem assincrona (para textos > 5 KB, use --body-file)
+scion message dev-pix "Inclua um teste para chave Pix malformada retornando HTTP 422."
+
+# 6. Entrar no terminal ao vivo do agente (sessao tmux)
+scion attach dev-pix
+# ATENCAO DENTRO DO TMUX:
+#   Ctrl-b d   -> desconecta MANTENDO o agente rodando (NUNCA aperte Ctrl-c para sair!)
+#   Ctrl-b [   -> entra em modo scroll com as setas (aperte 'q' para voltar)
+
+# 7. Pausar mantendo contexto vs. parar limpando sessao vs. remover mantendo o branch Git
+scion suspend dev-pix                 # pausa preservando conversa (retoma com 'scion resume dev-pix')
+scion stop dev-pix                    # encerra sessao (proximo start comeca conversa limpa)
+scion delete dev-pix --preserve-branch # sem --preserve-branch, o branch local e apagado!
 ```
 
-### 3.3 Roteamento de Modelos Vertex AI (`ADR-006`, `ADR-013`, `INV-09`, `INV-10`)
-
-Todos os packs usam **Vertex AI** (`auth_selected_type: vertex-ai`, zero API keys) e tiers genéricos (`extra-large`, `large`, `medium`, `small`) + `thinking_level` (`0–100`) resolvidos por `scripts/lib/model_routing.py`:
-
-| `diversity_profile` | Padrão? | Builder / Architect | Code Reviewer / Security Auditor | Doc Writer | Pré-Requisito no GCP |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| **`cross-model`** | **Sim (Dia 1)** | `antigravity-vertex` · `extra-large` (`100`) | `antigravity-vertex` · `large` (`100`) | `antigravity-vertex` · `medium` (`50`) | Apenas Gemini 1P (`claude_model_garden_enabled: false`) |
-| **`cross-vendor`** | Opt-In | `antigravity-vertex` · `extra-large` (`100`) | `claude-vertex` · `large` (`75`) | `antigravity-vertex` · `medium` (`50`) | Opt-in manual de Claude no Model Garden + `claude_model_garden_enabled: true` |
-| **`single-family`** | Lab / Restrito | `antigravity-vertex` · `extra-large` (`100`) | Mesma família (aviso humano obrigatório no PR) | `antigravity-vertex` · `medium` (`50`) | Apenas Gemini 1P |
-
-- **Fail-Closed (`INV-10`):** `parse_hub_project.py` recusa `cross-vendor` ou `claude-vertex` quando `harnesses.claude_model_garden_enabled` é `false`.
-- **Quota Cross-Project (`ADR-013`, provado no `HC-02`):** Stage 03 injeta `GOOGLE_CLOUD_QUOTA_PROJECT=<inference_project_id>` nos **harness-configs** sempre que `--landing-zone` é passado, e nas **env vars do projeto no Hub** quando `SCION_HUB_TOKEN` está exportado (confirme `SET PROJECT ENV:` na saída do `apply`).
+> [!TIP]
+> **Rodando `scion attach` dentro do Cloud Shell ou de outro `tmux`?** O `Ctrl-b` pode ser capturado pelo `tmux` externo. Você pode trocar o prefixo no `.tmux.conf` do template para `Ctrl-a`, ou simplesmente usar a aba **Terminals (`Ctrl+3`)** direto na Web UI!
 
 ---
 
-## Parte 4 — Arquitetura 4-Camadas, Catálogo Multi-Pack (`gecx`, `adk`, `generic`) e Multi-Fábrica em 1 Hub
+## Capítulo 7 — Interfaces, Estados (`Phase × Activity`) e Primitivas Nativas
 
-![Arquitetura em 4 Camadas & Release Kit Offline](assets/scion_template_anatomy.png)
+Você não precisa viver no terminal para acompanhar sua fábrica. O Scion `v0.4` traz uma **Web UI completa** com atualização em tempo real (SSE) e primitivas feitas sob medida para trabalho assíncrono humano + agentes.
 
-### 4.1 Comparativo dos 3 Packs Ativos (`v0.7.0+ costela`)
+![Mockup do Scion Web Dashboard, Estados Phase × Activity e Acesso IAP](assets/scion_web_dashboard_map.png)
 
-| Dimensão | `packs/gecx` (`v0.5.0`) | `packs/adk` (`v0.5.0`) | `packs/generic` (`v0.6.0`) |
-| :--- | :--- | :--- | :--- |
-| **Templates & Prefixo** | **16** (`gecx-*`) | **16** (`adk-*`) | **15** (`sw-*`, sem `eval-tester`, filtrável por `roster`) |
-| **Hub Skill Bank** | **11** (5 projeto + 6 por papel) | **18** (5 projeto + 13 por papel, incl. 7 `agents-cli`) | **10** (4 projeto + 6 por papel) |
-| **Alvo / Stack** | CX Agent Studio (CES texto + áudio `BidiRunSession`) | ADK `2.15.0` (`agents-cli v1.15.0` `app/`, `ADR-014`) + `GE App` | Qualquer software (Go, TS/Node, Python, Java, Rust, monorepo) |
-| **Gate & Janitor** | `gecx-eval-runner.sh` + CES `evaluationRuns` + `sandbox_janitor.py` | `adk_sandbox_gate.py` + `ge_export.py` + `sandbox_janitor.py` | `generic_sandbox_gate.py --base-ref` + Cloud Run `sandbox_janitor.py` |
+### 7.1 As 3 Visões da Web UI (e Como Acessar Sem IP Público)
 
-### 4.2 Catálogo Unificado de Papéis SEP
+Dentro da Web UI do projeto `loja-pagamentos`, três atalhos cobrem toda a operação:
+- **`Ctrl+1` Console (Agents Graph):** árvore viva mostrando quem criou quem (`sw-coordinator` → `dev-pix`, `rev-pix`, `sec-pr42`), o status em tempo real de cada um, Skill Bank, Schedules e fila de Decisions.
+- **`Ctrl+2` Native Web Chat:** chat direto com `@sw-coordinator` (ou qualquer agente), chips clicáveis de Artifacts e alternância entre visão **Chat** e **Execution Log**.
+- **`Ctrl+3` Terminals:** abre a sessão `tmux` ao vivo no próprio navegador, com links clicáveis para arquivos `/workspace/...`, issues `owner/repo#42` e caminhos `gs://...`.
 
-| Papel Base | Prefixo (`gecx` / `adk` / `sw`) | `--role` Hub | SA no Hub | Função na Hierarquia SEP |
-| :--- | :--- | :--- | :--- | :--- |
-| **`coordinator`** | `gecx-` / `adk-` / `sw-` | **`full`** | `factory-worker` | Raiz do portfólio (standby PO-gated em `v0.6.0`) ou *Dedicated Issue Owner* em Depth-3. |
-| **`eng-manager`** | `gecx-` / `adk-` / `sw-` | **`full`** | `factory-worker` | Decompõe o design aprovado em fases, sequencia base e media revisão cega. |
-| **`investigator` · `architect` · `researcher`** | `gecx-` / `adk-` / `sw-` | `baseline` | `factory-worker` | Arqueologia factual (`investigator`), design/ADRs direto ao humano (`architect`) e pesquisa (`researcher`). |
-| **`developer` · `code-reviewer` · `test-engineer`** | `gecx-` / `adk-` / `sw-` | `baseline` | `factory-worker` | Implementação isolada, revisão cega em modelo distinto (`reviewer_replicas: 2` com `max_wip >= 4`) e testes *Prove-It*. |
-| **`security-auditor`** | `gecx-` / `adk-` / `sw-` | `baseline` | `factory-worker` | Passada única pré-PR (§4 SEP): auth, secrets, PII, IAM e `validate-dockerfile --strict`. *(CodeMender: Issue `#3`.)* |
-| **`qa-tester`, `doc-writer`, `release-notes`, `web-builder`** | `gecx-` / `adk-` / `sw-` | `baseline` | `factory-worker` | Apoio opcional; papéis fora do escopo entram em `roster.disabled_roles`. |
-| **`kaizen-analyst`** | `gecx-` / `adk-` / `sw-` | `baseline` | `factory-worker` *(ou `kaizen`)* | Ciclo diário (`daily-kaizen`, `00:00 BRT`): `kaizen_collect.py` (0 tokens) + PRs de melhoria humana. |
-| **`deployer`** *(domínio)* | `gecx-deployer` / `adk-deployer` / `sw-generic-deployer` | `baseline` | **`<pack_prefix>-deployer`** | Único com escrita `[CI]` no Sandbox (omitido se `deploy_target: none` ou `mode: ci-only`). |
-| **`eval-tester`** *(domínio)* | `gecx-eval-tester` / `adk-eval-tester` *(não existe em `generic`)* | `baseline` | **`<pack_prefix>-evaluator`** | Executa evals live sob SA somente leitura/execução e emite Veredito. |
+**Como chegar à Web UI em rede privada GCP (zero IP público):**
+- **Via Browser:** deploy do proxy upstream `extras/cloudrun-iap-proxy` no Cloud Run com `--iap` + Direct VPC Egress apontando para a VM privada (`server.auth.mode: proxy`, `provider: iap`).
+- **Via CLI:** túnel SSH via IAP (`gcloud compute ssh <HUB_VM> --tunnel-through-iap -- -N -L 8080:127.0.0.1:8080`).
 
-### 4.3 Múltiplas Fábricas no Mesmo Scion Hub (Validado no `HC-09`)
+> [!CAUTION]
+> **Nunca suba um Hub de produção com `--dev-auth`:** essa flag força bind em `127.0.0.1` e quebra a rede bridge Docker necessária para os containers pegarem tokens GCP de Service Accounts em modo `assign` (lição empírica de `HC-01` e `HC-07`). Nosso Stage 02 usa sempre `--hosted --host 0.0.0.0` + `container_hub_endpoint: "http://scion-hub.internal:8080"`.
 
-Um único Scion Hub (`lite-vm` ou `ha-gke`) hospeda **N repositórios heterogêneos simultaneamente**, isolados por `--slug`, `monorepo.subdir`, `monorepo.agent_prefix`, skill `skills/<slug>-repo-conventions/SKILL.md` e agente `<prefix>-coordinator` independente. O commit `0d5512b` trata `409 already exists` de forma idempotente quando múltiplos bootstraps rodam em paralelo no mesmo Hub.
+### 7.2 Máquina de Estados: `Phase` (Infra) × `Activity` (Cabeça do Agente)
 
----
-
-## Parte 5 — Onboarding Brownfield Dia 0: `/grill-me` (E1), `factory.yaml` (E2) e Coordinator em Standby
-
-![Onboarding Brownfield Dia 0 & Multi-Fábrica em 1 Hub](assets/brownfield_onboarding_and_kp.png)
-
-### 5.1 Ordem Correta Sem Paradoxo: E1 (Antes do Stage 01) → Infra/Digest → E2 (`factory.yaml` + `validate`) → Phase A / Phase B
-
-1. **Fase E1 (antes do Stage 01):** rode `factory_onboard.py scan --pack <pack> --roster-preset lean --emit-draft /tmp/factory-draft.yaml --json` e conduza o `/grill-me` enxuto de **2 blocos / 8 perguntas** (4 de PO + 4 de Engenharia). Escolha `roster.preset: lean` (**5 papéis** padrão) ou `full` quando precisar de todos os especialistas. As decisões do PO (`deploy_target`, `mode`, `enable_sandbox_project`, `existing_hub`) definem os toggles exatos do Stage 01.
-2. **Infra & Build (Stages 01, 02 e D):** provisione Terraform + imagens `@sha256:`.
-3. **Fase E2 (após a Etapa D):** leia o digest real em `manifest.json`, rode `emit --pack-image "$PACK_IMAGE_DIGEST"` (`--dry-run` / `--pr`) para gerar `.factory/[<prefix>/]factory.yaml` (com `wave_0` dobrado no arquivo e **zero placeholders vazios de Knowledge Plane no Dia 0**), `AGENTS.md <= 6 KB` + bridge `CLAUDE.md`, e confirme `factory_onboard.py validate --repo .` = 0 erros (`kp-check` mantido como alias legado).
-4. **Stage 03 — Phase A (`platform-init`, 1× por Hub) → Phase B (`apply`, N× por fábrica):** rode `platform-init` uma única vez por Hub para travar governança global, `web.decisions`, `hub.artifacts` e `lifecycle.never_suspend`; depois rode `apply` por repositório (`--config .factory/<prefix>/factory.yaml` em monorepos), filtrando `roster.preset` / `roster.disabled_roles`, agendando `daily-kaizen` (`00:00 BRT`) e subindo **`<prefix>-coordinator`** em **standby PO-gated** (passe `--no-start-coordinator` em CI headless). Veja [PLATFORM_HUB_SETUP.md](PLATFORM_HUB_SETUP.md).
-
-### 5.2 Por Que Equilíbrio Cognitivo > Heurísticas Infinitas (Lição do `HC-09` e Wave 2 `HC-15`)
-
-Testando 5 repos públicos brownfield em paralelo (`trigger.dev`, `ruff`, `adk-samples`, `scion`, `spring-petclinic`) e consolidando na Wave 2 (`HC-15`), firmamos a fronteira limpa: **determinismo** cobre contratos estruturais (`schemas/factory.schema.json`, `AGENTS.md <= 6 KB`, anti-symlink, zero-clobber, `factory_onboard.py validate`, `409` concorrente); **raciocínio cognitivo (`/grill-me`)** interpreta regras contraditórias em `CLAUDE.md`/`.cursorrules`/hooks legados e monorepos arbitrários sem heurísticas frágeis.
-
----
-
-## Parte 6 — 3 Walkthroughs Concretos de Ponta a Ponta (`gecx`, `adk` e `generic`)
-
-### 6.1 Cenário A (`packs/gecx`) — `Telecom_Support_Center` (Depth-3 SEP)
-
-**Requisitos versionados em `.factory/knowledge/requirements.md` (commit + push):** `REQ-101` (`auth_guard` determinístico anti-PII), `REQ-102` (`billing_agent`), `REQ-103` (`tech_support_agent` sinalizando transferência CCaaS como `not-verifiable-in-sandbox`) e `REQ-104` (`plan_upgrade_agent`).
-
-```bash
-# 1. Grave o brief em arquivo (ate 96 KiB, entregue em ~/.scion/task.md)
-cat <<'EOF' > /tmp/smoke-test-brief.md
-Implemente REQ-101 a REQ-104 de .factory/knowledge/requirements.md em Telecom_Support_Center.
-Classifique como Depth-3 (SEP):
-1. Crie Dedicated Issue Owner (-t gecx-coordinator --role full).
-2. Rode gecx-investigator (fatos) e gecx-architect (traga o ADR para minha aprovacao humana).
-3. Apos aprovacao, use gecx-eng-manager (--role full) para entregar REQ-101 primeiro e depois
-   paralelizar REQ-102..REQ-104 com gecx-developer.
-4. Aplique revisao cega com gecx-code-reviewer, testes Prove-It com gecx-test-engineer e
-   passada unica de gecx-security-auditor (§4 SEP).
-5. Valide no Sandbox via gecx-deployer + gecx-eval-tester e pare no PR para aprovacao humana.
-EOF
-
-# 2. Dispare o coordinator sob principal do cliente (label de SA no Hub = factory-worker)
-scion start gecx-coordinator \
-  -t gecx-coordinator \
-  --role full \
-  --service-account factory-worker \
-  --harness-config gecx-antigravity-vertex \
-  --model extra-large \
-  --thinking-level 100 \
-  --task-file /tmp/smoke-test-brief.md \
-  --wait-ready
-```
-
-```mermaid
-sequenceDiagram
-    autonumber
-    actor Human as PO ou Tech Lead
-    participant Root as gecx-coordinator
-    participant Owner as Issue Owner full
-    participant Inv as gecx-investigator
-    participant Arch as gecx-architect
-    participant EM as gecx-eng-manager full
-    participant Devs as N x gecx-developer
-    participant Rev as gecx-code-reviewer
-    participant Sec as gecx-security-auditor
-    participant Sbx as deployer e eval-tester
-
-    Human->>Root: Entrega brief REQ-101 a REQ-104 via task-file
-    Root->>Owner: Cria dedicated issue owner Depth-3
-    Owner->>Inv: Mapeia cxas_app e /opt/gecx-foundry
-    Inv-->>Owner: Entrega fatos sem decisoes de design
-    Owner->>Arch: Projeta topologia e fases de gating
-    Arch-->>Human: Publica ADR via Hub Artifact e pede aprovacao direta
-    Human-->>Owner: Aprova design via Web Chat ou Decisions
-    Owner->>EM: Delega execucao com design aprovado
-    EM->>Devs: Fase 1 sequencial REQ-101 app.json e auth_guard
-    Devs-->>EM: Branch REQ-101 pronto com Level 1 verde
-    EM->>Devs: Fase 2 paralela REQ-102 REQ-103 REQ-104
-    Devs-->>EM: Durability push e suspend aguardando review
-    EM->>Rev: Passada cega limpa em modelo distinto
-    Rev-->>EM: Veredito APPROVE nos 5 eixos
-    Owner->>Sec: Passada unica pre-PR por alterar autenticacao
-    Sec-->>Owner: Zero achados Critical ou High
-    EM->>Sbx: gecx-deployer push CI e gecx-eval-tester Verdict
-    Sbx-->>Human: PR pronto com Verdict Gate para aprovacao humana
-```
-
-### 6.2 Cenário B (`packs/adk`, `ADR-014`) — Agente ADK `2.15` Nativo `agents-cli` + Dual Export `GE App`
-
-1. **Level 1 Offline (flag exata `level1-only`):**
-   ```bash
-   .venv/bin/python packs/adk/scripts/adk_sandbox_gate.py \
-     --mode level1-only \
-     --repo-dir . \
-     --pr-number 12 \
-     --commit-sha "$(git rev-parse HEAD)" \
-     --verdict-out .factory/verdicts/pr-12.json
-   ```
-   Valida `pytest`, contrato `Dockerfile` (`USER appuser`, `uvicorn app.fast_api_app:app`, zero `cloudpickle`) e `packs/adk/scripts/ge_export.py` (`agent_engine` ou `a2a`).
-2. **Level 2 Split-SA (`--mode sandbox-live`):** `adk-deployer` implanta usando a SA same-project `<name_prefix>-adk-runtime@<sbx>` (`ADR-013`, compatível com `disableCrossProjectServiceAccountUsage`). `adk-eval-tester` (read-only + `sandboxEvaluatorPredict`) roda `adk eval` / smoke A2A e grava o Veredito.
-3. **CI + Janitor (`adk-verdict-gate.yml`):** valida readback via `SANDBOX_PROJECT_NUMBER` e remove ReasoningEngines, registros GE e serviços Cloud Run `factory_ci=true` (`HC-06`) em `if: always()`.
-
-### 6.3 Cenário C (`packs/generic`, `ADR-016`) — Repositório Brownfield (Cloud Run ou CLI/Lib Sem Sandbox)
-
-1. **Fase E1:** rode `factory_onboard.py scan --pack generic` + `/grill-me`. Em Stage 01, **sempre passe `enable_gecx_sandbox_roles = false`**; para biblioteca/CLI sem Sandbox use `enable_sandbox_project = false` (`deploy_target: none`, `mode: ci-only`); para API Cloud Run use `enable_generic_sandbox_roles = true`.
-2. **Fase E2 + Stage 03:** emita `.factory/[<prefix>/]factory.yaml`, rode `factory_onboard.py validate --repo .`, execute Phase A `bootstrap-hub-project.sh platform-init` (1× por Hub) e Phase B `bootstrap-hub-project.sh apply` (N× por fábrica). Confirme `@sw-coordinator` em standby com `scion list` e aprove a Wave-1 no Chat.
-3. **Gate Anti-Auto-Certificação:** `packs/generic/scripts/generic_sandbox_gate.py --base-ref origin/main` lê `commands` e `deploy_target` do commit base (impedindo que o PR enfraqueça seus próprios testes), executa Level 1 sem credenciais e exige `e2e` fail-closed se `deploy_target != none`.
-
----
-
-## Parte 7 — Topologias GCP (3 / 2 / 1 Projeto + Sem Sandbox), Split-SA e Operação Dia 2
-
-![Landing Zone GCP & Isolamento Split-SA Zero-PII](assets/gcp_landing_zone_and_split_sa.png)
-
-### 7.1 Topologias GCP, IAM e FinOps Honesto (`INV-02`, `INV-03`, `INV-04`, `ADR-013`, `ADR-016`)
-
-| Topologia (Mesmo Terraform) | Configuração | Quando Usar |
-| :--- | :--- | :--- |
-| **3 Projetos** *(Produção)* | `hub != inf != sbx` (`enable_sandbox_project = true`) | Isolamento completo de Control Plane, cotas/budget Vertex AI e Sandbox descartável. |
-| **2 Projetos** *(Piloto Ágil)* | `hub == inf` + `sbx` separado | Menos projetos mantendo Sandbox descartável isolado. |
-| **2 ou 1 Projeto Sem Sandbox** *(Exceção CI)* | `enable_sandbox_project = false` | Fluxos `ci-only` ou libs/CLIs (`deploy_target: none`); cria só 4 SAs e move o staging bucket para o Hub. *(Nota: GitHub WIF no Stage 01 exige `enable_sandbox_project = true`.)* |
-| **1 Projeto Com Sandbox** *(Lab)* | `hub == inf == sbx` | Laboratório ou orgs sob `disableCrossProjectServiceAccountUsage`. |
-
-- **FinOps real na `v0.6.0`:** o Stage 01 (`finops.tf`) cria Budget Alerts 70%/90% publicando no tópico Pub/Sub `<name_prefix>-budget-alerts` (**sem consumidor automático no Stage 01**). O freio determinístico em runtime vem de `default_max_model_calls=150` / `default_max_turns=60` (`HC-04 M5.6`, `exitCode=10`) + cotas TPM no `inference_project_id`. Sob Domain Restricted Sharing (`DRS`), defina `enable_budget_pubsub_topic = false` (`HC-04 F2`).
-- **Regra absoluta:** `DEV / HML / PRD` nunca entram no Hub; promoções ocorrem apenas no CI/CD após PR aprovado por humano (`gcp-fde-guardrails`, Rule 3).
-
-### 7.2 Ciclo de Vida (`stop` vs. `suspend`)
+O Scion separa claramente **saúde do container** (`Phase`) de **o que o modelo está fazendo agora** (`Activity`):
 
 ```mermaid
 stateDiagram-v2
     [*] --> created: scion create
     created --> running: scion start
-    running --> suspended: scion suspend ou auto_suspend
-    suspended --> running: scion resume ou scion start
+    running --> suspended: scion suspend ou auto_suspend_idle
+    suspended --> running: scion resume ou mensagem com wake
     running --> stopped: scion stop ou limits_exceeded
     stopped --> running: scion start nova sessao
     running --> error: crash exit nao-zero ou OOM
-    error --> running: scion resume --force ou start limpo
+    error --> running: scion resume --force
     stopped --> [*]: scion delete
 ```
 
-| Aspecto | `scion stop <agente>` | `scion suspend <agente>` |
-| :--- | :--- | :--- |
-| **Fase resultante** | `stopped` | `suspended` (`user`, `idle` ou `stalled`) |
-| **Próximo `start`/`resume`** | Sessão **nova** (limpa) | **Continua** a conversa (`--continue` / `--resume`) |
-| **Auto-wake** | Nunca | Suspensos por `idle`/`stalled` acordam com mensagem *(requer experimento `lifecycle.idle_suspend` habilitado no Hub)*. Suspensos por `user` não acordam sozinhos. |
+Quando `Phase = running`, o `Activity` mostra o estado cognitivo exato:
+- `working` / `thinking` / `executing` — agente ativo produzindo trabalho.
+- `blocked` — aguardando um agente filho, uma revisão ou um build em background (**não** entra em auto-suspend!).
+- `idle` — sem pendências (elegível ao `auto_suspend_idle` quando `lifecycle.idle_suspend` está ativo).
+- `waiting_for_input` — agente pediu ajuda humana (`sciontool status ask_user "..."`), disparando alerta no Dashboard.
+- `completed` / `limits_exceeded` / `stalled` / `harness_error` — encerrou tarefa, bateu teto de turnos/chamadas, travou ou recebeu erro da API LLM.
 
-### 7.3 Painel Rápido de Comandos (`scion v0.4.0-preview.4` & Catálogo `v0.7.0+`)
+**Por que `sciontool status` importa tanto:** ao encerrar cada turno, o agente sinaliza explicitamente seu estado:
+- `sciontool status blocked "Aguardando dev-pix finalizar PR #42"` → mantém o container acordado (ou protegido de auto-suspend durante jobs background).
+- `sciontool status idle` → libera o container para hibernar e economizar recursos.
+- `sciontool status ask_user "Confirmar janela anti-replay de 5 min?"` → aparece em `scion list --activity waiting_for_input`.
+- `sciontool status task_completed "Webhook Pix implementado com 8 testes"` → acorda o agente pai via *Auto-Subscription*.
 
-| Objetivo | Comando (sintaxe upstream `v0.4.0-preview.4` / scripts do catálogo) |
-| :--- | :--- |
-| **Ver árvore e descobrir nome exato do Coordinator** | `scion list` (`scion list --activity waiting_for_input` ou `scion --format json list`) |
-| **Espiar tela sem interromper** | `scion look <agente> -n 50 --plain` ou `scion logs <agente>` |
-| **Aprovar Wave-1 / design no Coordinator (`v0.7.0+`)** | `scion message @<prefix>-coordinator "Wave-1 aprovada. Pode iniciar W1-01."` *(ex.: `@sw-coordinator`)* |
-| **Enviar brief grande (> 5 KB)** | `scion message @<agente> --body-file /tmp/brief.md` |
-| **Destravar prompt `y/n` no TTY** | `scion keys <agente> "Enter"` *(uma tecla por chamada; nunca `--raw`)* |
-| **Ver decisões abertas / histórico** | `scion decisions list --all-projects` · `scion decisions list --made -q "auth"` |
-| **Assumir terminal tmux ao vivo** | `scion attach <agente>` (`Ctrl-b d` para sair mantendo rodando) |
-| **Validar `.factory/` e Knowledge Plane do repo** | `python3 core-gcp-fde/scripts/factory_onboard.py validate --repo .` |
-| **Coletar telemetria Kaizen (0 tokens)** | `.venv/bin/python core-gcp-fde/scripts/kaizen_collect.py --repo . --out /tmp/kaizen.json` |
-| **Pausar / retomar o Coordinator** | `scion suspend <prefix>-coordinator` / `scion resume <prefix>-coordinator` |
+| Ação | Fase Resultante | Próximo `start`/`resume` | Acorda Sozinho com Mensagem? |
+| :--- | :--- | :--- | :--- |
+| **`scion suspend`** | `suspended` (`user`, `idle` ou `stalled`) | **Continua** a mesma conversa (`--resume`) | Sim se suspenso por `idle`/`stalled` (com `lifecycle.idle_suspend`); **não** se pausado manualmente por `user`. |
+| **`scion stop`** | `stopped` | Abre conversa **nova e limpa** | Nunca. |
 
-### 7.4 Tabela de Triage Rápido (Achados Empíricos de `HC-01`–`HC-15`)
+> [!TIP]
+> **Por que o Coordinator usa `--never-suspend`?** Se você rodar `scion suspend --all` para pausar todos os workers no fim do dia, o Coordinator raiz com `--never-suspend` permanece acordado e responsivo no Chat e para o Delta Watcher.
+
+### 7.3 Primitivas Nativas: Decisions, Artifacts, Schedules & Delta Watcher
+
+Em vez de misturar aprovações importantes no meio de centenas de linhas de chat, o Scion oferece primitivas estruturadas:
+
+![Primitivas Nativas do Hub — Decisions, Artifacts e Gatilhos 0-Token](assets/scion_artifacts_and_decisions.png)
+
+**1. Native Decisions (decisões clicáveis e auditáveis):**
+```bash
+# Agente envia uma decisao estruturada ao Tech Lead no Web Chat:
+scion message @tech-lead "Preciso validar a camada do HMAC:" --decisions '[
+  {"id":"D1","question":"Onde impor validacao HMAC do Pix?","default":"middleware","choices":[
+    {"id":"middleware","label":"Middleware FastAPI","description":"Deterministico, 0 tokens"},
+    {"id":"service","label":"Dentro do service","description":"Risco de esquecer em rotas novas"}
+  ]}
+]'
+# Depois voce consulta todo o historico de decisoes da fabrica:
+scion decisions list --all-projects
+scion decisions list --made -q "HMAC"
+```
+
+**2. Native Artifacts (revisão de specs/ADRs com Track Changes / CriticMarkup):**
+```bash
+# Agente publica v1 do ADR e envia o link clicavel no chat:
+scion artifact publish .design/adr-001.md --title "ADR-001: Webhook Pix" --key adr-001
+scion message @tech-lead "ADR-001 pronto para revisao." --artifact scion://artifact/5f1c2d3e-...
+# Humano revisa no editor grafico da Web UI (Track Changes); agente baixa e publica v2:
+scion artifact comments scion://artifact/5f1c2d3e-...
+scion artifact get scion://artifact/5f1c2d3e-... --accept > .design/adr-001.md
+scion artifact publish .design/adr-001.md --version-of scion://artifact/5f1c2d3e-... --note "Janela ajustada para 5m"
+```
+
+**3. Schedules & External Delta Watcher (acordar a fábrica sem gastar tokens):**
+- **Schedules no Hub:** o Stage 03 agenda `daily-kaizen` (`0 0 * * * America/Sao_Paulo`, `00:00 BRT`, com `--wake`) para acordar o Coordinator uma vez por dia.
+- **External Delta Watcher (opt-in):** um serviço Cloud Run privado + Cloud Scheduler consulta issues do GitHub marcadas com `factory:ready` (pulando issues com `factory:hold` ou comentários do próprio bot) e acorda o Coordinator via OIDC apenas quando há trabalho real (**0 tokens** enquanto a fila está vazia).
+
+---
+
+## Capítulo 8 — Harnesses, Configuração de Harnesses, Modelos e Imagens Docker
+
+No Scion, **Template** diz *o que o agente deve fazer*, enquanto **Harness Config** diz *qual motor de IA, qual imagem Docker e quais credenciais Vertex AI ele vai usar*.
+
+![Harness Configs, Roteamento de Modelos Vertex AI e Pilha Docker em 3 Camadas](assets/05_harnesses_models_and_images.png)
+
+### 8.1 Harness vs. Harness Config (`config.yaml` Anotado)
+
+Um **Harness** é o runtime do agente dentro do container (`antigravity`, `claude`, `gemini`, `opencode`, `codex`). Um **Harness Config** é a receita nomeada salva no Hub que une esse harness a uma imagem Docker `@sha256:` imutável e às variáveis Vertex AI:
+
+```yaml
+# Exemplo: sw-antigravity-vertex/config.yaml (gerado automaticamente pelo Stage 03)
+harness: antigravity
+image: us-central1-docker.pkg.dev/meu-hub/factory-images/generic-antigravity-runtime@sha256:9f3a...
+auth_selected_type: vertex-ai       # Zero API key estatica! Usa ADC via Service Account.
+env:
+  GOOGLE_CLOUD_PROJECT: meu-proj-inferencia
+  GOOGLE_CLOUD_QUOTA_PROJECT: meu-proj-inferencia   # Critico em topologias de 3 projetos (ADR-013)
+  GOOGLE_CLOUD_LOCATION: global
+  GOOGLE_GENAI_USE_VERTEXAI: "true"
+  AGY_ADC_AUTH: "true"
+```
 
 > [!IMPORTANT]
-> **Regra #1 de Triage:** nunca delete e recrie um agente travado como primeira reação (destrói alterações não enviadas). Inspecione antes com `scion look <agente>` e `scion logs <agente>`.
+> **Isolamento em Hubs Compartilhados:** se a `loja-pagamentos` declarar um `Dockerfile.customer` próprio, o Stage 03 cria um harness-config com prefixo exclusivo da fábrica (ex.: `sw-loja-pagamentos-a1b2c3-antigravity-vertex`) para nunca sobrescrever a imagem de outras fábricas no mesmo Hub.
 
-| Sintoma | Causa Provável | Ação Correta de Recuperação |
+### 8.2 Roteamento de Modelos Vertex AI (`small`..`extra-large` + `thinking_level`)
+
+Em vez de fixar versões de modelo no YAML que envelhecem rápido, usamos **tiers semânticos** (`small`, `medium`, `large`, `extra-large`) + `thinking_level` (`0–100`) e **perfis de diversidade**:
+
+| `diversity_profile` | Padrão? | Quem Codifica (`developer`) | Quem Revisa (`code-reviewer` / `security-auditor`) | Pré-Requisito GCP |
+| :--- | :--- | :--- | :--- | :--- |
+| **`cross-model`** | **Sim (Dia 1)** | `antigravity-vertex` · `extra-large` (`100`) | `antigravity-vertex` · `large` (`100`) | Apenas Vertex AI Gemini 1P (`claude_model_garden_enabled: false`) |
+| **`cross-vendor`** | Opt-In | `antigravity-vertex` · `extra-large` (`100`) | `claude-vertex` · `large` (`75`) | Habilitar Claude manualmente no Vertex Model Garden + `claude_model_garden_enabled: true` |
+| **`single-family`** | Lab | `antigravity-vertex` · `extra-large` (`100`) | Mesma família (exige aviso explícito no PR) | Apenas Vertex AI Gemini 1P |
+
+Você pode ajustar **qualquer papel** livremente em `.factory/factory.yaml` (ou durante o `/grill-me`, como colocar `developer` em `medium` com `thinking_level: 30` para reduzir custo/latência). Por segurança (*fail-closed*, `INV-10`), tentar usar `cross-vendor` ou `claude-vertex` com `claude_model_garden_enabled: false` falha antes mesmo de tocar o Hub.
+
+### 8.3 Pilha Docker em 3 Camadas e `.factory/Dockerfile.customer`
+
+1. **Camada 1 — Imagem Lean de CI (`<pack>-runtime@sha256`):** baseada em `python:3.12-slim-bookworm`, usada só pelos Verdict Gates e Janitors no GitHub Actions.
+2. **Camada 2 — Imagem de Harness do Pack (`<pack>-antigravity-runtime@sha256`):** gerada por `stage-release-kit.sh` no Cloud Build, contendo `sciontool`, `git >= 2.48`, `USER scion` (`UID 1000`) e as ferramentas do pack.
+3. **Camada 3 — `.factory/Dockerfile.customer` (opcional):** só é criada se o seu repositório precisar de ferramentas ausentes na imagem do pack (ex.: `go`, `rust`, `ruff`, `playwright`). Se não faltar nenhum binário, **nenhum Dockerfile extra é necessário** (e o `emit` nem pede `--pack-image`).
+
+Exemplo real de `.factory/Dockerfile.customer` seguindo as **4 regras fail-closed** do linter (`ADR-020`):
+
+```dockerfile
+# Regra 1: base herdada por digest @sha256 (passado pelo Stage 03 via --build-arg BASE_IMAGE=...)
+ARG BASE_IMAGE
+FROM ${BASE_IMAGE}
+
+# Regra 2: zero curl|sh ou secrets/.env copiados para a imagem
+USER root
+RUN pip install --no-cache-dir ruff==0.9.9
+
+# Regra 3: retornar obrigatoriamente para USER scion (non-root)
+USER scion
+# Regra 4: smoke-check apos USER scion validando cada binario em toolchain.verify_binaries
+RUN ruff --version && sciontool --version
+```
+
+No `apply`, o Stage 03 baixa o contexto direto de `origin/<base_branch>` (`git archive`), constrói a imagem no projeto Sandbox isolado (`sandbox_builder`), executa `toolchain.verify_binaries` dentro de `docker build --network=none` como `USER scion` e grava o digest `@sha256:` imutável no harness-config da fábrica.
+
+---
+
+# Bloco III — Segurança, Identidade GCP e Isolamento em Profundidade
+
+## Capítulo 9 — Modelo de Segurança: 4 Eixos Ortogonais, Zero-Key e Split-SA
+
+Dar permissão de administrador a um agente de IA é um risco clássico: se uma issue maliciosa ou um arquivo do repositório injetar instruções (*prompt injection*), o agente poderia criar recursos caros, exfiltrar segredos ou mexer em produção.
+
+O Scion + `gcp-fde-factories` neutralizam esse risco combinando **quatro fronteiras independentes** — chamadas de **Os 4 Eixos Ortogonais** — mais a segregação de Service Accounts no GCP (**Split-SA**).
+
+![Landing Zone GCP, 4 Eixos Ortogonais e Isolamento Split-SA Zero-PII](assets/gcp_landing_zone_and_split_sa.png)
+
+### 9.1 Os 4 Eixos Ortogonais na Prática (`loja-pagamentos`)
+
+| Eixo | O Que Controla | Exemplo Concreto |
 | :--- | :--- | :--- |
-| **`403 Permission denied` no Vertex AI em 3 projetos** | Faltou `GOOGLE_CLOUD_QUOTA_PROJECT=<inference_project_id>` (`ADR-013`) ou cota/permissão `vertexInferencePredict` foi alterada manualmente. | Exporte `SCION_HUB_TOKEN`, rode `bootstrap-hub-project.sh apply --landing-zone ...` e confirme `SET PROJECT ENV:` na saída. |
-| **`403` no Cloud Run / Agent Engine ao anexar SA** | `disableCrossProjectServiceAccountUsage` bloqueou `worker@inference` no Sandbox. | Use `<name_prefix>-adk-runtime@<sandbox>` (`ADR-013`) ou topologia de 1 projeto. |
-| **`409 Conflict` em `apply` paralelo no mesmo Hub** | Dois repos inicializando skills/templates globais simultaneamente (`HC-09`). | Use `v0.6.0` (`0d5512b`, idempotente em `409`) e re-execute `apply`. |
-| **`harness error` (`APIError 400/429`)** | Vertex AI rejeitou o turno (cota TPM ou modelo). | Ajuste cota/modelo e envie `scion message <agente> "continue"`. |
-| **`LIMITS_EXCEEDED`** | Atingiu `default_max_turns` (`60`), `default_max_model_calls` (`150`) ou `default_max_duration` (`2h`). | Revise o progresso e envie `scion message <agente> "continue"`. |
-| **Prompt interativo travado (`y/n`)** | Ferramenta aguardou TTY. | Envie `scion keys <agente> "Enter"` (nunca `--raw`, removido com HTTP `422`). |
-| **`no_runtime_broker` (422)** | Reconexão temporária após reinício da VM. | Aguarde 30–60 s e confira `scion runtime-broker status`. |
-| **`error (crashed)` / exit `137`** | Crash ou OOM de compilação pesada. | Tente `scion resume --force <agente>` ou isole build pesado. |
-| **`skill_resolution_failed` (404/500)** | Skill ausente no Skill Bank, falta de permissão ou symlink proibido. | Confira `scion skills list` e rode `bootstrap-hub-project.sh apply`. |
+| **1. `Template` (`-t`)** | *Como o agente pensa* (prompt + skills). **Não concede nenhuma permissão** na API do Hub nem no GCP. | `-t sw-developer` |
+| **2. `--role` (API do Hub)** | Escopos do JWT no Scion Hub: `none`, `readonly`, `baseline` (workers) ou `full` (só `coordinator` e `eng-manager`). | `--role baseline` (não pode criar filhos nem ler secrets!) |
+| **3. `--service-account`** | Identidade GCP real injetada via metadata interceptor (tokens curtos, **zero chave JSON**). | `--service-account factory-worker` (só Vertex AI Predict) |
+| **4. `--message-mode`** | Com quem o agente pode conversar: `project` (time todo), `branch` (só pai↔filho), `lineage` (só humano), `none` (selado) ou `hub`. | `--message-mode branch` (no deployer) |
 
-**Teardown *bottom-up*:** encerre workers primeiro → `eng-manager` → Issue Owners → `<prefix>-coordinator` (sempre após confirmar `git push` e zero `ask_user` pendentes).
+Veja como os 4 eixos se combinam em 4 agentes reais da mesma fábrica:
 
-### 7.5 Dirigindo o Hub via Coding Agent Local (`SCION_HUB_TOKEN`)
+| Agente Vivo | Template | `--role` Hub | SA no Hub (`--service-account`) | `--message-mode` | Efeito Real em Caso de Prompt Injection |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **`sw-coordinator`** | `sw-coordinator` | **`full`** | `factory-coordinator` | `project` | Pode criar workers e delegar SAs permitidas, mas recebe **`403`** se tentar fazer deploy no Sandbox. |
+| **`dev-pix`** | `sw-developer` | **`baseline`** | `factory-worker` | `project` | Só chama Vertex AI Predict. Recebe **`403`** ao tentar criar filhos, ler secrets ou alterar qualquer recurso GCP. |
+| **`dep-pr42`** | `sw-generic-deployer` | **`baseline`** | **`sw-deployer`** | `branch` | Pode subir um Cloud Run efêmero `[CI]` no Sandbox, mas tem **zero** poder para criar agentes no Hub ou aprovar o próprio Veredito. |
+| **`eval-pr42`** *(packs ADK/GECX)* | `adk-eval-tester` | **`baseline`** | **`adk-evaluator`** | `branch` | Só executa testes/evals read-only no Sandbox; recebe **`403`** em qualquer operação de escrita ou deleção. |
+
+### 9.2 AK1 Kernel, Regra *No-Escalation* e 2 Pegadinhas Reais do `v0.4.0-preview.4`
+
+- **Fórmula *No-Escalation*:** um agente pai nunca pode criar um filho com mais poder do que ele mesmo (`min(--role, role_do_pai, scion.io/max-agent-role)`). Tentativas de escalação retornam `HTTP 403`.
+- **Posse Humana (*Provenance Claims*):** o JWT grava `creator_user_id`. Sempre inicie o Coordinator raiz com um **usuário do cliente** (nunca um consultor temporário), pois se o criador perder acesso ao projeto, o Scion restringe os agentes daquela sub-árvore.
+- **Pegadinha #1 (`default_agent_role`):** é read-only via API `scion hub settings set`. Nosso Stage 02 já grava `default_agent_role: "baseline"` e `default_gcp_identity_mode: "block"` direto no `settings.yaml` da VM (`INV-14`).
+- **Pegadinha #2 (`gcp_iam_deny_unknown_policy`):** em clientes sem `roles/iam.denyReviewer` na org, usamos `fail-open` mantendo `gcp_iam_check_mode: enforce` (assim o Policy Troubleshooter valida os *Allows* sem falso bloqueio). Se a org conceder `denyReviewer` e você quiser `fail-closed`, ajuste tanto a var Terraform no Stage 02 quanto `export GCP_IAM_DENY_UNKNOWN_POLICY=fail-closed` no Stage 03.
+
+### 9.3 Fluxo Zero-Key (`assign`) e Matriz Split-SA no GCP
+
+Quando `dev-pix` chama a API do Vertex AI dentro do container:
+1. O SDK pede um token ao endpoint de metadados local (interceptado pelo Scion).
+2. O **Scion Hub** verifica o JWT do agente e consulta o **GCP Policy Troubleshooter** (`gcp_iam_check_mode=enforce`).
+3. Confirmada a política, o Hub chama a **IAM Service Account Credentials API** (`serviceAccountTokenCreator`) e devolve um **token OAuth curto (1 h)** para a SA atribuída — nenhuma chave JSON jamais toca o disco ou a imagem Docker.
+
+**Segregação completa das SAs no Stage 01 (`deploy/01-landing-zone`):**
+- **Inferência (`inference_project_id`):** `coordinator` (predict + `actAs` estrito nas SAs filhas), `worker` (somente custom role `vertexInferencePredict` — recebe `403` até para criar ReasoningEngine!) e `kaizen-viewer` (opcional, somente leitura de Logs/Metrics).
+- **Sandbox (`sandbox_project_id`, quando ativo):** `sandbox_builder` (única que constrói `Dockerfile.customer` no AR do Sandbox, isolando o Hub!), `sandbox_deployer` (escrita efêmera `[CI]`), `sandbox_evaluator` (execução read-only) e **`sandbox_janitor`** (**nunca registrada no Hub** — roda apenas via GitHub Actions WIF keyless em `if: always()` para varrer recursos `[CI]`).
+- **External Delta Watcher (`hub_project_id`, opcional):** Cloud Run + Cloud Scheduler (usando `roles/iam.serviceAccountOpenIdTokenCreator` mínimo) com a role customizada `delta-watcher-messenger` no Hub contendo apenas 2 permissões (`agent.message`, `agent.read`).
+- **Barreira absoluta (`INV-03`, `INV-04`):** ambientes **`DEV`, `HML` e `PRD` nunca entram no Hub**. Promoções acontecem somente no pipeline de CI/CD após PR aprovado por humano e **Verdict Gate** validando que o `.factory/verdicts/pr-N.json` corresponde ao `commit_sha` exato do PR.
+
+---
+
+# Bloco IV — Usando o `gcp-fde-factories` na Prática
+
+## Capítulo 10 — Como Um Usuário Configura e Opera Uma Fábrica Usando Um AI Coding Agent
+
+Você **não** precisa decorar o schema de `.factory/factory.yaml` nem montar arquivos de onboarding na mão. O fluxo oficial da plataforma foi desenhado para você operar **junto com o seu AI Coding Agent favorito** (Jetski, Antigravity, Gemini CLI, Claude Code ou Cursor) usando a skill [core-gcp-fde/skills/factory-onboard/SKILL.md](../core-gcp-fde/skills/factory-onboard/SKILL.md).
+
+![Jornada Completa com AI Coding Agent + /grill-me + Blueprint Summary](assets/06_ai_coding_agent_onboarding_flow.png)
+
+### 10.1 Pré-Requisitos em 30 Segundos
+1. Clone `gcp-fde-factories` e o repositório do cliente (ex.: `~/loja-pagamentos`) na sua máquina.
+2. Abra seu **AI Coding Agent** com acesso a ambos os diretórios (ou instale a skill `core-gcp-fde/skills/factory-onboard/SKILL.md` no agente).
+3. Envie um prompt direto como:
+   > *"Siga a skill `core-gcp-fde/skills/factory-onboard/SKILL.md` deste repositório para configurar uma fábrica autônoma para o repositório `~/loja-pagamentos`."*
+
+### 10.2 Passo a Passo de Uma Sessão Real (Exemplo `loja-pagamentos`)
+
+#### Passo 1 — Scan `< 2 s` & Brownfield Sanity Check (0 Tokens, Sem `jsonschema`)
+O agente cria um diretório temporário privado (`mktemp -d`) e roda o scanner determinístico:
+
+```bash
+DRAFT_DIR="$(mktemp -d)" && DRAFT="${DRAFT_DIR}/factory-draft.yaml"
+python3 core-gcp-fde/scripts/factory_onboard.py scan \
+  --repo ~/loja-pagamentos --pack generic --roster-preset lean --emit-draft "$DRAFT"
+python3 core-gcp-fde/scripts/factory_onboard.py scan \
+  --repo ~/loja-pagamentos --pack generic --summary
+```
+
+Antes de fazer qualquer pergunta, o agente lê os workflows de CI detectados e te mostra a tabela **Brownfield Discovery Sanity Check** (stacks, pins de versão, comandos `lint`/`test`, binários faltantes, `AGENTS.md` existente e eventuais hazards). Se alguma inferência estiver errada, você corrige ali mesmo.
+
+#### Passo 2 — Entrevista `/grill-me` Enxuta (2 Blocos · 8 Perguntas)
+O agente nunca re-pergunta o que já descobriu no CI. Ele conduz 2 blocos curtos:
+- **Bloco 1 (Product Owner — 4 perguntas):**
+  1. Missão em 1 frase + pelo menos 1 não-objetivo explícito + escopo (repo inteiro ou subpasta de monorepo).
+  2. Tamanho do time: **`lean` (5 papéis — padrão, mais rápido e barato)** ou `full` (15–16 papéis, mais completo e mais caro).
+  3. Invariantes que nenhum PR pode quebrar + 1–3 tarefas iniciais da Wave-1.
+  4. Autonomia (`supervised` ou `standard`), `max_wip` e se quer ligar o External Delta Watcher (`factory:ready`).
+- **Bloco 2 (Engenharia — 4 perguntas já pré-preenchidas):**
+  5. Confirmação dos comandos (`build`, `lint`, `test`, `e2e`) e pontos cegos do Sandbox (ex.: ERP interno atrás de VPN).
+  6. Ferramentas extras → precisa de `.factory/Dockerfile.customer`?
+  7. Fronteira de nuvem (`sandbox-direct` vs. `ci-only`), `deploy_target`, **modelos + `thinking_level` por papel** e **travas de custo** (`default_max_duration`, `default_max_turns`, `default_max_model_calls`).
+  8. Skills do pack ativas/excluídas, convenções absorvidas de `AGENTS.md`/`CLAUDE.md` legados e revisão de hazards (`path@sha256`).
+
+#### Passo 3 — HARD GATE: Blueprint Summary & Loop de Ajuste Livre
+Antes de escrever **um único byte** no repositório cliente, o agente é obrigado a parar e rodar:
+
+```bash
+python3 core-gcp-fde/scripts/factory_onboard.py summary --profile "$DRAFT" --repo ~/loja-pagamentos
+```
+
+Você recebe uma tela única consolidada com **todas as decisões** (fatos do repo, tabela de papéis × harness × modelo × thinking, limites de custo, skills ativas/excluídas, arquivos a emitir e **Seção 7 read-only** com os defaults de plataforma do Scion).
+
+> **Exemplo do loop interativo na prática:**
+> - **Você:** *"Gostei, mas muda o `developer` para modelo `medium` com thinking `30`, baixa `max_turns` para `25` e exclui a skill `gcp-kaizen-light`."*
+> - **Agente:** atualiza `"$DRAFT"`, roda `factory_onboard.py summary` novamente e mostra a tabela atualizada (incluindo eventuais edições Day-2 preservadas de um `factory.yaml` já existente — use `--replace-existing` se quiser resetar para os defaults do draft).
+> - **Você:** *"Aprovado (`confirmed_by: Ana Silva`). Pode emitir!"*
+
+#### Passo 4 — Preview (`--dry-run`), Emit (`--pr`) e Gate Unificado (`validate`)
+```bash
+# 1. Preview seguro (0 escritas):
+python3 core-gcp-fde/scripts/factory_onboard.py emit --repo ~/loja-pagamentos --profile "$DRAFT" --dry-run
+
+# 2. Emitir e abrir PR (passe --pack-image <DIGEST> apenas se houver missing_binaries/heavy_test_binaries):
+python3 core-gcp-fde/scripts/factory_onboard.py emit --repo ~/loja-pagamentos --profile "$DRAFT" --pr
+
+# 3. Validar tudo fail-closed (schema, confirmed_by, AGENTS.md <= 6 KB, links, colisoes, Dockerfile):
+python3 core-gcp-fde/scripts/factory_onboard.py validate --repo ~/loja-pagamentos
+```
+
+Nenhum arquivo legado da `loja-pagamentos` é destruído: o `AGENTS.md` existente recebe apenas um bloco cirúrgico (`<= 6 KB`) entre marcadores `<!-- gcp-fde-factory:start/end -->`, o `CLAUDE.md` ganha bridge `@AGENTS.md`, e todas as configurações da fábrica vivem consolidadas em **um único `.factory/factory.yaml`**.
+
+#### Passo 5 — Merge do PR → Stage 03 `apply` → Operar a Fábrica
+Depois que o PR de onboarding é mergeado em `origin/main`:
+
+```bash
+# Phase A (1x por Hub — pule se o Hub ja foi inicializado para outra fabrica):
+/tmp/generic-kit/bootstrap/bootstrap-hub-project.sh platform-init \
+  --kit /tmp/generic-kit --hub http://127.0.0.1:8080 --landing-zone /tmp/landing-zone-outputs.json
+
+# Phase B (1x por fabrica — funciona ate em estacoes SEM Docker local se SCION_HUB_TOKEN estiver exportado!):
+/tmp/generic-kit/bootstrap/bootstrap-hub-project.sh apply \
+  --kit /tmp/generic-kit --hub http://127.0.0.1:8080 \
+  --landing-zone /tmp/landing-zone-outputs.json \
+  --repo ~/loja-pagamentos
+```
+
+Pronto! O `@sw-coordinator` sobe em **standby** (`blocked` aguardando o PO), envia o resumo de prontidão no Web Chat e não abre nenhum PR até você responder `"Aprovado, pode iniciar a Wave-1"` (ou etiquetar uma issue com `factory:ready` quando o Delta Watcher estiver ativo).
+
+#### Bônus — Operando o Scion Hub via AI Coding Agent Local (`SCION_HUB_TOKEN`)
+Se quiser que seu AI Coding Agent local inspecione agentes ou envie mensagens ao Hub com segurança, crie um token escopado **sem `agent:delete`**:
 
 ```bash
 scion hub token create \
-  --project meu-projeto-slug \
-  --name "local-coding-agent" \
+  --project loja-pagamentos --name "local-coding-agent" \
   --scopes project:read,project:list,agent:list,agent:read,agent:create,agent:message,skill:read,skill:list,template:read,template:list,harness_config:read,harness_config:list \
   --expires 30d
 ```
 
-Exporte `SCION_HUB_TOKEN` em um `HOME` isolado (login interativo em `~/.scion/` tem precedência), use `--format json` e **nunca inclua `agent:delete`**.
+Exporte `SCION_HUB_TOKEN` sem gravar no histórico do shell (`set +o history; export SCION_HUB_TOKEN=...; set -o history`) e use `--format json` nos comandos `scion`.
 
 ---
 
-## Parte 8 — Motor Kaizen Closed-Loop, Overlay, Ledger Hillclimbing (`HC-01`–`HC-15`), Roadmap e Referências
+## Capítulo 11 — Conceitos do `gcp-fde-factories` (Alto Nível → Detalhes & Dia 2)
 
-### 8.1 Motor Kaizen Closed-Loop (`v0.3.0`–`v0.7.0+`, `INV-11`, `ADR-007`)
+Agora que você domina o Scion e o fluxo com AI Coding Agent, aqui está o mapa estrutural completo do que existe dentro deste repositório — começando do alto nível e descendo até a operação do Dia 2.
 
-1. **Agenda padrão (`daily-kaizen`):** Stage 03 agenda `0 0 * * *` (`America/Sao_Paulo` — diariamente às `00:00 BRT`) acordando o agente configurado em `kaizen.coordinator_agent` (`<prefix>-coordinator`, `--wake`) *(desabilitável via `kaizen.enabled: false`)*.
-2. **Coleta 0-Token (`kaizen_collect.py`):**
-   - **Tier A (sempre ativo):** Hub API, Git, `.factory/verdicts/`, `WORKAROUNDS.yaml` (TTL 90d), scratchpad e toolchain manifest (`schemas/kaizen-snapshot.schema.json`).
-   - **Tier B (opcional — exige 2 flags!):** ligue `enable_kaizen_gcp_obs = true` no Stage 01 **e** `kaizen.enable_gcp_obs: true` em `.factory/[<prefix>/]factory.yaml` (ou legado `.factory/hub-project.yaml`) para registrar `<name_prefix>-kaizen@` e consultar Cloud Monitoring/Logging read-only.
-3. **Verificação Closed-Loop (`kaizen_verifier.py`):** PRs de melhoria carregam `Kaizen-Ref: <id>`; no ciclo seguinte o verificador mede o resultado e marca `verified_pass` ou `rollback_triggered`.
-4. **Escada de 4 Degraus:** (1) 1ª ocorrência → PR/REQ; (2) 2ª ocorrência → **teste/linter determinístico** (nunca empilhe mais texto no prompt!); (3) ajuste cirúrgico de skill/roster (teto 1.800 linhas); (4) destilação clean-room para o catálogo com `- source:`.
+![Arquitetura em 4 Camadas, Packs lean vs. full e Motor Kaizen Closed-Loop](assets/scion_template_anatomy.png)
 
-### 8.2 Overlay de Skills Sem Forkar o Pack
+### 11.1 Visão de Alto Nível: 4 Camadas, 3 Packs e Topologias GCP
 
-Declare regras exclusivas do cliente em `.factory/[<prefix>/]factory.yaml` (ou legado `.factory/hub-project.yaml`, `overlay_skills` + opcional `exclude_skills`) e sincronize com `bootstrap-hub-project.sh overlay-sync --kit /tmp/<pack>-kit --hub http://127.0.0.1:8080 --repo /caminho/do/repo`.
+**Arquitetura em 4 Camadas (sem forkar upstream):**
+- **L0 — Upstream Vendored (`vendor/`):** templates SEP (`scion-frontiers/agent-team@08faf48`) e scaffold ADK (`agents-cli v1.15.0`) pinados por commit SHA.
+- **L1 — Core Compartilhado (`core-gcp-fde/`):** skills de governança (`gcp-fde-guardrails`, `gcp-sandbox-contract`, `factory-onboard`), CLI `factory_onboard.py` e motor Kaizen.
+- **L2 — Packs de Domínio (`packs/*`):** 3 packs prontos que compilam via `./build.sh --release-kit` em **Release Kits 100% offline** (zero download em tempo de execução no cliente):
 
-### 8.3 Ledger de Qualificação Live em GCP (`HC-01`–`HC-15`, `INV-16`)
-
-15 campanhas reais em projetos GCP efêmeros com `143+` testes unitários passando e teardown verificado a `$0` ([HILLCLIMBING_CHARTER.md](HILLCLIMBING_CHARTER.md)):
-
-| Campanha | Release | Cenário Validado ao Vivo | Principais Evoluções |
+| Dimensão | `packs/generic` (`sw-*`) | `packs/adk` (`adk-*`) | `packs/gecx` (`gecx-*`) |
 | :--- | :--- | :--- | :--- |
-| **`HC-01`** | `acém v0.4.0` | 2 sandboxes paralelos (Lite VM + GECX, GKE + ADK) | 31 findings → `vertexInferencePredict`, `container_hub_endpoint`, `docker-credential-gcloud`, lição `--dev-auth`. |
-| **`HC-02`** | `acém` | Topologia 3 projetos (`hub` + `inf` + `sbx`) VM + GKE | 14 findings → **`ADR-013`** (`GOOGLE_CLOUD_QUOTA_PROJECT`, `adk_runtime`, `gke_node`, `SANDBOX_PROJECT_NUMBER`). |
-| **`HC-03`** | `acém` | Brownfield overlays, GKE Filestore RWX, A2A/Verdict, WIF | 8 findings → staging bucket, overlay UUID, WIF commit SHA binding. |
-| **`HC-04`** | `acém` | Upgrade/rollback Hub, `max_model_calls` (`M5.6`), Tier-B Kaizen | 5 findings → `enable_budget_pubsub_topic` (DRS), `kaizen_viewer` predict+usage, prova `exitCode=10` em `max_model_calls`. |
-| **`HC-05`** | `acém` | Org Policies endurecidas + brownfield real | 6 findings → **`ADR-014`** (ADK `agents-cli`), **`ADR-015`** (onboarding cognitivo + validador advisory), build manual `Dockerfile.customer`. |
-| **`HC-06`** | `acém` | **11,68 h** endurance soak contínuo overnight (VM + ADK) | 1 finding → Janitor ADK limpando Cloud Run `factory_ci=true`. |
-| **`HC-07`** | **`bife v0.5.0`** | Dual-runtime cold-start sanity gate (VM + GKE) | `0` Showstoppers, `5/5` gates PASS, teardown `$0`. |
-| **`HC-08`** | **`contra-filé v0.6.0`** | 2 projetos **sem Sandbox** (`enable_sandbox_project=false`) + `packs/generic` | 2 findings → qualificação E2E de `sw-*`, Knowledge Plane e Coordinator standby. |
-| **`HC-09`** | **`contra-filé v0.6.0`** | **5 repos públicos brownfield em paralelo no mesmo Hub** | 4 findings → resiliência a `409` concorrente e equilíbrio cognitivo `/grill-me`. |
-| **`HC-10`–`HC-12`** | **`costela v0.7.0`** | Cross-SA autônomo, multi-pack GKE/VM e isolamento de Sandbox Builder (`H3`) | `sandbox_builder` isolado no Sandbox, `ADK_AGENT_ENGINE_REGION`, `ge_export.py preflight` e `INV-18` Zero-Silent-403. |
-| **`HC-13`** | **`costela v0.7.0`** | `scion v0.4.0-preview.4` + External Delta Watcher (`M3.7`) + `daily-kaizen` | `web.decisions`/`hub.artifacts`/`lifecycle.never_suspend` nativos, Delta Watcher em Cloud Run privado + Scheduler + Direct VPC Egress. |
-| **`HC-14`** | **`costela + Wave 1`** | Hardening de segurança Wave 1 + alinhamento upstream (`M14.1`–`M14.5`) | `16/18` first-pass, 3 findings resolvidos, login-shell `PATH` no `base.Dockerfile`. |
-| **`HC-15`** | **`costela + Wave 2`** | Lean onboarding (`factory.yaml`, `lean` 5 papéis, 2-block `/grill-me`, `validate`) + `1 Hub → N Factories` (`platform-init` vs. `apply`) | `15/18` first-pass, 4 findings resolvidos, `143/143` testes verdes e teardown `$0`. |
+| **Alvo Principal** | Qualquer software (Python, Go, TS, Java, Rust, monorepo) | Agentes ADK `2.15` (`agents-cli` `app/`) + Agent Engine / Cloud Run / GE App | CX Agent Studio (CES texto + áudio `BidiRunSession`) |
+| **Templates (`lean` / `full`)** | 5 (`lean`) até **15** (`sw-*`) | 5 (`lean`) até **16** (`adk-*`) | 5 (`lean`) até **16** (`gecx-*`) |
+| **Hub Skill Bank** | **10** skills (4 projeto + 6 por papel) | **18** skills (5 projeto + 13 por papel) | **11** skills (5 projeto + 6 por papel) |
+| **Verdict Gate & Janitor** | `generic_sandbox_gate.py --base-ref` + Cloud Run Janitor | `adk_sandbox_gate.py` + `ge_export.py` + Janitor | `gecx-eval-runner.sh` + CES `evaluationRuns` + Janitor |
 
-### 8.4 Roadmap Público
+- **L3 — Overlay do Repo Cliente (`.factory/`):** tudo que é específico do repositório (`factory.yaml`, `AGENTS.md`, `skills/<slug>-repo-conventions/`, e `Dockerfile.customer` se necessário).
 
-- **Issue `#1` — Automated Upstream Dependency Upgrades & Live Canaries** (`https://github.com/carlosmscabral/gcp-fde-factories/issues/1`): sync semanal de `scion`, `agent-team`, `agents-cli`, `cxas-scrapi` + checker live para `canaries/scion/`.
-- **Issue `#2` — Provider-Agnostic External Delta Watcher (Cloud Run + Cloud Scheduler)** (`https://github.com/carlosmscabral/gcp-fde-factories/issues/2`): **Implementada e qualificada em `HC-13 M3.7`** — serviço Cloud Run privado 0-token + Cloud Scheduler + Direct VPC Egress + `delta-watcher-messenger` OIDC (habilitado via `enable_delta_watcher = true`).
-- **Issue `#3` — Integração CodeMender na Camada de Segurança** (`https://github.com/carlosmscabral/gcp-fde-factories/issues/3`): adoção opt-in do `cm` CLI (Gemini Enterprise Agent Platform — Public Preview) no `security-auditor` e CI WIF (SARIF v2.1.0), com SA dedicada preservando `INV-03`/`INV-04`.
+**Topologias GCP (mesmo Terraform Stage 01 — escolha conforme o contexto):**
 
-### 8.5 Referências Oficiais
+| Topologia | Configuração Terraform | Quando Escolher |
+| :--- | :--- | :--- |
+| **3 Projetos** *(Produção)* | `hub != inf != sbx` (`enable_sandbox_project = true`) | Isolamento máximo de Control Plane, cotas/budget Vertex AI e Sandbox descartável. |
+| **2 Projetos** *(Piloto Ágil)* | `hub == inf` + `sbx` separado | Menos projetos mantendo o Sandbox isolado. |
+| **2 ou 1 Projeto Sem Sandbox** | `enable_sandbox_project = false` | Bibliotecas/CLIs (`mode: ci-only`, `deploy_target: none`) — provisiona só 4 SAs. *(Nota: GitHub WIF no Stage 01 exige `enable_sandbox_project = true`.)* |
+| **1 Projeto Com Sandbox** | `hub == inf == sbx` | Laboratório rápido ou orgs sob `disableCrossProjectServiceAccountUsage`. |
 
-- **Scion `v0.4.0-preview.4`:** [Overview](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.4/docs-site/src/content/docs/overview.md), [Choosing a Mode](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.4/docs-site/src/content/docs/choosing-a-mode.md), [Core Concepts](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.4/docs-site/src/content/docs/concepts.md), [Workspaces](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.4/docs-site/src/content/docs/local/workspace.md), [Artifacts](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.4/docs-site/src/content/docs/hosted/user/artifacts.md), [Messaging & Decisions](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.4/docs-site/src/content/docs/hosted/user/messaging.md), [Permissions & Roles](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.4/docs-site/src/content/docs/hosted/ha/permissions.md), [Custom Images](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.4/docs-site/src/content/docs/local/custom-images.md), [Lifecycle & Triage](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.4/docs-site/src/content/docs/local/agent-lifecycle.md) e [Coding Agent CLI](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.4/docs-site/src/content/docs/hosted/user/coding-agent-cli.md).
-- **Hierarquia SEP (`scion-frontiers/agent-team`):** [Repositório @ `08faf48`](https://github.com/scion-frontiers/agent-team/tree/08faf48269da7d8dd0a20c4e5ca5093afb37495d) e [SEP `SKILL.md`](https://github.com/scion-frontiers/agent-team/blob/08faf48269da7d8dd0a20c4e5ca5093afb37495d/skills/software-engineering-process/SKILL.md).
+> [!NOTE]
+> **FinOps Honesto (`finops.tf`):** o Stage 01 cria Budget Alerts (70% / 90%) em Pub/Sub (para notificação/alerta — sob DRS use `enable_budget_pubsub_topic = false`). O **freio rígido em tempo real** vem dos limites por projeto (`default_max_turns`, `default_max_model_calls`, `default_max_duration` — encerrando com `exitCode=10` quando atingidos) somados às cotas TPM do `inference_project_id`.
+
+### 11.2 Como o Time Trabalha em Uma Entrega (Exemplo de Fluxo SEP Supervisionado)
+
+No preset **`lean` (5 papéis)**, o `coordinator` coordena diretamente `developer`, `code-reviewer`, `security-auditor` e `test-engineer` (mais `deployer`/`eval-tester` se houver Sandbox). No preset **`full` (15–16 papéis)**, entram também `investigator`, `architect` e `eng-manager` para demandas grandes (*Depth-3*):
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor PO as PO ou Tech Lead
+    participant Coord as sw-coordinator full
+    participant Arch as sw-architect
+    participant Dev as sw-developer
+    participant Rev as sw-code-reviewer
+    participant Sec as sw-security-auditor
+    participant Gate as Sandbox e CI Gate
+
+    PO->>Coord: Aprova REQ-01 Webhook Pix no Chat ou label factory:ready
+    Coord->>Arch: Solicita ADR enxuto quando ha decisao arquitetural
+    Arch-->>PO: Publica ADR via Hub Artifact e Decision para aprovacao humana
+    PO-->>Coord: Confirma design via Decision
+    Coord->>Dev: Delega implementacao em branch isolado com testes Prove-It
+    Dev-->>Coord: Durability push com Level 1 offline verde
+    Coord->>Rev: Passada de revisao cega em modelo distinto
+    Rev-->>Coord: Veredito APPROVE sem achados bloqueantes
+    Coord->>Sec: Passada unica pre-PR de seguranca e Dockerfile strict
+    Sec-->>Coord: Zero achados Critical ou High
+    Coord->>Gate: Deploy efemero CI e emissao de Verdict vinculado ao commit
+    Gate-->>PO: PR pronto com Verdict Gate verde aguardando merge humano
+```
+
+**Destaques específicos de cada pack (detalhes práticos):**
+- **`packs/generic`:** `generic_sandbox_gate.py --base-ref origin/main` lê os comandos de teste do commit base (impedindo que um PR apague seus próprios testes) e roda Level 1 sem credenciais GCP.
+- **`packs/adk` (`ADR-014`):** `adk_sandbox_gate.py --mode level1-only` valida `pytest`, `Dockerfile` (`USER appuser`, `uvicorn app.fast_api_app:app`, zero `cloudpickle`) e `ge_export.py`; em `--mode sandbox-live`, usa a SA same-project `<name_prefix>-adk-runtime@<sbx>` (compatível com orgs que proíbem SAs cross-project) e `adk-verdict-gate.yml` valida o readback por `SANDBOX_PROJECT_NUMBER` + limpa ReasoningEngines/Cloud Run `factory_ci=true` no `always()`.
+- **`packs/gecx`:** suporta CX Agent Studio (texto e áudio `BidiRunSession`), separa `gecx-deployer` (push `[CI]`) de `gecx-eval-tester` (execução de `evaluationRuns`) e sinaliza dependências externas (ex.: CCaaS) como `not-verifiable-in-sandbox`.
+
+### 11.3 Motor Kaizen Closed-Loop e Overlay de Skills Sem Forkar o Pack
+
+- **Agenda padrão (`daily-kaizen`, `00:00 BRT`):** acorda `<prefix>-coordinator` (`--wake`) uma vez por dia (desabilitável via `kaizen.enabled: false`).
+- **Coleta 0-Token (`kaizen_collect.py`):** **Tier A** (sempre ativo) lê Hub API, Git, `.factory/verdicts/`, `WORKAROUNDS.yaml` e scratchpad; **Tier B** (opt-in com `enable_kaizen_gcp_obs = true` no Stage 01 + `kaizen.enable_gcp_obs: true` no `factory.yaml`) consulta Cloud Monitoring/Logging read-only via SA `kaizen-viewer`.
+- **Verificação Closed-Loop (`kaizen_verifier.py`):** PRs de melhoria carregam `Kaizen-Ref: <id>` no commit; no ciclo seguinte o verificador mede o impacto real e marca `verified_pass` ou `rollback_triggered`.
+- **Escada de 4 Degraus:** (1) 1ª ocorrência → corrige no PR; (2) 2ª ocorrência → **teste ou linter determinístico** (nunca empilhe texto infinito no prompt!); (3) recorrência estrutural → ajuste cirúrgico em skill (teto 1.800 linhas); (4) aprendizado universal → destila no catálogo L1/L2.
+- **Overlay sem fork:** quer adicionar uma regra exclusiva do seu time (ex.: normas internas de Pix)? Declare em `overlay_skills` no `.factory/factory.yaml` e rode `bootstrap-hub-project.sh overlay-sync`.
+
+### 11.4 Painel de Bolso & Triage Rápido do Dia 2
+
+> [!IMPORTANT]
+> **Regra #1 de Triage:** nunca delete e recrie um agente travado como primeira reação (você pode perder alterações não enviadas). Inspecione sempre com `scion look <agente>` e `scion logs <agente>` primeiro.
+
+| Sintoma | Causa Mais Provável | Ação Correta |
+| :--- | :--- | :--- |
+| **`403 Permission denied` no Vertex AI (3 projetos)** | Faltou `GOOGLE_CLOUD_QUOTA_PROJECT=<inf_proj>` (`ADR-013`) ou cota/role `vertexInferencePredict`. | Exporte `SCION_HUB_TOKEN`, rode `bootstrap-hub-project.sh apply --landing-zone ...` e confirme `SET PROJECT ENV:`. |
+| **`403` no Cloud Run / Agent Engine ao anexar SA** | Org policy `disableCrossProjectServiceAccountUsage` bloqueou SA de outro projeto. | Use `<name_prefix>-adk-runtime@<sbx>` (`ADR-013`) ou topologia de 1 projeto. |
+| **`PREFLIGHT FAILED: lifecycle.never_suspend`** | Experimento desligado em Hub compartilhado (`existing_hub: true`). | Rode Phase A `platform-init` (ou passe `--allow-hub-experiment-enable` como admin do Hub). |
+| **`APPLY FAILED: Hub project slug already exists`** | Proteção contra vínculo silencioso em Hub compartilhado (`H2`). | Confirme explicitamente passando `--project <slug>` (e `--broker <id>` se houver múltiplos brokers). |
+| **`LIMITS_EXCEEDED`** | Agente bateu `default_max_turns`, `default_max_model_calls` ou `default_max_duration`. | Revise progresso com `scion look`, ajuste o teto se fizer sentido e envie `scion message <agente> "continue"`. |
+| **Prompt `y/n` travado no TTY** | Ferramenta interativa aguardando confirmação. | Envie `scion keys <agente> "Enter"` (uma tecla por chamada; nunca `--raw`). |
+| **`error (crashed)` / exit `137`** | OOM ou falha de processo pesado. | Tente `scion resume --force <agente>` ou isole builds pesados em `Dockerfile.customer-tester`. |
+| **`no_runtime_broker` (422)** | Reconexão temporária após restart da VM. | Aguarde 30–60 s e confira `scion runtime-broker status`. |
+| **`skill_resolution_failed`** | Skill ausente no Skill Bank ou symlink proibido. | Confira `scion skills list` e re-execute `bootstrap-hub-project.sh apply`. |
+
+**Teardown *bottom-up* (até `$0`, `INV-16`):** confirme `git push` de todas as branches → encerre workers → `eng-manager` → `<prefix>-coordinator` → faça backup opcional (`bootstrap-hub-project.sh backup`) → destrua Stage 02 primeiro, depois Stage 01.
+
+---
+
+# Apêndice A — Convenção dos 3 Prefixos, Glossário, Ledger `HC-01`–`HC-15` e Referências
+
+Esta seção fica no final de propósito: consulte apenas quando precisar decifrar uma sigla, conferir o nome exato de um recurso ou consultar o histórico de provas reais no GCP.
+
+### A.1 Convenção dos 3 Prefixos (GCP vs. Scion Hub vs. Templates)
+
+| Onde Aparece | Convenção Real | Exemplo (`packs/generic`) |
+| :--- | :--- | :--- |
+| **E-mail da SA no GCP (Terraform)** | `<name_prefix>-<papel>@<proj>.iam.gserviceaccount.com` | `gecx-factory-worker@...` *(default `name_prefix = "gecx-factory"`)* |
+| **Label da SA no Hub (`--service-account`)** | **`factory-worker`** (fixo em todos os packs) · `factory-coordinator` · `<pack_prefix>-deployer` · `<pack_prefix>-evaluator` | `factory-worker` · `sw-deployer` |
+| **Template & Coordinator (`-t`, `@...`)** | Template `<pack_prefix>-<papel>` · Coordinator `<prefix>-coordinator` | `sw-coordinator` · `@sw-coordinator` *(confira com `scion list`)* |
+
+### A.2 Glossário Rápido (Ordem Alfabética)
+
+| Termo | Significado Direto |
+| :--- | :--- |
+| **AK1 Kernel & Provenance Claims** | Motor de autorização do Scion Hub que impõe regras monotônicas (*No-Escalation*) e grava o criador humano (`creator_user_id`) no JWT. |
+| **`[CI]`, Verdict & Janitor** | Recursos efêmeros de teste levam prefixo `[CI]` ou label `factory_ci=true`. O **Verdict** (`.factory/verdicts/pr-N.json`) prova o teste no `commit_sha`. O **Janitor** apaga recursos `[CI]` expirados. |
+| **CriticMarkup** | Sintaxe leve usada pelo editor gráfico de Track Changes dos Artifacts do Scion (`{~~antigo~>novo~~}`, `{>>comentário<<}`). |
+| **Depth-1 / Depth-2 / Depth-3** | Escala SEP de delegação: tarefas pequenas (`Depth-1`), médias (`Depth-2`) ou grandes (`Depth-3`, com *Dedicated Issue Owner* coordenando `investigator`, `architect` e `eng-manager`). |
+| **Durability Push** | Regra de enviar commits ao branch remoto continuamente para nada se perder se o container for removido. |
+| **L0 / L1 / L2 / L3** | As 4 camadas do catálogo: **L0** upstream vendored, **L1** core compartilhado, **L2** packs de domínio, **L3** overlay do repo cliente (`.factory/`). |
+| **Level 1 / Level 2** | **Level 1:** testes determinísticos offline sem credenciais GCP. **Level 2:** validação real em recursos `[CI]` no Sandbox GCP. |
+| **Mode Spine** | Os 3 modos oficiais do Scion `v0.4`: `Workstation`, `Single-node Hosted` e `HA Hosted`. |
+| **Modo `assign` (GCP SA)** | Modo do Scion onde o Hub intercepta metadados do container e emite tokens OAuth curtos da Service Account atribuída (zero chave JSON). |
+| **Prove-It** | Prática de escrever testes que falham sem a correção e validam comportamento real em vez de mocks vazios. |
+| **`sandbox-direct` vs. `ci-only`** | `sandbox-direct` registra SAs de Sandbox no Hub; `ci-only` omite SAs de Sandbox (toda verificação ocorre no CI). |
+| **SEP** (*Software Engineering Process*) | Metodologia multi-agente upstream (`scion-frontiers/agent-team`): design direto ao humano, auditoria pré-PR de segurança e revisão de código cega. |
+| **Tier A / Tier B (Kaizen)** | **Tier A:** coleta 0-token local (Hub, Git, verdicts). **Tier B:** leitura opcional de Cloud Monitoring/Logging via SA `kaizen-viewer`. |
+| **WIF & DRS** | **WIF:** *Workload Identity Federation* (OIDC keyless no GitHub Actions). **DRS:** *Domain Restricted Sharing* (`constraints/iam.allowedPolicyMemberDomains`). |
+
+### A.3 Ledger de Qualificação Live no GCP (`HC-01`–`HC-15`)
+
+Todas as decisões deste guia foram validadas em **15 campanhas reais** sobre projetos GCP efêmeros com teardown verificado a `$0` ([HILLCLIMBING_CHARTER.md](HILLCLIMBING_CHARTER.md), [hillclimbing-dashboard.html](hillclimbing-dashboard.html)):
+
+| Campanha | Marco / Release | O Que Foi Provado ao Vivo |
+| :--- | :--- | :--- |
+| **`HC-01`–`HC-03`** | `acém v0.4.0` | Lite VM + GKE, 3 projetos (`hub/inf/sbx`), `ADR-013` (`GOOGLE_CLOUD_QUOTA_PROJECT`, `adk_runtime`), brownfield zero-clobber, WIF keyless. |
+| **`HC-04`–`HC-06`** | `acém` | Upgrade/rollback de Hub, `max_model_calls` (`exitCode=10`), `ADR-014` (ADK `agents-cli`), `ADR-015` (onboarding cognitivo), endurance soak contínuo de **11,68 h**. |
+| **`HC-07`** | **`bife v0.5.0`** | Dual-runtime cold-start sanity gate (Lite VM + GKE) com `0` showstoppers e `5/5` gates PASS. |
+| **`HC-08`–`HC-09`** | **`contra-filé v0.6.0`** | 2 projetos **sem Sandbox** + `packs/generic` (`sw-*`); **5 repos públicos brownfield em paralelo no mesmo Hub VM**. |
+| **`HC-10`–`HC-12`** | **`costela v0.7.0`** | Delegação 4-SA 100% autônoma, multi-pack GKE/VM, isolamento `sandbox_builder`, `46/46` probes Policy Troubleshooter e `INV-18` Zero-Silent-403. |
+| **`HC-13`–`HC-15`** | **`costela` + Wave 1 & 2** | Scion `v0.4.0-preview.4`, External Delta Watcher (`M3.7`), `daily-kaizen`, hardening de containers, lean onboarding (`factory.yaml`, `lean` 5 papéis, 2-block `/grill-me`, Blueprint Summary sign-off) e `1 Hub → N Factories` (`platform-init` vs. `apply`). |
+
+### A.4 Referências Oficiais & Roadmap
+
+- **Scion `v0.4.0-preview.4` (Upstream):** [Overview](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.4/docs-site/src/content/docs/overview.md), [Choosing a Mode](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.4/docs-site/src/content/docs/choosing-a-mode.md), [Core Concepts](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.4/docs-site/src/content/docs/concepts.md), [Workspaces](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.4/docs-site/src/content/docs/local/workspace.md), [Artifacts](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.4/docs-site/src/content/docs/hosted/user/artifacts.md), [Messaging & Decisions](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.4/docs-site/src/content/docs/hosted/user/messaging.md), [Permissions & Roles](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.4/docs-site/src/content/docs/hosted/ha/permissions.md), [Custom Images](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.4/docs-site/src/content/docs/local/custom-images.md), [Lifecycle & Triage](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.4/docs-site/src/content/docs/local/agent-lifecycle.md) e [Coding Agent CLI](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.4/docs-site/src/content/docs/hosted/user/coding-agent-cli.md).
+- **SEP (`scion-frontiers/agent-team`):** [Repositório @ `08faf48`](https://github.com/scion-frontiers/agent-team/tree/08faf48269da7d8dd0a20c4e5ca5093afb37495d) e [SEP `SKILL.md`](https://github.com/scion-frontiers/agent-team/blob/08faf48269da7d8dd0a20c4e5ca5093afb37495d/skills/software-engineering-process/SKILL.md).
 - **ADK & `google/agents-cli`:** [google/agents-cli](https://github.com/google/agents-cli) e [ADK Docs](https://google.github.io/adk-docs/).
-- **Documentação Normativa deste Catálogo:** [INVARIANTS.md](INVARIANTS.md), [docs/adr/README.md](adr/README.md), [deploy/ENTERPRISE_PREREQUISITES.md](../deploy/ENTERPRISE_PREREQUISITES.md) e [HILLCLIMBING_CHARTER.md](HILLCLIMBING_CHARTER.md).
+- **Guias Irmãos deste Repositório:** [HANDS_ON_WALKTHROUGH.md](HANDS_ON_WALKTHROUGH.md), [PLATFORM_HUB_SETUP.md](PLATFORM_HUB_SETUP.md), [CUSTOMER_LANDING_ZONE_REQUIREMENTS.md](CUSTOMER_LANDING_ZONE_REQUIREMENTS.md), [INVARIANTS.md](INVARIANTS.md), [docs/adr/README.md](adr/README.md), [deploy/ENTERPRISE_PREREQUISITES.md](../deploy/ENTERPRISE_PREREQUISITES.md) e [gcp-factory-architectures.html](gcp-factory-architectures.html).
+- **Roadmap Público:** Issue `#1` (sync automatizado de upstream + canaries live), Issue `#2` (External Delta Watcher — implementada e qualificada em `HC-13 M3.7`) e Issue `#3` (integração opt-in do CodeMender na camada de segurança).
