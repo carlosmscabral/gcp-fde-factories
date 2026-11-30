@@ -62,8 +62,8 @@ const PAGE_SPEC = [
   },
   {
     slug: 'scion/harnesses-modelos-docker',
-    title: 'Harnesses, Modelos & Imagens Docker',
-    description: 'Harness vs. Harness Config, roteamento Vertex AI por tiers semânticos (cross-model vs. cross-vendor) e pilha Docker em 3 camadas.',
+    title: 'Harnesses, Modelos & Imagens Customizadas',
+    description: 'Harness vs. Harness Config, roteamento Vertex AI, operação normal vs. customização nativa do Scion e pipeline de detecção/build Camada 3 (Dockerfile.customer e -tester).',
     startHeading: '## Capítulo 9 —',
     endHeading: '# Bloco III —',
   },
