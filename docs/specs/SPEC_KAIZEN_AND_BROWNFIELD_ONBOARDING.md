@@ -186,7 +186,7 @@ A release `v0.4.0` adiciona o `Scanner`, a entrevista com o `PO` e a geração d
 
 ### 4.1 Arquitetura Camada 3 Pura e Suporte a Múltiplos Projetos no Hub
 
-O `Scanner` e a skill `factory-onboard` rodam na estação do FDE (Jetski, Claude Code ou Gemini CLI). Ambos suportam Hubs novos e Hubs existentes.
+O `Scanner` e a skill `factory-onboard` rodam na estação do FDE (Antigravity, Gemini CLI ou Claude Code). Ambos suportam Hubs novos e Hubs existentes.
 
 ```mermaid
 flowchart TD

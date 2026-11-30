@@ -99,6 +99,28 @@ def test_sanitizer_salted_ngram_detection() -> None:
     assert len(hits) == 1
 
 
+def test_sanitizer_salted_codename_token_and_mdx_coverage(tmp_path: pathlib.Path) -> None:
+    """Confirms salted single-token codename blocking and Starlight .mdx scanning catch leaks."""
+    salt = "test-codename-salt"
+    blocked = frozenset({hashlib.sha256(f"{salt}:secretworkbench".encode("utf-8")).hexdigest()})
+    hits = scan_text_for_leaks(
+        "Run SecretWorkbench on the repo.",
+        "docs-site/src/content/docs/index.mdx",
+        extra_denylist=[],
+        blocked_token_hashes=blocked,
+        token_salt=salt,
+    )
+    assert len(hits) == 1
+    assert "internal codename hash" in hits[0]
+
+    # Verify scan_repository picks up .mdx files in docs-site/.
+    repo = tmp_path / "repo"
+    (repo / "docs-site").mkdir(parents=True)
+    (repo / "docs-site" / "page.mdx").write_text("Link: go/private-doc\n", encoding="utf-8")  # sanitizer: allow-negative-test
+    repo_hits = scan_repository(repo, scan_tests=True)
+    assert any("page.mdx" in h for h in repo_hits)
+
+
 def test_skill_section_without_source_fails(tmp_path: pathlib.Path) -> None:
     """Confirms normative skill sections lacking a '- source:' citation are rejected."""
     skill = tmp_path / "SKILL.md"

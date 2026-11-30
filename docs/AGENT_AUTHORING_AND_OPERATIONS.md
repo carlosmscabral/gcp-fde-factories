@@ -576,7 +576,7 @@ Quando `dev-pix` chama a API do Vertex AI dentro do container:
 
 ## Capítulo 11 — Como Um Usuário Configura e Opera Uma Fábrica Usando Um AI Coding Agent
 
-Você **não** precisa decorar o schema de `.factory/factory.yaml` nem montar arquivos de onboarding na mão. O fluxo oficial da plataforma foi desenhado para você operar **junto com o seu AI Coding Agent favorito** (Jetski, Antigravity, Gemini CLI, Claude Code ou Cursor) usando a skill [core-gcp-fde/skills/factory-onboard/SKILL.md](../core-gcp-fde/skills/factory-onboard/SKILL.md).
+Você **não** precisa decorar o schema de `.factory/factory.yaml` nem montar arquivos de onboarding na mão. O fluxo oficial da plataforma foi desenhado para você operar **junto com o seu AI Coding Agent favorito** (Antigravity, Gemini CLI, Claude Code ou Cursor) usando a skill [core-gcp-fde/skills/factory-onboard/SKILL.md](../core-gcp-fde/skills/factory-onboard/SKILL.md).
 
 ![Jornada Completa com AI Coding Agent + /grill-me + Blueprint Summary](assets/06_ai_coding_agent_onboarding_flow.png)
 

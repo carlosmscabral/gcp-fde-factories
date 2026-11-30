@@ -40,7 +40,7 @@ O **`gcp-fde-factories`** entrega a **linha de montagem corporativa pronta no Go
 
 ## Como Funciona na Prática (AI Coding Agent + 1 Hub → N Fábricas)
 
-Você não escreve arquivos YAML gigantes na mão. Você aponta seu **AI Coding Agent** (Jetski, Antigravity, Gemini CLI, Claude Code ou Cursor) para a skill [`core-gcp-fde/skills/factory-onboard/SKILL.md`](core-gcp-fde/skills/factory-onboard/SKILL.md), revisa o **Blueprint Summary** antes de qualquer escrita, abre o PR e reconcilia o Hub em 1 comando:
+Você não escreve arquivos YAML gigantes na mão. Você aponta seu **AI Coding Agent** (Antigravity, Gemini CLI, Claude Code ou Cursor) para a skill [`core-gcp-fde/skills/factory-onboard/SKILL.md`](core-gcp-fde/skills/factory-onboard/SKILL.md), revisa o **Blueprint Summary** antes de qualquer escrita, abre o PR e reconcilia o Hub em 1 comando:
 
 <p align="center">
   <a href="docs/AGENT_AUTHORING_AND_OPERATIONS.md#capítulo-11--como-um-usuário-configura-e-opera-uma-fábrica-usando-um-ai-coding-agent">

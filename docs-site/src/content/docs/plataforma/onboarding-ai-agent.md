@@ -2,7 +2,7 @@
 title: "Setup via AI Coding Agent (/grill-me)"
 description: "Jornada completa passo a passo usando um AI Coding Agent + skill factory-onboard: scan <2s, /grill-me em 2 blocos, HARD GATE Blueprint Summary, emit e Stage 03 apply."
 ---
-Você **não** precisa decorar o schema de `.factory/factory.yaml` nem montar arquivos de onboarding na mão. O fluxo oficial da plataforma foi desenhado para você operar **junto com o seu AI Coding Agent favorito** (Jetski, Antigravity, Gemini CLI, Claude Code ou Cursor) usando a skill [core-gcp-fde/skills/factory-onboard/SKILL.md](https://github.com/carlosmscabral/gcp-fde-factories/blob/main/core-gcp-fde/skills/factory-onboard/SKILL.md).
+Você **não** precisa decorar o schema de `.factory/factory.yaml` nem montar arquivos de onboarding na mão. O fluxo oficial da plataforma foi desenhado para você operar **junto com o seu AI Coding Agent favorito** (Antigravity, Gemini CLI, Claude Code ou Cursor) usando a skill [core-gcp-fde/skills/factory-onboard/SKILL.md](https://github.com/carlosmscabral/gcp-fde-factories/blob/main/core-gcp-fde/skills/factory-onboard/SKILL.md).
 
 ![Jornada Completa com AI Coding Agent + /grill-me + Blueprint Summary](/gcp-fde-factories/assets/06_ai_coding_agent_onboarding_flow.png)
 

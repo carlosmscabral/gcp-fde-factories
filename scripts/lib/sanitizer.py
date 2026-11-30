@@ -43,11 +43,18 @@ TEST_FIXTURE_ALLOW_MARKER = "sanitizer: allow-negative-test"
 
 SOURCE_LINE_RE = re.compile(r"^\s*-\s*source:\s*(https://\S+|canaries/\S+)\s*$")
 TEXT_SUFFIXES = {
-    ".md", ".yaml", ".yml", ".json", ".jsonl", ".html", ".tf", ".tftpl", ".tfvars",
-    ".sh", ".py", ".txt", ".toml", ".lock", ".Dockerfile",
+    ".md", ".mdx", ".yaml", ".yml", ".json", ".jsonl", ".html", ".tf", ".tftpl", ".tfvars",
+    ".sh", ".py", ".txt", ".toml", ".lock", ".Dockerfile", ".mjs", ".astro", ".ts", ".css",
 }
 TEXT_FILENAMES = {"Dockerfile", "NOTICE", "Makefile", ".gitignore"}
 SKIP_DIRS = {".git", ".venv", "__pycache__", ".terraform", "dist", ".pytest_cache", "node_modules", ".astro"}
+
+# Salted SHA-256 single-token hashes block internal tool codenames without naming them in public source.
+INTERNAL_CODENAME_SALT = "gcp-fde-factories-cleanroom-v1"
+BLOCKED_INTERNAL_TOKEN_HASHES: frozenset[str] = frozenset({
+    "32afa9eba9a4a2f89027ae7af786878d8b777ce23f9787cf900f71b0f4ded39a",
+    "3ba60c1453c6561a491fab4bcbd44737d7d3baa0cfe978b8413b52ecc8bc8894",
+})
 
 
 def _is_scannable_file(path: pathlib.Path) -> bool:
@@ -83,8 +90,10 @@ def scan_text_for_leaks(
     salted_ngram_hashes: set[str] | None = None,
     salt: str = "",
     extra_denylist: list[re.Pattern[str]] | None = None,
+    blocked_token_hashes: frozenset[str] | set[str] = BLOCKED_INTERNAL_TOKEN_HASHES,
+    token_salt: str = INTERNAL_CODENAME_SALT,
 ) -> list[str]:
-    """Scans a single text payload for internal Google references, PII, denylist hits, and salted n-grams."""
+    """Scans a single text payload for internal Google references, PII, denylist hits, and salted hashes."""
     findings: list[str] = []
     denylist = load_runtime_denylist() if extra_denylist is None else extra_denylist
     for line_no, line in enumerate(text.splitlines(), 1):
@@ -103,6 +112,13 @@ def scan_text_for_leaks(
         for idx, pat in enumerate(denylist, 1):
             if pat.search(line):
                 findings.append(f"{rel_path}:{line_no} matched runtime Tier-C denylist rule #{idx}.")
+        if blocked_token_hashes:
+            for tok in re.findall(r"[a-z0-9]+", line.lower()):
+                digest = hashlib.sha256(f"{token_salt}:{tok}".encode("utf-8")).hexdigest()
+                if digest in blocked_token_hashes:
+                    findings.append(
+                        f"{rel_path}:{line_no} matched prohibited internal codename hash {digest[:12]}."
+                    )
 
     if salted_ngram_hashes:
         tokens = re.findall(r"[a-z0-9_-]+", text.lower())
