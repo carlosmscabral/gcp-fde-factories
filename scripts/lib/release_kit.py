@@ -257,6 +257,8 @@ def _copy_build_and_deploy_assets(
         "cli.py",
         "doctor.py",
         "compat_checks.py",
+        "assets",
+        "hillclimbing_*.py",
     )
     shutil.copytree(repo_root / "scripts" / "lib", out_dir / "scripts" / "lib", ignore=ignore_kit_lib)
     shutil.copy2(repo_root / "scripts" / "verify-verdict.py", out_dir / "scripts" / "verify-verdict.py")

@@ -1,8 +1,8 @@
 """Deterministic renderer from docs/hillclimbing-runs.jsonl to single-file HTML.
 
-Reads the append-only qualification ledger and assembles a zero-dependency visual
-dashboard using SVG chart primitives from `scripts.lib.hillclimbing_charts` and
-static assets from `scripts.lib.hillclimbing_template`.
+Reads the append-only qualification ledger and assembles a scalable, offline-safe
+dashboard with program-level rollups, dual SVG trend charts, release-grouped
+navigation, a compact sticky-column core_v1 heatmap, and JSON-hydrated run panels.
 """
 from __future__ import annotations
 
@@ -14,13 +14,15 @@ from typing import Any
 from scripts.lib.hillclimbing_charts import (
     CORE_GATE_ORDER,
     LAYER_LABELS,
+    RELEASE_DISPLAY_LABELS,
+    build_program_summary,
     esc,
-    render_core_matrix,
-    render_layer_bar_svg,
-    render_progression_svg,
-    status_pill,
+    release_group_key,
+    render_trend_first_pass_svg,
+    render_trend_friction_svg,
+    short_run_code,
 )
-from scripts.lib.hillclimbing_template import DASHBOARD_CSS, DASHBOARD_JS
+from scripts.lib.hillclimbing_template import load_dashboard_css, load_dashboard_js
 
 
 def load_ledger(jsonl_path: pathlib.Path) -> tuple[list[dict[str, Any]], str]:
@@ -41,190 +43,164 @@ def load_ledger(jsonl_path: pathlib.Path) -> tuple[list[dict[str, Any]], str]:
     return runs, digest
 
 
-def _render_run_panel(run: dict[str, Any], is_latest: bool) -> str:
-    """Renders the detailed KPI, live proof, findings, and additive gates panel for one run."""
-    rid = run["run_id"]
-    ev = run["core_v1"]["evolution_metrics"]
-    fp_pct = float(ev["cold_start_first_pass_rate_pct"])
-    fp_cnt = int(ev["cold_start_first_pass_count"])
-    total_g = int(run["core_v1"]["gate_count"])
-    fric = ev["manual_friction_count"]
-    esc_info = ev["mock_to_reality_escape_rate"]
-    findings = run.get("findings", [])
-    proofs = run.get("live_proofs", {})
-    track_a = proofs.get("track_a_gecx", {})
-    track_b = proofs.get("track_b_adk", {})
+def _render_release_chips(runs: list[dict[str, Any]]) -> str:
+    """Builds compact release-family filter chips ordered newest-first after All."""
+    counts: dict[str, int] = {}
+    order: list[str] = []
+    for run in runs:
+        key = release_group_key(run)
+        if key not in counts:
+            order.append(key)
+        counts[key] = counts.get(key, 0) + 1
+    chips = [
+        f'<button class="chip-btn rel-chip active" data-rel="all" '
+        f'onclick="setReleaseFilter(\'all\')">All ({len(runs)})</button>'
+    ]
+    for key in reversed(order):
+        label = RELEASE_DISPLAY_LABELS.get(key, key)
+        chips.append(
+            f'<button class="chip-btn rel-chip" data-rel="{esc(key)}" '
+            f'onclick="setReleaseFilter(\'{esc(key)}\')">{esc(label)} ({counts[key]})</button>'
+        )
+    return "".join(chips)
 
-    show_pct = (fric["showstoppers"] / max(1, fric["total"])) * 100.0
-    minor_pct = 100.0 - show_pct
 
-    turns_html = "".join(
-        f'<div class="proof-box ok"><strong>Turn:</strong> {esc(t["input"])}<br/>'
-        f'<span class="mono">{esc(t["tool_call"])} -&gt; HTTP {esc(t["http_status"])} ({esc(t["latency_ms"])} ms)</span><br/>'
-        f'&ldquo;{esc(t["response"])}&rdquo;</div>'
-        for t in track_a.get("turns", [])
+def _safe_inline_json(payload: dict[str, Any]) -> str:
+    """Serializes JSON safely for embedding inside an HTML script tag."""
+    return (
+        json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+        .replace("&", "\\u0026")
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
     )
-    adk_turn = track_b.get("turn", {})
-    adk_probes = track_b.get("iam_probes", {})
-    sec_box = ""
-    if "security_highlight" in track_b:
-        sec_box = f'<div class="proof-box sec"><strong>Live Security &amp; Cross-Project Proof:</strong> {esc(track_b["security_highlight"])}</div>'
-    elif "worker_reasoning_engine_before_fix" in adk_probes:
-        sec_box = (
-            f'<div class="proof-box sec"><strong>F27 Live Security Re-Probe (Worker SA):</strong> '
-            f'Before fix <span class="mono">POST reasoningEngines = HTTP {esc(adk_probes.get("worker_reasoning_engine_before_fix", ""))}</span> -&gt; '
-            f'After predict-only custom role <span class="mono">POST reasoningEngines = HTTP {esc(adk_probes.get("worker_reasoning_engine_after_fix", ""))}</span> '
-            f'and <span class="mono">Vertex AI predict = HTTP {esc(adk_probes.get("worker_vertex_predict_after_fix", ""))}</span>.</div>'
-        )
-    adk_html = (
-        f'<div class="proof-box ok"><strong>{esc(adk_turn.get("endpoint", ""))}</strong><br/>'
-        f'Prompt: {esc(adk_turn.get("input", ""))}<br/>'
-        f'<span class="mono">{esc(adk_turn.get("tool_call", ""))} -&gt; HTTP {esc(adk_turn.get("http_status", ""))}</span><br/>'
-        f'&ldquo;{esc(adk_turn.get("response", ""))}&rdquo;</div>'
-        f"{sec_box}"
-    )
-
-    f_rows: list[str] = []
-    for item in findings:
-        esc_tag = '<span class="pill fail">Mock Escape</span>' if item.get("mock_escape") else '<span class="pill info">Direct</span>'
-        sev_pill = '<span class="pill fail">Showstopper</span>' if item["severity"] == "showstopper" else '<span class="pill warn">Minor</span>'
-        f_rows.append(
-            f'<tr class="finding-row" data-severity="{esc(item["severity"])}" '
-            f'data-escape="{str(bool(item.get("mock_escape"))).lower()}" data-status="{esc(item["status"])}">'
-            f'<td class="mono"><strong>{esc(item["id"])}</strong></td>'
-            f'<td>{sev_pill} {esc_tag}</td>'
-            f'<td class="mono">{esc(item["gate"])}<br/>{esc(LAYER_LABELS.get(item["layer"], item["layer"]))}</td>'
-            f'<td><strong>{esc(item["title"])}</strong><br/><span class="kpi-note">{esc(item["resolution"])}</span></td>'
-            f'<td>{status_pill(item["status"])}</td></tr>'
-        )
-
-    additive_cards: list[str] = []
-    for block_key, block in run.get("additive_gates", {}).items():
-        b_rows = "".join(
-            f'<tr><td class="mono"><strong>{esc(gid)}</strong></td>'
-            f'<td><strong>{esc(g["name"])}</strong>'
-            + (f'<br/><span class="kpi-note">{esc(g["evidence"])}</span>' if g.get("evidence") else "")
-            + f'</td><td>{esc(g.get("criteria", ""))}</td>'
-            f'<td>{status_pill(g["status"])}</td></tr>'
-            for gid, g in block.get("gates", {}).items()
-        )
-        additive_cards.append(
-            f'<div class="card" style="margin-bottom:18px;">'
-            f'<h2>Additive Gates: <span class="mono">additive_gates.{esc(block_key)}</span> {status_pill(str(block.get("status", "planned")))}</h2>'
-            f'<p class="sub" style="margin-bottom:12px;">Target topology: <strong>{esc(block.get("topology_target", ""))}</strong> '
-            f'({block.get("gate_count", len(block.get("gates", {})))} versioned extension gates alongside immutable <span class="mono">core_v1</span>).</p>'
-            f'<table><thead><tr><th>Gate</th><th>Extension Requirement &amp; Evidence</th><th>Pass Criteria</th><th>State</th></tr></thead>'
-            f'<tbody>{b_rows}</tbody></table></div>'
-        )
-    additive_html = "".join(additive_cards)
-
-    hidden_cls = "" if is_latest else " hidden"
-    wk_count = sum(1 for item in findings if item["status"] == "workaround")
-    return f"""
-<section class="run-panel{hidden_cls}" data-run="{esc(rid)}">
-  <div class="grid grid-3">
-    <div class="card">
-      <div class="kpi-label">1. Cold-Start First-Pass Rate</div>
-      <div class="kpi-val">{fp_pct:.1f}%</div>
-      <p class="kpi-note">{fp_cnt}/{total_g} core_v1 gates passed on Attempt 1 without workarounds. End-of-round: {ev['end_of_round_pass_count']}/{total_g} PASS, {ev['end_of_round_partial_count']} PARTIAL.</p>
-      <div class="bar-track"><div class="bar-fill bar-info" style="width:{fp_pct:.1f}%"></div></div>
-      <div class="bar-caption"><span>Measured: {fp_pct:.1f}%</span><span>Wave 1 Target: &gt;=90%</span></div>
-    </div>
-    <div class="card">
-      <div class="kpi-label">2. Manual Friction Count</div>
-      <div class="kpi-val">{fric['total']} <span style="font-size:1rem;font-weight:600;color:var(--text-muted)">({fric['showstoppers']}S / {fric['minor']}M)</span></div>
-      <p class="kpi-note">{fric['showstoppers']} Showstoppers and {fric['minor']} Minor items captured live. {fric['total'] - wk_count}/{fric['total']} fixed in repo plus {wk_count} upstream workaround.</p>
-      <div class="bar-track"><div class="bar-fill bar-fail" style="width:{show_pct:.1f}%"></div><div class="bar-fill bar-warn" style="width:{minor_pct:.1f}%"></div></div>
-      <div class="bar-caption"><span>Showstoppers: {fric['showstoppers']}</span><span>Minor: {fric['minor']}</span></div>
-    </div>
-    <div class="card">
-      <div class="kpi-label">3. Mock-to-Reality Escape Rate</div>
-      <div class="kpi-val">{esc_info['count']} <span style="font-size:1rem;font-weight:600;color:var(--text-muted)">({esc_info['pct_of_friction']:.1f}%)</span></div>
-      <p class="kpi-note">Defects that passed 100% of offline pytest, build checks, and terraform validate before failing on live GCP, GitHub, or Scion APIs.</p>
-      <div class="bar-track"><div class="bar-fill bar-warn" style="width:{esc_info['pct_of_friction']:.1f}%"></div></div>
-      <div class="bar-caption"><span>Escapes: {esc_info['count']}</span><span>Target: 0</span></div>
-    </div>
-  </div>
-
-  <div class="grid grid-2">
-    <div class="card">
-      <h2>Findings Distribution by Layer</h2>
-      <p class="sub" style="margin-bottom:10px;">Where live GCP sandbox qualification caught real gaps across Stage 01-03, packs, and upstream Scion.</p>
-      <div class="svg-box">{render_layer_bar_svg(findings)}</div>
-    </div>
-    <div class="card">
-      <h2>Live Verification Proofs (Concrete Evidence)</h2>
-      <h3>Track A: Lite Single-VM + packs/gecx</h3>
-      {turns_html}
-      <h3 style="margin-top:12px;">Track B: GKE Standard + packs/adk</h3>
-      {adk_html}
-    </div>
-  </div>
-
-  <div class="card" style="margin-bottom:18px;">
-    <h2>Findings Ledger ({len(findings)} Empirical Items)</h2>
-    <div class="filter-bar">
-      <button class="filter-btn active" onclick="filterFindings('{esc(rid)}','all',this)">All ({len(findings)})</button>
-      <button class="filter-btn" onclick="filterFindings('{esc(rid)}','showstopper',this)">Showstoppers ({fric['showstoppers']})</button>
-      <button class="filter-btn" onclick="filterFindings('{esc(rid)}','minor',this)">Minor ({fric['minor']})</button>
-      <button class="filter-btn" onclick="filterFindings('{esc(rid)}','escape',this)">Mock Escapes ({esc_info['count']})</button>
-      <button class="filter-btn" onclick="filterFindings('{esc(rid)}','workaround',this)">Upstream Workarounds ({wk_count})</button>
-    </div>
-    <table>
-      <thead><tr><th>ID</th><th>Class</th><th>Gate / Layer</th><th>Finding &amp; Resolution</th><th>Status</th></tr></thead>
-      <tbody>{''.join(f_rows)}</tbody>
-    </table>
-  </div>
-
-  {additive_html}
-</section>
-"""
 
 
 def render_dashboard_html(runs: list[dict[str, Any]], ledger_sha256: str) -> str:
     """Renders the complete self-contained Hillclimbing HTML dashboard from ledger runs."""
     latest = runs[-1]
-    tabs = "".join(
-        f'<button class="run-tab{" active" if idx == len(runs) - 1 else ""}" '
-        f'data-run="{esc(r["run_id"])}" onclick="selectRun(\'{esc(r["run_id"])}\')">'
-        f'{esc(r["run_id"])} ({esc(r["release_display"])} {esc(r["release_version"])})</button>'
-        for idx, r in enumerate(runs)
-    )
-    panels = "".join(
-        _render_run_panel(r, idx == len(runs) - 1) for idx, r in enumerate(runs)
-    )
+    prog = build_program_summary(runs)
+    fp_delta = prog["latest_fp_pct"] - prog["baseline_fp_pct"]
+    fp_sign = "+" if fp_delta >= 0 else ""
+    residual_txt = f"${prog['total_residual_usd']:.0f}"
+
+    embedded_payload = {
+        "runs": runs,
+        "core_gate_order": CORE_GATE_ORDER,
+        "layer_labels": LAYER_LABELS,
+        "release_labels": RELEASE_DISPLAY_LABELS,
+    }
+
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
 <title>gcp-fde-factories — Hillclimbing Qualification Tracker</title>
-<style>{DASHBOARD_CSS}</style>
+<style>{load_dashboard_css()}</style>
 </head>
 <body>
 <div class="wrap">
-  <header class="hero">
-    <div class="hero-top">
+  <header class="card hero">
+    <div class="hero-head">
       <div>
         <h1>gcp-fde-factories — Hillclimbing Qualification Tracker</h1>
-        <p class="sub">Single-source-of-truth progression dashboard generated deterministically from <span class="mono">docs/hillclimbing-runs.jsonl</span>. Same HTML artifact committed in git and published to Artifacts Service with zero drift.</p>
+        <p class="sub">Single-source-of-truth progression dashboard generated deterministically from <span class="mono">docs/hillclimbing-runs.jsonl</span>. Same HTML artifact committed in git and synced to Artifacts Service with zero drift.</p>
       </div>
       <div class="meta-pills">
-        <span class="pill info">Rounds Recorded: {len(runs)}</span>
-        <span class="pill pass">Latest Base: {esc(latest['release_display'])} ({esc(latest['release_version'])})</span>
+        <span class="pill info">Rounds: {prog['total_runs']}</span>
+        <span class="pill pass">Latest: {esc(latest['release_display'])} ({esc(latest['release_version'])})</span>
         <span class="pill purple">Updated: {esc(latest['completed_at_brt'])}</span>
       </div>
     </div>
-    <div class="run-tabs">{tabs}</div>
+
+    <div class="summary-strip">
+      <div class="stat-mini">
+        <div class="lbl">Cold-Start First-Pass</div>
+        <div class="val">{prog['latest_fp_pct']:.1f}%</div>
+        <div class="hint">{fp_sign}{fp_delta:.1f} pp vs {esc(short_run_code(runs[0]['run_id']))} ({prog['baseline_fp_pct']:.1f}%)</div>
+      </div>
+      <div class="stat-mini">
+        <div class="lbl">Latest End-of-Round</div>
+        <div class="val">{prog['latest_end_pass']}/{prog['latest_gate_count']} PASS</div>
+        <div class="hint">Immutable <span class="mono">core_v1</span> baseline</div>
+      </div>
+      <div class="stat-mini">
+        <div class="lbl">Live Escapes Locked</div>
+        <div class="val">{prog['total_escapes']}</div>
+        <div class="hint">{prog['total_fixed']}/{prog['total_findings']} findings fixed across {prog['total_runs']} runs</div>
+      </div>
+      <div class="stat-mini">
+        <div class="lbl">Showstoppers / Round</div>
+        <div class="val">{prog['baseline_showstoppers']} &rarr; {prog['latest_showstoppers']}</div>
+        <div class="hint">Baseline to {esc(short_run_code(latest['run_id']))}</div>
+      </div>
+      <div class="stat-mini">
+        <div class="lbl">Cumulative Residual Cost</div>
+        <div class="val">{esc(residual_txt)}</div>
+        <div class="hint">100% ephemeral project teardown</div>
+      </div>
+    </div>
+
+    <div class="nav-bar">
+      <div class="rel-chips">{_render_release_chips(runs)}</div>
+      <div class="run-controls">
+        <button id="btn-prev" class="step-btn" onclick="stepRun(-1)" title="Previous run (Left arrow)">&larr;</button>
+        <select id="run-select" class="run-select" aria-label="Select qualification run" onchange="selectRun(this.value)"></select>
+        <button id="btn-next" class="step-btn" onclick="stepRun(1)" title="Next run (Right arrow)">&rarr;</button>
+      </div>
+    </div>
+    <div id="run-rail" class="rail-wrap" aria-label="Run timeline rail"></div>
   </header>
 
-  <div class="card" style="margin-bottom:18px;">
-    <h2>Cross-Round Evolution (core_v1 Immutable Baseline vs. Wave 1 Target)</h2>
-    <div class="svg-box">{render_progression_svg(runs)}</div>
+  <div class="grid grid-2">
+    <div class="card">
+      <div class="chart-head">
+        <h2>Cold-Start First-Pass Trend</h2>
+        <div class="legend">
+          <span><i style="background:#1a73e8"></i>First-Pass %</span>
+          <span><i style="background:#137333"></i>90% Target</span>
+        </div>
+      </div>
+      <p class="sub" style="margin-bottom:8px;">Click any point to inspect that round. Dashed verticals mark new release cuts.</p>
+      <div class="svg-box">{render_trend_first_pass_svg(runs)}</div>
+    </div>
+    <div class="card">
+      <div class="chart-head">
+        <h2>Manual Friction Trend (Showstoppers vs Minor)</h2>
+        <div class="legend">
+          <span><i style="background:#c5221f"></i>Showstoppers</span>
+          <span><i style="background:#e37400"></i>Minor</span>
+        </div>
+      </div>
+      <p class="sub" style="margin-bottom:8px;">Empirical live-GCP friction per campaign. Click any bar to inspect findings.</p>
+      <div class="svg-box">{render_trend_friction_svg(runs)}</div>
+    </div>
   </div>
 
-  {panels}
-  {render_core_matrix(runs)}
+  <section id="run-detail-mount" aria-live="polite">
+    <noscript><div class="card"><p class="sub">Enable JavaScript to inspect interactive per-run findings, proofs, and heatmap drill-downs for {esc(latest['run_id'])}.</p></div></noscript>
+  </section>
+
+  <div class="card">
+    <div class="toolbar-row">
+      <div>
+        <h2 style="margin-bottom:4px;">Immutable <span class="mono">core_v1</span> Heatmap (18 Gates, Levels 0-5)</h2>
+        <p class="sub">Click any run column or cell to jump to that round. Hover for exact Cold/Final status and finding IDs.</p>
+      </div>
+      <div class="filter-bar">
+        <button class="chip-btn win-btn" data-win="latest8" onclick="setMatrixWindow('latest8')">Latest 8</button>
+        <button class="chip-btn win-btn" data-win="release" onclick="setMatrixWindow('release')">Active Release</button>
+        <button class="chip-btn win-btn" data-win="all" onclick="setMatrixWindow('all')">All ({len(runs)})</button>
+      </div>
+    </div>
+    <div class="legend" style="margin-bottom:10px;">
+      <span><i style="background:var(--pass-bg);border:1px solid var(--pass)"></i>&#10003; Cold PASS</span>
+      <span><i style="background:var(--warn-bg);border:1px solid var(--warn)"></i>&#9680; Cold Friction &rarr; Final PASS</span>
+      <span><i style="background:var(--purple-bg);border:1px solid var(--purple)"></i>&#9651; Partial</span>
+      <span><i style="background:var(--fail-bg);border:1px solid var(--fail)"></i>! Fail</span>
+    </div>
+    <div id="heatmap-mount"></div>
+  </div>
 
   <footer class="sync">
     <span>Regenerate: <span class="mono">python3 scripts/render-hillclimbing-report.py</span></span>
@@ -232,7 +208,8 @@ def render_dashboard_html(runs: list[dict[str, Any]], ledger_sha256: str) -> str
     <span>Clean-Room Verified: zero private project IDs, billing IDs, or personal domains</span>
   </footer>
 </div>
-<script>{DASHBOARD_JS}</script>
+<script id="hc-ledger-data" type="application/json">{_safe_inline_json(embedded_payload)}</script>
+<script>{load_dashboard_js()}</script>
 </body>
 </html>
 """
