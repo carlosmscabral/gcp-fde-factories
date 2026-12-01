@@ -189,6 +189,25 @@ Entender **onde cada configuração mora** evita 90% dos sustos em Hubs comparti
 > - **Identidade GCP:** `create request > per-broker/per-profile > projeto > Hub > padrão do runtime`. Um **`Block` explícito** no projeto (ou no Hub) **trava a escada** e impede herança de defaults abaixo.
 > - **Escrita no catálogo global (`*_global`):** no Scion `v0.4`, publicar ou editar templates/skills globais exige permissões dedicadas (`skill.create_global`, `template.update_global`, reunidas na role `global-catalog-author`). Ser dono de um projeto **não** permite alterar o catálogo global dos vizinhos.
 
+#### Não confunda: Escopo Global do Hub vs. Projeto de Sistema `"Global"` (`slug: global`)
+
+Ao abrir a Web UI de um Hub recém-criado, você verá um projeto chamado **`Global`** já existente na lista. Ele **não** é a mesma coisa que o *escopo global do Hub*:
+
+- **Escopo Global do Hub (`--scope global`):** são as políticas, experimentos e o catálogo compartilhado (templates/skills/harness-configs) que valem para o Hub inteiro.
+- **Projeto `"Global"` (`slug: global`, reservado):** é uma **instância de projeto de sistema sem repositório Git** (`labels: scion.io/system=true, scion.io/global=true`), criada automaticamente quando o Hub sobe com o Runtime Broker co-locado (vinculada a `~/.scion`). Ele serve como espaço "neutro" para agentes avulsos fora de qualquer repo e como alvo padrão da flag `--global` no CLI.
+
+**Exemplo prático de quando usar (e quando NÃO usar):**
+- **Bom uso — pesquisa ou tarefa avulsa sem repositório Git:** você quer um agente rápido para comparar bibliotecas de assinatura HMAC ou rascunhar uma RFC antes mesmo de criar um repositório, sem tocar nos segredos ou limites da `loja-pagamentos`:
+  ```bash
+  # Fora de qualquer repositorio Git, dispara um agente temporario no projeto "Global":
+  scion --global start pesquisa-pix \
+    "Compare bibliotecas Python de validacao HMAC-SHA256 e publique um resumo."
+
+  # Listar ou acompanhar agentes desse projeto (equivalente a --global):
+  scion --project global list
+  ```
+- **Mau uso — nunca rode fábricas de código dentro de `"Global"`:** repositórios de produto devem sempre ter seu **próprio projeto isolado por `.slug`** (como `loja-pagamentos`), garantindo `GITHUB_TOKEN`, Service Accounts, limites `default_max_*` e workspaces independentes. No `gcp-fde-factories`, o Stage 03 sempre cria projetos dedicados e nunca usa `global`.
+
 ### 5.4 Podemos Compartilhar Agentes Entre Projetos? Devemos? O Que Acontece?
 
 Imagine que a sua empresa subiu dois projetos no mesmo Hub: **`loja-pagamentos`** (API de Pix) e **`loja-notificacoes`** (serviço de webhooks/e-mails). Rapidamente surge a pergunta: *"posso ter um único agente rodando para os dois projetos?"*
