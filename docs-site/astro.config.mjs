@@ -109,7 +109,8 @@ export default defineConfig({
           label: 'Bloco IV · Usando gcp-fde-factories',
           items: [
             { label: 'Setup via AI Coding Agent (/grill-me)', slug: 'plataforma/onboarding-ai-agent' },
-            { label: 'Conceitos, Packs & Kaizen', slug: 'plataforma/conceitos-e-packs' },
+            { label: 'Conceitos, Packs & Fluxo SEP', slug: 'plataforma/conceitos-e-packs' },
+            { label: 'Motor Kaizen na Prática', slug: 'plataforma/kaizen-na-pratica' },
             { label: 'Operação & Triage Dia 2', slug: 'plataforma/operacao-e-triage' },
           ],
         },

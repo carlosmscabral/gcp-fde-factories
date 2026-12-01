@@ -1,6 +1,6 @@
 ---
-title: "Conceitos, 3 Packs & Motor Kaizen"
-description: "Arquitetura em 4 camadas (L0-L3), comparativo generic/adk/gecx, lean vs. full, topologias GCP, fluxo SEP supervisionado e Motor Kaizen Closed-Loop."
+title: "Conceitos, 3 Packs & Fluxo SEP"
+description: "Arquitetura em 4 camadas (L0-L3), comparativo generic/adk/gecx, lean vs. full, topologias GCP e fluxo SEP supervisionado."
 ---
 Agora que você domina o Scion e o fluxo com AI Coding Agent, aqui está o mapa estrutural completo do que existe dentro deste repositório — começando do alto nível e descendo até a operação do Dia 2.
 
@@ -68,11 +68,3 @@ sequenceDiagram
 - **`packs/generic`:** `generic_sandbox_gate.py --base-ref origin/main` lê os comandos de teste do commit base (impedindo que um PR apague seus próprios testes) e roda Level 1 sem credenciais GCP.
 - **`packs/adk` (`ADR-014`):** `adk_sandbox_gate.py --mode level1-only` valida `pytest`, `Dockerfile` (`USER appuser`, `uvicorn app.fast_api_app:app`, zero `cloudpickle`) e `ge_export.py`; em `--mode sandbox-live`, usa a SA same-project `<name_prefix>-adk-runtime@<sbx>` (compatível com orgs que proíbem SAs cross-project) e `adk-verdict-gate.yml` valida o readback por `SANDBOX_PROJECT_NUMBER` + limpa ReasoningEngines/Cloud Run `factory_ci=true` no `always()`.
 - **`packs/gecx`:** suporta CX Agent Studio (texto e áudio `BidiRunSession`), separa `gecx-deployer` (push `[CI]`) de `gecx-eval-tester` (execução de `evaluationRuns`) e sinaliza dependências externas (ex.: CCaaS) como `not-verifiable-in-sandbox`.
-
-### 12.3 Motor Kaizen Closed-Loop e Overlay de Skills Sem Forkar o Pack
-
-- **Agenda padrão (`daily-kaizen`, `00:00 BRT`):** acorda `<prefix>-coordinator` (`--wake`) uma vez por dia (desabilitável via `kaizen.enabled: false`).
-- **Coleta 0-Token (`kaizen_collect.py`):** **Tier A** (sempre ativo) lê Hub API, Git, `.factory/verdicts/`, `WORKAROUNDS.yaml` e scratchpad; **Tier B** (opt-in com `enable_kaizen_gcp_obs = true` no Stage 01 + `kaizen.enable_gcp_obs: true` no `factory.yaml`) consulta Cloud Monitoring/Logging read-only via SA `kaizen-viewer`.
-- **Verificação Closed-Loop (`kaizen_verifier.py`):** PRs de melhoria carregam `Kaizen-Ref: <id>` no commit; no ciclo seguinte o verificador mede o impacto real e marca `verified_pass` ou `rollback_triggered`.
-- **Escada de 4 Degraus:** (1) 1ª ocorrência → corrige no PR; (2) 2ª ocorrência → **teste ou linter determinístico** (nunca empilhe texto infinito no prompt!); (3) recorrência estrutural → ajuste cirúrgico em skill (teto 1.800 linhas); (4) aprendizado universal → destila no catálogo L1/L2.
-- **Overlay sem fork:** quer adicionar uma regra exclusiva do seu time (ex.: normas internas de Pix)? Declare em `overlay_skills` no `.factory/factory.yaml` e rode `bootstrap-hub-project.sh overlay-sync`.

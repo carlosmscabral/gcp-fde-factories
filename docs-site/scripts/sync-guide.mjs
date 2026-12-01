@@ -83,10 +83,18 @@ const PAGE_SPEC = [
   },
   {
     slug: 'plataforma/conceitos-e-packs',
-    title: 'Conceitos, 3 Packs & Motor Kaizen',
-    description: 'Arquitetura em 4 camadas (L0-L3), comparativo generic/adk/gecx, lean vs. full, topologias GCP, fluxo SEP supervisionado e Motor Kaizen Closed-Loop.',
+    title: 'Conceitos, 3 Packs & Fluxo SEP',
+    description: 'Arquitetura em 4 camadas (L0-L3), comparativo generic/adk/gecx, lean vs. full, topologias GCP e fluxo SEP supervisionado.',
     startHeading: '## Capítulo 12 —',
+    endHeading: '### 12.3 Motor Kaizen',
+  },
+  {
+    slug: 'plataforma/kaizen-na-pratica',
+    title: 'Motor Kaizen Closed-Loop na Prática',
+    description: 'Walkthrough completo de uma noite do kaizen-analyst na loja-pagamentos: coleta 0-token, verificação de rollback/anti-reward-hacking, Escada de 4 Degraus, delegação Option A e gate humano.',
+    startHeading: '### 12.3 Motor Kaizen',
     endHeading: '### 12.4 Painel de Bolso',
+    promoteH4: true,
   },
   {
     slug: 'plataforma/operacao-e-triage',
@@ -171,7 +179,7 @@ function rewriteLinksAndImages(markdown) {
 function stripLeadingSectionHeader(chunk) {
   // Remove redundant top H1/H2/H3 matching Starlight's generated page title and trailing horizontal rules.
   const lines = chunk.trim().split('\n');
-  if (lines.length && /^#{1,3}\s+(Capítulo \d+|Apêndice A|12\.4)/.test(lines[0])) {
+  if (lines.length && /^#{1,3}\s+(Capítulo \d+|Apêndice A|12\.3|12\.4)/.test(lines[0])) {
     lines.shift();
   }
   while (lines.length && (lines[0].trim() === '' || lines[0].trim() === '---')) {
@@ -196,6 +204,9 @@ for (const spec of PAGE_SPEC) {
   }
 
   let body = stripLeadingSectionHeader(rawGuide.slice(startIdx, endIdx));
+  if (spec.promoteH4) {
+    body = body.replace(/^#### /gm, '## ');
+  }
   body = convertGitHubAlertsToStarlightAsides(body);
   body = rewriteLinksAndImages(body);
 
