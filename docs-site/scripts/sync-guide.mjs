@@ -34,8 +34,8 @@ const PAGE_SPEC = [
   },
   {
     slug: 'scion/projetos-e-repos',
-    title: 'Projeto vs. Repositório & Escopos',
-    description: 'Entenda por que Projeto no Scion é diferente de Repositório Git, os 3 relacionamentos reais (1:1, monorepo, shared Hub), Workspaces e herança de configurações.',
+    title: 'Projeto vs. Repositório, Escopos & Compartilhamento',
+    description: 'Projeto vs. Repo, Workspaces, setups Globais (Hub) vs. Por Projeto, precedência de env/secrets/IAM e como (e se devemos) compartilhar agentes entre projetos.',
     startHeading: '## Capítulo 5 —',
     endHeading: '## Capítulo 6 —',
   },
