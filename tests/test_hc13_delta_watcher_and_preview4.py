@@ -32,14 +32,16 @@ def _hcl_without_comments(path: pathlib.Path) -> str:
 
 def test_hc13_f1_all_stage01_service_accounts_depend_on_enabled_apis() -> None:
     """Confirms every Stage 01 google_service_account declares depends_on = [google_project_service.enabled]."""
-    for rel in ("deploy/01-landing-zone/iam.tf", "deploy/01-landing-zone/delta_watcher.tf"):
-        hcl = _hcl_without_comments(REPO_ROOT / rel)
+    total_sas = 0
+    for tf_path in sorted((REPO_ROOT / "deploy/01-landing-zone").glob("*.tf")):
+        hcl = _hcl_without_comments(tf_path)
         blocks = re.findall(r'^resource "google_service_account" "([^"]+)" \{(.*?)^\}', hcl, flags=re.S | re.M)
-        assert blocks, f"Expected google_service_account resources in {rel}"
         for name, body in blocks:
+            total_sas += 1
             assert "depends_on = [google_project_service.enabled]" in body, (
-                f"HC13-F1 regression: google_service_account.{name} in {rel} lacks depends_on = [google_project_service.enabled]"
+                f"HC13-F1 regression: google_service_account.{name} in {tf_path.name} lacks depends_on = [google_project_service.enabled]"
             )
+    assert total_sas >= 10, f"Expected >= 10 google_service_account resources across Stage 01, got {total_sas}"
 
 
 def test_hc13_f2_delta_watcher_provisions_empty_secret_container_with_no_state_value() -> None:
@@ -63,7 +65,7 @@ def test_hc13_f4_f5_f6_f7_stage03_preview4_ordering_never_suspend_isolation_and_
 ) -> None:
     """Confirms Stage 03 starts Coordinator before Kaizen schedule, enables never_suspend, isolates harness sync, and binds 2-perm RBAC."""
     bootstrap = REPO_ROOT / "deploy/03-hub-bootstrap/bootstrap-hub-project.sh"
-    src = bootstrap.read_text(encoding="utf-8")
+    src = ("\n".join(p.read_text(encoding="utf-8") for p in [REPO_ROOT / "deploy/03-hub-bootstrap/bootstrap-hub-project.sh", *sorted((REPO_ROOT / "deploy/03-hub-bootstrap/lib").glob("*.sh"))]))
 
     # HC13-F4: Coordinator starts before recurring schedule targeting it (preview.4 validates agent existence).
     apply_body = src.split("do_apply() {", 1)[1].split("do_overlay_sync() {", 1)[0]

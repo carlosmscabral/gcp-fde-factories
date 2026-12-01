@@ -38,7 +38,7 @@ def check_live_cli(cxas_bin: str) -> list[str]:
     """Invokes `<cxas_bin> <subcmd> --help` live and verifies every required flag exists."""
     errors: list[str] = []
     for subcmd, flags in REQUIRED_FLAGS.items():
-        res = subprocess.run([cxas_bin, subcmd, "--help"], text=True, capture_output=True)
+        res = subprocess.run([cxas_bin, subcmd, "--help"], text=True, capture_output=True, timeout=20, check=False)
         combined = res.stdout + res.stderr
         if res.returncode != 0:
             errors.append(f"'{cxas_bin} {subcmd} --help' exited {res.returncode}.")

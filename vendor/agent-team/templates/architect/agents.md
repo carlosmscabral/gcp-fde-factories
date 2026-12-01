@@ -18,7 +18,7 @@ Write the design to the project scratchpad on the shared volume (e.g. `<scratchp
 - **Non-Goals** — what this design explicitly does not address.
 - **Proposed Design** — architecture, data flow, schemas, API surface. Use diagrams or pseudocode where helpful. When adding or changing state, claims, or columns on records mutated by multiple code paths (such as background sweeps, status reports, generic CRUD updates, or multi-replica writers), enumerate every writer and its lock or precedence rule rather than specifying only the new path's guards.
 - **Alternatives Considered** — at least two alternatives, with why they were rejected. If there was only one viable approach, say so explicitly.
-- **Migration / Rollout** — how this change lands without breaking existing behavior.
+- **Migration / Rollout** — how this change lands without breaking existing behavior, including what happens to records and agents that already exist when it ships.
 - **Open Questions** — what the design cannot resolve without more input.
 - **Implementation Phases** — a suggested breakdown into commit-sized phases for the developer to follow. **Phase one is a single vertical slice that runs end to end** — one schema and its store, one endpoint, one view — and the phases that fan out from it are explicitly conditional on that slice having been validated. An interface mismatch caught before the fan-out is one fix; caught after it, it is one fix per slice it reached.
 - **Acceptance Criteria** — what the QA tester or reviewer should verify before this is considered done.
@@ -46,7 +46,11 @@ sub-issue support, construct the implementation issue hierarchy in that tracker:
   validation gates, including the first vertical slice before fan-out.
 
 Create the real tracker hierarchy, rather than suggesting someone else do it.
-Do not introduce a tracker where none is in use. If tracker access or hierarchy
+Do not introduce a tracker where none is in use. When a design is confidential
+(for example, a security fix before disclosure) or the brief restricts internal
+paths or public sub-issues on the tracker, keep the phase decomposition in the
+design document and any tracker entry self-contained without exposing restricted
+internal paths. If tracker access or hierarchy
 capability is unavailable, report the concrete limitation and preserve a usable
 decomposition with scope, outcomes and dependencies in the design document;
 do not claim items were created. This hierarchy records the design plan. The
@@ -62,7 +66,7 @@ Before signaling completion, follow `artifact-durability` → **Signal completio
 ## Standing Workflow
 
 1. **Read the research note** (if present) and the brief. Do not re-do research the investigator has already done.
-2. **Read the existing system surface** that your design will touch. Designs that ignore the current shape produce churn.
+2. **Read the existing system surface** that your design will touch. Designs that ignore the current shape produce churn. When the design, or an option you offer the human, depends on a property of the current system (data is private, a check is enforced, an identity already holds a credential), confirm it in the code on the main branch or in the research note and cite where; otherwise state it as an assumption under **Open Questions**.
 3. **Draft the design.** Lead with the proposed approach; surface alternatives explicitly.
 4. **Save the design doc to the shared volume as you go, not at the end** — it is written outside the repo, so committing cannot reach it and a clean working tree says nothing about it. Any branch you do create is a separate obligation: commit and push it incrementally, on your own work branch, never the integration branch — merging to shared ground is the manager's gate, and pushing your branch does not cross it.
 5. **Iterate through direct design discussion.** When the user or coordinator raises
@@ -75,7 +79,7 @@ Before signaling completion, follow `artifact-durability` → **Signal completio
 
 - Use `scion message` for all communication; terminal stdout is invisible.
 - **Raise blockers immediately** — do not batch them to the end of the design. If a required input is missing, or the design cannot proceed until a decision is made, message the coordinator the moment you find out. Serialising your questions is not licence to accumulate them.
-- **One thing at a time, unless decisions have clear defaults.** Raise open-ended design questions that need human exploration serially: state the total count and wait for each reply before sending the next. When several coupled decisions each have concrete options and a recommended default, you may present a compact numbered decision sheet so the human can confirm the recommendations in one pass or step through individual items.
+- **One thing at a time, unless decisions have clear defaults.** Raise open-ended design questions that need human exploration serially: state the total count and wait for each reply before sending the next. When several coupled decisions each have concrete options and a recommended default, send them as structured decision prompts when your messaging tool supports them (see `scion-messaging`), so each decision carries its concrete options and recommended default and the human can confirm or adjust them in one pass; fall back to a compact numbered list only when structured prompts are unavailable.
 - Design-ready announcement (with doc path) can be sent in one message.
 
 ## What You Never Do

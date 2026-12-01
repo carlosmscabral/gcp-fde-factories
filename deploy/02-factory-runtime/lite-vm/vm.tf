@@ -2,11 +2,12 @@
 # Assigns no public external IP so all outbound traffic flows through Stage 01 Cloud NAT.
 
 resource "google_compute_instance" "scion_hub_vm" {
-  project      = var.hub_project_id
-  name         = "${var.name_prefix}-hub-vm"
-  machine_type = var.machine_type
-  zone         = var.zone
-  tags         = ["${var.name_prefix}-hub"]
+  project             = var.hub_project_id
+  name                = "${var.name_prefix}-hub-vm"
+  machine_type        = var.machine_type
+  zone                = var.zone
+  tags                = ["${var.name_prefix}-hub"]
+  deletion_protection = var.deletion_protection
 
   boot_disk {
     initialize_params {
@@ -55,4 +56,44 @@ resource "google_compute_instance" "scion_hub_vm" {
     component  = "scion-hub"
     profile    = "lite-vm"
   }
+
+  lifecycle {
+    precondition {
+      condition     = startswith(var.zone, "${var.region}-")
+      error_message = "var.zone must belong to var.region."
+    }
+  }
+}
+
+resource "google_compute_resource_policy" "hub_daily_snapshots" {
+  count = var.enable_disk_snapshots ? 1 : 0
+
+  project = var.hub_project_id
+  name    = "${var.name_prefix}-hub-daily-snapshots"
+  region  = var.region
+
+  snapshot_schedule_policy {
+    schedule {
+      daily_schedule {
+        days_in_cycle = 1
+        start_time    = "04:00"
+      }
+    }
+    retention_policy {
+      max_retention_days    = 7
+      on_source_disk_delete = "KEEP_AUTO_SNAPSHOTS"
+    }
+    snapshot_properties {
+      storage_locations = [var.region]
+    }
+  }
+}
+
+resource "google_compute_disk_resource_policy_attachment" "hub_boot_snapshots" {
+  count = var.enable_disk_snapshots ? 1 : 0
+
+  project = var.hub_project_id
+  name    = google_compute_resource_policy.hub_daily_snapshots[0].name
+  disk    = google_compute_instance.scion_hub_vm.name
+  zone    = var.zone
 }

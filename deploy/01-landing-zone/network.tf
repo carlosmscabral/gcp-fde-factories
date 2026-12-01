@@ -20,6 +20,15 @@ resource "google_compute_subnetwork" "scion_subnet" {
   network                  = google_compute_network.scion_vpc[0].id
   ip_cidr_range            = var.subnet_cidr
   private_ip_google_access = true
+
+  dynamic "log_config" {
+    for_each = var.enable_vpc_flow_logs ? [1] : []
+    content {
+      aggregation_interval = "INTERVAL_5_SEC"
+      flow_sampling        = 0.5
+      metadata             = "INCLUDE_ALL_METADATA"
+    }
+  }
 }
 
 resource "google_compute_router" "scion_router" {
@@ -40,6 +49,14 @@ resource "google_compute_router_nat" "scion_nat" {
   region                             = var.region
   nat_ip_allocate_option             = "AUTO_ONLY"
   source_subnetwork_ip_ranges_to_nat = "ALL_SUBNETWORKS_ALL_IP_RANGES"
+
+  dynamic "log_config" {
+    for_each = var.enable_nat_logging ? [1] : []
+    content {
+      enable = true
+      filter = "ERRORS_ONLY"
+    }
+  }
 }
 
 resource "google_compute_firewall" "allow_iap_ssh" {

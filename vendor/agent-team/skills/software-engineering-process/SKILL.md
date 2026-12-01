@@ -258,7 +258,8 @@ deferred, and does not reopen the design or the scope.
 
 This cycle applies to code changes. Prose-only artifacts, including architecture
 planning, follow §2 without this cycle or its fresh-reviewer and round machinery.
-Run per pull request or per developer. The reviewer reviews the entire proposed change
+Run per pull request (or per developer handoff when work is not yet on a pull request),
+not per intermediate commit. The reviewer reviews the entire proposed change
 against its base and intended behavior and inspects surrounding code needed to assess effects.
 A whole-branch review may supplement, not replace, that scope.
 
@@ -266,10 +267,13 @@ A whole-branch review may supplement, not replace, that scope.
 
 Start with a full blind independent review. Give the reviewer the exact base and
 head revisions, requirements, relevant project guidance and actual verification
-evidence, kept as factual outputs apart from any record of earlier findings. Do not
+evidence (output the reviewer can read, such as a shared-volume log or the pasted
+result, with the revision it ran on), kept as factual outputs apart from any record
+of earlier findings. Do not
 supply previous findings, verdicts, author rebuttals or the owner's disposition
 history before the reviewer records its assessment, and do not leave earlier review
-records where the reviewer reads or writes its own. Blind does
+records where the reviewer reads or writes its own, including review-item labels in
+code comments or commit messages. Blind does
 not mean deprived of requirements or code context. If prior review content is
 unavoidably visible, disclose that limit rather than claiming a blind pass.
 
@@ -325,8 +329,12 @@ require a separate reviewer, checklist, approval or permission to decide this qu
 When risk warrants re-review, obtain a fresh full blind assessment of the complete
 resulting change, then reconcile history. Do not turn it into fix-only review.
 Run relevant verification and required project checks when earlier evidence no
-longer applies. Record the resulting revision and verification limits in the
-existing handoff. Review, verification and human merge authority remain distinct.
+longer applies, including after a textually clean rebase or merge onto a sibling
+change that touched shared symbols or contracts. When auto-merge is enabled on
+the PR, verify non-mechanical rebases on a side branch before updating the PR
+branch so an unverified revision cannot auto-merge. Record the resulting revision
+and verification limits in the existing handoff. Review, verification and human
+merge authority remain distinct.
 
 ### Completion
 
@@ -340,7 +348,8 @@ verified edits or rebase. Apply the rebase rule above: a new head/base alone doe
 not invalidate review; risky resolution does require re-review.
 
 Do not start a new round just because non-blocking findings remain. If the same
-material defect survives a fix attempt, or the owner cannot resolve a material
+material defect survives a fix attempt, successive passes keep finding new material
+defects in the same invariant or subsystem, or the owner cannot resolve a material
 classification dispute, stop automatic dispatch and escalate with the evidence,
 what was tried and a recommended next action. A decision to continue must name
 the changed approach. This replaces a fixed round count; no round count authorizes
@@ -374,11 +383,17 @@ briefs:
   mock scene ID and test names taken from the change. A paraphrase drifts from its source,
   and the recipient has to check it against that source anyway (`code-review` → Review
   Process).
+- **Use identifiers and contacts the recipient can resolve.** Give full commit SHAs
+  together with branch names (shallow clones cannot resolve short SHAs or unfetched
+  refs), verified file paths and stable test names rather than shifting shard or line
+  numbers, and a contact handle or shared channel the recipient actually belongs to
+  rather than a private conversation ID it cannot read or reply in.
 - **Use `code-review`'s severity labels** in code-review briefs rather than a different set.
 - **Mark where each review requirement comes from.** When a brief adds a reviewer or
   gate, say whether this process requires it, a human asked for it, or it is
   a suggestion from a plan, and cite the source. Do not restate a plan's staffing
-  suggestion as a delivery requirement.
+  suggestion as a delivery requirement. In a review brief, also say which of the
+  author's reported gate results the reviewer may cite and which it must re-run.
 
 You can draft the next agent's brief while waiting for the decision that gates it, so
 dispatch follows the decision directly.

@@ -160,11 +160,15 @@ def _install_stub_scion(bin_dir: pathlib.Path, log_file: pathlib.Path) -> None:
         f"""#!/usr/bin/env bash
 echo "$*" >> "{log_file}"
 if [[ "$1" == "version" ]]; then
-  echo "scion version v0.4.0-preview.3"
+  echo "scion version v0.4.0-preview.5"
   exit 0
 fi
 if [[ "$*" == *"service-accounts list"* || "$*" == *"schedule list"* || "$*" == *"project skills list"* ]]; then
   echo "[]"
+  exit 0
+fi
+if [[ "$*" == *" list "* ]]; then
+  echo '[{{"name":"coordinator"}}]'
   exit 0
 fi
 if [[ "$*" == *"service-accounts add"* ]]; then

@@ -1,6 +1,7 @@
 ---
 title: "Projeto vs. Repositório, Escopos & Compartilhamento"
 description: "Projeto vs. Repo, Workspaces, setups Globais (Hub) vs. Por Projeto, precedência de env/secrets/IAM e como (e se devemos) compartilhar agentes entre projetos."
+editUrl: "https://github.com/carlosmscabral/gcp-fde-factories/edit/main/docs/AGENT_AUTHORING_AND_OPERATIONS.md"
 ---
 Uma das maiores fontes de confusão para quem começa no Scion é achar que **"Projeto no Scion" e "Repositório Git" são a mesma coisa**. Eles não são!
 

@@ -1,6 +1,7 @@
 ---
 title: "Anatomia de Um Agente (Raio-X)"
 description: "Raio-X de dev-pix: cadeia oficial de imagens upstream (ghcr.io/homebrew-scion), boot PID 1 com sciontool init, ordem de leitura e as 10 Platform Skills nativas."
+editUrl: "https://github.com/carlosmscabral/gcp-fde-factories/edit/main/docs/AGENT_AUTHORING_AND_OPERATIONS.md"
 ---
 Agora que você já viu como disparar e gerenciar um agente (`scion start dev-pix`), vamos **abrir o container `dev-pix` no meio** para responder cinco perguntas concretas: *de onde vem a imagem oficial? O que acontece no boot antes do modelo receber o primeiro token? Quais arquivos/diretórios o agente lê? Que tools e skills já vêm de fábrica dentro dele — e como chegam lá?*
 

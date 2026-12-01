@@ -1,6 +1,6 @@
 # Requisitos de Landing Zone para Clientes — Fábricas GCP FDE (`packs/gecx`, `packs/adk` e `packs/generic`)
 
-**Versão:** `v0.7.0+` (Release `costela · Wave 2 / HC-15` — 28/11/2026 BRT)
+**Versão:** `v0.8.0` (Release `cupim` — 01/12/2026 BRT)
 **Audiência:** Times de Plataforma GCP, SecOps, IAM, FinOps e Engenharia de IA do Cliente
 **Escopo:** Piloto e operação controlada de fábricas autônomas **GECX (`packs/gecx`)**, **ADK + Gemini Enterprise (`packs/adk`)** e **Software Genérico (`packs/generic`, `sw-*`)** dentro do Google Cloud do cliente
 
@@ -187,14 +187,20 @@ done
 
 ---
 
-## 7. Controles de FinOps e Limites Honestos
+## 7. Controles de FinOps Upstream-First (`ADR-021`) e Limites Honestos
 
 > [!NOTE]
 > Os controles abaixo estabelecem exposição máxima calculável (`Cota TPM x latência do Cloud Billing`) e não garantem teto instantâneo zero risco. Qualquer estimativa de custo de referência considera exclusivamente preços públicos de tabela do Google Cloud e não cobre descontos ou acordos comerciais específicos do cliente.
 
-1. **Projeto de Inferência dedicado** + **cotas explícitas de TPM** por modelo na Vertex AI (freio físico em tempo real).
-2. **Limites determinísticos no Scion Hub:** `default_max_duration=2h`, `default_max_turns=60`, `default_max_model_calls=150` (validado em `HC-04 M5.6` com `exitCode=10`) e `server.hub.auto_suspend_idle=true` *(efetivo apenas quando o experimento upstream `lifecycle.idle_suspend` estiver habilitado no Hub)*.
-3. **Budget Alert 70% / 90% + Tópico Pub/Sub (`finops.tf`):** o Stage 01 cria o orçamento e publica alertas no tópico `<name_prefix>-budget-alerts`. **Não há consumidor automático nem revogação IAM automática implantada pelo Stage 01 na `v0.7.0+`.** A revogação de `vertexInferencePredict` de `<name_prefix>-worker@` é executada via runbook manual (`gcloud projects remove-iam-policy-binding`) ou via consumidor Pub/Sub próprio do cliente.
+Seguindo `ADR-001` e `ADR-021`, o repositório adota um modelo de FinOps em **2 camadas** sem duplicar controles nativos do Scion upstream:
+
+1. **Camada 1 — Limites e Tokenomics em Tempo Real (Nativo no Scion + Cotas Vertex AI):**
+   - **Projeto de Inferência dedicado** + **cotas explícitas de TPM** por modelo na Vertex AI (freio físico em tempo real).
+   - **Limites determinísticos no Scion Hub:** `default_max_duration=2h`, `default_max_turns=60`, `default_max_model_calls=150` (validado em `HC-04 M5.6` com `exitCode=10`) e `server.hub.auto_suspend_idle=true`.
+   - **Telemetria Track 1 nativa (`tokenomics.usage_ledger`):** o Stage 03 habilita o ledger de uso nativo quando suportado pelo Hub (`Scion v0.4.0-preview.5+`) e o `kaizen_collect.py` coleta `scion usage --since 7d --by model --json` diretamente no snapshot diário (`hub_metrics.tokenomics_usage`).
+2. **Camada 2 — Alertas CFO em USD (`finops.tf`) + Sandbox Janitor Agendado Opcional (`ADR-021`):**
+   - **Budget Alert 70% / 90% + Tópico Pub/Sub (`finops.tf`):** o Stage 01 cria o orçamento mensal em USD e publica alertas no tópico `<name_prefix>-budget-alerts` para Finance/Platform. Por decisão formal (`ADR-021`), o Stage 01 **não** implanta revogação automática de IAM orientada a Billing (latência de 15–60 min torna a revogação tardia e arrisca derrubar cargas legítimas).
+   - **Scheduled Out-of-Band Sandbox Janitor (`enable_scheduled_janitor = true`, padrão `false`):** opcionalmente provisiona um **Cloud Run v2 Job + Cloud Scheduler horário** no `sandbox_project_id` rodando imagem digest-pinada (`@sha256:`) sob a SA `sandbox_janitor` (que continua **fora do Scion Hub**, preservando `INV-04`) para limpar apps `[CI]` e serviços `factory_ci=true` órfãos mesmo quando runners de CI falham antes do `if: always()`.
 
 ---
 

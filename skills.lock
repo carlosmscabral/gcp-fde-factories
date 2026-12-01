@@ -1,6 +1,6 @@
 # Auto-generated pinned skill lockfile (40-char Git SHAs and SHA-256 digests).
 schema_version: '1'
-generated_date_brt: '2026-11-24'
+generated_date_brt: '2026-12-01'
 layer0_baseline_lines:
   coordinator: 876
   architect: 206
@@ -11,49 +11,49 @@ layer0_baseline_lines:
 skills:
 - name: agent-state-continuity
   upstream_uri: gh://scion-frontiers/agent-team/agent-state-continuity
-  pinned_uri: gh://scion-frontiers/agent-team/agent-state-continuity@08faf48269da7d8dd0a20c4e5ca5093afb37495d
+  pinned_uri: gh://scion-frontiers/agent-team/agent-state-continuity@94e41614c8a679b4e59b1967f7a5c53229506556
   repository: scion-frontiers/agent-team
-  commit: 08faf48269da7d8dd0a20c4e5ca5093afb37495d
+  commit: 94e41614c8a679b4e59b1967f7a5c53229506556
   path: skills/agent-state-continuity/SKILL.md
   license: Apache-2.0
   lines: 48
-  sha256: 34f06e38544b46e46e62d2661eb5c23bee75f9d1037f998967f56a28751d5e55
+  sha256: 358776ac47d72b43e846ce7022249f63bac2b419f00294bb05419ca1a9cce1cb
 - name: artifact-durability
   upstream_uri: gh://scion-frontiers/agent-team/artifact-durability
-  pinned_uri: gh://scion-frontiers/agent-team/artifact-durability@08faf48269da7d8dd0a20c4e5ca5093afb37495d
+  pinned_uri: gh://scion-frontiers/agent-team/artifact-durability@94e41614c8a679b4e59b1967f7a5c53229506556
   repository: scion-frontiers/agent-team
-  commit: 08faf48269da7d8dd0a20c4e5ca5093afb37495d
+  commit: 94e41614c8a679b4e59b1967f7a5c53229506556
   path: skills/artifact-durability/SKILL.md
   license: Apache-2.0
-  lines: 120
-  sha256: 2cb41e8be33d84ca14c3405a1cb878e83c1b313c27fbdaca612176cb8addc1a3
+  lines: 122
+  sha256: 1c9f43b4886b27c8efde383a6c6fafd82fcd4a1045d2c8c5adc19cae477f9715
 - name: code-review
   upstream_uri: gh://scion-frontiers/agent-team/code-review
-  pinned_uri: gh://scion-frontiers/agent-team/code-review@08faf48269da7d8dd0a20c4e5ca5093afb37495d
+  pinned_uri: gh://scion-frontiers/agent-team/code-review@94e41614c8a679b4e59b1967f7a5c53229506556
   repository: scion-frontiers/agent-team
-  commit: 08faf48269da7d8dd0a20c4e5ca5093afb37495d
+  commit: 94e41614c8a679b4e59b1967f7a5c53229506556
   path: skills/code-review/SKILL.md
   license: Apache-2.0
-  lines: 416
-  sha256: 297d202758ef3b5b8aa1ad6261b7bdb210088451f35ea6b2bbfd8c6b043ce294
+  lines: 488
+  sha256: 2ce02eed5cfa0ff6ccdfe00c08cc9f91b30739879323c15db3bc377c5bcaf060
 - name: release-notes-daily
   upstream_uri: gh://scion-frontiers/agent-team/release-notes-daily
-  pinned_uri: gh://scion-frontiers/agent-team/release-notes-daily@08faf48269da7d8dd0a20c4e5ca5093afb37495d
+  pinned_uri: gh://scion-frontiers/agent-team/release-notes-daily@94e41614c8a679b4e59b1967f7a5c53229506556
   repository: scion-frontiers/agent-team
-  commit: 08faf48269da7d8dd0a20c4e5ca5093afb37495d
+  commit: 94e41614c8a679b4e59b1967f7a5c53229506556
   path: skills/release-notes-daily/SKILL.md
   license: Apache-2.0
   lines: 103
   sha256: ff1be93c81e5e99546664d2cb317375e7916829249518a89b3bba6f92139bf3c
 - name: software-engineering-process
   upstream_uri: gh://scion-frontiers/agent-team/software-engineering-process
-  pinned_uri: gh://scion-frontiers/agent-team/software-engineering-process@08faf48269da7d8dd0a20c4e5ca5093afb37495d
+  pinned_uri: gh://scion-frontiers/agent-team/software-engineering-process@94e41614c8a679b4e59b1967f7a5c53229506556
   repository: scion-frontiers/agent-team
-  commit: 08faf48269da7d8dd0a20c4e5ca5093afb37495d
+  commit: 94e41614c8a679b4e59b1967f7a5c53229506556
   path: skills/software-engineering-process/SKILL.md
   license: Apache-2.0
-  lines: 470
-  sha256: 537c8105ff9f15fc2a54c6979337b890ce406dc6dc3e55dbf0cf937f0a8457d2
+  lines: 485
+  sha256: 24af76b28bf35e4d1df6541456372157e3ab696e875d3128ac888526010cd9ef
 - name: api-and-interface-design
   upstream_uri: gh://addyosmani/agent-skills/api-and-interface-design
   pinned_uri: gh://addyosmani/agent-skills/api-and-interface-design@8c99fa36d90068c82d547f7c12a9d67a3e95f4ee
@@ -246,64 +246,64 @@ skills:
   delivery: image-vendored:/opt/gecx-foundry
 - name: google-agents-cli-adk-code
   upstream_uri: gh://google/agents-cli/skills/google-agents-cli-adk-code
-  pinned_uri: gh://google/agents-cli/skills/google-agents-cli-adk-code@2fa159a803aceec3b4df808901e53a08a6f1fb2a
+  pinned_uri: gh://google/agents-cli/skills/google-agents-cli-adk-code@ea7a3c9003d11514c5ba5a46a7ceaffb333e5b76
   repository: google/agents-cli
-  commit: 2fa159a803aceec3b4df808901e53a08a6f1fb2a
+  commit: ea7a3c9003d11514c5ba5a46a7ceaffb333e5b76
   path: skills/google-agents-cli-adk-code/SKILL.md
   license: Apache-2.0
   lines: 73
-  sha256: 32defdacf2860d0e352fa0bb9fc1f42956bc307f7b9b7e6cba5e333f03787606
+  sha256: 10ccd81eeba7cf3baafe9e575d699f698a78cb19de473cc7bea85e3990469f1e
 - name: google-agents-cli-deploy
   upstream_uri: gh://google/agents-cli/skills/google-agents-cli-deploy
-  pinned_uri: gh://google/agents-cli/skills/google-agents-cli-deploy@2fa159a803aceec3b4df808901e53a08a6f1fb2a
+  pinned_uri: gh://google/agents-cli/skills/google-agents-cli-deploy@ea7a3c9003d11514c5ba5a46a7ceaffb333e5b76
   repository: google/agents-cli
-  commit: 2fa159a803aceec3b4df808901e53a08a6f1fb2a
+  commit: ea7a3c9003d11514c5ba5a46a7ceaffb333e5b76
   path: skills/google-agents-cli-deploy/SKILL.md
   license: Apache-2.0
-  lines: 447
-  sha256: 4a6ec30ef88bf4f16e73775a377936228783de20c0cd6cbd6d5ef013a4dc22e9
+  lines: 448
+  sha256: b1b4aad1f542926c4ac2037bbbbe2102ec4b1fde6e6075fa85dd330569857d93
 - name: google-agents-cli-eval
   upstream_uri: gh://google/agents-cli/skills/google-agents-cli-eval
-  pinned_uri: gh://google/agents-cli/skills/google-agents-cli-eval@2fa159a803aceec3b4df808901e53a08a6f1fb2a
+  pinned_uri: gh://google/agents-cli/skills/google-agents-cli-eval@ea7a3c9003d11514c5ba5a46a7ceaffb333e5b76
   repository: google/agents-cli
-  commit: 2fa159a803aceec3b4df808901e53a08a6f1fb2a
+  commit: ea7a3c9003d11514c5ba5a46a7ceaffb333e5b76
   path: skills/google-agents-cli-eval/SKILL.md
   license: Apache-2.0
   lines: 399
-  sha256: bc927ef42f7f60760dc00af93675cc58a3a1cdb5b8e1309ceee635aaf2f3a0f4
+  sha256: 8310c7bd79d50fc9581bf13b64722e6682fa2d6ddad3ca375cf075ff3f9e626d
 - name: google-agents-cli-observability
   upstream_uri: gh://google/agents-cli/skills/google-agents-cli-observability
-  pinned_uri: gh://google/agents-cli/skills/google-agents-cli-observability@2fa159a803aceec3b4df808901e53a08a6f1fb2a
+  pinned_uri: gh://google/agents-cli/skills/google-agents-cli-observability@ea7a3c9003d11514c5ba5a46a7ceaffb333e5b76
   repository: google/agents-cli
-  commit: 2fa159a803aceec3b4df808901e53a08a6f1fb2a
+  commit: ea7a3c9003d11514c5ba5a46a7ceaffb333e5b76
   path: skills/google-agents-cli-observability/SKILL.md
   license: Apache-2.0
-  lines: 164
-  sha256: d6bfd56846dd7344699d86c4883c768aac883e344f7745c61f8fca8c115f105a
+  lines: 162
+  sha256: ee567041349649d0420fbeca4207e8d191340a10b3b895405cb9a64ad262f442
 - name: google-agents-cli-publish
   upstream_uri: gh://google/agents-cli/skills/google-agents-cli-publish
-  pinned_uri: gh://google/agents-cli/skills/google-agents-cli-publish@2fa159a803aceec3b4df808901e53a08a6f1fb2a
+  pinned_uri: gh://google/agents-cli/skills/google-agents-cli-publish@ea7a3c9003d11514c5ba5a46a7ceaffb333e5b76
   repository: google/agents-cli
-  commit: 2fa159a803aceec3b4df808901e53a08a6f1fb2a
+  commit: ea7a3c9003d11514c5ba5a46a7ceaffb333e5b76
   path: skills/google-agents-cli-publish/SKILL.md
   license: Apache-2.0
   lines: 212
-  sha256: 5795cc90f27b2f2b8332c5148eb3719c475a298388e339e4a576ed4c5ebcb9a9
+  sha256: 13cfadd96a2ade685b47b977cb1259ee7f0e793854fa4162886a6b12f9871e62
 - name: google-agents-cli-scaffold
   upstream_uri: gh://google/agents-cli/skills/google-agents-cli-scaffold
-  pinned_uri: gh://google/agents-cli/skills/google-agents-cli-scaffold@2fa159a803aceec3b4df808901e53a08a6f1fb2a
+  pinned_uri: gh://google/agents-cli/skills/google-agents-cli-scaffold@ea7a3c9003d11514c5ba5a46a7ceaffb333e5b76
   repository: google/agents-cli
-  commit: 2fa159a803aceec3b4df808901e53a08a6f1fb2a
+  commit: ea7a3c9003d11514c5ba5a46a7ceaffb333e5b76
   path: skills/google-agents-cli-scaffold/SKILL.md
   license: Apache-2.0
-  lines: 268
-  sha256: 055359e7a325bf104a2a3fca8f54865fa5f6f680f8b6df6e1115127fde53d4c1
+  lines: 279
+  sha256: 5ee5de8b3b155a329c87e3c85c0fae8c2986e4f323d89c55c8b12e65277d728d
 - name: google-agents-cli-workflow
   upstream_uri: gh://google/agents-cli/skills/google-agents-cli-workflow
-  pinned_uri: gh://google/agents-cli/skills/google-agents-cli-workflow@2fa159a803aceec3b4df808901e53a08a6f1fb2a
+  pinned_uri: gh://google/agents-cli/skills/google-agents-cli-workflow@ea7a3c9003d11514c5ba5a46a7ceaffb333e5b76
   repository: google/agents-cli
-  commit: 2fa159a803aceec3b4df808901e53a08a6f1fb2a
+  commit: ea7a3c9003d11514c5ba5a46a7ceaffb333e5b76
   path: skills/google-agents-cli-workflow/SKILL.md
   license: Apache-2.0
   lines: 338
-  sha256: 16f66ee2e7d3b7ae745725cff98b5b09b284825549beb311c6afcb8b5e810d3c
+  sha256: 666376c6c8872d6c8b4794861af95195ec5a893e9b7c15e637f48493bbed7f6a

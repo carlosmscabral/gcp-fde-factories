@@ -1,45 +1,40 @@
 # Closed compatibility matrix governing tested upstream versions (default pack: gecx).
 # Pack-specific matrices live under packs/<pack>/compat.yaml and take precedence during builds.
 # bootstrap-hub-project.sh rejects any Hub whose scion version is not in scion.tested.
-schema_version: "1"
+schema_version: '1'
 pack: gecx
-pack_version: "0.5.0"
-
+pack_version: 0.8.0
 scion:
   tested:
-    - "v0.4.0-preview.4"
-    - "v0.4.0-preview.3"
-  binary_url: "https://github.com/GoogleCloudPlatform/scion/releases/download/v0.4.0-preview.4/scion-linux-amd64.tar.gz"
-  binary_sha256: "0eaac10191dd948906c0957c78fdfd96eeef0a6e7cc56e3e30d2d728144ca5b9"
-  downgrade_floor: "nightly-20261126"
+  - v0.4.0-preview.5
+  - v0.4.0-preview.4
+  binary_url: https://github.com/GoogleCloudPlatform/scion/releases/download/v0.4.0-preview.5/scion-linux-amd64.tar.gz
+  binary_sha256: 156b3fe2c4c60f7d8d9e0489c80e6ada441029d31e6566157611f7c04e0984a6
+  downgrade_floor: nightly-20261129
   experiments_required: []
-
 agent_team:
-  repository: "scion-frontiers/agent-team"
-  commit: "08faf48269da7d8dd0a20c4e5ca5093afb37495d"
-  license: "Apache-2.0"
-  skills_lock: "skills.lock"
-
+  repository: scion-frontiers/agent-team
+  commit: 94e41614c8a679b4e59b1967f7a5c53229506556
+  license: Apache-2.0
+  skills_lock: skills.lock
 toolchain:
   cxas_scrapi:
-    pip_version: "1.11.0"
-    repository: "GoogleCloudPlatform/cxas-scrapi"
-    skill_commit: "f55e877638dfc07879aad4082abc35c34f18359c"
-    license: "Apache-2.0"
-
+    pip_version: 1.11.0
+    repository: GoogleCloudPlatform/cxas-scrapi
+    skill_commit: f55e877638dfc07879aad4082abc35c34f18359c
+    license: Apache-2.0
 images:
-  # Stage 03 --mode rebuild builds and publishes real customer AR digests via deploy/03-hub-bootstrap/cloudbuild.yaml.
-  core-gcp-fde-base: "us-central1-docker.pkg.dev/REPLACE_HUB_PROJECT/factory-images/core-gcp-fde-base@sha256:a1cbe2bd7401cff34b6da924428f57646c66004c1024d26e6f38e8c0ecdf9333"
-  gecx-runtime: "us-central1-docker.pkg.dev/REPLACE_HUB_PROJECT/factory-images/gecx-runtime@sha256:730282ce9892339455780aaefb68c7d53cc9daa7bb2e9ea0d146e1626510ec1b"
-
+  core-gcp-fde-base: us-central1-docker.pkg.dev/REPLACE_HUB_PROJECT/factory-images/core-gcp-fde-base@sha256:a1cbe2bd7401cff34b6da924428f57646c66004c1024d26e6f38e8c0ecdf9333
+  gecx-runtime: us-central1-docker.pkg.dev/REPLACE_HUB_PROJECT/factory-images/gecx-runtime@sha256:730282ce9892339455780aaefb68c7d53cc9daa7bb2e9ea0d146e1626510ec1b
 models:
-  antigravity_default: "gemini-4-neon-high"
-  antigravity_reviewer_alt: "gemini-4-carbon-high"
-  antigravity_fast: "gemini-4-hydrogen-medium"
-  claude_default: "claude-opus-5-5"
-  claude_fast: "claude-sonnet-5-5"
-
+  antigravity_default: gemini-4-neon-high
+  antigravity_reviewer_alt: gemini-4-carbon-high
+  antigravity_fast: gemini-4-hydrogen-medium
+  claude_default: claude-opus-5-5
+  claude_fast: claude-sonnet-5-5
 canary:
-  run_id: "phase1b-gcp-validation-2026-11-22"
-  date_brt: "2026-11-22"
-  notes: "Passed live-gcp-verified E2E (70.34s), negative security gates, internal Cloud Build rebuild (1m55s), and 68.6s IAM kill-switch in isolated GCP validation projects."
+  run_id: phase1b-gcp-validation-2026-11-22
+  date_brt: '2026-11-22'
+  notes: Passed live-gcp-verified E2E (70.34s), negative security gates, internal
+    Cloud Build rebuild (1m55s), and 68.6s IAM kill-switch in isolated GCP validation
+    projects.

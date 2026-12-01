@@ -15,13 +15,18 @@ ALLOWED_LICENSES = {"MIT", "Apache-2.0"}
 FLOATING_GH_URL_RE = re.compile(r"https://github\.com/[^\s\"'`]+/(?:tree|blob)/(?:main|master|HEAD)\b")
 
 
-def verify_skills_lock(lock_path: pathlib.Path) -> list[str]:
-    """Validates every entry in skills.lock for 40-char SHA, SHA-256 digest, and OSS license."""
+def verify_skills_lock(lock_path: pathlib.Path, compat_path: pathlib.Path | None = None) -> list[str]:
+    """Validates every entry in skills.lock for 40-char SHA, SHA-256 digest, OSS license, and compat alignment."""
     errors: list[str] = []
     data = load_yaml(lock_path)
     skills = data.get("skills")
     if not isinstance(skills, list) or not skills:
         return ["skills.lock must contain a non-empty 'skills' list."]
+
+    expected_team_commit = ""
+    if compat_path and compat_path.exists():
+        compat = load_yaml(compat_path)
+        expected_team_commit = str((compat.get("agent_team") or {}).get("commit") or "")
 
     seen_names: set[str] = set()
     for idx, entry in enumerate(skills):
@@ -37,6 +42,12 @@ def verify_skills_lock(lock_path: pathlib.Path) -> list[str]:
         pinned_uri = str(entry.get("pinned_uri", ""))
         if commit not in pinned_uri:
             errors.append(f"Skill '{name}' pinned_uri '{pinned_uri}' does not embed its 40-char SHA.")
+
+        if expected_team_commit and str(entry.get("repository", "")) == "scion-frontiers/agent-team":
+            if commit != expected_team_commit:
+                errors.append(
+                    f"Skill '{name}' commit '{commit}' != compat.yaml agent_team.commit '{expected_team_commit}'."
+                )
 
         digest = str(entry.get("sha256", ""))
         if not SHA256_RE.match(digest):

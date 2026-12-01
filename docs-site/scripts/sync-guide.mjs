@@ -1,14 +1,18 @@
-// Splits ../docs/AGENT_AUTHORING_AND_OPERATIONS.md into clean Starlight pages under src/content/docs/
-// so the single Markdown guide in docs/ and the Astro Starlight site stay 100% in sync without drift.
+// Splits ../docs/AGENT_AUTHORING_AND_OPERATIONS.md and ingests core operational guides into
+// Starlight pages under src/content/docs/ with source-accurate editUrl frontmatter.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const guidePath = path.resolve(rootDir, '..', 'docs', 'AGENT_AUTHORING_AND_OPERATIONS.md');
+const repoRoot = path.resolve(rootDir, '..');
+const guidePath = path.join(repoRoot, 'docs', 'AGENT_AUTHORING_AND_OPERATIONS.md');
 const contentRoot = path.join(rootDir, 'src', 'content', 'docs');
-const GITHUB_BLOB = 'https://github.com/carlosmscabral/gcp-fde-factories/blob/main';
-const BASE = '/gcp-fde-factories';
+const ghRepo = process.env.GITHUB_REPOSITORY || 'carlosmscabral/gcp-fde-factories';
+const repoUrl = process.env.DOCS_REPO_URL || `https://github.com/${ghRepo}`;
+const GITHUB_BLOB = `${repoUrl}/blob/main`;
+const GITHUB_EDIT = `${repoUrl}/edit/main`;
+const BASE = (process.env.DOCS_BASE_PATH || `/${ghRepo.split('/')[1]}`).replace(/\/$/, '');
 
 const PAGE_SPEC = [
   {
@@ -112,6 +116,51 @@ const PAGE_SPEC = [
   },
 ];
 
+const REFERENCE_DOCS = [
+  {
+    slug: 'guias/hands-on-walkthrough',
+    sourceRel: 'docs/HANDS_ON_WALKTHROUGH.md',
+    title: 'Hands-On Walkthrough (Zero → Teardown $0)',
+    description: 'Roteiro prático fim a fim para packs generic, adk e gecx pareado com scripts/hands-on-walkthrough.sh.',
+  },
+  {
+    slug: 'guias/platform-hub-setup',
+    sourceRel: 'docs/PLATFORM_HUB_SETUP.md',
+    title: 'Platform Hub Setup (1 Hub → N Factories)',
+    description: 'Separação Phase A (platform-init 1x) vs. Phase B (apply Nx) e isolamento entre múltiplas fábricas no mesmo Hub.',
+  },
+  {
+    slug: 'guias/landing-zone-requirements',
+    sourceRel: 'docs/CUSTOMER_LANDING_ZONE_REQUIREMENTS.md',
+    title: 'Landing Zone & Org Policies',
+    description: 'Requisitos de Landing Zone GCP, topologias 3/2/1 projetos, APIs, Custom Roles e Split-SA.',
+  },
+  {
+    slug: 'guias/enterprise-prerequisites',
+    sourceRel: 'deploy/ENTERPRISE_PREREQUISITES.md',
+    title: 'Enterprise Prerequisites Checklist',
+    description: 'Checklist pré-deploy de Org Policies, CMEK, Shared VPC, WIF e cotas Vertex AI.',
+  },
+  {
+    slug: 'guias/invariantes',
+    sourceRel: 'docs/INVARIANTS.md',
+    title: 'Invariantes Arquiteturais',
+    description: 'Registro completo de invariantes arquiteturais rastreados a ADRs, código e testes automatizados.',
+  },
+  {
+    slug: 'guias/hillclimbing-charter',
+    sourceRel: 'docs/HILLCLIMBING_CHARTER.md',
+    title: 'Hillclimbing Qualification Charter',
+    description: 'Carta de qualificação E2E live no GCP, scorecard e disciplina de teardown até $0.',
+  },
+  {
+    slug: 'guias/adrs',
+    sourceRel: 'docs/adr/README.md',
+    title: 'Índice de Architecture Decision Records (ADRs)',
+    description: 'Mapa de dependências, terminologia canônica e índice completo dos ADRs do projeto.',
+  },
+];
+
 function convertGitHubAlertsToStarlightAsides(markdown) {
   const lines = markdown.split('\n');
   const out = [];
@@ -143,41 +192,70 @@ function convertGitHubAlertsToStarlightAsides(markdown) {
   return out.join('\n');
 }
 
-function rewriteLinksAndImages(markdown) {
+function rewriteGuideLinksAndImages(markdown) {
   let text = markdown;
-
-  // Rewrite local guide images -> public/assets served under base URL.
   text = text.replace(/!\[([^\]]*)\]\(assets\/([^)]+)\)/g, `![$1](${BASE}/assets/$2)`);
-
-  // Rewrite interactive HTML walkthroughs -> public/interactive served under base URL.
   text = text.replace(
     /\]\((gcp-factory-architectures\.html|hillclimbing-dashboard\.html)\)/g,
     `](${BASE}/interactive/$1)`,
   );
-
-  // Rewrite internal chapter prose references.
   text = text.replace(/\(veja o Capítulo 9\)/g, `([veja Harnesses & Docker](${BASE}/scion/harnesses-modelos-docker/))`);
 
-  // Rewrite relative repo docs/skill links to canonical GitHub blob URLs.
-  const repoLinkRewrites = [
+  const internalMap = [
+    ['HANDS_ON_WALKTHROUGH.md', `${BASE}/guias/hands-on-walkthrough/`],
+    ['PLATFORM_HUB_SETUP.md', `${BASE}/guias/platform-hub-setup/`],
+    ['CUSTOMER_LANDING_ZONE_REQUIREMENTS.md', `${BASE}/guias/landing-zone-requirements/`],
+    ['../deploy/ENTERPRISE_PREREQUISITES.md', `${BASE}/guias/enterprise-prerequisites/`],
+    ['INVARIANTS.md', `${BASE}/guias/invariantes/`],
+    ['HILLCLIMBING_CHARTER.md', `${BASE}/guias/hillclimbing-charter/`],
+    ['adr/README.md', `${BASE}/guias/adrs/`],
     ['../core-gcp-fde/skills/factory-onboard/SKILL.md', `${GITHUB_BLOB}/core-gcp-fde/skills/factory-onboard/SKILL.md`],
-    ['../deploy/ENTERPRISE_PREREQUISITES.md', `${GITHUB_BLOB}/deploy/ENTERPRISE_PREREQUISITES.md`],
-    ['HANDS_ON_WALKTHROUGH.md', `${GITHUB_BLOB}/docs/HANDS_ON_WALKTHROUGH.md`],
-    ['PLATFORM_HUB_SETUP.md', `${GITHUB_BLOB}/docs/PLATFORM_HUB_SETUP.md`],
-    ['CUSTOMER_LANDING_ZONE_REQUIREMENTS.md', `${GITHUB_BLOB}/docs/CUSTOMER_LANDING_ZONE_REQUIREMENTS.md`],
-    ['INVARIANTS.md', `${GITHUB_BLOB}/docs/INVARIANTS.md`],
-    ['HILLCLIMBING_CHARTER.md', `${GITHUB_BLOB}/docs/HILLCLIMBING_CHARTER.md`],
-    ['adr/README.md', `${GITHUB_BLOB}/docs/adr/README.md`],
   ];
-  for (const [rel, abs] of repoLinkRewrites) {
-    text = text.replaceAll(`](${rel})`, `](${abs})`);
+  for (const [rel, target] of internalMap) {
+    text = text.replaceAll(`](${rel})`, `](${target})`);
   }
-
   return text;
 }
 
+function rewriteRelativeLinksToGitHub(markdown, sourceRel) {
+  const sourceDir = path.posix.dirname(sourceRel);
+  // Rewrite markdown links `[label](relative/path)` outside code fences so Starlight link checker passes cleanly.
+  const lines = markdown.split('\n');
+  let inFence = false;
+  return lines
+    .map((line) => {
+      if (/^\s*(```|~~~)/.test(line)) {
+        inFence = !inFence;
+        return line;
+      }
+      if (inFence) return line;
+      return line.replace(/(!?\[[^\]]*\]\()([^)\s]+)(\))/g, (full, pre, rawHref, post) => {
+        if (
+          rawHref.startsWith('#') ||
+          rawHref.startsWith('http://') ||
+          rawHref.startsWith('https://') ||
+          rawHref.startsWith('mailto:') ||
+          rawHref.startsWith('/')
+        ) {
+          return full;
+        }
+        const [pathPart, hashPart] = rawHref.split('#');
+        if (!pathPart) return full;
+        const resolved = path.posix.normalize(path.posix.join(sourceDir, pathPart));
+        if (resolved.startsWith('docs/assets/') && resolved.endsWith('.png')) {
+          return `${pre}${BASE}/assets/${path.posix.basename(resolved)}${post}`;
+        }
+        if (resolved === 'docs/gcp-factory-architectures.html' || resolved === 'docs/hillclimbing-dashboard.html') {
+          return `${pre}${BASE}/interactive/${path.posix.basename(resolved)}${post}`;
+        }
+        const hashSuffix = hashPart ? `#${hashPart}` : '';
+        return `${pre}${GITHUB_BLOB}/${resolved}${hashSuffix}${post}`;
+      });
+    })
+    .join('\n');
+}
+
 function stripLeadingSectionHeader(chunk) {
-  // Remove redundant top H1/H2/H3 matching Starlight's generated page title and trailing horizontal rules.
   const lines = chunk.trim().split('\n');
   if (lines.length && /^#{1,3}\s+(Capítulo \d+|Apêndice A|12\.3|12\.4)/.test(lines[0])) {
     lines.shift();
@@ -187,6 +265,17 @@ function stripLeadingSectionHeader(chunk) {
   }
   while (lines.length && (lines[lines.length - 1].trim() === '' || lines[lines.length - 1].trim() === '---')) {
     lines.pop();
+  }
+  return lines.join('\n');
+}
+
+function stripLeadingH1(markdown) {
+  const lines = markdown.trim().split('\n');
+  if (lines.length && /^#\s+/.test(lines[0])) {
+    lines.shift();
+  }
+  while (lines.length && lines[0].trim() === '') {
+    lines.shift();
   }
   return lines.join('\n');
 }
@@ -208,12 +297,13 @@ for (const spec of PAGE_SPEC) {
     body = body.replace(/^#### /gm, '## ');
   }
   body = convertGitHubAlertsToStarlightAsides(body);
-  body = rewriteLinksAndImages(body);
+  body = rewriteGuideLinksAndImages(body);
 
   const frontmatter = [
     '---',
     `title: "${spec.title.replaceAll('"', '\\"')}"`,
     `description: "${spec.description.replaceAll('"', '\\"')}"`,
+    `editUrl: "${GITHUB_EDIT}/docs/AGENT_AUTHORING_AND_OPERATIONS.md"`,
     '---',
     '',
   ].join('\n');
@@ -223,4 +313,26 @@ for (const spec of PAGE_SPEC) {
   fs.writeFileSync(outPath, `${frontmatter}${body}\n`, 'utf8');
 }
 
-console.log(`[sync-guide] Generated ${PAGE_SPEC.length} Starlight pages from docs/AGENT_AUTHORING_AND_OPERATIONS.md.`);
+for (const doc of REFERENCE_DOCS) {
+  const srcPath = path.join(repoRoot, doc.sourceRel);
+  let body = stripLeadingH1(fs.readFileSync(srcPath, 'utf8'));
+  body = convertGitHubAlertsToStarlightAsides(body);
+  body = rewriteRelativeLinksToGitHub(body, doc.sourceRel);
+
+  const frontmatter = [
+    '---',
+    `title: "${doc.title.replaceAll('"', '\\"')}"`,
+    `description: "${doc.description.replaceAll('"', '\\"')}"`,
+    `editUrl: "${GITHUB_EDIT}/${doc.sourceRel}"`,
+    '---',
+    '',
+  ].join('\n');
+
+  const outPath = path.join(contentRoot, `${doc.slug}.md`);
+  fs.mkdirSync(path.dirname(outPath), { recursive: true });
+  fs.writeFileSync(outPath, `${frontmatter}${body}\n`, 'utf8');
+}
+
+console.log(
+  `[sync-guide] Generated ${PAGE_SPEC.length} guide pages + ${REFERENCE_DOCS.length} operational reference pages.`,
+);

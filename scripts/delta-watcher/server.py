@@ -11,7 +11,8 @@ import logging
 import os
 import pathlib
 import sys
-from dataclasses import dataclass
+import threading
+from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
@@ -39,6 +40,7 @@ class WatcherRuntime:
     adapter: TrackerAdapter
     state_store: StateStore
     notifier: HubNotifier | None
+    tick_lock: threading.Lock = field(default_factory=threading.Lock)
 
 
 def _env_bool(name: str, default: bool) -> bool:
@@ -151,9 +153,13 @@ def create_handler(runtime: WatcherRuntime) -> type[BaseHTTPRequestHandler]:
             self._write_json(404, {"error": "not_found"})
 
         def do_POST(self) -> None:
-            """Executes one optimistic-concurrency polling tick on POST /tick."""
+            """Executes one serialized optimistic-concurrency polling tick on POST /tick."""
             if self.path.split("?", 1)[0] != "/tick":
                 self._write_json(404, {"error": "not_found"})
+                return
+            if not runtime.tick_lock.acquire(blocking=False):
+                LOG.warning(json.dumps({"event": "delta_watcher_busy", "repo": runtime.repo_slug}))
+                self._write_json(409, {"error": "tick_in_progress", "detail": "Another tick is currently executing."})
                 return
             try:
                 result = run_tick(
@@ -171,6 +177,8 @@ def create_handler(runtime: WatcherRuntime) -> type[BaseHTTPRequestHandler]:
             except Exception as exc:
                 LOG.error(json.dumps({"event": "delta_watcher_error", "error": str(exc)}))
                 self._write_json(502, {"error": "tick_failed", "detail": str(exc)})
+            finally:
+                runtime.tick_lock.release()
 
     return DeltaWatcherHandler
 

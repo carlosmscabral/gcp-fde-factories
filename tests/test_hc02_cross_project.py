@@ -36,7 +36,7 @@ def _load_parse_hub_project() -> Any:
 
 def test_hc02_stage01_gke_node_adk_runtime_and_ge_manage_iam() -> None:
     """Locks in HC02-F4 (gke_node SA), HC02-F7 (vpc_name), HC02-F10 (adk_runtime SA), and HC02-F12 (agents.manage)."""
-    iam_tf = (REPO_ROOT / "deploy/01-landing-zone/iam.tf").read_text(encoding="utf-8")
+    iam_tf = "\n".join(p.read_text(encoding="utf-8") for p in sorted((REPO_ROOT / "deploy/01-landing-zone").glob("iam*.tf")))
     outputs_tf = (REPO_ROOT / "deploy/01-landing-zone/outputs.tf").read_text(encoding="utf-8")
 
     for res_name in (
@@ -91,11 +91,7 @@ def test_hc02_cross_project_quota_project_and_headless_sa_bootstrap(tmp_path: pa
     assert rendered["env"]["GOOGLE_CLOUD_PROJECT"] == "demo-inf"
     assert rendered["env"]["GOOGLE_CLOUD_QUOTA_PROJECT"] == "demo-inf"
 
-    boot_sh = (
-        (REPO_ROOT / "deploy/03-hub-bootstrap/bootstrap-hub-project.sh").read_text(encoding="utf-8")
-        + "\n"
-        + (REPO_ROOT / "deploy/03-hub-bootstrap/lib/hub_api.sh").read_text(encoding="utf-8")
-    )
+    boot_sh = ("\n".join(p.read_text(encoding="utf-8") for p in [REPO_ROOT / "deploy/03-hub-bootstrap/bootstrap-hub-project.sh", *sorted((REPO_ROOT / "deploy/03-hub-bootstrap/lib").glob("*.sh"))]))
     assert "resolve_project_id()" in boot_sh
     assert "GOOGLE_CLOUD_QUOTA_PROJECT=" in boot_sh
 

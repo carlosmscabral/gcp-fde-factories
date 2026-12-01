@@ -1,5 +1,5 @@
 # Stage 02 HA GKE contract bridge for official GoogleCloudPlatform/scion Helm and Terraform stacks.
-# Verified on HC-01/HC-02/HC-11 (F1/F9/F18/F20/F22/F25) targeting var.scion_version (default v0.4.0-preview.4):
+# Verified on HC-01/HC-02/HC-11 (F1/F9/F18/F20/F22/F25) targeting var.scion_version (default v0.4.0-preview.5):
 #   - Helm chart: deploy/helm/scion-hub (non-root hub-gke image from image-build/cloudbuild-hub-gke.yaml)
 #   - Terraform configurations: deploy/terraform/configurations/{shared-infra,hub-gke}
 # Validates Stage 01 inputs and emits the normalized GKE runtime contract for operator deployment.
@@ -29,7 +29,7 @@ locals {
     oidc_allowed_gcp_projects   = var.enable_delta_watcher ? [var.hub_project_id] : []
     gke_dns_control_plane       = true
     hub_db_persistence          = "pvc-or-cloudsql-required"
-    shared_dir_storage_class    = "standard-rwx"
+    shared_dir_storage_class    = var.shared_dir_storage_class
     in_cluster_hub_tls_required = true
     agent_namespace             = "scion"
     required_k8s_rbac           = ["serviceaccounts:get,list,watch"]

@@ -25,7 +25,7 @@
   "properties": {
     "schema_version": { "type": "string", "const": "1" },
     "slug": { "type": "string", "pattern": "^[a-z][a-z0-9-]{1,32}$" },
-    "pack": { "type": "string", "enum": ["gecx", "adk", "generic"] },
+    "pack": { "type": "string", "pattern": "^[a-z0-9-]+$" },
     "pack_version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$" },
     "track": { "type": "string", "enum": ["express", "complete"] },
     "existing_hub": { "type": "boolean" },
@@ -94,7 +94,7 @@
         "base_branch": { "type": "string", "pattern": "^[A-Za-z0-9._/-]{1,80}$" },
         "branch_pattern": { "type": "string", "pattern": "^[^\\r\\n`]{1,80}$" },
         "commit_convention": { "type": "string", "pattern": "^[^\\r\\n`]{1,80}$" },
-        "ci_platform": { "type": "string", "enum": ["github-actions", "azure-devops", "gitlab-ci", "none"] },
+        "ci_platform": { "type": "string", "enum": ["github-actions", "azure-devops", "gitlab-ci", "jenkins", "none"] },
         "pr_template": { "type": ["string", "null"], "pattern": "^[^\\r\\n`]{1,160}$" },
         "workflows": { "type": "array", "items": { "type": "string", "pattern": "^[^\\r\\n`]{1,160}$" }, "default": [] },
         "has_codeowners": { "type": "boolean" }
@@ -108,7 +108,8 @@
         "build": { "type": "string", "pattern": "^[^\\r\\n`]{0,200}$" },
         "lint": { "type": "string", "pattern": "^[^\\r\\n`]{1,200}$" },
         "test": { "type": "string", "pattern": "^[^\\r\\n`]{1,200}$" },
-        "e2e": { "type": "string", "pattern": "^[^\\r\\n`]{0,200}$" }
+        "e2e": { "type": "string", "pattern": "^[^\\r\\n`]{0,200}$" },
+        "teardown": { "type": "string", "pattern": "^[^\\r\\n`]{0,200}$" }
       }
     },
     "detected_binaries": {
@@ -117,17 +118,11 @@
     },
     "missing_binaries": {
       "type": "array",
-      "items": {
-        "type": "string",
-        "enum": ["poetry", "ruff", "mypy", "node", "npm", "pnpm", "eslint", "go", "jdk", "mvn"]
-      }
+      "items": { "type": "string", "pattern": "^[a-z][a-z0-9+._-]{0,31}$" }
     },
     "heavy_test_binaries": {
       "type": "array",
-      "items": {
-        "type": "string",
-        "enum": ["playwright", "playwright-node", "jdk", "mvn"]
-      },
+      "items": { "type": "string", "pattern": "^[a-z][a-z0-9+._-]{0,31}$" },
       "default": []
     },
     "ai_files_detected": { "type": "array", "items": { "type": "string", "pattern": "^[^\\r\\n`]{1,160}$" }, "default": [] },

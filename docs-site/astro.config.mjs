@@ -3,15 +3,22 @@ import { defineConfig } from 'astro/config';
 import starlight from '@astrojs/starlight';
 import starlightLinksValidator from 'starlight-links-validator';
 
+const ghRepo = process.env.GITHUB_REPOSITORY || 'carlosmscabral/gcp-fde-factories';
+const [ghOwner, ghName] = ghRepo.split('/');
+const site = process.env.DOCS_SITE_URL || `https://${ghOwner}.github.io`;
+const base = process.env.DOCS_BASE_PATH || `/${ghName}`;
+const repoUrl = process.env.DOCS_REPO_URL || `https://github.com/${ghRepo}`;
+const ogImage = `${site.replace(/\/$/, '')}${base.replace(/\/$/, '')}/assets/hero_banner.png`;
+
 // Astro + Starlight configuration modeled on GoogleCloudPlatform/scion docs-site.
 export default defineConfig({
-  site: 'https://carlosmscabral.github.io',
-  base: '/gcp-fde-factories',
+  site,
+  base,
   integrations: [
     starlight({
       title: 'gcp-fde-factories',
       description:
-        'Guia didático visual (0 → 100) do Google Cloud Scion v0.4.0-preview.4 e da plataforma gcp-fde-factories.',
+        'Guia didático visual (0 → 100) do Google Cloud Scion v0.4.0-preview.5 e da plataforma gcp-fde-factories.',
       defaultLocale: 'root',
       locales: {
         root: {
@@ -23,34 +30,30 @@ export default defineConfig({
       customCss: ['./src/styles/custom.css'],
       plugins: [
         starlightLinksValidator({
-          exclude: ['/gcp-fde-factories/interactive/**'],
+          exclude: [`${base.replace(/\/$/, '')}/interactive/**`],
         }),
       ],
       social: [
         {
           icon: 'github',
           label: 'GitHub',
-          href: 'https://github.com/carlosmscabral/gcp-fde-factories',
+          href: repoUrl,
         },
       ],
       editLink: {
-        baseUrl: 'https://github.com/carlosmscabral/gcp-fde-factories/edit/main/docs-site/',
+        baseUrl: `${repoUrl}/edit/main/docs-site/`,
       },
       head: [
-        {
-          tag: 'link',
-          attrs: {
-            rel: 'stylesheet',
-            href: 'https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&display=swap',
-          },
-        },
+        { tag: 'meta', attrs: { property: 'og:image', content: ogImage } },
+        { tag: 'meta', attrs: { name: 'twitter:card', content: 'summary_large_image' } },
+        { tag: 'meta', attrs: { name: 'twitter:image', content: ogImage } },
         {
           tag: 'script',
           attrs: { type: 'module' },
           content: `
             const blocks = document.querySelectorAll('pre[data-language="mermaid"]');
             if (blocks.length > 0) {
-              import('https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs')
+              import('https://cdn.jsdelivr.net/npm/mermaid@11.6.0/dist/mermaid.esm.min.mjs')
                 .then(({ default: mermaid }) => {
                   mermaid.initialize({
                     startOnLoad: false,
@@ -115,7 +118,19 @@ export default defineConfig({
           ],
         },
         {
-          label: 'Referência & Guias',
+          label: 'Guias Operacionais & Governança',
+          items: [
+            { label: 'Hands-On Walkthrough (Zero → $0)', slug: 'guias/hands-on-walkthrough' },
+            { label: 'Platform Hub Setup (1 Hub → N)', slug: 'guias/platform-hub-setup' },
+            { label: 'Landing Zone & Org Policies', slug: 'guias/landing-zone-requirements' },
+            { label: 'Enterprise Prerequisites', slug: 'guias/enterprise-prerequisites' },
+            { label: 'Invariantes Arquiteturais', slug: 'guias/invariantes' },
+            { label: 'Hillclimbing Charter', slug: 'guias/hillclimbing-charter' },
+            { label: 'Índice de ADRs', slug: 'guias/adrs' },
+          ],
+        },
+        {
+          label: 'Referência & Dashboards',
           items: [
             { label: 'Glossário, Prefixos & Ledger HC-01–15', slug: 'referencia/glossario-e-prefixos' },
             { label: 'ADRs, Invariantes & Dashboards', slug: 'referencia/guias-e-adrs' },

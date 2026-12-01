@@ -48,13 +48,13 @@ variable "machine_type" {
 variable "scion_version" {
   description = "Pinned Scion release tag matching compat.yaml (never floating latest)."
   type        = string
-  default     = "v0.4.0-preview.4"
+  default     = "v0.4.0-preview.5"
 }
 
 variable "scion_binary_sha256" {
   description = "Pinned SHA-256 hex digest of scion-linux-amd64.tar.gz matching compat.yaml (verified offline before extraction)."
   type        = string
-  default     = "0eaac10191dd948906c0957c78fdfd96eeef0a6e7cc56e3e30d2d728144ca5b9"
+  default     = "156b3fe2c4c60f7d8d9e0489c80e6ada441029d31e6566157611f7c04e0984a6"
 
   validation {
     condition     = can(regex("^[0-9a-f]{64}$", var.scion_binary_sha256))
@@ -114,6 +114,18 @@ variable "boot_disk_kms_key_self_link" {
   default     = null
 }
 
+variable "deletion_protection" {
+  description = "If true, enables GCE deletion protection on the Lite Single-VM Hub instance (recommended in production; keep false for ephemeral sandboxes)."
+  type        = bool
+  default     = false
+}
+
+variable "enable_disk_snapshots" {
+  description = "If true, attaches a daily GCE disk snapshot schedule (7-day retention) to the Hub VM boot disk."
+  type        = bool
+  default     = false
+}
+
 variable "enable_delta_watcher" {
   description = "If true, deploys the private Cloud Run External Delta Watcher and Cloud Scheduler tick job reaching the Hub VM via Direct VPC Egress (Issue #2)."
   type        = bool
@@ -126,8 +138,8 @@ variable "delta_watcher_image" {
   default     = ""
 
   validation {
-    condition     = var.delta_watcher_image == "" || can(regex("@sha256:[0-9a-f]{64}$", var.delta_watcher_image))
-    error_message = "delta_watcher_image must be empty or pinned to an immutable @sha256:<64-hex> digest (INV-06)."
+    condition     = var.delta_watcher_image == "" || can(regex("^[a-z0-9-]+-docker\\.pkg\\.dev/.+@sha256:[0-9a-f]{64}$", var.delta_watcher_image))
+    error_message = "delta_watcher_image must be empty or a digest-pinned Artifact Registry image (<region>-docker.pkg.dev/...@sha256:<64-hex>, INV-06)."
   }
 }
 
@@ -230,4 +242,113 @@ variable "delta_watcher_max_concurrent_issues" {
     condition     = var.delta_watcher_max_concurrent_issues >= 1 && var.delta_watcher_max_concurrent_issues <= 3
     error_message = "delta_watcher_max_concurrent_issues must stay within the SEP empirical ceiling (1 to 3)."
   }
+}
+
+variable "enable_scheduled_janitor" {
+  description = "If true, deploys an hourly out-of-band Cloud Run v2 Job and Cloud Scheduler trigger in sandbox_project_id to sweep expired [CI] resources (ADR-021)."
+  type        = bool
+  default     = false
+}
+
+variable "sandbox_project_id" {
+  description = "Disposable Sandbox Google Cloud project ID from Stage 01 hosting the Scheduled Sandbox Janitor Job."
+  type        = string
+  default     = ""
+}
+
+variable "sandbox_janitor_sa_email" {
+  description = "Least-privilege Sandbox Janitor runtime Service Account email from Stage 01 (never registered on Scion Hub, INV-04)."
+  type        = string
+  default     = ""
+}
+
+variable "sandbox_janitor_invoker_sa_email" {
+  description = "Dedicated Cloud Scheduler OAuth invoker Service Account email from Stage 01 for the Scheduled Sandbox Janitor Job."
+  type        = string
+  default     = ""
+}
+
+variable "scheduled_janitor_pack" {
+  description = "Factory pack swept by the Scheduled Sandbox Janitor Job (gecx, adk, or generic)."
+  type        = string
+  default     = "generic"
+
+  validation {
+    condition     = contains(["gecx", "adk", "generic"], var.scheduled_janitor_pack)
+    error_message = "scheduled_janitor_pack must be gecx, adk, or generic."
+  }
+}
+
+variable "scheduled_janitor_image" {
+  description = "Digest-pinned Artifact Registry pack runtime image (@sha256:...) running sandbox_janitor.py (INV-06)."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.scheduled_janitor_image == "" || can(regex("^[a-z0-9-]+-docker\\.pkg\\.dev/.+@sha256:[0-9a-f]{64}$", var.scheduled_janitor_image))
+    error_message = "scheduled_janitor_image must be empty or a digest-pinned Artifact Registry image (<region>-docker.pkg.dev/...@sha256:<64-hex>, INV-06)."
+  }
+}
+
+variable "scheduled_janitor_cron" {
+  description = "Cloud Scheduler cron expression for the hourly Sandbox Janitor sweep."
+  type        = string
+  default     = "0 * * * *"
+}
+
+variable "scheduled_janitor_time_zone" {
+  description = "IANA time zone applied to the Scheduled Sandbox Janitor Cloud Scheduler job."
+  type        = string
+  default     = "America/Sao_Paulo"
+}
+
+variable "scheduled_janitor_max_age_hours" {
+  description = "TTL threshold in hours before [CI] / factory_ci=true Sandbox resources are deleted (minimum 2h to protect in-flight CI runs)."
+  type        = number
+  default     = 4
+
+  validation {
+    condition     = var.scheduled_janitor_max_age_hours >= 2 && var.scheduled_janitor_max_age_hours <= 168
+    error_message = "scheduled_janitor_max_age_hours must be between 2 and 168 hours."
+  }
+}
+
+variable "scheduled_janitor_regions" {
+  description = "Vertex AI and Cloud Run regions swept by adk or generic Scheduled Sandbox Janitor Jobs."
+  type        = list(string)
+  default     = ["us-central1"]
+
+  validation {
+    condition     = length(var.scheduled_janitor_regions) >= 1
+    error_message = "scheduled_janitor_regions must contain at least one region."
+  }
+}
+
+variable "scheduled_janitor_gecx_location" {
+  description = "CES location swept when scheduled_janitor_pack is gecx."
+  type        = string
+  default     = "us"
+}
+
+variable "scheduled_janitor_ge_app" {
+  description = "Optional Gemini Enterprise Sandbox app ID swept when scheduled_janitor_pack is adk."
+  type        = string
+  default     = ""
+}
+
+variable "scheduled_janitor_ge_location" {
+  description = "Gemini Enterprise Sandbox location (global, us, or eu) when scheduled_janitor_ge_app is set."
+  type        = string
+  default     = "global"
+
+  validation {
+    condition     = contains(["global", "us", "eu"], var.scheduled_janitor_ge_location)
+    error_message = "scheduled_janitor_ge_location must be global, us, or eu."
+  }
+}
+
+variable "scheduled_janitor_skip_ge_agents" {
+  description = "Optional list of shared Gemini Enterprise agent resource names preserved by the scheduled ADK Janitor sweep."
+  type        = list(string)
+  default     = []
 }

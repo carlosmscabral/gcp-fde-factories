@@ -40,14 +40,15 @@ def compute_unified_diffs(
     return diffs
 
 
-def _run_git(repo: pathlib.Path, args: list[str]) -> subprocess.CompletedProcess[str]:
-    """Executes one non-interactive Git command inside repo."""
+def _run_git(repo: pathlib.Path, args: list[str], timeout: int = 60) -> subprocess.CompletedProcess[str]:
+    """Executes one non-interactive Git command inside repo with a bounded timeout."""
     return subprocess.run(
         ["git", *args],
         cwd=str(repo),
         capture_output=True,
         text=True,
         check=False,
+        timeout=timeout,
     )
 
 
@@ -123,6 +124,7 @@ def open_onboarding_pr(
         capture_output=True,
         text=True,
         check=False,
+        timeout=60,
     )
     if pr_res.returncode != 0:
         return {"status": "pushed_pr_failed", "reason": pr_res.stderr.strip(), "branch": branch, "manual_commands": manual_cmds[4:]}

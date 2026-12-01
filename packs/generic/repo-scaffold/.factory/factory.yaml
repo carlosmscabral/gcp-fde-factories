@@ -1,0 +1,47 @@
+# Unified Wave 2 factory configuration for packs/generic (schema_version: "2").
+# Defaults to 3-tier deploy_target: "none" (zero Sandbox/Janitor overhead); switch to "cloud-run" or "custom" via /grill-me.
+schema_version: "2"
+slug: "sw-starter"
+pack: "generic"
+pack_version: "0.8.0"
+confirmed_by: "template-scaffold"
+existing_hub: false
+mode: "ci-only"
+deploy_target: "none"
+diversity_profile: "cross-model"
+autonomy: "supervised"
+git_support_tier: "native_github"
+mission: "Starter generic software engineering factory supporting none, cloud-run, and custom deploy targets."
+non_goals:
+  - "Direct production deployment without human approval."
+roster:
+  preset: "lean"
+  max_wip: 3
+  reviewer_replicas: 1
+limits:
+  default_max_duration: "2h"
+  default_max_turns: 60
+  default_max_model_calls: 150
+  auto_suspend_idle: true
+git_flow:
+  base_branch: "main"
+  branch_pattern: "feat/<issue>-<slug>"
+  commit_convention: "conventional-commits"
+  ci_platform: "github-actions"
+commands:
+  build: "true"
+  lint: "true"
+  test: "pytest -q"
+harnesses:
+  default: "antigravity-vertex"
+  claude_model_garden_enabled: false
+  vertex_gemini_location: "global"
+  vertex_claude_region: "global"
+kaizen:
+  enabled: true
+  schedule_cron: "0 0 * * *"
+  time_zone: "America/Sao_Paulo"
+  coordinator_agent: "sw-coordinator"
+  enable_gcp_obs: false
+exclude_skills: []
+overlay_skills: []

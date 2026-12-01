@@ -1,6 +1,7 @@
 ---
 title: "Motor Kaizen Closed-Loop na Prática"
 description: "Walkthrough completo de uma noite do kaizen-analyst na loja-pagamentos: coleta 0-token, verificação de rollback/anti-reward-hacking, Escada de 4 Degraus, delegação Option A e gate humano."
+editUrl: "https://github.com/carlosmscabral/gcp-fde-factories/edit/main/docs/AGENT_AUTHORING_AND_OPERATIONS.md"
 ---
 Fábricas de software degradam se falhas repetidas de CI, retrabalho de revisão e erros de ferramenta não forem eliminados na raiz — mas deixar um LLM lendo logs o dia inteiro queima cota e gera PRs barulhentos. Por isso nosso motor **Kaizen Closed-Loop** (`ADR-007`, `INV-11`) separa **coleta determinística (0 tokens)**, **diagnóstico governado em `--role baseline`** e **verificação automática com critério de rollback no ciclo seguinte**.
 

@@ -5,6 +5,7 @@ import http.server
 import json
 import os
 import pathlib
+import re
 import shutil
 import stat
 import subprocess
@@ -501,7 +502,7 @@ def test_delta_watcher_tf_least_privilege_openid_token_creator_and_modular_hub_a
     assert 'resource "google_project_service_identity" "delta_watcher_scheduler_agent"' in text
     assert 'service = "cloudscheduler.googleapis.com"' in text
     assert 'resource "google_service_account_iam_member" "delta_watcher_scheduler_token_creator"' in text
-    assert 'role               = "roles/iam.serviceAccountOpenIdTokenCreator"' in text
+    assert re.search(r'role\s+=\s+"roles/iam\.serviceAccountOpenIdTokenCreator"', text)
     assert "roles/iam.serviceAccountTokenCreator" not in text
     assert "google_service_account.delta_watcher_invoker[0].name" in text
     assert HUB_API_SH.is_file()

@@ -45,13 +45,66 @@ write_files:
       [Install]
       WantedBy=multi-user.target
 
+  - path: /etc/systemd/system/scion-hub-backup.service
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=Daily online SQLite backup for Scion Hub state
+
+      [Service]
+      Type=oneshot
+      User=scion
+      Group=scion
+      ExecStart=/bin/bash -euo pipefail -c 'mkdir -p /home/scion/.scion/backups; for db in /home/scion/.scion/*.db /home/scion/.scion/*/*.db; do [ -f "$db" ] && sqlite3 "$db" ".backup /home/scion/.scion/backups/$(basename "$db").$(date -u +%%Y%%m%%d).bak"; done; find /home/scion/.scion/backups -name "*.bak" -mtime +7 -delete'
+
+  - path: /etc/systemd/system/scion-hub-backup.timer
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=Run daily Scion Hub SQLite backup
+
+      [Timer]
+      OnCalendar=*-*-* 03:30:00 UTC
+      Persistent=true
+
+      [Install]
+      WantedBy=timers.target
+
+  - path: /etc/systemd/system/scion-docker-prune.service
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=Weekly Docker image and builder cache prune for Lite Single-VM Hub
+      After=docker.service
+      Requires=docker.service
+
+      [Service]
+      Type=oneshot
+      # Prune only unused images and build cache so stopped suspended agent containers and networks remain intact.
+      ExecStart=/bin/bash -eu -c '/usr/bin/docker image prune -f --filter until=168h && /usr/bin/docker builder prune -f --filter until=168h'
+
+  - path: /etc/systemd/system/scion-docker-prune.timer
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=Run weekly Docker prune on Lite Single-VM Hub
+
+      [Timer]
+      OnCalendar=Sun *-*-* 04:30:00 UTC
+      Persistent=true
+
+      [Install]
+      WantedBy=timers.target
+
 runcmd:
   - mkdir -p /etc/apt/keyrings
   - |
+    set -eu
     if [ ! -f /etc/apt/keyrings/docker.gpg ]; then
       curl -fsSL https://download.docker.com/linux/ubuntu/gpg | gpg --dearmor -o /etc/apt/keyrings/docker.gpg
     fi
   - |
+    set -eu
     if [ ! -f /etc/apt/sources.list.d/docker.list ]; then
       echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/ubuntu $(lsb_release -cs) stable" > /etc/apt/sources.list.d/docker.list
     fi
@@ -61,6 +114,7 @@ runcmd:
   - id scion >/dev/null 2>&1 || useradd -m -U -s /bin/bash scion
   - usermod -aG docker scion
   - |
+    set -eu
     # Expose snap gcloud Docker credential helper on standard systemd PATH (HC-01 F6).
     if [ -x /snap/bin/docker-credential-gcloud ]; then
       ln -sfn /snap/bin/docker-credential-gcloud /usr/local/bin/docker-credential-gcloud
@@ -70,23 +124,31 @@ runcmd:
     fi
   - mkdir -p /opt/scion/releases/${scion_version} /home/scion/.scion/plugins/broker /home/scion/.scion/workspace-storage
   - |
-    cd /tmp
-    BASE_URL="https://github.com/GoogleCloudPlatform/scion/releases/download/${scion_version}"
-    curl -fsSLO "$BASE_URL/scion-linux-amd64.tar.gz"
-    echo "${scion_binary_sha256}  scion-linux-amd64.tar.gz" | sha256sum -c -
-    tar -xzf scion-linux-amd64.tar.gz -C /opt/scion/releases/${scion_version}
-    ln -sfn /opt/scion/releases/${scion_version} /opt/scion/current
+    set -eu
+    # Fail closed on download or SHA-256 verification error before extracting into /opt/scion (INV-14).
+    if [ ! -x "/opt/scion/releases/${scion_version}/scion" ]; then
+      TMP_SCION_DIR="$(mktemp -d)"
+      trap 'rm -rf "$TMP_SCION_DIR"' EXIT
+      cd "$TMP_SCION_DIR"
+      BASE_URL="https://github.com/GoogleCloudPlatform/scion/releases/download/${scion_version}"
+      curl -fsSLO "$BASE_URL/scion-linux-amd64.tar.gz"
+      echo "${scion_binary_sha256}  scion-linux-amd64.tar.gz" | sha256sum -c -
+      tar -xzf scion-linux-amd64.tar.gz -C "/opt/scion/releases/${scion_version}"
+    fi
+    ln -sfn "/opt/scion/releases/${scion_version}" /opt/scion/current
     ln -sfn /opt/scion/current/scion /usr/local/bin/scion
-    rm -f scion-linux-amd64.tar.gz
   - |
+    set -eu
     if [ ! -f /home/scion/.scion/hub.env ]; then
       SECRET="$(head -c 32 /dev/urandom | base64 | tr -d '\n')"
+      # Scion v0.4.0-preview.5 rejects non-HTTPS SCION_SERVER_BASE_URL when listening on 0.0.0.0 with --enable-web (HC16-F2).
       BASE_URL="${hub_public_url != "" ? hub_public_url : "https://${name_prefix}-hub-vm.internal:8080"}"
       printf "SCION_SERVER_SESSION_SECRET=%s\nSCION_GCP_PROJECT_ID=%s\nGOOGLE_CLOUD_PROJECT=%s\nSCION_SERVER_BASE_URL=%s\n" \
         "$SECRET" "${hub_project_id}" "${hub_project_id}" "$BASE_URL" > /home/scion/.scion/hub.env
       chmod 600 /home/scion/.scion/hub.env
     fi
   - |
+    set -eu
     if [ ! -f /home/scion/.scion/settings.yaml ]; then
       cat > /home/scion/.scion/settings.yaml <<'EOF'
     schema_version: "1"
@@ -140,6 +202,6 @@ runcmd:
     fi
   - chown -R scion:scion /home/scion/.scion
   - systemctl daemon-reload
-  - systemctl enable --now scion-hub.service
+  - systemctl enable --now scion-hub.service scion-hub-backup.timer scion-docker-prune.timer
 
 final_message: "Scion Lite Single-VM Hub bootstrap complete"

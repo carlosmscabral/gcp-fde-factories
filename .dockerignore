@@ -1,0 +1,16 @@
+# Exclude local VCS, virtualenvs, caches, Terraform state, and Node artifacts from Docker build contexts (ADV-L7).
+.git/
+.venv/
+.gcp/
+.pytest_cache/
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+docs-site/node_modules/
+docs-site/dist/
+**/.terraform/
+**/*.tfstate
+**/*.tfstate.*
+**/*.tfvars
+.internal-denylist*

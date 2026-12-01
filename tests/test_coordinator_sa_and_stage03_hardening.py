@@ -34,7 +34,7 @@ def _load_parse_hub_project():
 
 def test_coordinator_sa_split_preserves_least_privilege_and_blocks_worker_escalation() -> None:
     """Confirms dedicated coordinator SA holds actAs only (never TokenCreator, never janitor) and worker holds zero actAs."""
-    iam_tf = (REPO_ROOT / "deploy/01-landing-zone/iam.tf").read_text(encoding="utf-8")
+    iam_tf = "\n".join(p.read_text(encoding="utf-8") for p in sorted((REPO_ROOT / "deploy/01-landing-zone").glob("iam*.tf")))
     code_only = "\n".join(line for line in iam_tf.splitlines() if not line.lstrip().startswith("#"))
     outputs_tf = (REPO_ROOT / "deploy/01-landing-zone/outputs.tf").read_text(encoding="utf-8")
 
@@ -117,7 +117,7 @@ def test_stage03_bootstrap_resolves_dot_scion_project_id_and_hardening_helpers()
     """Confirms Stage 03 reads .scion/project-id, registers coordinator SA, checks GITHUB_TOKEN, and prints CI vars."""
     script_path = REPO_ROOT / "deploy/03-hub-bootstrap/bootstrap-hub-project.sh"
     hub_api_path = REPO_ROOT / "deploy/03-hub-bootstrap/lib/hub_api.sh"
-    text = script_path.read_text(encoding="utf-8") + "\n" + hub_api_path.read_text(encoding="utf-8")
+    text = ("\n".join(p.read_text(encoding="utf-8") for p in [REPO_ROOT / "deploy/03-hub-bootstrap/bootstrap-hub-project.sh", *sorted((REPO_ROOT / "deploy/03-hub-bootstrap/lib").glob("*.sh"))]))
 
     # Syntax check via bash -n.
     res = subprocess.run(["bash", "-n", str(script_path), str(hub_api_path)], capture_output=True, text=True, check=False)
@@ -140,7 +140,7 @@ def test_adk_verdict_gate_matches_both_root_and_monorepo_subagent_paths() -> Non
     wf = (REPO_ROOT / "packs/adk/repo-scaffold/.github/workflows/adk-verdict-gate.yml").read_text(encoding="utf-8")
     assert "(^|.*/)evals/" in wf
     assert "git diff --no-renames --name-only" in wf
-    assert "grep -Ev '^(README\\.md|docs/.*|.*\\.md|\\.factory/.*)$'" in wf
+    assert "grep -Ev '^(README\\.md|CHANGELOG\\.md|docs/.*|\\.factory/verdicts/.*)$'" in wf
 
     eval_pat = re.compile(r"(^|.*/)evals/")
     live_pat = re.compile(r"(^|.*/)(app/|agent/|Dockerfile$)")
@@ -157,7 +157,7 @@ def test_adk_verdict_gate_matches_both_root_and_monorepo_subagent_paths() -> Non
 def test_native_scion_telemetry_defaults_across_stage01_and_stage02() -> None:
     """Confirms Stage 01 IAM/APIs and Stage 02 templates enable native Scion GCP telemetry and Metrics Dashboard by default."""
     apis_tf = (REPO_ROOT / "deploy/01-landing-zone/apis.tf").read_text(encoding="utf-8")
-    iam_tf = (REPO_ROOT / "deploy/01-landing-zone/iam.tf").read_text(encoding="utf-8")
+    iam_tf = "\n".join(p.read_text(encoding="utf-8") for p in sorted((REPO_ROOT / "deploy/01-landing-zone").glob("iam*.tf")))
     cloud_init = (REPO_ROOT / "deploy/02-factory-runtime/lite-vm/cloud-init.tftpl").read_text(encoding="utf-8")
     ha_gke = (REPO_ROOT / "deploy/02-factory-runtime/ha-gke/main.tf").read_text(encoding="utf-8")
 
@@ -188,9 +188,9 @@ def test_native_scion_telemetry_defaults_across_stage01_and_stage02() -> None:
 
 
 def test_issue4_scion_preview4_pin_decisions_defaults_and_agent_registry_paths() -> None:
-    """Confirms Issue #4 parity: v0.4.0-preview.4 pin with preview.3 compat, Decisions/Artifacts defaults, --never-suspend guard, and Agent Registry paths."""
-    expected_tag = "v0.4.0-preview.4"
-    expected_sha = "0eaac10191dd948906c0957c78fdfd96eeef0a6e7cc56e3e30d2d728144ca5b9"
+    """Confirms Issue #4 parity on v0.4.0-preview.5 pin (preview.4 compat), Decisions/Artifacts/Tokenomics defaults, and Agent Registry paths."""
+    expected_tag = "v0.4.0-preview.5"
+    expected_sha = "156b3fe2c4c60f7d8d9e0489c80e6ada441029d31e6566157611f7c04e0984a6"
     compat_paths = [
         REPO_ROOT / "compat.yaml",
         REPO_ROOT / "packs/adk/compat.yaml",
@@ -202,7 +202,7 @@ def test_issue4_scion_preview4_pin_decisions_defaults_and_agent_registry_paths()
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
         scion_cfg = data["scion"]
         assert expected_tag in scion_cfg["tested"], f"{path} missing {expected_tag}"
-        assert "v0.4.0-preview.3" in scion_cfg["tested"], f"{path} dropped backward compat for v0.4.0-preview.3"
+        assert "v0.4.0-preview.4" in scion_cfg["tested"], f"{path} dropped backward compat for v0.4.0-preview.4"
         assert scion_cfg["binary_sha256"] == expected_sha, f"{path} sha mismatch"
         assert expected_tag in scion_cfg["binary_url"], f"{path} binary_url mismatch"
 
@@ -212,8 +212,12 @@ def test_issue4_scion_preview4_pin_decisions_defaults_and_agent_registry_paths()
     assert f'default     = "{expected_sha}"' in lite_vars
     assert f'default     = "{expected_tag}"' in ha_vars
 
-    bootstrap = (REPO_ROOT / "deploy/03-hub-bootstrap/bootstrap-hub-project.sh").read_text(encoding="utf-8")
-    for exp_name in ("web.decisions", "hub.artifacts", "web.artifact_review_editor", "hub.artifact_archive"):
+    bs_root = REPO_ROOT / "deploy/03-hub-bootstrap"
+    bootstrap = "\n".join(
+        p.read_text(encoding="utf-8")
+        for p in [bs_root / "bootstrap-hub-project.sh", *sorted((bs_root / "lib").glob("*.sh"))]
+    )
+    for exp_name in ("web.decisions", "hub.artifacts", "web.artifact_review_editor", "hub.artifact_archive", "tokenomics.usage_ledger"):
         assert exp_name in bootstrap
     assert "--never-suspend" in bootstrap
 

@@ -1,6 +1,6 @@
 {
   "schema_version": "1",
-  "scion_version": "v0.4.0-preview.4",
+  "scion_version": "v0.4.0-preview.5",
   "commands": {
     "list_agents_json": ["scion", "--format", "json", "list", "--hub"],
     "list_artifacts_json": ["scion", "--format", "json", "artifact", "list", "--all", "--hub"],
@@ -10,6 +10,8 @@
     "project_env_set_always": ["scion", "hub", "env", "set", "--project", "<slug>", "--always", "KEY=VAL", "--hub"],
     "start_coordinator_never_suspend": ["scion", "start", "<name>", "-t", "<tpl>", "--never-suspend", "--hub"],
     "experiments_enable": ["scion", "hub", "experiments", "enable", "lifecycle.never_suspend", "--hub"],
+    "usage_json": ["scion", "usage", "--since", "7d", "--json", "--hub"],
+    "doctor_json": ["scion", "doctor", "--format", "json", "--hub"],
     "message": ["scion", "message"],
     "create_recurring_schedule": [
       "scion",

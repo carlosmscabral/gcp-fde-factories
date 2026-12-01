@@ -1,13 +1,15 @@
 # Runtime container layer for packs/gecx.
 # Installs pinned cxas-scrapi==1.11.0 into /opt/gcp-fde/.venv, vendors Apache-2.0
 # cxas-agent-foundry scripts into /opt/gecx-foundry/, and copies pack scripts into /opt/gecx-factory/.
-ARG CORE_BASE_IMAGE=core-gcp-fde-base:0.5.0
+# Keeps /opt/gcp-fde, /opt/gecx-foundry, and /opt/gecx-factory root-owned (0555/0444) against agent tampering.
+ARG CORE_BASE_IMAGE=core-gcp-fde-base:0.8.0
 FROM ${CORE_BASE_IMAGE}
 
 USER root
 ARG FINAL_USER=scion
 ARG CXAS_VERSION=1.11.0
 ARG FOUNDRY_COMMIT=f55e877638dfc07879aad4082abc35c34f18359c
+ARG FOUNDRY_TARBALL_SHA256=1bbfe150ccb8133ac299b42a292d008ec5a9eb71ad60bd21740c2de8db8b69bc
 
 ENV GECX_FOUNDRY_DIR=/opt/gecx-foundry \
     GECX_FACTORY_DIR=/opt/gecx-factory
@@ -15,19 +17,22 @@ ENV GECX_FOUNDRY_DIR=/opt/gecx-foundry \
 # Install pinned cxas-scrapi into the isolated Python 3.12 runtime environment.
 RUN uv pip install --python "${VIRTUAL_ENV}/bin/python" --no-cache "cxas-scrapi==${CXAS_VERSION}"
 
-# Vendor unmodified Apache-2.0 cxas-agent-foundry scripts, references, and assets at pinned commit.
+# Vendor unmodified Apache-2.0 cxas-agent-foundry scripts, references, and assets at pinned commit + SHA-256 (ADV-M11).
 COPY NOTICE "${GECX_FOUNDRY_DIR}/NOTICE"
 COPY packs/gecx/toolchain-manifest.json "${GCP_FDE_DIR}/gecx-toolchain-manifest.json"
 COPY packs/gecx/scripts/ "${GECX_FACTORY_DIR}/scripts/"
 RUN mkdir -p /tmp/foundry-fetch "${GECX_FOUNDRY_DIR}" \
-    && curl -fsSL "https://github.com/GoogleCloudPlatform/cxas-scrapi/archive/${FOUNDRY_COMMIT}.tar.gz" \
-       | tar -xz -C /tmp/foundry-fetch --strip-components=1 \
+    && curl -fsSL "https://github.com/GoogleCloudPlatform/cxas-scrapi/archive/${FOUNDRY_COMMIT}.tar.gz" -o /tmp/foundry.tar.gz \
+    && echo "${FOUNDRY_TARBALL_SHA256}  /tmp/foundry.tar.gz" | sha256sum -c - \
+    && tar -xzf /tmp/foundry.tar.gz -C /tmp/foundry-fetch --strip-components=1 \
     && cp -r /tmp/foundry-fetch/.agents/skills/cxas-agent-foundry/scripts "${GECX_FOUNDRY_DIR}/scripts" \
     && cp -r /tmp/foundry-fetch/.agents/skills/cxas-agent-foundry/references "${GECX_FOUNDRY_DIR}/references" \
     && cp -r /tmp/foundry-fetch/.agents/skills/cxas-agent-foundry/assets "${GECX_FOUNDRY_DIR}/assets" \
-    && rm -rf /tmp/foundry-fetch \
-    && chmod +x "${GECX_FACTORY_DIR}/scripts/"*.sh "${GECX_FACTORY_DIR}/scripts/"*.py \
-    && chown -R scion:scion "${GCP_FDE_DIR}" "${GECX_FOUNDRY_DIR}" "${GECX_FACTORY_DIR}" \
-    && su -s /bin/sh scion -c 'PATH="/opt/gcp-fde/.venv/bin:$PATH" cxas --help >/dev/null && PATH="/opt/gcp-fde/.venv/bin:$PATH" python3 /opt/gecx-foundry/scripts/gate-check.py --help >/dev/null'
+    && rm -rf /tmp/foundry-fetch /tmp/foundry.tar.gz \
+    && chmod 0555 "${GECX_FACTORY_DIR}/scripts/"*.sh "${GECX_FACTORY_DIR}/scripts/"*.py \
+    && chmod 0444 "${GCP_FDE_DIR}/gecx-toolchain-manifest.json" "${GECX_FOUNDRY_DIR}/NOTICE" \
+    && chown -R root:root "${GCP_FDE_DIR}" "${GECX_FOUNDRY_DIR}" "${GECX_FACTORY_DIR}" \
+    && chmod -R a+rX,go-w "${GCP_FDE_DIR}" "${GECX_FOUNDRY_DIR}" "${GECX_FACTORY_DIR}" \
+    && su -s /bin/sh scion -c 'PATH="/opt/gcp-fde/.venv/bin:$PATH" cxas --help >/dev/null && PATH="/opt/gcp-fde/.venv/bin:$PATH" python3 /opt/gecx-foundry/scripts/gate-check.py --help >/dev/null && PATH="/opt/gcp-fde/.venv/bin:$PATH" python3 /opt/gecx-factory/scripts/sandbox_janitor.py --help >/dev/null'
 
 USER ${FINAL_USER}

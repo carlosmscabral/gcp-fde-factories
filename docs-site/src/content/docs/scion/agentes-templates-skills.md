@@ -1,6 +1,7 @@
 ---
 title: "Agentes, Templates, Skills & CLI"
 description: "Anatomia de templates, as 4 origens de skills, isolamento de filesystem e mini-tutorial prático de CLI + tmux."
+editUrl: "https://github.com/carlosmscabral/gcp-fde-factories/edit/main/docs/AGENT_AUTHORING_AND_OPERATIONS.md"
 ---
 Como você ensina um agente a trabalhar do jeito do seu time? No Scion, isso nasce da combinação de **Template** (o cargo) + **Skills** (procedimentos reutilizáveis) + **Task/Brief** (a missão específica).
 

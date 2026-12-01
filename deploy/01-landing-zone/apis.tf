@@ -59,12 +59,13 @@ locals {
       "monitoring.googleapis.com",
     ] : [],
     var.enable_generic_sandbox_roles ? ["run.googleapis.com", "cloudbuild.googleapis.com", "artifactregistry.googleapis.com"] : [],
+    var.enable_scheduled_janitor ? ["run.googleapis.com", "cloudscheduler.googleapis.com"] : [],
   ) : []
 
   project_api_pairs = merge(
-    { for api in local.hub_apis : "${var.hub_project_id}/${api}" => { project = var.hub_project_id, api = api } },
-    { for api in local.inference_apis : "${var.inference_project_id}/${api}" => { project = var.inference_project_id, api = api } },
-    var.enable_sandbox_project ? { for api in local.sandbox_apis : "${var.sandbox_project_id}/${api}" => { project = var.sandbox_project_id, api = api } } : {},
+    { for api in distinct(local.hub_apis) : "${var.hub_project_id}/${api}" => { project = var.hub_project_id, api = api } },
+    { for api in distinct(local.inference_apis) : "${var.inference_project_id}/${api}" => { project = var.inference_project_id, api = api } },
+    var.enable_sandbox_project ? { for api in distinct(local.sandbox_apis) : "${var.sandbox_project_id}/${api}" => { project = var.sandbox_project_id, api = api } } : {},
   )
 }
 

@@ -1,44 +1,42 @@
 # Closed compatibility matrix for packs/generic (v0.6.0).
 # bootstrap-hub-project.sh rejects any Hub whose scion version is not in scion.tested.
-schema_version: "1"
+schema_version: '1'
 pack: generic
-pack_version: "0.6.0"
-
+pack_version: 0.8.0
 scion:
   tested:
-    - "v0.4.0-preview.4"
-    - "v0.4.0-preview.3"
-  binary_url: "https://github.com/GoogleCloudPlatform/scion/releases/download/v0.4.0-preview.4/scion-linux-amd64.tar.gz"
-  binary_sha256: "0eaac10191dd948906c0957c78fdfd96eeef0a6e7cc56e3e30d2d728144ca5b9"
-  downgrade_floor: "nightly-20261126"
+  - v0.4.0-preview.5
+  - v0.4.0-preview.4
+  binary_url: https://github.com/GoogleCloudPlatform/scion/releases/download/v0.4.0-preview.5/scion-linux-amd64.tar.gz
+  binary_sha256: 156b3fe2c4c60f7d8d9e0489c80e6ada441029d31e6566157611f7c04e0984a6
+  downgrade_floor: nightly-20261129
   experiments_required: []
-
 agent_team:
-  repository: "scion-frontiers/agent-team"
-  commit: "08faf48269da7d8dd0a20c4e5ca5093afb37495d"
-  license: "Apache-2.0"
-  skills_lock: "skills.lock"
-
+  repository: scion-frontiers/agent-team
+  commit: 94e41614c8a679b4e59b1967f7a5c53229506556
+  license: Apache-2.0
+  skills_lock: skills.lock
 toolchain:
   core_base:
-    pip_version: "0.6.0"
-    repository: "scion-frontiers/agent-team"
-    skill_commit: "08faf48269da7d8dd0a20c4e5ca5093afb37495d"
-    license: "Apache-2.0"
-
+    pip_version: 0.8.0
+    repository: scion-frontiers/agent-team
+    skill_commit: 94e41614c8a679b4e59b1967f7a5c53229506556
+    license: Apache-2.0
 images:
-  # Placeholder digests require Stage 03 --mode rebuild (stage-release-kit.sh rejects --mode mirror on REPLACE_HUB_PROJECT).
-  core-gcp-fde-base: "us-central1-docker.pkg.dev/REPLACE_HUB_PROJECT/factory-images/core-gcp-fde-base@sha256:a1cbe2bd7401cff34b6da924428f57646c66004c1024d26e6f38e8c0ecdf9333"
-  generic-runtime: "us-central1-docker.pkg.dev/REPLACE_HUB_PROJECT/factory-images/generic-runtime@sha256:0000000000000000000000000000000000000000000000000000000000000000"
-
+  core-gcp-fde-base: us-central1-docker.pkg.dev/REPLACE_HUB_PROJECT/factory-images/core-gcp-fde-base@sha256:a1cbe2bd7401cff34b6da924428f57646c66004c1024d26e6f38e8c0ecdf9333
+  generic-runtime: us-central1-docker.pkg.dev/REPLACE_HUB_PROJECT/factory-images/generic-runtime@sha256:0000000000000000000000000000000000000000000000000000000000000000
 models:
-  antigravity_default: "gemini-4-neon-high"
-  antigravity_reviewer_alt: "gemini-4-carbon-high"
-  antigravity_fast: "gemini-4-hydrogen-medium"
-  claude_default: "claude-opus-5-5"
-  claude_fast: "claude-sonnet-5-5"
-
+  antigravity_default: gemini-4-neon-high
+  antigravity_reviewer_alt: gemini-4-carbon-high
+  antigravity_fast: gemini-4-hydrogen-medium
+  claude_default: claude-opus-5-5
+  claude_fast: claude-sonnet-5-5
 canary:
-  run_id: "HC-2026-11-28-15"
-  date_brt: "2026-11-28"
-  notes: "Live GCP sandbox HC-15 verified on 2-project no-Sandbox Landing Zone (enable_sandbox_project=false, 74 TF resources) + Lite Single-VM (scion v0.4.0-preview.4): Phase A platform-init (1x), 212 ms zero-jsonschema Tier-A scan, dual monorepo factories (api lean 5-role + custom Dockerfile.customer verified under --network=none, web full agent-team existing_hub=true), concurrent coordinators, sibling daily-kaizen schedules, L1 offline-verified gates, INV-18 0 denials, $0 teardown."
+  run_id: HC-2026-11-28-15
+  date_brt: '2026-11-28'
+  notes: 'Live GCP sandbox HC-15 verified on 2-project no-Sandbox Landing Zone (enable_sandbox_project=false,
+    74 TF resources) + Lite Single-VM (scion v0.4.0-preview.4): Phase A platform-init
+    (1x), 212 ms zero-jsonschema Tier-A scan, dual monorepo factories (api lean 5-role
+    + custom Dockerfile.customer verified under --network=none, web full agent-team
+    existing_hub=true), concurrent coordinators, sibling daily-kaizen schedules, L1
+    offline-verified gates, INV-18 0 denials, $0 teardown.'

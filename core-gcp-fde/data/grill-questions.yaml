@@ -47,9 +47,9 @@ questions:
     pillar: "Block 2 (Engineering): CI Commands and Evaluation Pyramid"
     field_path: commands
     applies_to_packs: ["all"]
-    prompt: "Confirm canonical build, lint, test, and e2e commands (pre-filled by reading CI workflows and task wrappers), plus explicit not_verifiable_in_sandbox blind spots."
-    why_we_ask: "Reading CI workflows outperforms manifest guessing; exact commands drive Level 1 offline checks and Level 2 sandbox gates."
-    challenge_prompt: "Replace any placeholder lint command with a real command that exits non-zero on failure, and list private VPN/ERP blind spots."
+    prompt: "Confirm canonical build, lint, test, e2e, and optional teardown commands (pre-filled by reading CI workflows and task wrappers), plus explicit not_verifiable_in_sandbox blind spots. For packs/generic deploy_target=custom, commands.e2e and optional commands.teardown run server-side in CI strictly from base_ref."
+    why_we_ask: "Reading CI workflows outperforms manifest guessing; exact commands drive Level 1 offline checks, Level 2 sandbox gates, and custom server-side teardown."
+    challenge_prompt: "Replace any placeholder lint command with a real command that exits non-zero on failure, list private VPN/ERP blind spots, and supply commands.teardown when deploy_target is custom."
 
   - id: toolchain_and_dockerfile
     block: engineering
@@ -65,7 +65,7 @@ questions:
     pillar: "Block 2 (Engineering): Cloud Boundary, Harnesses, Models, and Cost Limits"
     field_path: mode
     applies_to_packs: ["all"]
-    prompt: "Confirm execution mode (sandbox-direct or ci-only), deploy_target (cloud-run, gke, agent-engine, ces, custom, or none), harnesses and diversity_profile (cross-model 1P Gemini default, cross-vendor if Claude Model Garden is enabled, or single-family), per-role model_routing tiers (small, medium, large, extra-large) plus thinking_level (0-100), and cost limits (default_max_duration, default_max_turns, default_max_model_calls, auto_suspend_idle, and kaizen schedule)."
+    prompt: "Confirm execution mode (sandbox-direct or ci-only), deploy_target (for generic: none [default 80/20], cloud-run [optional batteries-included Cloud Run + Janitor], or custom [server-side commands.e2e + commands.teardown from base_ref]; for adk: agent-engine or cloud-run; for gecx: ces), harnesses and diversity_profile (cross-model 1P Gemini default, cross-vendor if Claude Model Garden is enabled, or single-family), per-role model_routing tiers (small, medium, large, extra-large) plus thinking_level (0-100), and cost limits (default_max_duration, default_max_turns, default_max_model_calls, auto_suspend_idle, and kaizen schedule)."
     why_we_ask: "Controls Sandbox SA registration, Level 2 deploy verification, explicit per-role model cost and reasoning balance, and hard turn/token ceilings before any agent starts."
     challenge_prompt: "Never leave extra-large + thinking_level 100 or loose 2h/150-call limits unreviewed on budget-sensitive or high-WIP factories. Never set cross-vendor unless Claude Model Garden is enabled on inference_project_id, and note that existing_hub: true enforces default_max_* per project fail-closed while auto_suspend_idle stays inherited from Phase A platform-init."
 

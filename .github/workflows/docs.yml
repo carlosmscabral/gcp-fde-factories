@@ -2,23 +2,23 @@ name: Build and Deploy Docs Site (GitHub Pages)
 
 on:
   push:
-    branches: [ main ]
+    branches: [main]
     paths:
       - 'docs-site/**'
       - 'docs/**'
+      - 'deploy/ENTERPRISE_PREREQUISITES.md'
       - '.github/workflows/docs.yml'
   pull_request:
-    branches: [ main ]
+    branches: [main]
     paths:
       - 'docs-site/**'
       - 'docs/**'
+      - 'deploy/ENTERPRISE_PREREQUISITES.md'
       - '.github/workflows/docs.yml'
   workflow_dispatch:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
   group: pages
@@ -27,35 +27,52 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Setup Node 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
 
-      - name: Install docs-site dependencies
+      - name: Install docs-site exact-pinned dependencies
         working-directory: docs-site
-        run: npm install --no-audit --no-fund
+        run: npm install --no-package-lock --no-audit --no-fund
+
+      - name: Run sync script unit tests
+        working-directory: docs-site
+        run: node --test scripts/*.test.mjs
+
+      - name: Type-check Astro site (astro check)
+        working-directory: docs-site
+        run: npm run check
 
       - name: Build Starlight site and validate all internal links
         working-directory: docs-site
         run: npm run build
 
+      - name: Fail if generated Starlight pages drifted from docs/ source
+        run: git diff --exit-code docs-site/src/content/docs/
+
       - name: Configure GitHub Pages
         if: github.event_name != 'pull_request'
-        uses: actions/configure-pages@v5
+        uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5
 
       - name: Upload Pages artifact
         if: github.event_name != 'pull_request'
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3
         with:
           path: docs-site/dist
 
   deploy:
     if: github.event_name != 'pull_request'
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -64,4 +81,4 @@ jobs:
     steps:
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4

@@ -173,16 +173,23 @@ def check_context_budget(
 def check_workarounds_ttl(
     workarounds_path: pathlib.Path, today: dt.date | None = None
 ) -> list[str]:
-    """Fails if any entry in WORKAROUNDS.yaml is older than max_age_days or past expires_date."""
+    """Fails if WORKAROUNDS.yaml exceeds the 90-day ceiling, misses required fields, or has expired entries."""
     errors: list[str] = []
     ref_day = today or dt.date.today()
     cfg = load_yaml(workarounds_path)
     max_age = int(cfg.get("max_age_days", 90))
+    if max_age <= 0 or max_age > 90:
+        errors.append(f"WORKAROUNDS.yaml max_age_days={max_age} violates mandatory 1..90 day ceiling.")
+        max_age = 90
 
     for item in cfg.get("workarounds", []):
         wid = str(item.get("id", "unknown"))
+        if not str(item.get("removal_test") or "").strip():
+            errors.append(f"Workaround {wid} is missing a non-empty 'removal_test'.")
         added = dt.date.fromisoformat(str(item["added_date"]))
         expires = dt.date.fromisoformat(str(item["expires_date"]))
+        if expires < added:
+            errors.append(f"Workaround {wid} has expires_date ({expires}) earlier than added_date ({added}).")
         age_days = (ref_day - added).days
         if age_days > max_age or ref_day > expires:
             errors.append(

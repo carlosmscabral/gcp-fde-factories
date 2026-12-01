@@ -75,9 +75,38 @@ variable "billing_account_id" {
 }
 
 variable "monthly_budget_usd" {
-  description = "Monthly budget threshold in USD for the Inference Project alert and IAM kill-switch."
+  description = "Monthly CFO budget alert threshold in USD for the Inference Project (70% and 90% alerts; real-time run/token enforcement is handled natively by Scion per ADR-021)."
   type        = number
   default     = 500
+}
+
+variable "staging_bucket_location" {
+  description = "GCS location for the ephemeral staging bucket. Defaults to US for zero-replacement upgrades; override to var.region (for example us-central1) when org policies restrict multi-region storage."
+  type        = string
+  default     = "US"
+}
+
+variable "staging_bucket_kms_key_name" {
+  description = "Optional Cloud KMS key resource name for CMEK encryption on the staging bucket."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.staging_bucket_kms_key_name == "" || can(regex("^projects/[a-z0-9-]+/locations/[a-z0-9-]+/keyRings/[^/]+/cryptoKeys/[^/]+$", trimspace(var.staging_bucket_kms_key_name)))
+    error_message = "staging_bucket_kms_key_name must be empty or a valid Cloud KMS CryptoKey resource name."
+  }
+}
+
+variable "enable_vpc_flow_logs" {
+  description = "If true, enables VPC Flow Logs on the custom Scion Hub subnet."
+  type        = bool
+  default     = false
+}
+
+variable "enable_nat_logging" {
+  description = "If true, enables Cloud NAT error logging on the custom Scion Hub router NAT."
+  type        = bool
+  default     = false
 }
 
 variable "enable_budget_pubsub_topic" {
@@ -166,4 +195,27 @@ variable "delta_watcher_token_secret_id" {
   description = "Optional Secret Manager secret ID in hub_project_id storing the tracker token accessed by the Delta Watcher SA."
   type        = string
   default     = ""
+}
+
+variable "delta_watcher_bucket_kms_key_name" {
+  description = "Optional Cloud KMS key resource name for CMEK encryption on the Delta Watcher cursor bucket."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.delta_watcher_bucket_kms_key_name == "" || can(regex("^projects/[a-z0-9-]+/locations/[a-z0-9-]+/keyRings/[^/]+/cryptoKeys/[^/]+$", trimspace(var.delta_watcher_bucket_kms_key_name)))
+    error_message = "delta_watcher_bucket_kms_key_name must be empty or a valid Cloud KMS CryptoKey resource name."
+  }
+}
+
+variable "delta_watcher_bucket_force_destroy" {
+  description = "If true, allows terraform destroy to remove the Delta Watcher cursor bucket even with objects (set false in production)."
+  type        = bool
+  default     = true
+}
+
+variable "enable_scheduled_janitor" {
+  description = "If true (with enable_sandbox_project=true), enables Cloud Scheduler and Cloud Run APIs in sandbox_project_id and provisions least-privilege invoker IAM for the hourly out-of-band Sandbox Janitor Job (ADR-021)."
+  type        = bool
+  default     = false
 }

@@ -1,6 +1,7 @@
 ---
 title: "Operação & Triage Dia 2"
 description: "Painel de bolso do Dia 2, tabela empírica de troubleshooting (HC-01 a HC-15) e checklist de teardown bottom-up até $0."
+editUrl: "https://github.com/carlosmscabral/gcp-fde-factories/edit/main/docs/AGENT_AUTHORING_AND_OPERATIONS.md"
 ---
 :::note[Importante]
 **Regra #1 de Triage:** nunca delete e recrie um agente travado como primeira reação (você pode perder alterações não enviadas). Inspecione sempre com `scion look <agente>` e `scion logs <agente>` primeiro.

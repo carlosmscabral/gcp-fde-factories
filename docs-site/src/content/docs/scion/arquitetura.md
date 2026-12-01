@@ -1,6 +1,7 @@
 ---
 title: "Arquitetura Interna do Scion"
 description: "Control Plane (Hub) vs. Execução (Runtime Broker + Containers) e o que acontece nos 10 segundos após scion start."
+editUrl: "https://github.com/carlosmscabral/gcp-fde-factories/edit/main/docs/AGENT_AUTHORING_AND_OPERATIONS.md"
 ---
 A regra arquitetural mais importante do Scion é a separação total entre **quem coordena** (o Hub) e **quem executa código** (o Runtime Broker + Containers). O servidor do Hub **nunca** executa código do seu repositório.
 

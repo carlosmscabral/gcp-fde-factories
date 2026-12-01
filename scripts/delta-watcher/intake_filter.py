@@ -11,6 +11,7 @@ from typing import Any
 from adapters.base import CommentEvent, PullRequestEvent, WorkItem
 from intake_models import (
     DEFAULT_BOT_LOGINS,
+    MAX_SEEN_COMMENT_IDS,
     IntakePolicy,
     TickDecision,
     WakeupEvent,
@@ -44,12 +45,12 @@ __all__ = [
 
 
 def _is_trusted_association(author_association: str, policy: IntakePolicy) -> bool:
-    """Allows trusted repo roles and rejects untrusted drive-by actors on public or inner-source repos."""
-    assoc = author_association.strip().upper()
-    if not assoc:
-        return True
+    """Allows trusted repo roles and fails closed on empty allowlists or untrusted associations (ADV-L21)."""
     allowed = {a.strip().upper() for a in policy.allowed_author_associations if a.strip()}
-    return assoc in allowed
+    if not allowed:
+        return False
+    assoc = author_association.strip().upper()
+    return bool(assoc) and assoc in allowed
 
 
 def parse_dependencies(body: str) -> set[int]:
@@ -200,12 +201,13 @@ def evaluate_tick(
             )
         )
 
-    # 3. Forward actionable linked PR signals from trusted PR authors only (CI/Verdict failure or Changes Requested).
+    # 3. Forward actionable linked PR signals from trusted human roles or configured factory bots (ADV-M20).
+    bot_logins = {b.strip().lower() for b in policy.bot_logins if b.strip()}
     for pr in open_prs:
         linked_active = sorted(n for n in pr.linked_issue_numbers if n in active_nums)
         if not linked_active:
             continue
-        if not _is_trusted_association(pr.author_association, policy):
+        if not (_is_trusted_association(pr.author_association, policy) or pr.author.strip().lower() in bot_logins):
             _bump("untrusted_pr_author")
             continue
         needs_ci = pr.checks_state.upper() in ("FAILURE", "ERROR")
@@ -231,6 +233,9 @@ def evaluate_tick(
                 author=pr.author,
             )
         )
+
+    if len(next_seen_comments) > MAX_SEEN_COMMENT_IDS:
+        next_seen_comments = next_seen_comments[-MAX_SEEN_COMMENT_IDS:]
 
     return TickDecision(
         events=events,

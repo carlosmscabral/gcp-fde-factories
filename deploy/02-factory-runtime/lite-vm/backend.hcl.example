@@ -1,0 +1,4 @@
+# Example GCS remote state backend config for Stage 02 (Lite Single-VM Hub).
+# Usage: terraform init -backend-config=backend.hcl
+bucket = "REPLACE_TFSTATE_BUCKET"
+prefix = "gcp-fde-factories/02-factory-runtime/lite-vm"

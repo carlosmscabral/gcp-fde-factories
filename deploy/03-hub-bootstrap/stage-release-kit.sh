@@ -7,7 +7,7 @@ MODE="rebuild"
 KIT_DIR=""
 LANDING_ZONE_JSON=""
 GCLOUD_CONFIG=""
-BASE_IMAGE="python:3.12-slim-bookworm"
+BASE_IMAGE="python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64"
 ANTIGRAVITY_BASE_IMAGE=""
 CLAUDE_BASE_IMAGE=""
 CORE_VERSION=""
@@ -49,11 +49,12 @@ PACK_NAME="$(jq -re '.pack' "$KIT_DIR/manifest.json")"
 PACK_PREFIX="$(jq -re '.pack_prefix // .pack' "$KIT_DIR/manifest.json")"
 PACK_VERSION="$(jq -re '.pack_version' "$KIT_DIR/manifest.json")"
 if [[ -z "$CORE_VERSION" ]]; then
-  CORE_VERSION="$(jq -r '.core_version // "0.6.0"' "$KIT_DIR/manifest.json")"
+  CORE_VERSION="$(jq -r '.core_version // "0.8.0"' "$KIT_DIR/manifest.json")"
 fi
 PACK_DOCKERFILE="packs/${PACK_NAME}/Dockerfile"
 if [[ ! -f "$KIT_DIR/$PACK_DOCKERFILE" ]]; then
-  PACK_DOCKERFILE="$(cd "$KIT_DIR" && find packs -maxdepth 2 -name Dockerfile | head -n 1)"
+  echo "ERROR: Expected pack Dockerfile '$KIT_DIR/$PACK_DOCKERFILE' is missing." >&2
+  exit 1
 fi
 
 GCLOUD_ARGS=()
@@ -200,8 +201,17 @@ case "$MODE" in
         fi
       else
         run_or_echo gcrane cp "$src_ref" "$target_ref"
+        if [[ "$DRY_RUN" != "true" ]]; then
+          dst_digest="$(gcrane digest "$target_ref" 2>/dev/null || gcloud "${GCLOUD_ARGS[@]}" artifacts docker images describe "$target_ref" --project="$HUB_PROJECT" --format='value(image_summary.digest)')"
+          [[ "$dst_digest" == "$src_digest" ]] || { echo "DIGEST MISMATCH: expected $src_digest, got $dst_digest" >&2; exit 1; }
+        fi
       fi
-      stamp_manifest_and_harness "$img_key" "${AR_URL}/${img_key}@${src_digest}"
+      hc_suffix=""
+      case "$img_key" in
+        *-antigravity-runtime) hc_suffix="antigravity-vertex" ;;
+        *-claude-runtime) hc_suffix="claude-vertex" ;;
+      esac
+      stamp_manifest_and_harness "$img_key" "${AR_URL}/${img_key}@${src_digest}" "$hc_suffix"
     done < <(jq -r '.images | to_entries[] | [.key, .value] | @tsv' "$KIT_DIR/manifest.json")
     ;;
   rebuild)

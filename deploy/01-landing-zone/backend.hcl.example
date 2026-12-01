@@ -1,0 +1,4 @@
+# Example GCS remote state backend config for Stage 01 (Landing Zone).
+# Usage: terraform init -backend-config=backend.hcl
+bucket = "REPLACE_TFSTATE_BUCKET"
+prefix = "gcp-fde-factories/01-landing-zone"

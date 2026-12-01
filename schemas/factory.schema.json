@@ -20,7 +20,7 @@
   "properties": {
     "schema_version": { "type": "string", "const": "2" },
     "slug": { "type": "string", "pattern": "^[a-z][a-z0-9-]{1,32}$" },
-    "pack": { "type": "string", "enum": ["gecx", "adk", "generic"] },
+    "pack": { "type": "string", "pattern": "^[a-z0-9-]+$" },
     "pack_version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$" },
     "confirmed_by": { "type": "string", "minLength": 2, "maxLength": 80 },
     "existing_hub": { "type": "boolean", "default": false },
@@ -110,7 +110,8 @@
         "build": { "type": "string", "pattern": "^[^\\r\\n`]{0,200}$" },
         "lint": { "type": "string", "pattern": "^[^\\r\\n`]{1,200}$" },
         "test": { "type": "string", "pattern": "^[^\\r\\n`]{1,200}$" },
-        "e2e": { "type": "string", "pattern": "^[^\\r\\n`]{0,200}$" }
+        "e2e": { "type": "string", "pattern": "^[^\\r\\n`]{0,200}$" },
+        "teardown": { "type": "string", "pattern": "^[^\\r\\n`]{0,200}$" }
       }
     },
     "toolchain": {

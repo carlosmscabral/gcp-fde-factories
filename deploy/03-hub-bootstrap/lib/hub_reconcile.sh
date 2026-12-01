@@ -1,0 +1,402 @@
+#!/usr/bin/env bash
+# Hub governance, Service Account registration, Kaizen scheduling, Coordinator launch, and Delta Watcher RBAC.
+# Sourced by bootstrap-hub-project.sh.
+
+print_delta_watcher_alignment() {
+  # Prints copy-ready Stage 02 Delta Watcher variables synchronized with .factory/hub-project.yaml intake and coordinator_agent (UX-C2).
+  local repo_cfg="$1" pack_prefix="$2" proj_id="${3:-}"
+  local dw_enabled dw_provider dw_cap dw_rel dw_hold dw_scope dw_cron dw_tz dw_paused coord_name
+  dw_enabled="$(jq -r '(.intake.enabled // false) | tostring' <<< "$repo_cfg")"
+  [[ "$dw_enabled" == "true" ]] || return 0
+  dw_provider="$(jq -r '.intake.provider // "github"' <<< "$repo_cfg")"
+  dw_cap="$(jq -r '.intake.max_concurrent_issues // 2' <<< "$repo_cfg")"
+  dw_rel="$(jq -r '.intake.release_label // "factory:ready"' <<< "$repo_cfg")"
+  dw_hold="$(jq -r '.intake.hold_label // "factory:hold"' <<< "$repo_cfg")"
+  dw_scope="$(jq -r '.intake.scope_label // ""' <<< "$repo_cfg")"
+  dw_cron="$(jq -r '.intake.cadence_cron // "*/5 * * * *"' <<< "$repo_cfg")"
+  dw_tz="$(jq -r '.intake.time_zone // "America/Sao_Paulo"' <<< "$repo_cfg")"
+  dw_paused="$(jq -r '(.intake.paused // false) | tostring' <<< "$repo_cfg")"
+  coord_name="$(jq -r --arg p "$pack_prefix" '.kaizen.coordinator_agent // ($p + "-coordinator")' <<< "$repo_cfg")"
+  echo "=== NEXT STEP: Stage 02 External Delta Watcher Alignment (provider=${dw_provider}) ==="
+  if [[ "$dw_provider" != "github" ]]; then
+    echo "  NOTE: External Delta Watcher natively polls GitHub. For '${dw_provider}', keep enable_delta_watcher = false and trigger runs manually via Hub UI/CLI."
+    return 0
+  fi
+  echo "  enable_delta_watcher                = true"
+  echo "  delta_watcher_coordinator_agent     = \"${coord_name}\""
+  if [[ -n "$proj_id" ]]; then echo "  delta_watcher_scion_project_id      = \"${proj_id}\""; fi
+  echo "  delta_watcher_max_concurrent_issues = ${dw_cap}"
+  echo "  delta_watcher_release_label         = \"${dw_rel}\""
+  echo "  delta_watcher_hold_label            = \"${dw_hold}\""
+  if [[ -n "$dw_scope" ]]; then echo "  delta_watcher_scope_label           = \"${dw_scope}\""; fi
+  echo "  delta_watcher_cadence_cron          = \"${dw_cron}\""
+  echo "  delta_watcher_time_zone             = \"${dw_tz}\""
+  echo "  delta_watcher_paused                = ${dw_paused}"
+}
+
+ensure_delta_watcher_hub_rbac() {
+  # Pre-registers the External Delta Watcher SA as a Hub user and grants a 2-permission project role
+  # (agent.message and agent.read only) so Cloud Run OIDC wakes succeed without Hub admin rights (HC13-F7).
+  local proj_id="$1"
+  [[ -n "$proj_id" && -n "${SCION_HUB_TOKEN:-}" && -n "$LANDING_ZONE_JSON" && -f "$LANDING_ZONE_JSON" ]] || return 0
+  validate_uuid_or_fail "$proj_id" "ensure_delta_watcher_hub_rbac" || return 0
+  local dw_sa
+  dw_sa="$(jq -r '.delta_watcher_sa_email.value // empty' "$LANDING_ZONE_JSON")"
+  [[ -n "$dw_sa" ]] || return 0
+
+  # Provision user idempotently or look up an already-federated user record by email (L1: zero argv token).
+  local dw_uid="" users_json=""
+  if hub_api_request "GET" "/api/v1/users" 2>/dev/null && [[ "$HUB_HTTP_STATUS" =~ ^2[0-9][0-9]$ ]]; then
+    users_json="$HUB_HTTP_BODY"
+  fi
+  if [[ -n "$users_json" ]]; then
+    dw_uid="$(jq -r --arg e "$dw_sa" '(.users // .items // [])[] | select(.email == $e) | .id' <<< "$users_json" | head -n 1 || true)"
+  fi
+  if [[ -z "$dw_uid" ]]; then
+    dw_uid="$(scion hub users provision "$dw_sa" --display-name "External Delta Watcher" --json --hub "$HUB_URL" 2>/dev/null | jq -r '.id // .user.id // empty' || true)"
+  fi
+  if [[ -z "$dw_uid" ]]; then
+    echo "WARNING: Could not provision Delta Watcher user '${dw_sa}' on Hub; skipping role binding." >&2
+    return 0
+  fi
+
+  # Ensure the custom 2-permission project role exists (agent.message + agent.read only).
+  local roles_json="" role_id=""
+  if hub_api_request "GET" "/api/v1/admin/roles" 2>/dev/null && [[ "$HUB_HTTP_STATUS" =~ ^2[0-9][0-9]$ ]]; then
+    roles_json="$HUB_HTTP_BODY"
+  fi
+  if [[ -n "$roles_json" ]]; then
+    role_id="$(jq -r '(.roles // .items // [])[] | select(.name == "delta-watcher-messenger") | .id' <<< "$roles_json" | head -n 1 || true)"
+  fi
+  if [[ -z "$role_id" ]]; then
+    if hub_api_request "POST" "/api/v1/admin/roles" '{"name":"delta-watcher-messenger","description":"Least-privilege External Delta Watcher wake-only role","scopeType":"project","permissions":["agent.message","agent.read"]}' 2>/dev/null && [[ "$HUB_HTTP_STATUS" =~ ^2[0-9][0-9]$ ]]; then
+      role_id="$(jq -r '.id // .role.id // empty' <<< "$HUB_HTTP_BODY" || true)"
+    fi
+  fi
+  if [[ -z "$role_id" ]]; then
+    echo "WARNING: Hub /api/v1/admin/roles unavailable; bind delta-watcher-messenger manually for '${dw_sa}'." >&2
+    return 0
+  fi
+
+  # Bind delta-watcher-messenger strictly to this project UUID if not already present.
+  local bindings_json="" existing_binding=""
+  if hub_api_request "GET" "/api/v1/admin/role-bindings?principalType=user&principalId=${dw_uid}" 2>/dev/null && [[ "$HUB_HTTP_STATUS" =~ ^2[0-9][0-9]$ ]]; then
+    bindings_json="$HUB_HTTP_BODY"
+  fi
+  if [[ -n "$bindings_json" ]]; then
+    existing_binding="$(jq -r --arg rid "$role_id" --arg pid "$proj_id" \
+      '(.bindings // .items // [])[] | select(.roleDefinitionId == $rid and .scopeType == "project" and .scopeId == $pid) | .id' \
+      <<< "$bindings_json" | head -n 1 || true)"
+  fi
+  if [[ -n "$existing_binding" ]]; then
+    echo "EXISTING DELTA WATCHER RBAC: ${dw_sa} -> delta-watcher-messenger on project ${proj_id} (${existing_binding})"
+    return 0
+  fi
+  local bind_payload
+  bind_payload="$(jq -n --arg u "$dw_uid" --arg r "$role_id" --arg p "$proj_id" \
+    '{principalType:"user",principalId:$u,roleDefinitionId:$r,scopeType:"project",scopeId:$p}')"
+  if ! hub_api_request "POST" "/api/v1/admin/role-bindings" "$bind_payload"; then
+    echo "WARNING: Transport error binding delta-watcher-messenger on project ${proj_id}." >&2
+    return 0
+  fi
+  if [[ ! "$HUB_HTTP_STATUS" =~ ^2[0-9][0-9]$ ]]; then
+    echo "WARNING: Binding delta-watcher-messenger returned HTTP ${HUB_HTTP_STATUS}." >&2
+    return 0
+  fi
+  echo "BOUND DELTA WATCHER RBAC: ${dw_sa} -> delta-watcher-messenger (agent.message, agent.read) on project ${proj_id}"
+}
+
+warn_adk_ge_license_preflight() {
+  # Checks Discovery Engine project licenseConfigs on ADK sandboxes before waves start (HC-12 GE preflight).
+  # Uses operator gcloud credentials via 0600 curl config (zero argv token exposure, L1).
+  local pack_name="$1"
+  [[ "$pack_name" == "adk" && -n "$LANDING_ZONE_JSON" && -f "$LANDING_ZONE_JSON" ]] || return 0
+  command -v gcloud >/dev/null 2>&1 || return 0
+  command -v curl >/dev/null 2>&1 || return 0
+  local sbx_p sbx_num token lc_json active_cnt auth_cfg
+  sbx_p="$(jq -r '.sandbox_project_id.value // empty' "$LANDING_ZONE_JSON")"
+  sbx_num="$(jq -r '.sandbox_project_number.value // empty' "$LANDING_ZONE_JSON")"
+  [[ -n "$sbx_p" ]] || return 0
+  token="$(gcloud auth print-access-token 2>/dev/null || true)"
+  [[ -n "$token" ]] || return 0
+  auth_cfg="$(mktemp)"
+  chmod 0600 "$auth_cfg"
+  printf 'header = "Authorization: Bearer %s"\n' "$token" > "$auth_cfg"
+  lc_json="$(curl -sf --max-time 15 -K "$auth_cfg" -H "x-goog-user-project: ${sbx_p}" \
+    "https://discoveryengine.googleapis.com/v1alpha/projects/${sbx_num:-$sbx_p}/locations/global/licenseConfigs" 2>/dev/null || true)"
+  rm -f "$auth_cfg"
+  [[ -n "$lc_json" ]] || return 0
+  active_cnt="$(jq -r '[(.licenseConfigs // [])[] | select((.state // "") == "ACTIVE")] | length' <<< "$lc_json" 2>/dev/null || echo "")"
+  if [[ "$active_cnt" == "0" ]]; then
+    echo "WARNING: Sandbox project '${sbx_p}' (${sbx_num:-unknown}) has 0 ACTIVE Gemini Enterprise licenseConfigs." >&2
+    echo "  Vertex AI Agent Engine deploys and ge_export.py export will succeed, but live GE App agents:create will return HTTP 400 (licensing, not IAM)." >&2
+    echo "  Distribute an active billingAccountLicenseConfig to the Sandbox project before expecting live GE App registration." >&2
+  fi
+  return 0
+}
+
+print_github_ci_variables() {
+  # Prints copy-ready GitHub Actions variable commands matching the pack's Verdict Gate workflow (HC-10 F5, L5).
+  local pack_name="$1"
+  [[ -n "$LANDING_ZONE_JSON" && -f "$LANDING_ZONE_JSON" ]] || return 0
+  local wif_prov sbx_p sbx_num eval_sa jan_sa rt_img var_prefix
+  wif_prov="$(jq -r '.github_wif_provider_name.value // empty' "$LANDING_ZONE_JSON")"
+  sbx_p="$(jq -r '.sandbox_project_id.value // empty' "$LANDING_ZONE_JSON")"
+  sbx_num="$(jq -r '.sandbox_project_number.value // empty' "$LANDING_ZONE_JSON")"
+  eval_sa="$(jq -r '.sandbox_evaluator_sa_email.value // empty' "$LANDING_ZONE_JSON")"
+  jan_sa="$(jq -r '.sandbox_janitor_sa_email.value // empty' "$LANDING_ZONE_JSON")"
+  rt_img="$(jq -r --arg k "${pack_name}-runtime" '.images[$k] // empty' "$KIT_DIR/manifest.json")"
+  case "$pack_name" in
+    adk) var_prefix="ADK" ;;
+    gecx) var_prefix="GECX" ;;
+    generic) var_prefix="GENERIC" ;;
+    *) return 0 ;;
+  esac
+  echo "=== NEXT STEP: GitHub Actions Verdict Gate Repository Variables (${pack_name}) ==="
+  if [[ -n "$sbx_p" ]]; then echo "  gh variable set ${var_prefix}_SANDBOX_PROJECT_ID --body \"${sbx_p}\""; fi
+  if [[ -n "$sbx_num" ]]; then echo "  gh variable set ${var_prefix}_SANDBOX_PROJECT_NUMBER --body \"${sbx_num}\""; fi
+  if [[ -n "$eval_sa" ]]; then echo "  gh variable set ${var_prefix}_EVALUATOR_SA_EMAIL --body \"${eval_sa}\""; fi
+  if [[ -n "$jan_sa" ]]; then echo "  gh variable set ${var_prefix}_JANITOR_SA_EMAIL --body \"${jan_sa}\""; fi
+  if [[ -n "$rt_img" ]]; then echo "  gh variable set ${var_prefix}_RUNTIME_IMAGE_DIGEST --body \"${rt_img}\""; fi
+  if [[ -n "$wif_prov" ]]; then echo "  gh variable set GCP_WIF_PROVIDER --body \"${wif_prov}\""; fi
+  return 0
+}
+
+register_and_verify_sa() {
+  local sa_email="$1" project_id="$2" label="$3"
+  local sa_list_json existing_id sa_id
+  local sa_proj_flags=("${PROJ_FLAGS[@]}")
+  # Omit --project on `scion service-accounts` when SCION_HUB_PROJECT_ID is exported (HC-02 F5).
+  if [[ -n "${SCION_HUB_PROJECT_ID:-}" ]]; then
+    sa_proj_flags=()
+  fi
+  sa_list_json="$(scion --format json service-accounts list "${sa_proj_flags[@]}" --hub "$HUB_URL")"
+  existing_id="$(jq -r --arg email "$sa_email" '((if type == "array" then . else (.serviceAccounts // .items // []) end)[] | select(.email == $email) | .id) // empty' <<< "$sa_list_json" | head -n 1)"
+  if [[ -n "$existing_id" ]]; then
+    sa_id="$existing_id"
+    echo "EXISTING SA: $label ($sa_email -> $sa_id)"
+  else
+    sa_id="$(scion service-accounts add "$sa_email" --gcp-project "$project_id" --name "$label" "${sa_proj_flags[@]}" --hub "$HUB_URL" --format json | jq -re '.id')"
+  fi
+  scion service-accounts verify "$sa_id" "${sa_proj_flags[@]}" --hub "$HUB_URL" --format json | jq -e '.verified == true' >/dev/null
+  echo "VERIFIED SA: $label ($sa_email)"
+}
+
+ensure_kaizen_schedule() {
+  local pack_prefix="$1" kz_enabled="$2" kz_cron="$3" kz_tz="$4" kz_coord="$5" kz_gcp_obs="${6:-false}" existing_hub="${7:-false}" mono_enabled="${8:-false}"
+  if [[ "$kz_enabled" != "true" ]]; then
+    echo "KAIZEN SCHEDULE: explicitly disabled via factory config (kaizen.enabled=false)."
+    return 0
+  fi
+  local sched_name="daily-kaizen"
+  # Scope schedule name per coordinator in monorepo or shared-Hub factories so sibling schedules never clobber each other (H3).
+  if [[ ( "$mono_enabled" == "true" || "$existing_hub" == "true" ) && -n "$kz_coord" && "$kz_coord" != "coordinator" && "$kz_coord" != "${pack_prefix}-coordinator" ]]; then
+    sched_name="daily-kaizen-${kz_coord}"
+  fi
+  local sched_json existing_match stale_ids kz_sa_hint="worker SA"
+  if [[ "$kz_gcp_obs" == "true" ]]; then
+    kz_sa_hint="kaizen-viewer SA"
+  fi
+  sched_json="$(scion --format json schedule list --show recurring "${PROJ_FLAGS[@]}" --hub "$HUB_URL")"
+  # Reconcile idempotently matching schedule name, target coordinator agent, cron, tz, AND active status (H3, HC15-F4).
+  existing_match="$(jq -r --arg sn "$sched_name" --arg coord "$kz_coord" --arg c "$kz_cron" --arg tz "$kz_tz" '((if type == "array" then . elif (.schedules | type) == "object" then (.schedules.schedules // []) elif (.schedules | type) == "array" then .schedules else (.items // []) end)[] | select(.name == $sn and ((.agent // .targetAgent // $coord) == $coord) and ((.cronExpr // $c) == $c) and ((.timeZone // $tz) == $tz) and ((.status // "active") == "active")) | .id) // empty' <<< "$sched_json" | head -n 1)"
+  if [[ -n "$existing_match" ]]; then
+    echo "SKIP schedule: ${sched_name} ($existing_match) already registered (${kz_cron} ${kz_tz} -> ${kz_coord})."
+    return 0
+  fi
+  stale_ids="$(jq -r --arg sn "$sched_name" --arg coord "$kz_coord" '((if type == "array" then . elif (.schedules | type) == "object" then (.schedules.schedules // []) elif (.schedules | type) == "array" then .schedules else (.items // []) end)[] | select((.name == $sn or ($sn == "daily-kaizen" and .name == "weekly-kaizen")) and ((.agent // .targetAgent // $coord) == $coord)) | .id) // empty' <<< "$sched_json" || true)"
+  while IFS= read -r stale_id; do
+    [[ -n "$stale_id" ]] || continue
+    scion schedule delete "$stale_id" "${PROJ_FLAGS[@]}" --hub "$HUB_URL" >/dev/null 2>&1 || true
+  done <<< "$stale_ids"
+  local sched_cmd=(
+    schedule create-recurring
+    --name "$sched_name"
+    --cron "$kz_cron"
+    --time-zone "$kz_tz"
+    --type message
+    --agent "$kz_coord"
+    --wake
+    --message "Run daily closed-loop Kaizen cycle: spawn ${pack_prefix}-kaizen-analyst (--role baseline, ${kz_sa_hint}), collect 0-token telemetry, publish report and Artifact, then retire it."
+    ${PROJ_FLAGS[@]+"${PROJ_FLAGS[@]}"}
+    --hub "$HUB_URL"
+  )
+  # Scion v0.4.0-preview.4+ returns HTTP 404 if --agent does not exist on the Hub.
+  # When coordinator start was skipped and the agent does not exist yet, print the ready schedule command instead of failing (HC16-F4).
+  if [[ "${COORDINATOR_START_SKIPPED:-false}" == "true" ]]; then
+    local agents_json coord_exists=""
+    agents_json="$(scion --format json list ${PROJ_FLAGS[@]+"${PROJ_FLAGS[@]}"} --hub "$HUB_URL" 2>/dev/null || echo '[]')"
+    coord_exists="$(jq -r --arg n "$kz_coord" '((if type == "array" then . else (.agents // .items // []) end)[] | select(.name == $n or .slug == $n) | .name // .slug) // empty' <<< "$agents_json" 2>/dev/null | head -n 1 || true)"
+    if [[ -z "$coord_exists" ]]; then
+      echo "SKIP schedule: ${sched_name} deferred because coordinator '${kz_coord}' does not exist yet (--no-start-coordinator). After starting ${kz_coord}, re-run apply or execute:"
+      printf '  scion'
+      printf ' %q' "${sched_cmd[@]}"
+      printf '\n'
+      return 0
+    fi
+  fi
+  scion "${sched_cmd[@]}"
+  echo "SCHEDULED KAIZEN: ${sched_name} (${kz_cron} ${kz_tz} -> ${kz_coord} --wake)"
+}
+
+ensure_coordinator_started() {
+  COORDINATOR_START_SKIPPED="false"
+  local pack_prefix="$1" default_harness="$2" repo_cfg="$3" worker_sa="$4" hc_prefix="${5:-$1}"
+  local coord_name coord_tpl coord_harness coord_model coord_thinking disabled_json coord_disabled brief_rel cfg_rel
+  coord_name="$(jq -re --arg p "$pack_prefix" '.kaizen.coordinator_agent // ($p + "-coordinator")' <<< "$repo_cfg")"
+  coord_tpl="${pack_prefix}-coordinator"
+  coord_harness="$(jq -r --arg d "$default_harness" '.model_routing.coordinator.harness // $d' <<< "$repo_cfg")"
+  coord_harness="${hc_prefix}-${coord_harness}"
+  coord_model="$(jq -r '.model_routing.coordinator.model // empty' <<< "$repo_cfg")"
+  coord_thinking="$(jq -r '.model_routing.coordinator.thinking_level // empty' <<< "$repo_cfg")"
+  disabled_json="$(jq -c '.roster.disabled_roles // []' <<< "$repo_cfg")"
+  coord_disabled="$(jq -r --arg full "$coord_tpl" 'index("coordinator") != null or index($full) != null' <<< "$disabled_json")"
+  brief_rel="$(jq -r '.coordinator_brief_rel // ".factory/coordinator-bootstrap-brief.md"' <<< "$repo_cfg")"
+  cfg_rel="$(jq -r '.config_rel_path // ".factory/factory.yaml"' <<< "$repo_cfg")"
+
+  if [[ "$coord_disabled" == "true" ]]; then
+    echo "SKIP coordinator start: coordinator role is disabled in roster.disabled_roles."
+    return 0
+  fi
+
+  # Never pass -w <monorepo.subdir> on coordinator start (C1): keep full repo mounted so
+  # .factory/ and AGENTS.md stay readable, and rely on coordinator-bootstrap-brief.md for subdir scope.
+  local start_args=(start "$coord_name" -t "$coord_tpl" --role full --harness-config "$coord_harness")
+  if [[ -n "$coord_model" ]]; then
+    start_args+=(--model "$coord_model")
+  fi
+  if [[ -n "$coord_thinking" ]]; then
+    start_args+=(--thinking-level "$coord_thinking")
+  fi
+  if [[ -n "$worker_sa" ]]; then
+    start_args+=(--service-account "$worker_sa")
+  fi
+  local has_brief="false"
+  if [[ -n "$TARGET_REPO" && -f "$TARGET_REPO/$brief_rel" ]]; then
+    has_brief="true"
+    start_args+=(--task-file "$TARGET_REPO/$brief_rel")
+  else
+    start_args+=("Read ${cfg_rel} and AGENTS.md. Post a concise standby readiness summary in Scion Chat and run sciontool status blocked until the Product Owner approves execution.")
+  fi
+  start_args+=(--wait-timeout 2m --non-interactive ${PROJ_FLAGS[@]+"${PROJ_FLAGS[@]}"} --hub "$HUB_URL")
+
+  # Auto-start only on v0.6.0+ repos with a standby brief (or explicit --start-coordinator),
+  # preventing unexpected agent spawns when re-applying legacy v0.5.0 repos (H3).
+  if [[ "$START_COORDINATOR" == "false" || -z "$TARGET_REPO" || ( "$START_COORDINATOR" == "auto" && "$has_brief" != "true" ) ]]; then
+    COORDINATOR_START_SKIPPED="true"
+    echo "COORDINATOR START SKIPPED (opt-out, no --repo, or legacy repo without .factory/coordinator-bootstrap-brief.md). Ready command:"
+    printf '  scion'
+    printf ' %q' "${start_args[@]}"
+    printf '\n'
+    return 0
+  fi
+
+  # Fail-closed idempotency check (H2): never spawn a duplicate if scion list fails or returns non-JSON.
+  local list_json list_rc=0 existing_coord
+  list_json="$(scion --format json list ${PROJ_FLAGS[@]+"${PROJ_FLAGS[@]}"} --hub "$HUB_URL" 2>/dev/null)" || list_rc=$?
+  if [[ "$list_rc" -ne 0 ]] || ! jq -e 'type == "array" or type == "object"' <<< "$list_json" >/dev/null 2>&1; then
+    echo "WARNING: scion list failed or returned non-JSON (rc=${list_rc}). Skipping automatic coordinator start to prevent duplicate spawns. Run manually:" >&2
+    printf '  scion' >&2
+    printf ' %q' "${start_args[@]}" >&2
+    printf '\n' >&2
+    return 0
+  fi
+
+  existing_coord="$(jq -r \
+    --arg n "$coord_name" \
+    --arg pid "${SCION_HUB_PROJECT_ID:-}" \
+    --arg pslug "${PROJECT_SLUG:-}" \
+    '((if type == "array" then . else (.agents // .items // []) end)[]
+      | select((.name == $n or .slug == $n)
+        and (
+          ($pid == "" and $pslug == "")
+          or ((.projectId // .project_id // .projectSlug // .project_slug // .project // "") == "")
+          or ($pid != "" and (.projectId // .project_id // .project // "") == $pid)
+          or ($pslug != "" and (.projectSlug // .project_slug // .project // "") == $pslug)
+        ))
+      | .name // .slug) // empty' <<< "$list_json" | head -n 1 || true)"
+  if [[ -n "$existing_coord" ]]; then
+    local existing_status
+    existing_status="$(jq -r \
+      --arg n "$coord_name" \
+      --arg pid "${SCION_HUB_PROJECT_ID:-}" \
+      --arg pslug "${PROJECT_SLUG:-}" \
+      '((if type == "array" then . else (.agents // .items // []) end)[]
+        | select((.name == $n or .slug == $n)
+          and (
+            ($pid == "" and $pslug == "")
+            or ((.projectId // .project_id // .projectSlug // .project_slug // .project // "") == "")
+            or ($pid != "" and (.projectId // .project_id // .project // "") == $pid)
+            or ($pslug != "" and (.projectSlug // .project_slug // .project // "") == $pslug)
+          ))
+        | (.phase // .status // .state // "")) // empty' <<< "$list_json" | head -n 1 | tr '[:upper:]' '[:lower:]' || true)"
+    if [[ "$existing_status" == "stopped" || "$existing_status" == "suspended" ]]; then
+      echo "EXISTING COORDINATOR (${existing_status}): ${coord_name} -> revive via 'scion resume ${coord_name} --hub \"${HUB_URL}\"' (v0.4.0-preview.4 returns 409 on start)."
+    else
+      echo "SKIP coordinator start: ${coord_name} already exists on Hub."
+    fi
+    return 0
+  fi
+
+  # Protect the long-lived Coordinator from bulk `scion suspend --all` when running Scion v0.4.0-preview.4+ (L3).
+  if scion_supports_never_suspend; then
+    start_args+=(--never-suspend)
+  fi
+
+  scion "${start_args[@]}"
+  echo "COORDINATOR STARTED (standby mode): ${coord_name} (template=${coord_tpl}, harness=${coord_harness})"
+}
+
+apply_hub_global_governance() {
+  # Applies Hub-wide IAM policy, limits, lifecycle experiments, broker governance, and GCP telemetry (Phase A 1x).
+  local max_dur="$1" max_turns="$2" max_calls="$3" auto_susp="$4"
+  # Note: default_agent_role is read-only through the Scion v0.4 server-config API
+  # (dbUnwrittenLayer1Paths) and is enforced per template and via Stage 02 settings.yaml.
+  # Use gcp_iam_deny_unknown_policy=fail-open (while keeping gcp_iam_check_mode=enforce) so
+  # project-scoped Hub SAs pass Policy Troubleshooter Allow checks without org-level denyReviewer (HC-01 F17b).
+  scion hub settings set server.hub.gcp_iam_check_mode enforce --hub "$HUB_URL"
+  scion hub settings set server.hub.gcp_iam_deny_unknown_policy "${GCP_IAM_DENY_UNKNOWN_POLICY:-fail-open}" --hub "$HUB_URL"
+  scion hub settings set default_gcp_identity_mode block --hub "$HUB_URL"
+  scion hub settings set default_max_duration "$max_dur" --hub "$HUB_URL"
+  scion hub settings set default_max_turns "$max_turns" --hub "$HUB_URL"
+  scion hub settings set default_max_model_calls "$max_calls" --hub "$HUB_URL"
+  scion hub settings set server.hub.auto_suspend_idle "$auto_susp" --hub "$HUB_URL"
+  if [[ "$auto_susp" == "true" ]]; then
+    scion hub experiments enable lifecycle.idle_suspend --hub "$HUB_URL"
+  fi
+  scion hub experiments enable lifecycle.never_suspend --hub "$HUB_URL" \
+    || echo "WARNING: Could not enable lifecycle.never_suspend on ${HUB_URL}." >&2
+  # Require core Decisions/Artifacts experiments fail-closed (ADV-M19).
+  for _core_exp in web.decisions hub.artifacts; do
+    scion hub experiments enable "$_core_exp" --hub "$HUB_URL"
+  done
+  for _opt_exp in web.artifact_review_editor hub.artifact_archive; do
+    scion hub experiments enable "$_opt_exp" --hub "$HUB_URL" \
+      || echo "WARNING: Optional experiment ${_opt_exp} unavailable on ${HUB_URL}." >&2
+  done
+  # Enable Scion native Tokenomics & agent_policy run controls when supported by Hub (ADR-021, v0.4.0-preview.5+).
+  for _fin_exp in tokenomics.usage_ledger tokenomics.token_budgets agent_policy.limit_ceilings agent_policy.duration_backstop; do
+    if scion hub experiments enable "$_fin_exp" --hub "$HUB_URL" >/dev/null 2>&1; then
+      echo "ENABLED NATIVE FINOPS EXPERIMENT: ${_fin_exp}"
+    else
+      echo "NOTE: Native FinOps experiment ${_fin_exp} not available on this Hub version." >&2
+    fi
+  done
+  scion hub experiments list --format json --hub "$HUB_URL" >/dev/null 2>&1 || true
+  scion hub experiments enable hub.admin_managed_brokers --hub "$HUB_URL" \
+    || echo "WARNING: Could not enable hub.admin_managed_brokers on ${HUB_URL}." >&2
+  if [[ "${ENFORCE_ADMIN_MANAGED_BROKERS:-false}" == "true" ]]; then
+    scion hub settings set broker_policy.admin_managed_only true --hub "$HUB_URL"
+  fi
+  if [[ -n "$LANDING_ZONE_JSON" && -f "$LANDING_ZONE_JSON" ]]; then
+    local hub_p
+    hub_p="$(jq -r '.hub_project_id.value // empty' "$LANDING_ZONE_JSON")"
+    if [[ -n "$hub_p" ]]; then
+      scion hub settings set telemetry.enabled true --hub "$HUB_URL"
+      scion hub settings set telemetry.cloud.enabled true --hub "$HUB_URL"
+      scion hub settings set telemetry.cloud.provider gcp --hub "$HUB_URL"
+      scion hub settings set telemetry.cloud.gcp_project_id "$hub_p" --hub "$HUB_URL"
+    fi
+  fi
+}
+

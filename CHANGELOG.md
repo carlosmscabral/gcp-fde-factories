@@ -1,0 +1,44 @@
+# Changelog
+
+All notable releases of `gcp-fde-factories` are documented in this file.
+Releases use semantic versioning paired with alphabetical Brazilian beef-cut codenames.
+
+## [0.8.0] — 2026-12-01 (`cupim`)
+
+### Upstream & Compatibility
+- Bumped **Scion** pin to `v0.4.0-preview.5` (`sha256:156b3fe2...`, `downgrade_floor: nightly-20261129`, retaining `v0.4.0-preview.4` in `scion.tested` and retiring `v0.4.0-preview.3` + `WK-005`).
+- Synced `vendor/agent-team/` to `94e41614c8a679b4e59b1967f7a5c53229506556` (+24 upstream commits, Rounds 10–11 SEP & code-review updates).
+- Synced `vendor/agents-cli/` and `packs/adk/Dockerfile` to `google/agents-cli v1.16.0` (`ea7a3c9003d11514c5ba5a46a7ceaffb333e5b76`).
+- Reclaimed `+336` lines of context headroom on `adk-coordinator` (`1,060 / 1,800` lines).
+
+### Security & Reliability
+- Replaced raw workflow `curl -X DELETE` teardown calls with SSRF-safe, `[CI]`/`factory_ci=true`-verified `sandbox_janitor.py --apply` across `gecx`, `adk`, and `generic`.
+- Implemented live Cloud Run v2 provenance verification for `packs/generic` (`verify_generic_live`) and safe resource path validation across all packs.
+- Hardened `packs/{adk,gecx}/Dockerfile` (`/opt/*` root-owned `a+rX,go-w` + `0555`), pinned `base.Dockerfile` and `delta-watcher/Dockerfile` base images by `@sha256` digest, and pinned all GitHub Actions workflows to 40-char commit SHAs.
+- Hardened `lite-vm/cloud-init.tftpl` (`set -eu`, `mktemp -d`, daily SQLite backup timer, weekly Docker prune timer) and `delta-watcher` (`max_instance_request_concurrency = 1`, `409 tick_in_progress` lock, thread-local caches, stdlib 429/5xx HTTP retry, fail-closed empty `author_association`).
+- Added 3-tier `packs/generic` `deploy_target` (`none` default, `cloud-run`, `custom` with optional `commands.teardown`).
+
+### Features & Architecture
+- **F1:** Added installable `fde-factory` CLI (`pyproject.toml`) with `fde-factory doctor` composing native `scion doctor --format json` plus factory contract/GCP Org Policy diagnostics.
+- **F2 (`ADR-021`, `INV-21`):** Reconstructed FinOps upstream-first — delegated real-time run/token controls to Scion native limits and `tokenomics.usage_ledger` (`scion usage --json` in Kaizen), kept Stage 01 `finops.tf` strictly as CFO USD alerts, and added opt-in **Scheduled Out-of-Band Hourly Sandbox Janitor** Terraform (`enable_scheduled_janitor = false`, Cloud Run Job + Cloud Scheduler under `sandbox_janitor` SA).
+- Modularized `deploy/01-landing-zone/iam.tf` into 7 domain files (100% resource address parity), `bootstrap-hub-project.sh` (`1,352L -> 149L`), `parse_hub_project.py` (`507L -> 87L`), broke all `scripts/lib/` circular imports, added `canaries/scion/check_cli_contract.py`, and migrated scaffolds to Wave 2 `.factory/factory.yaml`.
+- Added root Apache-2.0 `LICENSE`, `SECURITY.md`, `CONTRIBUTING.md`, GitHub templates, `CODEOWNERS`, `dependabot.yml`, and official Google unofficial-product & VRP disclaimers.
+
+### Adversarial Audit & Live Qualification (`HC-16`)
+- Completed full cross-vendor adversarial review (`Gemini` author -> `Claude Opus 5.5 High` reviewer): remediated 100% of `0 Critical / 5 High / 20 Medium` plus high-value `Low` findings across CI verdict gates, live Cloud Run/CES provenance checks, Delta Watcher non-GET retry & monotonic budget, Terraform upgrade safety (`staging_bucket_location = "US"` + `replace_triggered_by`), WIF PR-only CEL, CMEK KMS grants, container image-only prune, shared `janitor_common.py`, and Stage 03 fail-closed slug/cleanup hardening.
+- Completed 3-project live GCP qualification (`HC-16`, `cupim`): 201 Stage 01 + 9 Stage 02 resources, `Scion v0.4.0-preview.5` Hub + real Vertex AI turn (`HC16_VERTEX_OK`, native `2h` duration backstop & `60/150` limits), Track 1 `scion usage --json` captured into `kaizen_collect.py` (`collection_errors: null`), live `packs/generic` Cloud Run verdict PASS + forged PR-1/non-CI verdict rejection, Cloud Scheduler OAuth2 -> Cloud Run v2 Job Scheduled Janitor keyless sweep deleting expired `[CI]` services while preserving non-CI workloads, `fde-factory doctor --json` live checks, `INV-18` `0` unexpected denials across all 3 projects, `$0` residual teardown, and locked 4 live mock-to-reality escapes (`HC16-F1`–`HC16-F4`).
+
+## [0.7.0] — 2026-11-30 (`costela`)
+- Unified Wave 2 `.factory/[<prefix>/]factory.yaml`, lean 5-role default onboarding, `1 Hub -> N Factories` Phase A/Phase B split, Wave 1 CVE & strict Dockerfile 4-rule gate, External Delta Watcher (`ADR-018`), and live `HC-11`–`HC-15` qualification.
+
+## [0.6.0] — 2026-11-26 (`contrafile`)
+- Added `packs/generic` (`sw-*`), structured Knowledge Plane onboarding (`ADR-016`), Coordinator SA delegation + Sandbox Builder isolation (`ADR-017`), Zero-Silent-403 audit (`INV-18`), and `HC-06`–`HC-10` qualification.
+
+## [0.5.0] — 2026-11-25 (`bife`)
+- Migrated `packs/adk` to native `google-agents-cli` (`adk_python`) layout (`ADR-014`), cognitive brownfield validators (`ADR-015`), and `HC-03`–`HC-05` qualification.
+
+## [0.4.0] — 2026-11-24 (`acem`)
+- Added `packs/adk`, closed-loop 0-token Kaizen engine (`ADR-007`), dynamic brownfield onboarding (`ADR-008`), cross-project ADC quota routing (`ADR-013`), and `HC-01`–`HC-02` qualification.
+
+## [0.2.0] — 2026-11-22
+- Initial clean-room release of `core-gcp-fde`, `packs/gecx`, 3-stage Terraform Landing Zone/Lite VM/Hub Bootstrap, and live GECX E2E verification.

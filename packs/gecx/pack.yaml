@@ -6,13 +6,13 @@ schema_version: "1"
 pack:
   name: "gecx"
   prefix: "gecx"
-  version: "0.5.0"
+  version: "0.8.0"
   status: "active"
   description: "Google Cloud Customer Engagement Suite (GECX / CES) autonomous software factory pack with full 13-role SEP hierarchy, split-SA Sandbox verification, and closed-loop Kaizen."
 
 upstream:
   agent_team_repo: "scion-frontiers/agent-team"
-  agent_team_commit: "08faf48269da7d8dd0a20c4e5ca5093afb37495d"
+  agent_team_commit: "94e41614c8a679b4e59b1967f7a5c53229506556"
   skills_lock: "skills.lock"
 
 specialist_templates:

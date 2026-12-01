@@ -13,8 +13,7 @@ Provider-agnostic, zero-token intake bridge running on private **Cloud Run + Clo
 - `server.py`: Thin Cloud Run HTTP composition root (`GET /healthz`, `POST /tick`) emitting structured JSON telemetry logs.
 - `Dockerfile`: Non-root `python:3.12-slim` image with zero external pip dependencies.
 
-## Why Cloud Run + Cloud Scheduler (`WK-003`)
+## When to Use Delta Watcher vs Native Scion GitHub Triggers (`WK-003`)
 
-- Keeps backlog intake independent of GitHub Actions or inbound internet webhooks.
-- Reaches private VPC / IAP-protected Scion Hubs via Direct VPC Egress and GCP SA OIDC.
-- Runs deterministically at `0` LLM tokens and survives scheduled Hub VM off-hours cleanly.
+- **Public or GitHub-reachable Scion Hub:** Prefer upstream Scion native `hub.github_triggers` webhooks directly inside the Hub.
+- **Private VPC / IAP-protected Scion Hub (default enterprise topology):** Use `delta-watcher` on private Cloud Run + Cloud Scheduler. It pulls external trackers outbound without inbound internet webhooks, reaches private Hubs via Direct VPC Egress and GCP SA OIDC, enforces `Depends on #N` and anti-echo filters at `0` LLM tokens, and survives scheduled Hub VM off-hours cleanly.

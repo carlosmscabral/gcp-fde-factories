@@ -25,9 +25,10 @@ If a change breaks an invariant, fix the code or update the linked ADR before me
 | INV-15 | Public clean-room sanitization and secret denylist | [ADR-011](adr/ADR-011-public-clean-room-and-runtime-denylist.md) | `scripts/sanitize-public-check.py`, `scripts/lib/sanitizer.py` | `tests/test_sanitizer.py` |
 | INV-16 | Functional E2E qualification and verified teardown | [ADR-012](adr/ADR-012-functional-hillclimbing-e2e-qualification.md) | `docs/HILLCLIMBING_CHARTER.md` | Live E2E Hillclimbing Scorecard |
 | INV-17 | Generic pack, Knowledge Plane, and safe Coordinator bootstrap | [ADR-016](adr/ADR-016-structured-onboarding-knowledge-plane-and-generic-pack.md), [ADR-019](adr/ADR-019-wave2-unified-factory-yaml-and-multifactory-hub.md) | `scripts/lib/onboard_kp.py`, `scripts/lib/onboard_validator.py`, `packs/generic/`, `deploy/03-hub-bootstrap/bootstrap-hub-project.sh` | `tests/test_v060_onboarding_and_generic_pack.py`, `tests/test_wave2_lean_onboarding_and_multifactory.py`, `tests/test_hc09_multi_factory_and_real_repos.py` |
-| INV-18 | Zero-Silent-403 runtime audit and predefined observability IAM | [ADR-017](adr/ADR-017-coordinator-sa-delegation-and-sandbox-builder-isolation.md) | `scripts/audit-silent-403.py`, `deploy/01-landing-zone/iam.tf` | `tests/test_costela_adversarial_fixes.py` |
+| INV-18 | Zero-Silent-403 runtime audit and predefined observability IAM | [ADR-017](adr/ADR-017-coordinator-sa-delegation-and-sandbox-builder-isolation.md) | `scripts/audit-silent-403.py`, `deploy/01-landing-zone/iam_adk_bindings.tf` | `tests/test_costela_adversarial_fixes.py` |
 | INV-19 | External Delta Watcher least privilege and anti-echo | [ADR-018](adr/ADR-018-external-delta-watcher-and-hub-rbac.md) | `deploy/01-landing-zone/delta_watcher.tf`, `deploy/02-factory-runtime/lite-vm/delta_watcher.tf`, `scripts/delta-watcher/intake_filter.py` | `tests/test_delta_watcher.py`, `tests/test_hc13_delta_watcher_and_preview4.py`, `tests/test_hc14_wave1_live_escapes.py` |
-| INV-20 | Coordinator SA delegation and Sandbox Builder isolation | [ADR-017](adr/ADR-017-coordinator-sa-delegation-and-sandbox-builder-isolation.md) | `deploy/01-landing-zone/iam.tf`, `deploy/01-landing-zone/finops.tf`, `deploy/03-hub-bootstrap/bootstrap-hub-project.sh` | `tests/test_coordinator_sa_and_stage03_hardening.py`, `tests/test_hc10_autonomous_cross_sa.py`, `tests/test_costela_adversarial_fixes.py` |
+| INV-20 | Coordinator SA delegation and Sandbox Builder isolation | [ADR-017](adr/ADR-017-coordinator-sa-delegation-and-sandbox-builder-isolation.md) | `deploy/01-landing-zone/iam_inference.tf`, `deploy/01-landing-zone/iam_hub.tf`, `deploy/01-landing-zone/finops.tf`, `deploy/03-hub-bootstrap/bootstrap-hub-project.sh` | `tests/test_coordinator_sa_and_stage03_hardening.py`, `tests/test_hc10_autonomous_cross_sa.py`, `tests/test_costela_adversarial_fixes.py` |
+| INV-21 | Upstream-first FinOps Tokenomics and scheduled out-of-band Janitor | [ADR-021](adr/ADR-021-upstream-first-tokenomics-and-scheduled-janitor.md) | `scripts/lib/kaizen_usage.py`, `deploy/01-landing-zone/finops.tf`, `deploy/01-landing-zone/scheduled_janitor.tf`, `deploy/02-factory-runtime/lite-vm/scheduled_janitor.tf` | `tests/test_finops_upstream_and_scheduled_janitor.py` |
 
 ## Detailed Invariant Specifications
 
@@ -128,7 +129,7 @@ Every qualification run must delete all ephemeral projects, containers, and test
 ### INV-18: Zero-Silent-403 Runtime Audit and Predefined Observability IAM
 
 Every Hillclimbing qualification round must run `scripts/audit-silent-403.py` across Hub, Inference, and Sandbox Cloud Logging streams after live agent execution to catch background `PERMISSION_DENIED` errors hidden behind HTTP `200` responses.
-Stage 01 Terraform (`deploy/01-landing-zone/iam.tf`) must bind official Google Cloud predefined observability roles (`roles/cloudtrace.agent`, `roles/logging.logWriter`, `roles/monitoring.metricWriter`, and `roles/browser` on `adk_runtime`, plus `roles/logging.viewer` on `sandbox_deployer`) instead of hand-maintained telemetry custom-role subsets.
+Stage 01 Terraform (`deploy/01-landing-zone/iam_adk_bindings.tf` and `deploy/01-landing-zone/iam_adk_roles.tf`) must bind official Google Cloud predefined observability roles (`roles/cloudtrace.agent`, `roles/logging.logWriter`, `roles/monitoring.metricWriter`, and `roles/browser` on `adk_runtime`, plus `roles/logging.viewer` on `sandbox_deployer`) instead of hand-maintained telemetry custom-role subsets.
 
 ### INV-19: External Delta Watcher Least Privilege and Anti-Echo
 
@@ -138,6 +139,12 @@ The External Delta Watcher Cloud Run service (`deploy/02-factory-runtime/lite-vm
 
 ### INV-20: Coordinator SA Delegation and Sandbox Builder Isolation
 
-Stage 01 (`deploy/01-landing-zone/iam.tf`) must restrict `coordinator` `roles/iam.serviceAccountUser` grants strictly to `{worker, sandbox_deployer, sandbox_evaluator, kaizen}`.
+Stage 01 (`deploy/01-landing-zone/iam_inference.tf` and `deploy/01-landing-zone/iam_hub.tf`) must restrict `coordinator` `roles/iam.serviceAccountUser` grants strictly to `{worker, sandbox_deployer, sandbox_evaluator, kaizen}`.
 `coordinator` must never hold `roles/iam.serviceAccountUser` on `sandbox_janitor`, `release_builder`, or `sandbox_builder`.
 When `enable_sandbox_project` is `true`, `sandbox_builder` must write only to `sandbox_images` AR in `sandbox_project_id` and must hold zero write permissions on `hub_project_id` Artifact Registry.
+
+### INV-21: Upstream-First FinOps Tokenomics and Scheduled Out-of-Band Janitor
+
+Stage 01 (`deploy/01-landing-zone/finops.tf`) must stay scoped to CFO USD billing alerts and must not deploy custom billing-triggered IAM revocation services.
+`core-gcp-fde/scripts/kaizen_collect.py` must collect optional native `scion usage --since 7d --by model --json` telemetry under `hub_metrics.tokenomics_usage` and degrade cleanly to `null` when `tokenomics.usage_ledger` is disabled or `scion` is absent.
+When `enable_scheduled_janitor` is `true`, Stage 01 (`deploy/01-landing-zone/scheduled_janitor.tf`) and Stage 02 (`deploy/02-factory-runtime/lite-vm/scheduled_janitor.tf`) must run a digest-pinned `@sha256:` Cloud Run v2 Job (`INV-06`) in `sandbox_project_id` under `sandbox_janitor` while keeping `sandbox_janitor` excluded from Scion Hub registration and Coordinator `actAs` (`INV-04`).

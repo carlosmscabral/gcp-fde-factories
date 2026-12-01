@@ -1,6 +1,7 @@
-# Runtime container layer for packs/adk (ADK 2.15.0 + google-agents-cli 1.15.0 + Gemini Enterprise export).
+# Runtime container layer for packs/adk (ADK 2.15.0 + google-agents-cli 1.16.0 + Gemini Enterprise export).
 # Pins verified co-installable via `uv pip compile --python-version 3.12`.
-ARG CORE_BASE_IMAGE=core-gcp-fde-base:0.5.0
+# Keeps /opt/gcp-fde and /opt/adk-factory root-owned (0555/0444) so agent containers cannot tamper with gates.
+ARG CORE_BASE_IMAGE=core-gcp-fde-base:0.8.0
 FROM ${CORE_BASE_IMAGE}
 
 USER root
@@ -8,7 +9,8 @@ ARG FINAL_USER=scion
 ARG ADK_VERSION=2.15.0
 ARG AIPLATFORM_VERSION=2.10.0
 ARG A2A_SDK_VERSION=1.3.1
-ARG AGENTS_CLI_VERSION=1.15.0
+ARG AGENTS_CLI_VERSION=1.16.0
+ARG FASTAPI_VERSION=0.141.0
 ARG PYTEST_VERSION=9.2.0
 
 ENV ADK_FACTORY_DIR=/opt/adk-factory
@@ -18,7 +20,7 @@ RUN uv pip install --python "${VIRTUAL_ENV}/bin/python" --no-cache \
       "google-adk[eval,a2a]==${ADK_VERSION}" \
       "google-cloud-aiplatform==${AIPLATFORM_VERSION}" \
       "google-cloud-agentplatform[agent-engines]==${AIPLATFORM_VERSION}" \
-      "fastapi<0.142.0" \
+      "fastapi==${FASTAPI_VERSION}" \
       "a2a-sdk==${A2A_SDK_VERSION}" \
       "google-agents-cli==${AGENTS_CLI_VERSION}" \
       "pytest==${PYTEST_VERSION}"
@@ -27,9 +29,11 @@ RUN uv pip install --python "${VIRTUAL_ENV}/bin/python" --no-cache \
 COPY packs/adk/scripts/ "${ADK_FACTORY_DIR}/"
 COPY packs/adk/toolchain-manifest.json "${GCP_FDE_DIR}/adk-toolchain-manifest.json"
 COPY NOTICE "${ADK_FACTORY_DIR}/NOTICE"
-RUN chmod +x "${ADK_FACTORY_DIR}/ge_export.py" "${ADK_FACTORY_DIR}/adk_sandbox_gate.py" \
+RUN chmod 0555 "${ADK_FACTORY_DIR}/ge_export.py" "${ADK_FACTORY_DIR}/adk_sandbox_gate.py" \
       "${ADK_FACTORY_DIR}/adk-eval-runner.sh" "${ADK_FACTORY_DIR}/sandbox_janitor.py" \
-    && chown -R scion:scion "${GCP_FDE_DIR}" "${ADK_FACTORY_DIR}" \
-    && su -s /bin/sh scion -c 'PATH="/opt/gcp-fde/.venv/bin:$PATH" adk --version >/dev/null && PATH="/opt/gcp-fde/.venv/bin:$PATH" adk eval --help >/dev/null && PATH="/opt/gcp-fde/.venv/bin:$PATH" agents-cli --version >/dev/null && PATH="/opt/gcp-fde/.venv/bin:$PATH" python3 /opt/adk-factory/ge_export.py --help >/dev/null'
+    && chmod 0444 "${GCP_FDE_DIR}/adk-toolchain-manifest.json" "${ADK_FACTORY_DIR}/NOTICE" \
+    && chown -R root:root "${GCP_FDE_DIR}" "${ADK_FACTORY_DIR}" \
+    && chmod -R a+rX,go-w "${GCP_FDE_DIR}" "${ADK_FACTORY_DIR}" \
+    && su -s /bin/sh scion -c 'PATH="/opt/gcp-fde/.venv/bin:$PATH" adk --version >/dev/null && PATH="/opt/gcp-fde/.venv/bin:$PATH" adk eval --help >/dev/null && PATH="/opt/gcp-fde/.venv/bin:$PATH" agents-cli --version >/dev/null && PATH="/opt/gcp-fde/.venv/bin:$PATH" python3 /opt/adk-factory/ge_export.py --help >/dev/null && PATH="/opt/gcp-fde/.venv/bin:$PATH" python3 /opt/adk-factory/sandbox_janitor.py --help >/dev/null'
 
 USER ${FINAL_USER}

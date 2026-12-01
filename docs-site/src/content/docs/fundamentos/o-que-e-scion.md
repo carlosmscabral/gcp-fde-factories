@@ -1,6 +1,7 @@
 ---
 title: "O Que É o Scion & Nossa Plataforma"
 description: "Entenda o Scion em 3 minutos (sem jargão) e veja como o gcp-fde-factories o transforma em uma linha de montagem corporativa no Google Cloud."
+editUrl: "https://github.com/carlosmscabral/gcp-fde-factories/edit/main/docs/AGENT_AUTHORING_AND_OPERATIONS.md"
 ---
 Quando você usa um agente de código no seu laptop (um chat no terminal ou IDE), você tem **um único assistente sentado na sua cadeira**: ele edita arquivos na sua pasta local, usa as **suas** credenciais pessoais e, se você pedir duas tarefas ao mesmo tempo, um agente atropela os arquivos do outro. Se você fechar o notebook, tudo para.
 

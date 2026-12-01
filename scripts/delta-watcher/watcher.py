@@ -13,6 +13,7 @@ import os
 import pathlib
 import sys
 import tempfile
+import time
 from typing import Any
 
 # Ensure sibling modules resolve when executed as a standalone script or loaded via importlib.
@@ -21,6 +22,7 @@ if _THIS_DIR not in sys.path:
     sys.path.insert(0, _THIS_DIR)
 
 from adapters.base import TrackerAdapter  # noqa: E402
+from http_retry import set_tick_deadline  # noqa: E402
 from hub_notifier import HubNotifier  # noqa: E402
 from intake_filter import IntakePolicy, WatcherState, evaluate_tick, parse_dependencies  # noqa: E402
 from state_store import ConcurrencyConflictError, StateStore  # noqa: E402
@@ -69,13 +71,30 @@ def run_tick(
     repo_slug: str,
     notifier: HubNotifier | None = None,
     max_conflict_retries: int = 2,
+    tick_timeout_seconds: float = 90.0,
 ) -> dict[str, Any]:
-    """Executes one idempotent poll-filter-persist-wake cycle with optimistic locking.
+    """Executes one idempotent poll-filter-persist-wake cycle with optimistic locking and monotonic deadline.
 
     Commits the claimed cursor via ifGenerationMatch before waking the Hub so concurrent
     Cloud Scheduler ticks never double-dispatch. If the Hub wake fails (for example during
     scheduled VM off-hours), restores the prior cursor so the next tick retries cleanly.
     """
+    set_tick_deadline(time.monotonic() + tick_timeout_seconds if tick_timeout_seconds > 0 else None)
+    try:
+        return _run_tick_loop(adapter, state_store, policy, repo_slug, notifier, max_conflict_retries)
+    finally:
+        set_tick_deadline(None)
+
+
+def _run_tick_loop(
+    adapter: TrackerAdapter,
+    state_store: StateStore,
+    policy: IntakePolicy,
+    repo_slug: str,
+    notifier: HubNotifier | None,
+    max_conflict_retries: int,
+) -> dict[str, Any]:
+    """Runs bounded optimistic-concurrency poll-filter-persist-wake attempts."""
     last_conflict: ConcurrencyConflictError | None = None
     for _ in range(max(1, max_conflict_retries + 1)):
         raw_state, generation = state_store.load()

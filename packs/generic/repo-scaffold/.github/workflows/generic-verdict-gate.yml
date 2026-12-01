@@ -1,7 +1,6 @@
 # Contract 3 & 5 server-side anti-forgery PR verification workflow for packs/generic (sw-*).
-# Splits untrusted PR code execution (Job 1: zero WIF permissions, --network none, no creds file)
-# from PR Verdict provenance verification and always() Janitor teardown (Job 2: reads Verdict
-# strictly from git commit history via git show so PR code can never forge or steal tokens).
+# Splits untrusted PR code execution (Job 1: --network none, persist-credentials: false, no credentials file)
+# from PR Verdict provenance verification and PR-bound `if: always()` REST Janitor teardown (Job 2).
 name: Generic Software Anti-Forgery Verdict Gate
 
 on:
@@ -25,16 +24,20 @@ jobs:
       GENERIC_RUNTIME_IMAGE: "${{ vars.GENERIC_RUNTIME_IMAGE_DIGEST }}"
 
     steps:
-      - name: Checkout PR head with base history
-        uses: actions/checkout@v4
+      - name: Checkout PR head with base history (no persisted git credentials)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
+          persist-credentials: false
 
-      - name: Block unapproved verification profile, workflow, or evals/ edits without human label
+      - name: Block unapproved verification profile, workflow, or evals/ edits without independent maintainer label
         env:
           BASE_SHA: "${{ github.event.pull_request.base.sha }}"
           PR_HEAD_SHA: "${{ github.event.pull_request.head.sha }}"
           PR_LABELS: "${{ join(github.event.pull_request.labels.*.name, ',') }}"
+          PR_NUM: "${{ github.event.pull_request.number }}"
+          PR_AUTHOR: "${{ github.event.pull_request.user.login }}"
+          GH_TOKEN: "${{ github.token }}"
         run: |
           CHANGED="$(git diff --no-renames --name-only "$BASE_SHA" "$PR_HEAD_SHA")"
           if grep -Eq '(^|.*/)(evals/|\.factory/(.+/)?(factory-profile|hub-project|factory)\.yaml$|\.factory/(.+/)?Dockerfile\.customer|\.github/workflows/)' <<< "$CHANGED"; then
@@ -42,6 +45,31 @@ jobs:
               echo "::error::PR modifies evals/, .factory/ verification profile, customer Dockerfile, or workflows without human label 'eval-change-approved'."
               exit 1
             fi
+            python3 - <<'PY'
+          import json, os, sys, urllib.request
+          repo, pr, author, tok = os.environ["GITHUB_REPOSITORY"], os.environ["PR_NUM"], os.environ["PR_AUTHOR"].lower(), os.environ["GH_TOKEN"]
+          hdrs = {"Authorization": f"Bearer {tok}", "Accept": "application/vnd.github+json"}
+          actor = None
+          for page in range(1, 6):
+              req = urllib.request.Request(f"https://api.github.com/repos/{repo}/issues/{pr}/events?per_page=100&page={page}", headers=hdrs)
+              with urllib.request.urlopen(req, timeout=20) as r:
+                  events = json.loads(r.read().decode("utf-8"))
+              for ev in events:
+                  if ev.get("event") == "labeled" and (ev.get("label") or {}).get("name") == "eval-change-approved":
+                      actor = ev.get("actor") or {}
+              if len(events) < 100:
+                  break
+          login = str((actor or {}).get("login") or "")
+          if not login or (actor or {}).get("type") != "User" or login.endswith("[bot]") or login.lower() == author:
+              print(f"::error::Label 'eval-change-approved' must be applied by an independent human maintainer (got '{login}').", file=sys.stderr)
+              sys.exit(1)
+          perm_req = urllib.request.Request(f"https://api.github.com/repos/{repo}/collaborators/{login}/permission", headers=hdrs)
+          with urllib.request.urlopen(perm_req, timeout=20) as pr_resp:
+              perm = json.loads(pr_resp.read().decode("utf-8")).get("permission", "")
+          if perm not in ("admin", "maintain"):
+              print(f"::error::Labeler '{login}' holds '{perm}' permission (requires admin or maintain).", file=sys.stderr)
+              sys.exit(1)
+          PY
           fi
 
       - name: Fail closed if digest-pinned generic runtime image is missing
@@ -54,14 +82,14 @@ jobs:
       - name: Pull pinned runtime image before running untrusted PR code (no credential file written)
         if: env.WIF_PROVIDER != '' && env.EVALUATOR_SA != ''
         id: auth-pull
-        uses: google-github-actions/auth@v2
+        uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2
         with:
           workload_identity_provider: "${{ env.WIF_PROVIDER }}"
           service_account: "${{ env.EVALUATOR_SA }}"
           token_format: access_token
           create_credentials_file: false
 
-      - name: Run isolated server-side Level 1 gate (--network none, zero cloud credentials)
+      - name: Run isolated server-side Level 1 gate (--network none, read-only workspace, zero cloud credentials)
         env:
           PULL_TOKEN: "${{ steps.auth-pull.outputs.access_token }}"
           BASE_SHA: "${{ github.event.pull_request.base.sha }}"
@@ -75,7 +103,6 @@ jobs:
             docker pull "$GENERIC_RUNTIME_IMAGE" >/dev/null
             docker logout "https://${REG}" >/dev/null || true
           fi
-          # Resolve v2 .factory/[<prefix>/]factory.yaml or legacy .factory/factory-profile.yaml on BASE_SHA (C2).
           CFG_PATH="$FACTORY_CONFIG"
           if [[ -z "$CFG_PATH" ]]; then
             for cand in ".factory/factory.yaml" ".factory/factory-profile.yaml"; do
@@ -107,13 +134,15 @@ jobs:
             CFG_ARGS=(--config "$CFG_PATH")
           fi
           docker run --rm --network none --entrypoint "" --user "$(id -u):$(id -g)" \
-            -v "$PWD:/workspace" -w /workspace \
-            "$GENERIC_RUNTIME_IMAGE" \
-            python3 /opt/generic-factory/generic_sandbox_gate.py \
-              --repo /workspace \
-              --level 1 \
-              "${CFG_ARGS[@]}" \
-              "${BASE_REF_ARGS[@]}"
+            -v "$PWD:/workspace:ro" -w /tmp -e HOME=/tmp/home \
+            "$GENERIC_RUNTIME_IMAGE" bash -euo pipefail -c '
+              mkdir -p /tmp/home /tmp/work
+              cp -a /workspace/. /tmp/work/
+              python3 /opt/generic-factory/generic_sandbox_gate.py \
+                --repo /tmp/work \
+                --level 1 \
+                "$@"
+            ' -- "${CFG_ARGS[@]}" "${BASE_REF_ARGS[@]}"
 
   verify-verdict:
     needs: l1-offline-gate
@@ -126,26 +155,48 @@ jobs:
       VERDICT_FILE: ".factory/verdicts/pr-${{ github.event.pull_request.number }}.json"
       SANDBOX_PROJECT: "${{ vars.GENERIC_SANDBOX_PROJECT_ID }}"
       SANDBOX_PROJECT_NUMBER: "${{ vars.GENERIC_SANDBOX_PROJECT_NUMBER }}"
+      SANDBOX_REGION: "${{ vars.GENERIC_SANDBOX_REGION }}"
       EVALUATOR_SA: "${{ vars.GENERIC_EVALUATOR_SA_EMAIL }}"
       JANITOR_SA: "${{ vars.GENERIC_JANITOR_SA_EMAIL }}"
       WIF_PROVIDER: "${{ vars.GCP_WIF_PROVIDER }}"
       GENERIC_RUNTIME_IMAGE: "${{ vars.GENERIC_RUNTIME_IMAGE_DIGEST }}"
 
     steps:
-      - name: Checkout clean PR head with base history
-        uses: actions/checkout@v4
+      - name: Checkout clean PR head with base history (no persisted git credentials)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
+          persist-credentials: false
 
-      - name: Inspect PR diff, deploy_target, and required Verdict (fail closed)
+      - name: Authenticate to Evaluator SA via WIF (no credentials file in workspace)
+        if: env.WIF_PROVIDER != '' && env.EVALUATOR_SA != ''
+        id: auth-eval
+        uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2
+        with:
+          workload_identity_provider: "${{ env.WIF_PROVIDER }}"
+          service_account: "${{ env.EVALUATOR_SA }}"
+          token_format: access_token
+          create_credentials_file: false
+
+      - name: Inspect PR diff, validate deploy_target fail-closed, and verify docs-only label provenance
         env:
+          EVAL_ACCESS_TOKEN: "${{ steps.auth-eval.outputs.access_token }}"
           BASE_SHA: "${{ github.event.pull_request.base.sha }}"
           PR_HEAD_SHA: "${{ github.event.pull_request.head.sha }}"
           PR_LABELS: "${{ join(github.event.pull_request.labels.*.name, ',') }}"
+          PR_NUM: "${{ github.event.pull_request.number }}"
+          PR_AUTHOR: "${{ github.event.pull_request.user.login }}"
+          GH_TOKEN: "${{ github.token }}"
           FACTORY_CONFIG: "${{ vars.GENERIC_FACTORY_CONFIG }}"
         run: |
+          if [[ -n "$EVAL_ACCESS_TOKEN" ]]; then
+            REG="${GENERIC_RUNTIME_IMAGE%%/*}"
+            printf '%s' "$EVAL_ACCESS_TOKEN" | docker login -u oauth2accesstoken --password-stdin "https://${REG}" >/dev/null
+            docker pull "$GENERIC_RUNTIME_IMAGE" >/dev/null
+            docker logout "https://${REG}" >/dev/null || true
+          fi
           CHANGED="$(git diff --no-renames --name-only "$BASE_SHA" "$PR_HEAD_SHA")"
-          NON_DOCS="$(grep -Ev '^(README\.md|docs/.*|.*\.md|\.factory/.*)$' <<< "$CHANGED" || true)"
+          NON_DOCS="$(grep -Ev '^(README\.md|CHANGELOG\.md|docs/.*|\.factory/verdicts/.*)$' <<< "$CHANGED" || true)"
           PROFILE_REF="$BASE_SHA"
           CFG_PATH="$FACTORY_CONFIG"
           if [[ -z "$CFG_PATH" ]]; then
@@ -167,34 +218,88 @@ jobs:
               done
             fi
           fi
-          DEPLOY_TARGET="$(git show "${PROFILE_REF}:${CFG_PATH:-.factory/factory.yaml}" 2>/dev/null | python3 -c 'import sys, yaml; d = yaml.safe_load(sys.stdin.read()) or {}; print(str(d.get("deploy_target") or "none").strip())' 2>/dev/null || echo "none")"
-          DEPLOY_TARGET="${DEPLOY_TARGET:-none}"
-          if [[ -n "$NON_DOCS" && "$DEPLOY_TARGET" != "none" ]]; then
+          if [[ -z "$CFG_PATH" ]]; then
+            echo "::error::Could not locate .factory/factory.yaml or .factory/factory-profile.yaml (set vars.GENERIC_FACTORY_CONFIG for monorepos)."
+            exit 1
+          fi
+          DEPLOY_TARGET="$(git show "${PROFILE_REF}:${CFG_PATH}" | docker run --rm -i --network none --entrypoint "" "$GENERIC_RUNTIME_IMAGE" python3 -c 'import re, sys, yaml; d = yaml.safe_load(sys.stdin.read()); assert isinstance(d, dict); t = str(d.get("deploy_target") or "none").strip(); assert re.fullmatch(r"(none|cloud-run|custom|gke)", t), f"Invalid deploy_target: {t!r}"; print(t)')"
+          if [[ ! "$DEPLOY_TARGET" =~ ^(none|cloud-run|custom|gke)$ ]]; then
+            echo "::error::Invalid deploy_target '${DEPLOY_TARGET}' in ${PROFILE_REF}:${CFG_PATH}."
+            exit 1
+          fi
+          echo "DEPLOY_TARGET=${DEPLOY_TARGET}" >> "$GITHUB_ENV"
+          echo "RESOLVED_CFG_PATH=${CFG_PATH}" >> "$GITHUB_ENV"
+          echo "RESOLVED_PROFILE_REF=${PROFILE_REF}" >> "$GITHUB_ENV"
+          if [[ -n "$NON_DOCS" && "$DEPLOY_TARGET" == "cloud-run" ]]; then
             echo "REQUIRE_LIVE=true" >> "$GITHUB_ENV"
           else
             echo "REQUIRE_LIVE=false" >> "$GITHUB_ENV"
+          fi
+          if [[ -n "$NON_DOCS" && ( "$DEPLOY_TARGET" == "custom" || "$DEPLOY_TARGET" == "gke" ) ]]; then
+            echo "RUN_CUSTOM_E2E=true" >> "$GITHUB_ENV"
+          else
+            echo "RUN_CUSTOM_E2E=false" >> "$GITHUB_ENV"
           fi
           if git cat-file -e "${PR_HEAD_SHA}:${VERDICT_FILE}" 2>/dev/null; then
             mkdir -p /tmp/verdict-check
             git show "${PR_HEAD_SHA}:${VERDICT_FILE}" > /tmp/verdict-check/verdict.json
             echo "SKIP_VERDICT=false" >> "$GITHUB_ENV"
           else
+            if [[ -n "$NON_DOCS" ]]; then
+              echo "::error::Missing PR Verdict '${VERDICT_FILE}'. Label 'no-verdict-approved' is permitted strictly for docs-only PRs."
+              exit 1
+            fi
             if ! tr ',' '\n' <<< "$PR_LABELS" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | grep -qx 'no-verdict-approved'; then
               echo "::error::Missing required PR Verdict '${VERDICT_FILE}' (add label 'no-verdict-approved' for docs-only PRs)."
               exit 1
             fi
+            python3 - <<'PY'
+          import json, os, sys, urllib.request
+          repo, pr, author, tok = os.environ["GITHUB_REPOSITORY"], os.environ["PR_NUM"], os.environ["PR_AUTHOR"].lower(), os.environ["GH_TOKEN"]
+          hdrs = {"Authorization": f"Bearer {tok}", "Accept": "application/vnd.github+json"}
+          actor = None
+          for page in range(1, 6):
+              req = urllib.request.Request(f"https://api.github.com/repos/{repo}/issues/{pr}/events?per_page=100&page={page}", headers=hdrs)
+              with urllib.request.urlopen(req, timeout=20) as r:
+                  events = json.loads(r.read().decode("utf-8"))
+              for ev in events:
+                  if ev.get("event") == "labeled" and (ev.get("label") or {}).get("name") == "no-verdict-approved":
+                      actor = ev.get("actor") or {}
+              if len(events) < 100:
+                  break
+          login = str((actor or {}).get("login") or "")
+          if not login or (actor or {}).get("type") != "User" or login.endswith("[bot]") or login.lower() == author:
+              print(f"::error::Label 'no-verdict-approved' must be applied by an independent human maintainer (got '{login}').", file=sys.stderr)
+              sys.exit(1)
+          perm_req = urllib.request.Request(f"https://api.github.com/repos/{repo}/collaborators/{login}/permission", headers=hdrs)
+          with urllib.request.urlopen(perm_req, timeout=20) as pr_resp:
+              perm = json.loads(pr_resp.read().decode("utf-8")).get("permission", "")
+          if perm not in ("admin", "maintain"):
+              print(f"::error::Labeler '{login}' holds '{perm}' permission (requires admin or maintain).", file=sys.stderr)
+              sys.exit(1)
+          PY
             echo "SKIP_VERDICT=true" >> "$GITHUB_ENV"
           fi
 
-      - name: Authenticate to Evaluator SA via WIF (no credentials file in workspace)
-        if: env.SKIP_VERDICT != 'true' && env.WIF_PROVIDER != '' && env.EVALUATOR_SA != ''
-        id: auth-eval
-        uses: google-github-actions/auth@v2
-        with:
-          workload_identity_provider: "${{ env.WIF_PROVIDER }}"
-          service_account: "${{ env.EVALUATOR_SA }}"
-          token_format: access_token
-          create_credentials_file: false
+      - name: Run server-side custom E2E from base_ref in writable scratch copy (deploy_target custom/gke)
+        if: env.RUN_CUSTOM_E2E == 'true'
+        env:
+          EVAL_ACCESS_TOKEN: "${{ steps.auth-eval.outputs.access_token }}"
+        run: |
+          # Note: custom/gke E2E runs base_ref commands against PR code in a writable /tmp/work copy;
+          # configure CODEOWNERS on build scripts referenced by commands.e2e (ADV-M3).
+          docker run --rm --entrypoint "" --user "$(id -u):$(id -g)" \
+            -v "$PWD:/workspace:ro" -w /tmp -e HOME=/tmp/home \
+            -e EVAL_ACCESS_TOKEN -e SANDBOX_PROJECT -e SANDBOX_REGION \
+            "$GENERIC_RUNTIME_IMAGE" bash -euo pipefail -c '
+              mkdir -p /tmp/home /tmp/work
+              cp -a /workspace/. /tmp/work/
+              python3 /opt/generic-factory/generic_sandbox_gate.py \
+                --repo /tmp/work \
+                --level 2 \
+                --config "$1" \
+                --base-ref "$2"
+            ' -- "$RESOLVED_CFG_PATH" "$RESOLVED_PROFILE_REF"
 
       - name: Verify PR Verdict provenance inside digest-pinned runtime image
         if: env.SKIP_VERDICT != 'true'
@@ -203,10 +308,6 @@ jobs:
           PR_HEAD_SHA: "${{ github.event.pull_request.head.sha }}"
           PR_NUM: "${{ github.event.pull_request.number }}"
         run: |
-          if [[ -n "$EVAL_ACCESS_TOKEN" ]]; then
-            REG="${GENERIC_RUNTIME_IMAGE%%/*}"
-            printf '%s' "$EVAL_ACCESS_TOKEN" | docker login -u oauth2accesstoken --password-stdin "https://${REG}" >/dev/null
-          fi
           export EXPECTED_CODE_SHA="$(git log -n 1 --format=%H "$PR_HEAD_SHA" -- . ':(exclude).factory/verdicts/')"
           if [[ -z "${SANDBOX_PROJECT_NUMBER:-}" && "${WIF_PROVIDER:-}" == projects/* ]]; then
             CAND_NUM="$(echo "$WIF_PROVIDER" | awk -F/ '{print $2}')"
@@ -243,24 +344,55 @@ jobs:
             '
 
       - name: Authenticate to Janitor SA for always() sandbox teardown
-        if: always() && env.WIF_PROVIDER != '' && env.JANITOR_SA != '' && env.SANDBOX_PROJECT != ''
+        if: always() && (env.DEPLOY_TARGET == 'cloud-run' || env.RUN_CUSTOM_E2E == 'true') && env.WIF_PROVIDER != '' && env.JANITOR_SA != '' && env.SANDBOX_PROJECT != ''
         id: auth-janitor
-        uses: google-github-actions/auth@v2
+        uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2
         with:
           workload_identity_provider: "${{ env.WIF_PROVIDER }}"
           service_account: "${{ env.JANITOR_SA }}"
           token_format: access_token
           create_credentials_file: false
 
-      - name: Clean up expired ephemeral CI Cloud Run services (if always)
-        if: always() && steps.auth-janitor.outputs.access_token != ''
+      - name: Run server-side custom teardown from base_ref (if always, deploy_target custom/gke)
+        if: always() && env.RUN_CUSTOM_E2E == 'true'
         env:
           JANITOR_TOKEN: "${{ steps.auth-janitor.outputs.access_token }}"
         run: |
-          REG="${GENERIC_RUNTIME_IMAGE%%/*}"
-          printf '%s' "$JANITOR_TOKEN" | docker login -u oauth2accesstoken --password-stdin "https://${REG}" >/dev/null || true
           docker run --rm --entrypoint "" --user "$(id -u):$(id -g)" \
-            -e JANITOR_TOKEN -e SANDBOX_PROJECT \
+            -v "$PWD:/workspace:ro" -w /tmp -e HOME=/tmp/home \
+            -e JANITOR_TOKEN -e SANDBOX_PROJECT -e SANDBOX_REGION \
             "$GENERIC_RUNTIME_IMAGE" bash -euo pipefail -c '
-              python3 /opt/generic-factory/sandbox_janitor.py --project "$SANDBOX_PROJECT" --region us-central1 || true
-            '
+              mkdir -p /tmp/home /tmp/work
+              cp -a /workspace/. /tmp/work/
+              python3 /opt/generic-factory/generic_sandbox_gate.py \
+                --repo /tmp/work \
+                --teardown \
+                --config "$1" \
+                --base-ref "$2"
+            ' -- "$RESOLVED_CFG_PATH" "$RESOLVED_PROFILE_REF"
+
+      - name: Clean up PR-bound ephemeral CI Cloud Run services via REST Janitor (if always)
+        if: always() && env.DEPLOY_TARGET == 'cloud-run' && steps.auth-janitor.outputs.access_token != ''
+        env:
+          JANITOR_TOKEN: "${{ steps.auth-janitor.outputs.access_token }}"
+          PR_HEAD_SHA: "${{ github.event.pull_request.head.sha }}"
+          PR_NUM: "${{ github.event.pull_request.number }}"
+        run: |
+          TARGET_REGION="${SANDBOX_REGION:-us-central1}"
+          EXPECTED_CODE_SHA="$(git log -n 1 --format=%H "$PR_HEAD_SHA" -- . ':(exclude).factory/verdicts/')"
+          EXTRA_JANITOR_ARGS=()
+          if [[ -f /tmp/verdict-check/verdict.json ]]; then
+            SVC_RES="$(jq -r '.ephemeral_app_name // empty' /tmp/verdict-check/verdict.json)"
+            if [[ -n "$SVC_RES" && "$SVC_RES" == *"/services/"* ]]; then
+              EXTRA_JANITOR_ARGS=(--service-resource "$SVC_RES" --expected-pr "$PR_NUM" --expected-commit "$EXPECTED_CODE_SHA")
+            fi
+          fi
+          docker run --rm --entrypoint "" --user "$(id -u):$(id -g)" \
+            -e JANITOR_TOKEN -e SANDBOX_PROJECT -e SANDBOX_PROJECT_NUMBER \
+            "$GENERIC_RUNTIME_IMAGE" \
+            python3 /opt/generic-factory/sandbox_janitor.py \
+              --project "$SANDBOX_PROJECT" \
+              --project-number "${SANDBOX_PROJECT_NUMBER:-}" \
+              --region "$TARGET_REGION" \
+              --apply \
+              "${EXTRA_JANITOR_ARGS[@]}"

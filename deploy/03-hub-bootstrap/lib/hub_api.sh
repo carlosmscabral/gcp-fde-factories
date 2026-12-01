@@ -35,10 +35,12 @@ hub_api_request() {
     echo "ERROR: SCION_HUB_TOKEN is required for Hub REST request ${method} ${path}." >&2
     return 1
   fi
-  local cfg_file resp_file status rc=0
+  local cfg_file resp_file body_file="" status rc=0
   cfg_file="$(mktemp)"
   resp_file="$(mktemp)"
   chmod 0600 "$cfg_file" "$resp_file"
+  # Clean temporary auth/body files even on SIGINT/SIGTERM (ADV-L25).
+  trap 'rm -f "${cfg_file:-}" "${resp_file:-}" "${body_file:-}"' RETURN
   printf 'header = "Authorization: Bearer %s"\n' "$SCION_HUB_TOKEN" > "$cfg_file"
   local curl_args=(
     -sS
@@ -53,12 +55,15 @@ hub_api_request() {
     curl_args+=(--retry 2 --retry-delay 1)
   fi
   if [[ -n "$body" ]]; then
-    curl_args+=(-H "Content-Type: application/json" --data-raw "$body")
+    body_file="$(mktemp)"
+    chmod 0600 "$body_file"
+    printf '%s' "$body" > "$body_file"
+    curl_args+=(-H "Content-Type: application/json" --data-binary "@${body_file}")
   fi
   status="$(curl "${curl_args[@]}" "${HUB_URL%/}${path}")" || rc=$?
   HUB_HTTP_STATUS="${status:-000}"
   HUB_HTTP_BODY="$(cat "$resp_file" 2>/dev/null || true)"
-  rm -f "$cfg_file" "$resp_file"
+  rm -f "$cfg_file" "$resp_file" "${body_file:-}"
   if [[ "$rc" -ne 0 ]]; then
     echo "ERROR: Hub REST ${method} ${path} transport failed (curl rc=${rc}, status=${HUB_HTTP_STATUS})." >&2
     return 1
@@ -128,16 +133,20 @@ resolve_project_id() {
 
   if [[ -n "$PROJECT_SLUG" && -n "${SCION_HUB_TOKEN:-}" ]]; then
     local all_projs="" matches="" mcount=0
-    if all_projs="$(fetch_all_hub_projects 2>/dev/null)"; then
-      matches="$(jq -c --arg s "$PROJECT_SLUG" '[.[] | select((.slug // "") == $s)]' <<< "$all_projs")"
-      mcount="$(jq 'length' <<< "$matches")"
-      if [[ "$mcount" -gt 1 ]]; then
-        echo "ERROR: Hub returned ${mcount} ambiguous projects matching slug '${PROJECT_SLUG}'." >&2
-        return 1
-      elif [[ "$mcount" -eq 1 ]]; then
-        slug_pid="$(jq -r '.[0].id // empty' <<< "$matches")"
-      fi
+    if ! all_projs="$(fetch_all_hub_projects 2>/dev/null)"; then
+      echo "ERROR: Failed to query Hub projects while resolving --project '${PROJECT_SLUG}' (refusing fallback to inherited SCION_HUB_PROJECT_ID)." >&2
+      return 1
     fi
+    matches="$(jq -c --arg s "$PROJECT_SLUG" '[.[] | select((.slug // "") == $s)]' <<< "$all_projs")"
+    mcount="$(jq 'length' <<< "$matches")"
+    if [[ "$mcount" -gt 1 ]]; then
+      echo "ERROR: Hub returned ${mcount} ambiguous projects matching slug '${PROJECT_SLUG}'." >&2
+      return 1
+    elif [[ "$mcount" -eq 0 ]]; then
+      echo "ERROR: Project slug '${PROJECT_SLUG}' was not found on Hub (refusing fallback to inherited SCION_HUB_PROJECT_ID)." >&2
+      return 1
+    fi
+    slug_pid="$(jq -r '.[0].id // empty' <<< "$matches")"
     if [[ -n "$slug_pid" ]]; then
       validate_uuid_or_fail "$slug_pid" "--project ${PROJECT_SLUG}" || return 1
     fi

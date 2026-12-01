@@ -16,6 +16,7 @@ from typing import Any
 
 import yaml
 
+from scripts.lib.compat_checks import CORE_VERSION
 from scripts.lib.io_utils import load_yaml, sha256_file, sha256_tree
 from scripts.lib.lock_verifier import scan_for_floating_uris
 
@@ -253,6 +254,9 @@ def _copy_build_and_deploy_assets(
         "release_kit.py",
         "budget_engine.py",
         "lock_verifier.py",
+        "cli.py",
+        "doctor.py",
+        "compat_checks.py",
     )
     shutil.copytree(repo_root / "scripts" / "lib", out_dir / "scripts" / "lib", ignore=ignore_kit_lib)
     shutil.copy2(repo_root / "scripts" / "verify-verdict.py", out_dir / "scripts" / "verify-verdict.py")
@@ -331,7 +335,7 @@ def build_release_kit(repo_root: pathlib.Path, pack_dir: pathlib.Path, out_dir: 
 
     manifest: dict[str, Any] = {
         "schema_version": "1",
-        "core_version": "0.6.0",
+        "core_version": CORE_VERSION,
         "pack": pack_name,
         "pack_prefix": prefix,
         "pack_version": pack_cfg["pack"]["version"],

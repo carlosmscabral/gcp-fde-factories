@@ -57,7 +57,20 @@ Sycophancy is a failure mode in review, and it is the one you are most likely to
 - Are edge cases handled — null, empty, boundary values?
 - Are error paths handled, not just the happy path?
 - Do the tests actually verify the behavior? Would they catch a regression?
-- Off-by-one errors, race conditions, state inconsistencies?
+- Off-by-one errors, race conditions, state inconsistencies? When the change adds a lock or
+  row lock, list the acquisition order on every path that also takes another lock, and give
+  concurrency probes a per-iteration timeout so a deadlock is distinguishable from slowness.
+- Does every non-terminal state the change can leave a record in (pending, retrying, in
+  progress) have a bound, in time or attempts, that still holds when the converging action
+  keeps failing? State the bound as the property the user sees, such as how long an item
+  stays undelivered, not only the row state.
+- Does each write touch only what the change owns? A whole-row update from a snapshot read
+  before a check can revert a concurrent writer's change. For a shared record, value, flag
+  or guard that the change writes, validates, derives from or tightens, list its other
+  writers, producers, readers and callers, including sibling paths to the same sink, and
+  check each one: a value rejected at load but accepted by an admin write, a label derived
+  from a field another writer changes, a gate keyed on a flag nothing writes, or an
+  existing caller that a tightened guard now rejects.
 
 ### 2. Readability & Simplicity
 
@@ -90,7 +103,9 @@ Sycophancy is a failure mode in review, and it is the one you are most likely to
 
 - Is user input validated and sanitized at system boundaries?
 - Are secrets kept out of code, logs, and version control?
-- Are authn/authz checks present where needed?
+- Are authn/authz checks present where needed? When a change introduces a by-name
+  reference into an existing secret or credential store, enumerate which existing classes or
+  rows it can reach and verify the least-privileged caller could already access them.
 - Are queries parameterized and outputs encoded?
 - Are file paths validated against traversal?
 - Is external data — APIs, logs, user content, config — treated as untrusted?
@@ -148,7 +163,14 @@ In blind review, form and record your assessment before seeing past findings or
 verdicts. The owner then reconciles duplicates and settled dispositions. Once
 history is available, do not repeat a resolved finding or reopen a disposition
 without new evidence. Fix verification may use prior findings; it is a separate
-activity, not a substitute for the full blind assessment.
+activity, not a substitute for the full blind assessment. Verify a fix against the
+finding, not against the fix: re-run the finding's failing scenario and the input
+classes it named on the new head, in the configuration where it failed (for example,
+with the feature flag on). A pin, guard or test that matches the suggested code
+shape, or that passes only on the inputs the new tests use, has not shown the failure
+is gone.
+When a fix newly calls or widens a state-changing operation, also probe that operation's
+invariants on the new head.
 
 ### Lead with what matters
 
@@ -175,6 +197,8 @@ Prefer the remedy that removes moving pieces over one that spreads the same comp
 around.
 
 Every **Critical** and **Required** finding must include a specific fix recommendation.
+When you suggest a fix, at any severity, also state the scenario or inputs it must defeat,
+so the author's test targets that scenario rather than the suggested code shape.
 
 ---
 
@@ -183,31 +207,51 @@ Every **Critical** and **Required** finding must include a specific fix recommen
 1. **Understand the intent.** What is the change trying to accomplish? Read the spec, brief,
    or issue before the code. Where a brief restates its sources (requirements, mock copy or
    scene names, field lists, test names), check the restatement against the source it cites.
-   The source wins; report a mismatch rather than reviewing against the paraphrase.
+   The source wins; report a mismatch rather than reviewing against the paraphrase. A design
+   document's labels and examples are claims about the code too; check the ones the change
+   or its docs repeat against the code's rule. Treat
+   the PR description as claims too: behavior it says the change delivers must be reachable
+   through the real entry point in each gate or flag state it can run under, not only through
+   a test that bypasses a gate, and a change
+   it does not mention, especially to shared code that other features use, should be
+   disclosed there. When the change reverses documented behavior, search the docs for the
+   old claim.
 2. **Review the tests first.** They reveal intent and coverage. Do they test behavior rather
    than implementation? Are edge cases covered? Would they catch a regression? Where it is
    cheap, answer that last question with evidence: revert the fix or mutate the guarded line
    in a scratch copy or separate worktree (not a checkout that your running gates or other
-   agents use), confirm the edit applied and compiles, and run the targeted tests there. When
+   agents use), confirm the edit applied only where intended and compiles, restore the exact
+   base between mutants, run mutants of code that signals or kills processes in a new
+   session (for example `setsid -w`), and run the targeted tests there. When
    test-binary compilation dominates, you may group mutations into one build only when each
    remains isolated (targeting disjoint tests or gated one variant at a time) so results stay
-   independently meaningful; do not combine interacting edits that invalidate attribution. A
+   independently meaningful; do not combine interacting edits that invalidate attribution.
+   When a change adds or relies on the same restriction at multiple layers (defence in
+   depth), mutate each layer alone — and disable earlier layers or test them together when
+   an upstream check always fires first — so you can distinguish an independently tested
+   guard from one masked by an earlier layer. A
    test that still passes does not cover the behavior, and a compile error or no-op edit did
    not test it. Check that assertions observe the behavior itself, not a proxy for it: an
-   attribute the runtime never exposes, a fixture checked against itself, a generic error
-   that still occurs when the guard is bypassed, or synthetic input standing in for a
-   producer that no code path actually emits.
+   attribute the runtime never exposes, a fixture checked against itself, a test double
+   that already performs the filtering or check under test or skips a precondition the real
+   service enforces, a denial that some other check would also produce (assert a permitted
+   case first), a negative test whose gate was never on or that has a single actor, a
+   generic error that still occurs when the guard is bypassed, or synthetic input standing
+   in for a producer that no code path actually emits.
 3. **Review the implementation** against the five axes, file by file.
 4. **Categorize every finding** using the severity table above.
 5. **Verify the verification.** What tests were run? Did the build pass? Was it manually
-   checked? Is there a before/after for behavioral changes?
+   checked? Is there a before/after for behavioral changes? When a catalog, matrix
+   exclusion, or comment claims a behavior is pinned by a named test, open that test and
+   confirm it actually exercises the claimed behavior and caller class.
 
 Run the project's build, lint, and test commands (see `CLAUDE.md`) to confirm the change is
 clean. Consult `CLAUDE.md` for project-specific patterns that must be followed. When the
 diff adds or changes executable commands, shell recipes, or workflow steps in documentation,
 skills, or CI configuration — or when a `Suggested Fix` proposes non-trivial command syntax —
 verify them within your authority and environment, since unit tests rarely cover them: exercise
-safe local recipes against disposable fixtures and inspect the resulting state, use isolated
+safe local recipes against disposable fixtures that match the environment a reader will run them
+in (for example a shallow clone or a different `HEAD`), and inspect the resulting state, use isolated
 mocks or static/tool-contract checks (`--help`, dry-run or parse modes, flag and schema
 contracts) for destructive or live-service commands such as recovery procedures rather than
 touching live systems, and disclose limits below when safe execution is unavailable.
@@ -235,7 +279,8 @@ only from its absence.
 - **Ignore technical debt outside the diff.**
 - **Verify dependencies but don't review them.** If new code calls an existing function,
   verify the signature in the base branch to confirm the call is valid — do not review that
-  function.
+  function. Before reporting a missing bound, sanitizer, or guard on a value, check whether
+  the value's producer already enforces it.
 - **A change too large to review properly is itself a finding.** Ask for a split rather than
   skimming it. Authoring thresholds are owned by `software-engineering-process` → **Sizing**.
 - **Tone.** Objective, technically precise, with "Suggested Fix" blocks where they help.
@@ -333,10 +378,13 @@ local-ref state:
 
 ```bash
 gh pr diff <num>
-gh pr view <num> --json files,additions,deletions,baseRefName,headRefName,body,author,state
+gh pr view <num> --json files,additions,deletions,baseRefName,headRefName,author,state
 ```
 
-This sidesteps every issue below and is the recommended first move.
+This sidesteps every issue below and is the recommended first move. During a blind
+review, omit `body` (and `comments`/`reviews`) from the initial `gh pr view` until
+after recording your independent assessment, since PR descriptions often carry prior
+review verdicts, fix-round summaries, or author rebuttals.
 
 ### Never assume `main` exists locally
 
@@ -393,6 +441,30 @@ BASE_REF=$(gh pr view <num> --json baseRefName --jq .baseRefName)
 git fetch origin "$BASE_REF"
 BASE=$(git merge-base "origin/$BASE_REF" HEAD)
 ```
+
+### Rebase-only deltas
+
+When a change you already reviewed was only rebased, compare the two versions before
+re-reading the whole diff, then check the new head against the PR's current base without a
+checkout. Fetch the old and new base and head by full SHA, and refresh the current base
+(`BASE_REF` from the section above) as below. `range-diff` needs each base reachable from
+its head: in a shallow clone, deepen until
+`git merge-base --is-ancestor <old-base> <old-head>` and the same check for the new pair
+succeed (`git-operations` → **Shallow Clones**). Otherwise it exits 0 with a truncated
+comparison.
+
+```bash
+git fetch origin "+refs/heads/$BASE_REF:refs/remotes/origin/$BASE_REF"
+git range-diff <old-base>..<old-head> <new-base>..<new-head>
+git merge-tree --write-tree "origin/$BASE_REF" <new-head>   # 0 clean; 1 conflicts; other: error
+```
+
+Without deepening, `merge-tree` can take `--merge-base=<new-base>` instead, provided the PR
+was rebased onto `<new-base>` and `<new-base>` is an ancestor of the current base.
+`--write-tree` needs git 2.38 or later, and `--merge-base` needs 2.40.
+
+This informs whether `software-engineering-process` → **Rebases** calls for a fresh pass;
+it does not replace one.
 
 ### One-liner to start any PR review
 

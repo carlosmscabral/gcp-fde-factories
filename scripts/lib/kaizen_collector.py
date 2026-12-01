@@ -22,6 +22,7 @@ from scripts.lib.kaizen_sources import (
     default_http_get,
     default_run_cmd,
 )
+from scripts.lib.kaizen_usage import collect_tokenomics_usage
 from scripts.lib.kaizen_verifier import (
     load_latest_prior_snapshot,
     load_proposals,
@@ -101,6 +102,10 @@ def build_kaizen_snapshot(
         hub_url, project_id, resolved_auth, agent_ids, http_get=http_get
     )
     all_errors.extend(hm_errs)
+
+    _, usage_data, usage_errs = collect_tokenomics_usage(hub_url, project_id, run_cmd=run_cmd)
+    hm_data["tokenomics_usage"] = usage_data
+    all_errors.extend(usage_errs)
 
     gh_status, gh_data, merged_prs, gh_errs = collect_github_ci(repo_dir, run_cmd=run_cmd)
     all_errors.extend(gh_errs)

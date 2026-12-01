@@ -31,7 +31,7 @@ def test_hc15_f1_base_dockerfile_persists_venv_for_zsh_and_bash_login_shells() -
 
 def test_hc15_f2_customer_dockerfile_cloudbuild_wraps_scion_pid1_after_nonroot_verify() -> None:
     """Locks HC15-F2: customer image verifies as USER scion (--network=none), then wraps metadata-only USER root."""
-    text = (REPO_ROOT / "deploy" / "03-hub-bootstrap" / "bootstrap-hub-project.sh").read_text(encoding="utf-8")
+    text = ("\n".join(p.read_text(encoding="utf-8") for p in [REPO_ROOT / "deploy/03-hub-bootstrap/bootstrap-hub-project.sh", *sorted((REPO_ROOT / "deploy/03-hub-bootstrap/lib").glob("*.sh"))]))
     assert ".scion-verify.Dockerfile" in text
     assert ".scion-runtime.Dockerfile" in text
     assert "wrap-scion-pid1-user-root" in text
@@ -42,7 +42,7 @@ def test_hc15_f2_customer_dockerfile_cloudbuild_wraps_scion_pid1_after_nonroot_v
 
 def test_hc15_f3_auto_suspend_idle_false_does_not_fail_jq_exit_status() -> None:
     """Locks HC15-F3: jq extraction handles auto_suspend_idle=false cleanly with exit code 0."""
-    text = (REPO_ROOT / "deploy" / "03-hub-bootstrap" / "bootstrap-hub-project.sh").read_text(encoding="utf-8")
+    text = ("\n".join(p.read_text(encoding="utf-8") for p in [REPO_ROOT / "deploy/03-hub-bootstrap/bootstrap-hub-project.sh", *sorted((REPO_ROOT / "deploy/03-hub-bootstrap/lib").glob("*.sh"))]))
     assert 'jq -re \'.limits.auto_suspend_idle\'' not in text
     expr = "(if .limits.auto_suspend_idle == null then true else .limits.auto_suspend_idle end) | tostring"
     assert expr in text
@@ -59,5 +59,5 @@ def test_hc15_f3_auto_suspend_idle_false_does_not_fail_jq_exit_status() -> None:
 
 def test_hc15_f4_kaizen_schedule_reconciler_replaces_paused_target_deleted_schedules() -> None:
     """Locks HC15-F4: ensure_kaizen_schedule skips only active schedules and self-heals paused ones."""
-    text = (REPO_ROOT / "deploy" / "03-hub-bootstrap" / "bootstrap-hub-project.sh").read_text(encoding="utf-8")
+    text = ("\n".join(p.read_text(encoding="utf-8") for p in [REPO_ROOT / "deploy/03-hub-bootstrap/bootstrap-hub-project.sh", *sorted((REPO_ROOT / "deploy/03-hub-bootstrap/lib").glob("*.sh"))]))
     assert '((.status // "active") == "active")' in text

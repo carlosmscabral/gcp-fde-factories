@@ -67,7 +67,7 @@ def test_generic_pack_release_kit_and_template_composition(tmp_path: pathlib.Pat
 
     assert manifest["pack"] == "generic"
     assert manifest["pack_prefix"] == "sw"
-    assert manifest["pack_version"] == "0.6.0"
+    assert manifest["pack_version"] == "0.8.0"
     assert manifest["external_uris_remaining"] == 0
     assert "generic-runtime" in manifest["images"]
     assert set(manifest["harness_configs"]) == {"sw-claude-vertex", "sw-antigravity-vertex"}
@@ -363,7 +363,7 @@ def test_stage03_filters_roster_skips_sa_on_deploy_none_and_starts_coordinator_i
     stub.write_text(
         f"""#!/usr/bin/env bash
 echo "$*" >> "{log_file}"
-if [[ "$1" == "version" ]]; then echo "scion version v0.4.0-preview.3"; exit 0; fi
+if [[ "$1" == "version" ]]; then echo "scion version v0.4.0-preview.5"; exit 0; fi
 if [[ "$*" == *"--format json list"* ]]; then cat "{state_file}"; exit 0; fi
 if [[ "$*" == *"service-accounts list"* || "$*" == *"schedule list"* || "$*" == *"project skills list"* ]]; then echo "[]"; exit 0; fi
 if [[ "$*" == *"service-accounts add"* ]]; then echo '{{"id":"sa-stub-1"}}'; exit 0; fi

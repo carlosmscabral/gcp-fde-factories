@@ -30,7 +30,8 @@ case "$ACTION" in
     exec "$PYTHON_BIN" "$REPO_ROOT/scripts/build.py" release-kit --pack "$2" --out "$4"
     ;;
   --test)
-    exec "$PYTHON_BIN" -m pytest -v "$REPO_ROOT/tests"
+    "$PYTHON_BIN" -m pytest -v "$REPO_ROOT/tests"
+    exec "$PYTHON_BIN" -m pytest -v "$REPO_ROOT/packs/adk/repo-scaffold/tests"
     ;;
   *)
     usage

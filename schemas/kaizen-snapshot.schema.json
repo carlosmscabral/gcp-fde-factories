@@ -65,7 +65,8 @@
             }
           }
         },
-        "window_note": { "type": "string", "maxLength": 160 }
+        "window_note": { "type": "string", "maxLength": 160 },
+        "tokenomics_usage": { "type": ["object", "null"], "maxProperties": 32 }
       }
     },
     "control_plane": {

@@ -5,6 +5,7 @@ requiring Firestore, Spanner, or Cloud SQL, while rejecting concurrent tick race
 """
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import os
@@ -14,6 +15,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Any, Callable, Protocol
+
+from http_retry import urlopen_with_retry
 
 METADATA_TOKEN_URL = (
     "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token"
@@ -53,24 +56,37 @@ class LocalFileStateStore:
         return json.loads(raw.decode("utf-8")), _state_hash(raw)
 
     def save(self, state: dict[str, Any], expected_generation: str) -> str:
-        """Writes state atomically if the on-disk hash still matches expected_generation."""
-        current_gen = _state_hash(self._path.read_bytes()) if self._path.exists() else "0"
-        if current_gen != expected_generation:
-            raise ConcurrencyConflictError(
-                f"Local state conflict on {self._path}: expected {expected_generation}, found {current_gen}."
-            )
-        payload = (json.dumps(state, indent=2, sort_keys=True) + "\n").encode("utf-8")
+        """Writes state atomically under an exclusive flock if the on-disk hash still matches."""
         self._path.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp_name = tempfile.mkstemp(prefix=".cursor-", dir=str(self._path.parent))
-        try:
-            with os.fdopen(fd, "wb") as fh:
-                fh.write(payload)
-            os.replace(tmp_name, self._path)
-        except Exception:
-            if os.path.exists(tmp_name):
-                os.unlink(tmp_name)
-            raise
-        return _state_hash(payload)
+        lock_path = self._path.with_name(f".{self._path.name}.lock")
+        with open(lock_path, "a+", encoding="utf-8") as lock_fh:
+            fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+            try:
+                current_gen = _state_hash(self._path.read_bytes()) if self._path.exists() else "0"
+                if current_gen != expected_generation:
+                    raise ConcurrencyConflictError(
+                        f"Local state conflict on {self._path}: expected {expected_generation}, found {current_gen}."
+                    )
+                payload = (json.dumps(state, indent=2, sort_keys=True) + "\n").encode("utf-8")
+                fd, tmp_name = tempfile.mkstemp(prefix=".cursor-", dir=str(self._path.parent))
+                try:
+                    with os.fdopen(fd, "wb") as fh:
+                        fh.write(payload)
+                        fh.flush()
+                        os.fsync(fh.fileno())
+                    os.replace(tmp_name, self._path)
+                    dir_fd = os.open(str(self._path.parent), os.O_RDONLY)
+                    try:
+                        os.fsync(dir_fd)
+                    finally:
+                        os.close(dir_fd)
+                except Exception:
+                    if os.path.exists(tmp_name):
+                        os.unlink(tmp_name)
+                    raise
+                return _state_hash(payload)
+            finally:
+                fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
 
 
 HttpRequestFn = Callable[[str, str, dict[str, str], bytes | None, float], tuple[int, bytes]]
@@ -98,13 +114,10 @@ def _default_http_request(
     body: bytes | None,
     timeout: float,
 ) -> tuple[int, bytes]:
-    """Executes one HTTP request via stdlib urllib and returns (status_code, body_bytes)."""
+    """Executes one HTTP request via stdlib urllib; retries GET only so conditional writes never hit false 412 (ADV-H3)."""
     req = urllib.request.Request(url, data=body, headers=headers, method=method)
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return int(resp.status), resp.read()
-    except urllib.error.HTTPError as exc:
-        return int(exc.code), exc.read()
+    retries = 2 if method.upper() == "GET" else 0
+    return urlopen_with_retry(req, timeout=timeout, max_retries=retries)
 
 
 class GcsStateStore:

@@ -1,6 +1,7 @@
 ---
 title: "Linha do Tempo & Tipos de Hub"
 description: "Do repositório zero ao primeiro PR supervisionado: os 3 cenários de Hub e o comparativo entre Scion nativo e Phase A / Phase B."
+editUrl: "https://github.com/carlosmscabral/gcp-fde-factories/edit/main/docs/AGENT_AUTHORING_AND_OPERATIONS.md"
 ---
 Antes de entrar nos comandos, vale visualizar **a história completa no tempo** — desde o instante em que você tem um repositório até a fábrica entregar Pull Requests com segurança.
 

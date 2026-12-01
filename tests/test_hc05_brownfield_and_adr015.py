@@ -174,12 +174,12 @@ def test_adr015_validate_dockerfile_advisory_default_vs_strict_and_nx_custom_cli
     # 5. ADR-014 ADK Verdict Gate requires live verification on any non-docs runtime or dependency change (costela M5).
     wf = (REPO_ROOT / "packs/adk/repo-scaffold/.github/workflows/adk-verdict-gate.yml").read_text(encoding="utf-8")
     assert "git diff --no-renames --name-only" in wf
-    assert "grep -Ev '^(README\\.md|docs/.*|.*\\.md|\\.factory/.*)$'" in wf
+    assert "grep -Ev '^(README\\.md|CHANGELOG\\.md|docs/.*|\\.factory/verdicts/.*)$'" in wf
 
 
 def test_hc07_f1_github_wif_pool_depends_on_project_services() -> None:
     """Locks in HC07-F1 (WIF pool service dependency) and HC07-F2 (adkSandboxDeployer revision read permissions)."""
-    iam_tf = (REPO_ROOT / "deploy/01-landing-zone/iam.tf").read_text(encoding="utf-8")
+    iam_tf = "\n".join(p.read_text(encoding="utf-8") for p in sorted((REPO_ROOT / "deploy/01-landing-zone").glob("iam*.tf")))
     marker = 'resource "google_iam_workload_identity_pool" "github_actions"'
     start = iam_tf.index(marker)
     block = iam_tf[start : iam_tf.index("\n}", start) + 2]

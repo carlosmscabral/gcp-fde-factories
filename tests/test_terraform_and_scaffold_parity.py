@@ -41,7 +41,7 @@ def test_cli_contract_snapshot_covers_all_required_cxas_1_11_flags() -> None:
 
 def test_stage01_iam_and_stage02_cloud_init_security_guards() -> None:
     """Confirms least-privilege IAM, Artifact Registry pull for CI, scoped WIF, and pinned Scion SHA-256."""
-    iam_tf = (REPO_ROOT / "deploy/01-landing-zone/iam.tf").read_text(encoding="utf-8")
+    iam_tf = "\n".join(p.read_text(encoding="utf-8") for p in sorted((REPO_ROOT / "deploy/01-landing-zone").glob("iam*.tf")))
     code_only = "\n".join(line for line in iam_tf.splitlines() if not line.lstrip().startswith("#"))
     assert 'role    = "roles/ces.' not in code_only
     assert "ces.conversations." not in code_only

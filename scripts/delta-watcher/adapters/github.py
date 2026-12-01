@@ -1,28 +1,27 @@
 """GitHub GraphQL adapter for the External Delta Watcher.
 
 Fetches open issues, linked pull requests, and recent comments via bounded GraphQL
-queries to stay inside GitHub API rate limits without third-party HTTP dependencies.
+queries with thread-local comment caching and stdlib 429/5xx retries.
 """
 from __future__ import annotations
 
 import json
 import os
-import re
-import urllib.error
+import threading
 import urllib.request
 from typing import Any, Callable
 
 from adapters.base import CommentEvent, PullRequestEvent, WorkItem
+from adapters.github_parsers import parse_comments, parse_issue_node, parse_pr_node
 from adapters.github_queries import (
     OPEN_ISSUES_QUERY,
     OPEN_PRS_QUERY,
     build_closed_items_query,
     build_open_issues_by_numbers_query,
 )
+from http_retry import urlopen_with_retry
 
 DEFAULT_GRAPHQL_URL = "https://api.github.com/graphql"
-ISSUE_REF_RE = re.compile(r"(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|refs?)\s+#(\d+)", re.IGNORECASE)
-
 HttpPostFn = Callable[[str, dict[str, Any], dict[str, str], float], dict[str, Any]]
 
 
@@ -32,78 +31,14 @@ def _default_http_post(
     headers: dict[str, str],
     timeout: float,
 ) -> dict[str, Any]:
-    """Posts a JSON request via stdlib urllib and decodes the JSON response."""
+    """Posts a JSON request via stdlib urllib with bounded 429/5xx retries and decodes JSON."""
     body = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(url, data=body, headers=headers, method="POST")
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace")[:300]
-        raise RuntimeError(f"GitHub GraphQL HTTP {exc.code}: {detail}") from exc
-
-
-def _extract_linked_issues(pr_node: dict[str, Any]) -> tuple[int, ...]:
-    """Collects linked issue numbers from closing references and PR body keywords."""
-    refs: set[int] = set()
-    closing = (pr_node.get("closingIssuesReferences") or {}).get("nodes") or []
-    for node in closing:
-        if isinstance(node, dict) and isinstance(node.get("number"), int):
-            refs.add(node["number"])
-    for match in ISSUE_REF_RE.finditer(str(pr_node.get("body") or "")):
-        refs.add(int(match.group(1)))
-    return tuple(sorted(refs))
-
-
-def _extract_checks_state(pr_node: dict[str, Any]) -> str:
-    """Extracts the latest commit statusCheckRollup state from a GitHub PR node."""
-    commits = (pr_node.get("commits") or {}).get("nodes") or []
-    if not commits:
-        return "UNKNOWN"
-    rollup = ((commits[-1] or {}).get("commit") or {}).get("statusCheckRollup") or {}
-    return str(rollup.get("state") or "UNKNOWN").upper()
-
-
-def _parse_comments(nodes: list[Any], item_number: int, target_kind: str) -> list[CommentEvent]:
-    """Converts raw GraphQL comment nodes into normalized CommentEvent objects."""
-    return [
-        CommentEvent(
-            id=str(c["id"]),
-            item_number=item_number,
-            target_kind=target_kind,
-            author=str(((c.get("author") or {}).get("login")) or ""),
-            body=str(c.get("body") or ""),
-            url=str(c.get("url") or ""),
-            created_at=str(c.get("createdAt") or ""),
-            author_association=str(c.get("authorAssociation") or "").upper(),
-        )
-        for c in nodes
-        if isinstance(c, dict) and c.get("id")
-    ]
-
-
-def _parse_issue_node(node: dict[str, Any]) -> tuple[WorkItem, list[CommentEvent]]:
-    """Normalizes one GraphQL Issue node into a WorkItem and its recent CommentEvent list."""
-    num = int(node["number"])
-    labels = tuple(
-        str(lbl["name"])
-        for lbl in ((node.get("labels") or {}).get("nodes") or [])
-        if isinstance(lbl, dict) and lbl.get("name")
-    )
-    item = WorkItem(
-        id=str(node.get("id") or f"issue-{num}"),
-        number=num,
-        title=str(node.get("title") or ""),
-        body=str(node.get("body") or ""),
-        state=str(node.get("state") or "OPEN").upper(),
-        labels=labels,
-        author=str(((node.get("author") or {}).get("login")) or ""),
-        url=str(node.get("url") or ""),
-        updated_at=str(node.get("updatedAt") or ""),
-        author_association=str(node.get("authorAssociation") or "").upper(),
-    )
-    comments = _parse_comments((node.get("comments") or {}).get("nodes") or [], num, "issue")
-    return item, comments
+    status, raw = urlopen_with_retry(req, timeout=timeout)
+    if status < 200 or status >= 300:
+        detail = raw.decode("utf-8", errors="replace")[:300]
+        raise RuntimeError(f"GitHub GraphQL HTTP {status}: {detail}")
+    return json.loads(raw.decode("utf-8"))
 
 
 class GitHubTrackerAdapter:
@@ -129,8 +64,24 @@ class GitHubTrackerAdapter:
         self._timeout = timeout
         self._http_post = http_post or _default_http_post
         self._filter_labels = tuple(lbl.strip() for lbl in filter_labels if lbl and lbl.strip())
-        self._cached_issue_comments: dict[int, list[CommentEvent]] = {}
-        self._cached_pr_comments: dict[int, list[CommentEvent]] = {}
+        # Keep per-thread comment caches so concurrent HTTP threads never clobber each other (P0-5).
+        self._local = threading.local()
+
+    def _issue_cache(self) -> dict[int, list[CommentEvent]]:
+        """Returns the current thread's isolated issue-comment cache."""
+        cache = getattr(self._local, "issue_comments", None)
+        if cache is None:
+            cache = {}
+            self._local.issue_comments = cache
+        return cache
+
+    def _pr_cache(self) -> dict[int, list[CommentEvent]]:
+        """Returns the current thread's isolated linked-PR comment cache."""
+        cache = getattr(self._local, "pr_comments", None)
+        if cache is None:
+            cache = {}
+            self._local.pr_comments = cache
+        return cache
 
     def _graphql(self, query: str, variables: dict[str, Any]) -> dict[str, Any]:
         """Executes one GraphQL query using the configured or environment token."""
@@ -148,9 +99,10 @@ class GitHubTrackerAdapter:
         return data.get("data") or {}
 
     def list_open_items(self) -> list[WorkItem]:
-        """Fetches open issues and caches their recent comments to avoid duplicate queries."""
+        """Fetches open issues and caches their recent comments in thread-local storage."""
         items: list[WorkItem] = []
-        self._cached_issue_comments.clear()
+        issue_cache = self._issue_cache()
+        issue_cache.clear()
         cursor: str | None = None
         for _ in range(self._max_pages):
             variables: dict[str, Any] = {
@@ -164,9 +116,9 @@ class GitHubTrackerAdapter:
             for node in conn.get("nodes") or []:
                 if not isinstance(node, dict):
                     continue
-                item, node_comments = _parse_issue_node(node)
+                item, node_comments = parse_issue_node(node)
                 items.append(item)
-                self._cached_issue_comments[item.number] = node_comments
+                issue_cache[item.number] = node_comments
             page = conn.get("pageInfo") or {}
             if not page.get("hasNextPage") or not page.get("endCursor"):
                 break
@@ -176,7 +128,8 @@ class GitHubTrackerAdapter:
     def list_open_prs(self) -> list[PullRequestEvent]:
         """Fetches open pull requests and caches their recent comments by linked issue."""
         prs: list[PullRequestEvent] = []
-        self._cached_pr_comments.clear()
+        pr_cache = self._pr_cache()
+        pr_cache.clear()
         cursor: str | None = None
         for _ in range(self._max_pages):
             data = self._graphql(OPEN_PRS_QUERY, {"owner": self._owner, "name": self._name, "cursor": cursor})
@@ -184,26 +137,10 @@ class GitHubTrackerAdapter:
             for node in conn.get("nodes") or []:
                 if not isinstance(node, dict):
                     continue
-                pr_num = int(node["number"])
-                linked = _extract_linked_issues(node)
-                prs.append(
-                    PullRequestEvent(
-                        number=pr_num,
-                        title=str(node.get("title") or ""),
-                        state=str(node.get("state") or "OPEN").upper(),
-                        author=str(((node.get("author") or {}).get("login")) or ""),
-                        url=str(node.get("url") or ""),
-                        updated_at=str(node.get("updatedAt") or ""),
-                        linked_issue_numbers=linked,
-                        checks_state=_extract_checks_state(node),
-                        review_decision=str(node.get("reviewDecision") or "").upper(),
-                        author_association=str(node.get("authorAssociation") or "").upper(),
-                    )
-                )
-                raw_comments = (node.get("comments") or {}).get("nodes") or []
+                pr, linked, raw_comments = parse_pr_node(node)
+                prs.append(pr)
                 for issue_num in linked:
-                    bucket = self._cached_pr_comments.setdefault(issue_num, [])
-                    bucket.extend(_parse_comments(raw_comments, issue_num, "pr"))
+                    pr_cache.setdefault(issue_num, []).extend(parse_comments(raw_comments, issue_num, "pr"))
             page = conn.get("pageInfo") or {}
             if not page.get("hasNextPage") or not page.get("endCursor"):
                 break
@@ -211,18 +148,21 @@ class GitHubTrackerAdapter:
         return prs
 
     def list_comments(self, item_numbers: set[int]) -> list[CommentEvent]:
-        """Returns cached issue and linked-PR comments for the requested issue numbers."""
+        """Returns thread-local cached issue and linked-PR comments for the requested issue numbers."""
+        issue_cache = self._issue_cache()
+        pr_cache = self._pr_cache()
         result: list[CommentEvent] = []
         for num in sorted(item_numbers):
-            result.extend(self._cached_issue_comments.get(num, []))
-            result.extend(self._cached_pr_comments.get(num, []))
+            result.extend(issue_cache.get(num, []))
+            result.extend(pr_cache.get(num, []))
         result.sort(key=lambda c: (c.created_at, c.id))
         return result
 
     def get_open_items_by_numbers(self, numbers: set[int]) -> list[WorkItem]:
-        """Fetches currently open tracked issues by number regardless of labels so active slots and comments never drop (H2)."""
+        """Fetches currently open tracked issues by number regardless of labels so active slots never drop (H2)."""
         if not numbers:
             return []
+        issue_cache = self._issue_cache()
         sorted_nums = sorted(numbers)[:50]
         data = self._graphql(build_open_issues_by_numbers_query(sorted_nums), {"owner": self._owner, "name": self._name})
         repo = data.get("repository") or {}
@@ -231,9 +171,9 @@ class GitHubTrackerAdapter:
             node = repo.get(f"i{n}")
             if not isinstance(node, dict) or str(node.get("state") or "").upper() != "OPEN":
                 continue
-            item, node_comments = _parse_issue_node(node)
+            item, node_comments = parse_issue_node(node)
             found.append(item)
-            self._cached_issue_comments[item.number] = node_comments
+            issue_cache[item.number] = node_comments
         return found
 
     def get_closed_item_numbers(self, numbers: set[int]) -> set[int]:

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import pathlib
+import re
 import subprocess
 from unittest import mock
 
@@ -23,7 +24,7 @@ VERDICT_SCHEMA = REPO_ROOT / "schemas/verdict.schema.json"
 
 def test_hc10_f6_discoveryengine_service_identity_in_landing_zone() -> None:
     """Confirms Stage 01 IAM materializes the Discovery Engine service identity for ADK sandboxes."""
-    iam_tf = (REPO_ROOT / "deploy/01-landing-zone/iam.tf").read_text(encoding="utf-8")
+    iam_tf = "\n".join(p.read_text(encoding="utf-8") for p in sorted((REPO_ROOT / "deploy/01-landing-zone").glob("iam*.tf")))
     assert 'resource "google_project_service_identity" "sandbox_discoveryengine_agent"' in iam_tf
     assert 'service = "discoveryengine.googleapis.com"' in iam_tf
 
@@ -188,10 +189,10 @@ def test_hc10_f10_kaizen_allows_lite_vm_bridge_host_and_blocks_external_http() -
 
 def test_adk_sandbox_runtime_role_grants_sessions_without_engine_or_iam_writes() -> None:
     """Confirms adkSandboxRuntime grants VertexAiSessionService and telemetry rights with zero engine or IAM mutations."""
-    iam_tf = (REPO_ROOT / "deploy/01-landing-zone/iam.tf").read_text(encoding="utf-8")
-    start = iam_tf.index('resource "google_project_iam_custom_role" "adk_sandbox_runtime"')
-    end = iam_tf.index('resource "google_project_iam_member" "adk_runtime_sandbox_sessions"', start)
-    role_block = iam_tf[start:end]
+    iam_tf = "\n".join(p.read_text(encoding="utf-8") for p in sorted((REPO_ROOT / "deploy/01-landing-zone").glob("iam*.tf")))
+    m = re.search(r'resource "google_project_iam_custom_role" "adk_sandbox_runtime" \{[\s\S]+?\n\}', iam_tf)
+    assert m
+    role_block = m.group(0)
 
     for required in (
         "aiplatform.sessions.create",

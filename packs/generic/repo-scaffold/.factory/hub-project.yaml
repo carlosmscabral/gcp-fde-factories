@@ -1,6 +1,6 @@
 schema_version: "1"
 pack: generic
-pack_version: "0.6.0"
+pack_version: "0.8.0"
 mode: sandbox-direct
 deploy_target: cloud-run
 diversity_profile: cross-model

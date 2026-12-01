@@ -1,0 +1,6 @@
+# Default code owners for gcp-fde-factories.
+* @carlosmscabral
+/deploy/ @carlosmscabral
+/schemas/ @carlosmscabral
+/skills.lock @carlosmscabral
+/compat.yaml @carlosmscabral

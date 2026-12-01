@@ -1,6 +1,6 @@
 # Especificação Formal — Motor Kaizen Closed-Loop (`v0.3.0`) e Onboarding Dinâmico Brownfield (`v0.4.0`)
 
-**Status:** Histórica — Implementada e qualificada live (`HC-01`–`HC-15`); parcialmente substituída por [ADR-017](../adr/ADR-017-coordinator-sa-delegation-and-sandbox-builder-isolation.md) a [ADR-020](../adr/ADR-020-wave1-container-cve-lockdown-and-strict-dockerfile-gate.md)
+**Status:** Histórica — Implementada e qualificada live (`HC-01`–`HC-15`). Parcialmente substituída por [ADR-017](../adr/ADR-017-coordinator-sa-delegation-and-sandbox-builder-isolation.md) a [ADR-020](../adr/ADR-020-wave1-container-cve-lockdown-and-strict-dockerfile-gate.md).
 **Data:** 24/11/2026 (BRT)
 **Baseline Original:** `packs/gecx v0.2.0`, `scion v0.4.0-preview.3`, `scion-frontiers/agent-team@08faf48`
 **Escopo:** Evolução de `core-gcp-fde/` (Camada 1), `packs/gecx/` e `packs/adk/` (Camada 2) e Overlay `.factory/` (Camada 3), sem alterações na Camada 0 (`vendor/agent-team/` e `vendor/agents-cli/`).

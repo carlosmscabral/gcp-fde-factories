@@ -130,7 +130,7 @@ def test_hold_and_paused_block_new_dispatches_but_forward_active_human_replies_a
         _item(13, labels=("factory:ready",)),
     ]
     comments = [
-        CommentEvent("C1", 10, "issue", "alice-po", "Please include retry backoff", "https://example.com/c1", "t2"),
+        CommentEvent("C1", 10, "issue", "alice-po", "Please include retry backoff", "https://example.com/c1", "t2", "MEMBER"),
     ]
     prs = [
         PullRequestEvent(
@@ -143,6 +143,7 @@ def test_hold_and_paused_block_new_dispatches_but_forward_active_human_replies_a
             linked_issue_numbers=(10,),
             checks_state="FAILURE",
             review_decision="CHANGES_REQUESTED",
+            author_association="MEMBER",
         )
     ]
 

@@ -27,14 +27,14 @@ class TestHC03FactoryOpsRegressions(unittest.TestCase):
 
     def test_bootstrap_overlay_sync_uses_project_uuid_and_idempotency_guard(self) -> None:
         """Verifies HC03-F2: do_overlay_sync resolves project UUID into skill://scion/project/<id>/<name>@<ver>."""
-        script = (REPO_ROOT / "deploy/03-hub-bootstrap/bootstrap-hub-project.sh").read_text(encoding="utf-8")
+        script = ("\n".join(p.read_text(encoding="utf-8") for p in [REPO_ROOT / "deploy/03-hub-bootstrap/bootstrap-hub-project.sh", *sorted((REPO_ROOT / "deploy/03-hub-bootstrap/lib").glob("*.sh"))]))
         self.assertIn('uri="skill://scion/project/${proj_id}/${sname}@${sver}"', script)
         self.assertIn('SKIP overlay attach:', script)
         self.assertIn('scion templates sync "$tpl_dir" --name "$tname" "${PROJ_FLAGS[@]}"', script)
 
     def test_adk_sandbox_evaluator_role_grants_cloud_run_invoke(self) -> None:
         """Verifies HC03-F3: adkSandboxEvaluator includes run.routes.invoke for authenticated Cloud Run A2A."""
-        iam_tf = (REPO_ROOT / "deploy/01-landing-zone/iam.tf").read_text(encoding="utf-8")
+        iam_tf = "\n".join(p.read_text(encoding="utf-8") for p in sorted((REPO_ROOT / "deploy/01-landing-zone").glob("iam*.tf")))
         start = iam_tf.index('resource "google_project_iam_custom_role" "adk_sandbox_evaluator"')
         end = iam_tf.index('resource "google_project_iam_custom_role" "adk_sandbox_janitor"', start)
         block = iam_tf[start:end]
@@ -108,7 +108,15 @@ class TestHC03FactoryOpsRegressions(unittest.TestCase):
             def fake_ok_fetch(url: str, token: str, qp: str) -> tuple[int, dict]:
                 self.assertEqual(url, f"https://run.googleapis.com/v2/{svc_res}")
                 self.assertEqual(qp, "test-sbx")
-                return 200, {"name": svc_res, "labels": {"pr": "pr-1", "commit": commit_sha[:7]}}
+                return 200, {
+                    "name": svc_res,
+                    "uri": "https://hc03-adk-pr-1-abc.a.run.app",
+                    "terminalCondition": {"state": "CONDITION_SUCCEEDED"},
+                    "latestReadyRevision": f"{svc_res}/revisions/hc03-adk-pr-1-00001",
+                    "latestCreatedRevision": f"{svc_res}/revisions/hc03-adk-pr-1-00001",
+                    "template": {"containers": [{"image": "us-central1-docker.pkg.dev/test-sbx/sandbox-images/adk@sha256:" + "a" * 64}]},
+                    "labels": {"factory_ci": "true", "pr": "pr-1", "commit": commit_sha[:7]},
+                }
 
             errors = verify_verdict(
                 verdict_path=verdict_path,
@@ -154,8 +162,12 @@ class TestHC03FactoryOpsRegressions(unittest.TestCase):
             self.assertIn('--expected-commit "$EXPECTED_CODE_SHA"', wf)
             self.assertIn('--entrypoint ""', wf)
 
-        self.assertIn("https://run.googleapis.com/v2/${RE_RES}", adk_wf)
-        self.assertIn("grep -Eq '(^|.*/)evals/'", adk_wf)
+        # v0.8.0 P0-1: workflow delegates teardown to SSRF-safe sandbox_janitor.py instead of raw curl -X DELETE.
+        self.assertIn("sandbox_janitor.py", adk_wf)
+        self.assertNotIn("curl -fsS -X DELETE", adk_wf)
+        janitor_py = (REPO_ROOT / "packs/adk/scripts/sandbox_janitor.py").read_text(encoding="utf-8")
+        self.assertIn("https://run.googleapis.com/v2/", janitor_py)
+        self.assertIn("grep -Eq '(^|.*/)evals/", adk_wf)
         self.assertNotIn("grep -Eq '^(evals|tests)/'", adk_wf)
 
 

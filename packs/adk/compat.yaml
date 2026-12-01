@@ -1,49 +1,44 @@
 # Closed compatibility matrix for packs/adk (v0.5.0).
 # bootstrap-hub-project.sh rejects any Hub whose scion version is not in scion.tested.
-schema_version: "1"
+schema_version: '1'
 pack: adk
-pack_version: "0.5.0"
-
+pack_version: 0.8.0
 scion:
   tested:
-    - "v0.4.0-preview.4"
-    - "v0.4.0-preview.3"
-  binary_url: "https://github.com/GoogleCloudPlatform/scion/releases/download/v0.4.0-preview.4/scion-linux-amd64.tar.gz"
-  binary_sha256: "0eaac10191dd948906c0957c78fdfd96eeef0a6e7cc56e3e30d2d728144ca5b9"
-  downgrade_floor: "nightly-20261126"
+  - v0.4.0-preview.5
+  - v0.4.0-preview.4
+  binary_url: https://github.com/GoogleCloudPlatform/scion/releases/download/v0.4.0-preview.5/scion-linux-amd64.tar.gz
+  binary_sha256: 156b3fe2c4c60f7d8d9e0489c80e6ada441029d31e6566157611f7c04e0984a6
+  downgrade_floor: nightly-20261129
   experiments_required: []
-
 agent_team:
-  repository: "scion-frontiers/agent-team"
-  commit: "08faf48269da7d8dd0a20c4e5ca5093afb37495d"
-  license: "Apache-2.0"
-  skills_lock: "skills.lock"
-
+  repository: scion-frontiers/agent-team
+  commit: 94e41614c8a679b4e59b1967f7a5c53229506556
+  license: Apache-2.0
+  skills_lock: skills.lock
 toolchain:
   google_adk:
-    pip_version: "2.15.0"
-    repository: "google/adk-python"
-    skill_commit: "802db43abdc6344096967e8ad24ba5e4ae64836b"
-    license: "Apache-2.0"
+    pip_version: 2.15.0
+    repository: google/adk-python
+    skill_commit: 802db43abdc6344096967e8ad24ba5e4ae64836b
+    license: Apache-2.0
   google_agents_cli:
-    pip_version: "1.15.0"
-    repository: "google/agents-cli"
-    skill_commit: "2fa159a803aceec3b4df808901e53a08a6f1fb2a"
-    license: "Apache-2.0"
-
+    pip_version: 1.16.0
+    repository: google/agents-cli
+    skill_commit: ea7a3c9003d11514c5ba5a46a7ceaffb333e5b76
+    license: Apache-2.0
 images:
-  # Placeholder digests require Stage 03 --mode rebuild (stage-release-kit.sh rejects --mode mirror on REPLACE_HUB_PROJECT).
-  core-gcp-fde-base: "us-central1-docker.pkg.dev/REPLACE_HUB_PROJECT/factory-images/core-gcp-fde-base@sha256:a1cbe2bd7401cff34b6da924428f57646c66004c1024d26e6f38e8c0ecdf9333"
-  adk-runtime: "us-central1-docker.pkg.dev/REPLACE_HUB_PROJECT/factory-images/adk-runtime@sha256:0000000000000000000000000000000000000000000000000000000000000000"
-
+  core-gcp-fde-base: us-central1-docker.pkg.dev/REPLACE_HUB_PROJECT/factory-images/core-gcp-fde-base@sha256:a1cbe2bd7401cff34b6da924428f57646c66004c1024d26e6f38e8c0ecdf9333
+  adk-runtime: us-central1-docker.pkg.dev/REPLACE_HUB_PROJECT/factory-images/adk-runtime@sha256:0000000000000000000000000000000000000000000000000000000000000000
 models:
-  antigravity_default: "gemini-4-neon-high"
-  antigravity_reviewer_alt: "gemini-4-carbon-high"
-  antigravity_fast: "gemini-4-hydrogen-medium"
-  claude_default: "claude-opus-5-5"
-  claude_fast: "claude-sonnet-5-5"
-
+  antigravity_default: gemini-4-neon-high
+  antigravity_reviewer_alt: gemini-4-carbon-high
+  antigravity_fast: gemini-4-hydrogen-medium
+  claude_default: claude-opus-5-5
+  claude_fast: claude-sonnet-5-5
 canary:
-  run_id: "adk-v010-ge-contract-2026-11-24"
-  date_brt: "2026-11-24"
-  notes: "google-adk[eval,a2a]==2.15.0 and google-agents-cli==1.15.0 dependency graph resolved; GE export contract canary and offline gates verified; live Sandbox E2E awaits Stage 03 rebuild."
+  run_id: adk-v010-ge-contract-2026-11-24
+  date_brt: '2026-11-24'
+  notes: google-adk[eval,a2a]==2.15.0 and google-agents-cli==1.15.0 dependency graph
+    resolved; GE export contract canary and offline gates verified; live Sandbox E2E
+    awaits Stage 03 rebuild.

@@ -1,18 +1,18 @@
-# Executable Pack Contract (Contract 1) for packs/adk (v0.5.0).
+# Executable Pack Contract (Contract 1) for packs/adk (v0.8.0).
 # Composes the 13-role scion-frontiers/agent-team (SEP) hierarchy + 3 specialists (16 offline adk-* templates)
-# and 18 Hub Skill Bank skills (5 project-attached + 6 SEP/Kaizen + 7 vendored google/agents-cli v1.15.0).
+# and 18 Hub Skill Bank skills (5 project-attached + 6 SEP/Kaizen + 7 vendored google/agents-cli v1.16.0).
 schema_version: "1"
 
 pack:
   name: adk
   prefix: adk
-  version: "0.5.0"
+  version: "0.8.0"
   status: active
   description: "Google ADK (2.15+) Dockerfile-first factory pack with upstream google/agents-cli skills and dual Gemini Enterprise (GE App) export."
 
 upstream:
   agent_team_repo: "scion-frontiers/agent-team"
-  agent_team_commit: "08faf48269da7d8dd0a20c4e5ca5093afb37495d"
+  agent_team_commit: "94e41614c8a679b4e59b1967f7a5c53229506556"
   skills_lock: "skills.lock"
 
 context_budget:
@@ -31,7 +31,6 @@ specialist_templates:
       - software-engineering-process
       - agent-state-continuity
       - artifact-durability
-      - google-agents-cli-workflow
 
   - name: eng-manager
     base_role: eng-manager
@@ -43,7 +42,6 @@ specialist_templates:
       - software-engineering-process
       - agent-state-continuity
       - artifact-durability
-      - google-agents-cli-workflow
 
   - name: architect
     base_role: architect
@@ -53,6 +51,7 @@ specialist_templates:
     strip_hardcoded_model: true
     role_skills:
       - artifact-durability
+      - google-agents-cli-workflow
       - google-agents-cli-adk-code
       - google-agents-cli-scaffold
 
@@ -210,7 +209,7 @@ project_skills:
     scope: global
     attach_to_project: true
 
-  # --- Role-scoped Kaizen, SEP, and vendored google/agents-cli v1.15.0 skills ---
+  # --- Role-scoped Kaizen, SEP, and vendored google/agents-cli v1.16.0 skills ---
   - name: gcp-kaizen-analyst
     local_dir: core-gcp-fde/skills/gcp-kaizen-analyst
     version: "0.4.0"
@@ -243,37 +242,37 @@ project_skills:
     attach_to_project: false
   - name: google-agents-cli-workflow
     local_dir: vendor/agents-cli/skills/google-agents-cli-workflow
-    version: "1.15.0"
+    version: "1.16.0"
     scope: global
     attach_to_project: false
   - name: google-agents-cli-adk-code
     local_dir: vendor/agents-cli/skills/google-agents-cli-adk-code
-    version: "1.15.0"
+    version: "1.16.0"
     scope: global
     attach_to_project: false
   - name: google-agents-cli-scaffold
     local_dir: vendor/agents-cli/skills/google-agents-cli-scaffold
-    version: "1.15.0"
+    version: "1.16.0"
     scope: global
     attach_to_project: false
   - name: google-agents-cli-eval
     local_dir: vendor/agents-cli/skills/google-agents-cli-eval
-    version: "1.15.0"
+    version: "1.16.0"
     scope: global
     attach_to_project: false
   - name: google-agents-cli-deploy
     local_dir: vendor/agents-cli/skills/google-agents-cli-deploy
-    version: "1.15.0"
+    version: "1.16.0"
     scope: global
     attach_to_project: false
   - name: google-agents-cli-publish
     local_dir: vendor/agents-cli/skills/google-agents-cli-publish
-    version: "1.15.0"
+    version: "1.16.0"
     scope: global
     attach_to_project: false
   - name: google-agents-cli-observability
     local_dir: vendor/agents-cli/skills/google-agents-cli-observability
-    version: "1.15.0"
+    version: "1.16.0"
     scope: global
     attach_to_project: false
 
@@ -281,7 +280,7 @@ vendored_image_assets:
   - name: "google-agents-cli"
     target_path: "/opt/adk-factory"
     upstream_repo: "google/agents-cli"
-    commit: "2fa159a803aceec3b4df808901e53a08a6f1fb2a"
+    commit: "ea7a3c9003d11514c5ba5a46a7ceaffb333e5b76"
     license: "Apache-2.0"
 
 runtime_image:

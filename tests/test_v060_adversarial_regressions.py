@@ -12,6 +12,7 @@ import importlib.util
 import json
 import os
 import pathlib
+import re
 import shlex
 import stat
 import subprocess
@@ -241,7 +242,7 @@ def test_h1_h2_h3_m7_stage03_contract_fail_closed_idempotency_and_core_version(t
 
     kit_dir = tmp_path / "generic-kit"
     manifest = build_release_kit(REPO_ROOT, REPO_ROOT / "packs/generic", kit_dir)
-    assert manifest["core_version"] == "0.6.0"
+    assert manifest["core_version"] == "0.8.0"
 
     lz = tmp_path / "lz.json"
     lz.write_text(
@@ -263,7 +264,7 @@ def test_h1_h2_h3_m7_stage03_contract_fail_closed_idempotency_and_core_version(t
         check=False,
     )
     assert dry.returncode == 0, dry.stderr
-    assert "_CORE_VERSION=0.6.0" in dry.stdout
+    assert "_CORE_VERSION=0.8.0" in dry.stdout
 
     # Build strict stub scion that validates every start/list flag against the captured CLI contract!
     bin_dir = tmp_path / "bin"
@@ -274,7 +275,7 @@ def test_h1_h2_h3_m7_stage03_contract_fail_closed_idempotency_and_core_version(t
     stub.write_text(
         f"""#!/usr/bin/env bash
 echo "$*" >> "{log_file}"
-if [[ "$1" == "version" ]]; then echo "scion version v0.4.0-preview.3"; exit 0; fi
+if [[ "$1" == "version" ]]; then echo "scion version v0.4.0-preview.5"; exit 0; fi
 if [[ "$*" == *"--format json list"* ]]; then
   mode="$(cat "{list_mode}")"
   if [[ "$mode" == "fail" ]]; then exit 1; fi
@@ -385,7 +386,7 @@ def test_h7_m8_stage01_optional_sandbox_and_generic_custom_roles() -> None:
 
     assert 'variable "enable_sandbox_project"' in vars_tf
     assert 'variable "enable_generic_sandbox_roles"' in vars_tf
-    assert "staging_project_id = var.enable_sandbox_project ? var.sandbox_project_id : var.hub_project_id" in finops_tf
+    assert re.search(r"staging_project_id\s+=\s+var\.enable_sandbox_project \? var\.sandbox_project_id : var\.hub_project_id", finops_tf)
     assert 'role_id     = "genericSandboxDeployer"' in gen_tf
     assert '"aiplatform.reasoningEngines' not in gen_tf
     assert '"discoveryengine.' not in gen_tf

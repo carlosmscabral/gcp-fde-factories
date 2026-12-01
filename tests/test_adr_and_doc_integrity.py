@@ -64,10 +64,10 @@ def test_every_adr_in_readme_exists_and_is_git_tracked() -> None:
 
 
 def test_invariants_and_adr_bidirectional_consistency() -> None:
-    """Confirms every INV-01..INV-20 row links to an existing ADR file and no semicolons leak into prose."""
+    """Confirms every INV-01..INV-21 row links to an existing ADR file and no semicolons leak into prose."""
     inv_text = INVARIANTS_MD.read_text(encoding="utf-8")
     inv_ids = set(re.findall(r"\bINV-(\d{2})\b", inv_text))
-    expected_ids = {f"{n:02d}" for n in range(1, 21)}
+    expected_ids = {f"{n:02d}" for n in range(1, 22)}
     assert expected_ids.issubset(inv_ids), f"Missing invariants in docs/INVARIANTS.md: {sorted(expected_ids - inv_ids)}"
 
     referenced_adrs = set(ADR_FILE_RE.findall(inv_text))

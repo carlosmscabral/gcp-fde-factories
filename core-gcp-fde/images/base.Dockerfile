@@ -3,8 +3,8 @@
 # Scion harness base (scion-antigravity / scion-claude on Debian Trixie, FINAL_USER=root
 # so sciontool init PID 1 can configure metadata interception and drop privileges to scion).
 # Packages /opt/gcp-fde/ (0-token Kaizen collector, brownfield scanner, Verdict verifier, schemas).
-ARG BASE_IMAGE=python:3.12-slim-bookworm
-FROM ghcr.io/astral-sh/uv:0.6.14 AS uv_bin
+ARG BASE_IMAGE=python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
+FROM ghcr.io/astral-sh/uv:0.6.14@sha256:3362a526af7eca2fcd8604e6a07e873fb6e4286d8837cb753503558ce1213664 AS uv_bin
 FROM ${BASE_IMAGE}
 
 USER root
@@ -13,6 +13,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     HUSKY=0 \
     GCP_FDE_DIR=/opt/gcp-fde \
+    PYTHONPATH=/opt/gcp-fde \
     UV_PYTHON_INSTALL_DIR=/opt/gcp-fde/python \
     VIRTUAL_ENV=/opt/gcp-fde/.venv \
     PATH="/opt/gcp-fde/.venv/bin:${PATH}"

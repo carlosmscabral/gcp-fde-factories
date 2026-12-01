@@ -1,6 +1,7 @@
 ---
 title: "Interfaces, Estados & Primitivas"
 description: "Web Dashboard via IAP (Console, Chat, Terminals), máquina de estados Phase x Activity, Decisions, Artifacts (Track Changes), Schedules e Delta Watcher."
+editUrl: "https://github.com/carlosmscabral/gcp-fde-factories/edit/main/docs/AGENT_AUTHORING_AND_OPERATIONS.md"
 ---
 Você não precisa viver no terminal para acompanhar sua fábrica. O Scion `v0.4` traz uma **Web UI completa** com atualização em tempo real (SSE) e primitivas feitas sob medida para trabalho assíncrono humano + agentes.
 

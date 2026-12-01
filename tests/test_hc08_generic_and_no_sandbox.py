@@ -134,7 +134,7 @@ def test_hc08_f2_bootstrap_plan_reflects_roster_and_no_sandbox(tmp_path: pathlib
     scion_stub = bin_dir / "scion"
     scion_stub.write_text(
         """#!/usr/bin/env bash
-if [[ "$1" == "version" ]]; then echo "scion version v0.4.0-preview.3"; exit 0; fi
+if [[ "$1" == "version" ]]; then echo "scion version v0.4.0-preview.5"; exit 0; fi
 exit 0
 """,
         encoding="utf-8",

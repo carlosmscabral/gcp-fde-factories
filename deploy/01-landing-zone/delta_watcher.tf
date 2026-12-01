@@ -21,6 +21,21 @@ resource "google_service_account" "delta_watcher_invoker" {
   depends_on = [google_project_service.enabled]
 }
 
+data "google_storage_project_service_account" "hub_gcs_account" {
+  count = var.enable_delta_watcher && length(trimspace(var.delta_watcher_bucket_kms_key_name)) > 0 ? 1 : 0
+
+  project    = var.hub_project_id
+  depends_on = [google_project_service.enabled]
+}
+
+resource "google_kms_crypto_key_iam_member" "delta_watcher_bucket_kms" {
+  count = var.enable_delta_watcher && length(trimspace(var.delta_watcher_bucket_kms_key_name)) > 0 ? 1 : 0
+
+  crypto_key_id = trimspace(var.delta_watcher_bucket_kms_key_name)
+  role          = "roles/cloudkms.cryptoKeyEncrypterDecrypter"
+  member        = "serviceAccount:${data.google_storage_project_service_account.hub_gcs_account[0].email_address}"
+}
+
 resource "google_storage_bucket" "delta_watcher_state" {
   count = var.enable_delta_watcher ? 1 : 0
 
@@ -28,13 +43,24 @@ resource "google_storage_bucket" "delta_watcher_state" {
   name                        = "${var.hub_project_id}-${var.name_prefix}-dw-state"
   location                    = var.region
   uniform_bucket_level_access = true
-  force_destroy               = true
+  public_access_prevention    = "enforced"
+  force_destroy               = var.delta_watcher_bucket_force_destroy
+
+  dynamic "encryption" {
+    for_each = length(trimspace(var.delta_watcher_bucket_kms_key_name)) > 0 ? [1] : []
+    content {
+      default_kms_key_name = trimspace(var.delta_watcher_bucket_kms_key_name)
+    }
+  }
 
   versioning {
     enabled = true
   }
 
-  depends_on = [google_project_service.enabled]
+  depends_on = [
+    google_project_service.enabled,
+    google_kms_crypto_key_iam_member.delta_watcher_bucket_kms,
+  ]
 }
 
 # Scope cursor writes strictly to the delta-watcher/ prefix via IAM Condition (ifGenerationMatch optimistic locking).
@@ -92,8 +118,8 @@ resource "google_service_account_iam_member" "delta_watcher_scheduler_token_crea
 
   service_account_id = google_service_account.delta_watcher_invoker[0].name
   # Least privilege: Cloud Scheduler OIDC only needs getOpenIdToken (not signBlob or getAccessToken).
-  role               = "roles/iam.serviceAccountOpenIdTokenCreator"
-  member             = "serviceAccount:${google_project_service_identity.delta_watcher_scheduler_agent[0].email}"
+  role   = "roles/iam.serviceAccountOpenIdTokenCreator"
+  member = "serviceAccount:${google_project_service_identity.delta_watcher_scheduler_agent[0].email}"
 
   depends_on = [google_project_service_identity.delta_watcher_scheduler_agent]
 }

@@ -16,6 +16,7 @@ import http.client
 import importlib.util
 import json
 import pathlib
+import re
 import subprocess
 from unittest import mock
 
@@ -144,13 +145,13 @@ def test_h2_m5_l7_workflow_blocks_eval_rename_inverted_live_and_exact_labels() -
     assert "grep -qx 'eval-change-approved'" in wf
     assert "grep -qx 'no-verdict-approved'" in wf
     assert "grep -qw 'eval-change-approved'" not in wf
-    assert "grep -Ev '^(README\\.md|docs/.*|.*\\.md|\\.factory/.*)$'" in wf
+    assert "grep -Ev '^(README\\.md|CHANGELOG\\.md|docs/.*|\\.factory/verdicts/.*)$'" in wf
     assert "=~ ^[0-9]+$" in wf
 
 
 def test_h3_m2_m3_m4_landing_zone_isolates_sandbox_builder_trims_runtime_and_preserves_wif_count() -> None:
     """Confirms Hub AR isolation (H3), trimmed adkSandboxRuntime (M2), and upgrade-safe multi-repo WIF (M3/M4)."""
-    iam_tf = (REPO_ROOT / "deploy/01-landing-zone/iam.tf").read_text(encoding="utf-8")
+    iam_tf = "\n".join(p.read_text(encoding="utf-8") for p in sorted((REPO_ROOT / "deploy/01-landing-zone").glob("iam*.tf")))
     net_tf = (REPO_ROOT / "deploy/01-landing-zone/network.tf").read_text(encoding="utf-8")
     out_tf = (REPO_ROOT / "deploy/01-landing-zone/outputs.tf").read_text(encoding="utf-8")
 
@@ -169,9 +170,9 @@ def test_h3_m2_m3_m4_landing_zone_isolates_sandbox_builder_trims_runtime_and_pre
 
     # M2/HC12-F4: adkSandboxRuntime drops memory delete/update while keeping sessions.delete for L3 smoke cleanup
     # and binding official predefined observability roles (roles/cloudtrace.agent, roles/logging.logWriter, roles/monitoring.metricWriter, roles/browser).
-    rt_start = iam_tf.index('resource "google_project_iam_custom_role" "adk_sandbox_runtime"')
-    rt_end = iam_tf.index('resource "google_project_iam_member" "adk_runtime_sandbox_sessions"', rt_start)
-    rt_block = iam_tf[rt_start:rt_end]
+    rt_match = re.search(r'resource "google_project_iam_custom_role" "adk_sandbox_runtime" \{[\s\S]+?\n\}', iam_tf)
+    assert rt_match
+    rt_block = rt_match.group(0)
     for dropped in ('"aiplatform.memories.delete"', '"aiplatform.memories.update"'):
         assert dropped not in rt_block
     assert '"aiplatform.sessions.delete"' in rt_block
@@ -334,7 +335,7 @@ def test_ge_license_preflight_classifies_states_and_keeps_zero_pii_iam(
         assert '"READY"' in capsys.readouterr().out
 
     # 6. Zero-PII IAM invariant: adk_sandbox_deployer gets metadata reads, NEVER listUserLicenses.
-    iam_tf = (REPO_ROOT / "deploy/01-landing-zone/iam.tf").read_text(encoding="utf-8")
+    iam_tf = "\n".join(p.read_text(encoding="utf-8") for p in sorted((REPO_ROOT / "deploy/01-landing-zone").glob("iam*.tf")))
     dep_start = iam_tf.index('resource "google_project_iam_custom_role" "adk_sandbox_deployer"')
     dep_end = iam_tf.index('resource "google_project_iam_custom_role" "adk_sandbox_evaluator"', dep_start)
     dep_block = iam_tf[dep_start:dep_end]

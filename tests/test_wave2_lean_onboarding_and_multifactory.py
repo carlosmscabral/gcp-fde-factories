@@ -376,7 +376,7 @@ def test_wave2_adversarial_hardening_regressions(tmp_path: pathlib.Path) -> None
     """Locks C1, C2, H2, H3, H4, M5, M6, M8, L3, and L4 adversarial review findings."""
     # C1 & H4: bootstrap-hub-project.sh never runs customer image as Cloud Build step, uses --network=none,
     # exposes platform-init, and skips Hub-global mutations when existing_hub=true.
-    bootstrap_txt = (REPO_ROOT / "deploy" / "03-hub-bootstrap" / "bootstrap-hub-project.sh").read_text(encoding="utf-8")
+    bootstrap_txt = ("\n".join(p.read_text(encoding="utf-8") for p in [REPO_ROOT / "deploy/03-hub-bootstrap/bootstrap-hub-project.sh", *sorted((REPO_ROOT / "deploy/03-hub-bootstrap/lib").glob("*.sh"))]))
     assert '"--network=none"' in bootstrap_txt
     assert "platform-init) do_platform_init" in bootstrap_txt
     assert "--allow-hub-customer-image-build" in bootstrap_txt

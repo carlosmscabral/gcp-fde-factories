@@ -10,7 +10,7 @@
 #   3. Set code-reviewer and security-auditor harness: "claude-vertex", model: "large", thinking_level: 75
 schema_version: "1"
 pack: "gecx"
-pack_version: "0.5.0"
+pack_version: "0.8.0"
 mode: "sandbox-direct"
 diversity_profile: "cross-model"
 
@@ -60,7 +60,7 @@ kaizen:
   enabled: true
   schedule_cron: "0 0 * * *"
   time_zone: "America/Sao_Paulo"
-  coordinator_agent: "coordinator"
+  coordinator_agent: "gecx-coordinator"
   enable_gcp_obs: false
 
 exclude_skills: []

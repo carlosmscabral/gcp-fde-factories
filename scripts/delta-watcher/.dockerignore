@@ -1,0 +1,5 @@
+# Exclude Python bytecode caches and temporary test artifacts from Delta Watcher build context (ADV-L7).
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/

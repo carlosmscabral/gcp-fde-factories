@@ -70,8 +70,10 @@ def fetch_project_denial_entries(
     since_rfc3339: str,
     token: str,
     page_size: int = 200,
+    max_pages: int = 20,
+    opener: Any = None,
 ) -> list[dict[str, Any]]:
-    """Queries Cloud Logging v2 entries:list for candidate 403, PERMISSION_DENIED, or exporter failures."""
+    """Queries Cloud Logging v2 entries:list with nextPageToken pagination for silent 403/denial events."""
     filter_expr = (
         f'timestamp >= "{since_rfc3339}" AND ('
         'protoPayload.status.code = 7 OR '
@@ -79,31 +81,39 @@ def fetch_project_denial_entries(
         'jsonPayload.message =~ "(PERMISSION_DENIED|SERVICE_DISABLED|403 Forbidden|Failed to export)"'
         ")"
     )
-    body = json.dumps(
-        {
+    open_fn = opener or urllib.request.urlopen
+    entries: list[dict[str, Any]] = []
+    page_token = ""
+    for _ in range(max(1, max_pages)):
+        payload: dict[str, Any] = {
             "resourceNames": [f"projects/{project_id}"],
             "filter": filter_expr,
             "orderBy": "timestamp desc",
             "pageSize": page_size,
         }
-    ).encode("utf-8")
-    req = urllib.request.Request(
-        "https://logging.googleapis.com/v2/entries:list",
-        data=body,
-        headers={
-            "Authorization": f"Bearer {token}",
-            "Content-Type": "application/json",
-            "x-goog-user-project": project_id,
-        },
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-            return list(data.get("entries") or [])
-    except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace")[:300]
-        raise RuntimeError(f"Cloud Logging query failed on {project_id}: HTTP {exc.code} {detail}") from exc
+        if page_token:
+            payload["pageToken"] = page_token
+        req = urllib.request.Request(
+            "https://logging.googleapis.com/v2/entries:list",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Content-Type": "application/json",
+                "x-goog-user-project": project_id,
+            },
+            method="POST",
+        )
+        try:
+            with open_fn(req, timeout=30) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace")[:300]
+            raise RuntimeError(f"Cloud Logging query failed on {project_id}: HTTP {exc.code} {detail}") from exc
+        entries.extend(list(data.get("entries") or []))
+        page_token = str(data.get("nextPageToken") or "")
+        if not page_token:
+            break
+    return entries
 
 
 def _resolve_token(gcloud_config: str) -> str:
@@ -112,7 +122,7 @@ def _resolve_token(gcloud_config: str) -> str:
     if gcloud_config:
         cmd.append(f"--configuration={gcloud_config}")
     cmd.extend(["auth", "print-access-token"])
-    return subprocess.check_output(cmd, text=True).strip()
+    return subprocess.check_output(cmd, text=True, timeout=20).strip()
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:

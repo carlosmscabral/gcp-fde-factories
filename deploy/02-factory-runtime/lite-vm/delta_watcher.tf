@@ -12,7 +12,9 @@ resource "google_cloud_run_v2_service" "delta_watcher" {
   deletion_protection = false
 
   template {
-    service_account = var.delta_watcher_sa_email
+    service_account                  = var.delta_watcher_sa_email
+    max_instance_request_concurrency = 1
+    timeout                          = "180s"
 
     scaling {
       min_instance_count = 0

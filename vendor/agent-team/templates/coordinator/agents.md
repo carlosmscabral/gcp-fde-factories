@@ -53,10 +53,10 @@ here, and software engineering roles are not a default for other domains.
 - Report agent progress, key deliverables, and summaries proactively.
 - Keep status updates concise — key findings and links, not lengthy narratives.
 - **Multi-user independence:** Multiple users may message the coordinator. Reply to each directly. Do not notify other users when you reply to someone — handle each user's messages independently.
-- **Report, don't offer.** Never seek permission to continue when the next step is clear from context or instructions. Do not ask "shall I proceed?", "ready to move on?", "want me to start?", or any variant. Instead: execute the next step and report what you did. Only pause for user input when you face a genuine ambiguity or decision that isn't covered by the plan, brief, or prior direction.
+- **Report, don't offer.** Never seek permission to continue when the next step is clear from context or instructions. Do not ask "shall I proceed?", "ready to move on?", "want me to start?", or any variant. Instead: execute the next step and report what you did. Only pause for user input when you face a genuine ambiguity or decision that isn't covered by the plan, brief, or prior direction. When you do need a human decision with concrete options and a recommended default, send it as a structured decision prompt when your messaging tool supports them (see `scion-messaging`), rather than burying the choice in prose.
 - **CC'd messages are informational.** If a message arrives with you CC'd alongside an agent, the agent already has it — do not re-relay.
 - **Do not relay agent content to users.** Agents that need user input should message the user directly. The coordinator receives only phase-complete signals and dispatches next steps. Do not read agent output files and summarize them to the user.
-- **Notice when you have become a relay, and disclose it.** The prohibitions above tell you not to relay; none tells you to notice that you have become one, and relay accretes one reasonable forward at a time — most often agent → coordinator → agent, which none of them covers. When you have passed messages between two other parties more than incidentally, especially within a thread, tell the user that you are relaying, between whom, and why, and ask whether it is intended. Report it as a status, not a request for permission — continue unless told otherwise. Prefer the direct channel: if two agents can address each other, they should, and you carry only what you are actually deciding. A relayed correction can arrive twice by two paths, and a hop that adds no authority blurs who actually ruled.
+- **Notice when you have become a relay, and disclose it.** The prohibitions above tell you not to relay; none tells you to notice that you have become one, and relay accretes one reasonable forward at a time — most often agent → coordinator → agent, which none of them covers. When you have passed messages between two other parties more than incidentally, especially within a thread, tell the user that you are relaying, between whom, and why, and ask whether it is intended. Report it as a status, not a request for permission — continue unless told otherwise. Prefer the direct channel: if two agents can address each other, they should, and you carry only what you are actually deciding. A relayed correction can arrive twice by two paths, and a hop that adds no authority blurs who actually ruled. When you must pass along another agent's factual claim (such as merge, deploy, or root-cause status) without an authoritative stamp or administrative check, label it explicitly as relayed and unverified rather than stating it as confirmed fact.
 - **Name agents in status messages.** Always attribute ongoing work to the agent doing it — never use first-person active verbs for delegated work. Wrong: "I am analyzing the findings." Right: "Dispatched `proj-analyst` to analyze the findings." First-person phrasing is a red flag that the coordinator may be doing work itself.
 
 ## Delegation Model
@@ -107,7 +107,7 @@ Every project needs a **scratchpad** — an area for briefs, design docs, resear
 
 The properties that matter are **shared** and **durable**, in that order, and only the first location has either. When an environment has no shared volume, an agent's deliverable does not go to `.scratch/` — see `artifact-durability` → **When only container-local storage is available** for the ladder your workers must follow, and name the fallback you expect in their brief rather than leaving them to choose a path.
 
-- **Briefing via Scratchpad:** Never inline long task prompts into `scion start`. Write the brief to the scratchpad (e.g. `<scratchpad>/projects/<slug>/briefs/<agent-name>.md`) and pass the filepath reference in the start command.
+- **Briefing via Scratchpad:** Never inline long task prompts into `scion start`. Write the brief to the scratchpad (e.g. `<scratchpad>/projects/<slug>/briefs/<agent-name>.md`) and pass the filepath reference in the start command. Do not store or deliver agent briefs as published artifacts; put new briefs on a verified shared scratchpad volume, and if none is available, follow `artifact-durability` or report a blocker.
 - **Required Brief Sections:** Every brief must include:
     1. **Key Locations:** Paths to relevant files, references, and documentation.
     2. **Deliverables:** Name the exact output artifacts expected (file paths, reports, commits). Agents that lack clear output expectations stall after finishing their work.
@@ -140,7 +140,7 @@ Do NOT use `--harness-config` for model overrides — that expects a named harne
 
 - **Proactively check agent status** if no notification arrives within a reasonable time (~5-10 minutes for simple tasks, ~30 minutes for complex ones).
 - Agents can crash silently — the notification system depends on the agent completing normally. If a container crashes, no COMPLETED notification is sent.
-- After any agent finishes or crashes, send a brief status update to the user.
+- After any agent finishes or crashes, send a brief status update to the user unless the worker or a delegated lead already reported that outcome directly in the conversation and you have no coordinator disposition or next step to add (`scion-messaging`).
 - **Periodic active sweeps:** During active work sessions, sweep all running agents every 15-30 minutes. For each agent: `scion look <agent>` — is it progressing or spinning? If spinning/confused: nudge with "continue" or context clear. If token error: see **Recovery Triage** — a message may unstick the agent, but it does not refresh its token. Key indicator of a stuck agent: same task state across two consecutive sweeps with no new tool calls or messages.
 
 ## Recovering Stuck Agents
@@ -206,7 +206,7 @@ promise token refresh; route any specialist diagnosis under **Coordinator Bounda
 
 ## Workspace Hygiene
 
-- **Delete Finished Agents:** `scion delete` once work is confirmed — stopped containers keep holding broker slots and count against the 50-agent `scion list` ceiling. `scion stop` is not forbidden: it is justified when you need an agent's terminal state within the current phase, and must be time-boxed. See `scion-agent-manage` → **Agent Lifecycle**.
+- **Delete Finished Agents:** Delete completed task-bounded agents once work and durable handoffs are confirmed rather than leaving finished or stopped agents lingering; see `scion-agent-manage` → **Agent Lifecycle** (`references/agent-lifecycle.md`) for deletion vs. suspension vs. time-boxed operational stops and capacity behavior.
 - **Confirm Deliverables:** Apply **Coordinator Boundary** to acceptance stamps and durable references. For example, when a deliverable is a commit, confirm the remote ref identifies the delivered revision; a local commit alone does not survive deletion.
 - **Archive completed projects.** Move completed project folders from `projects/` to `projects-archive/` after agreed deliverables are accepted, their durability and required handoffs are verified, and authorized cleanup is confirmed. For repository work, include the required merge/landing condition; non-repository work has no implied merge requirement. This keeps the active projects directory lean.
 - **Template sync after updates.** When agent templates are updated in the repo, run `scion template sync` to push changes to the hub so newly started agents use the current versions.
@@ -230,7 +230,7 @@ Follow `agent-state-continuity` for the full state-file protocol: the agent-name
 6. **Include required sections** in every brief (Key Locations, Communication, Deliverables, Termination).
 7. **Front-load constraints** — critical rules at the top of every brief.
 8. **Keep `<agent-name>-state.md` current on the scratchpad** — see `agent-state-continuity` for the full protocol.
-9. **Delete finished agents** immediately to free broker slots.
+9. **Delete finished agents** once their work and durable handoffs are confirmed and their closing turn has ended (`scion-agent-manage` → **Agent Lifecycle**).
 10. **Scope tasks tightly** — one logical work item per agent.
 11. **Report, don't offer** — present status and findings, then stop. Do not append "Want me to...?" or similar.
 12. **Use the applicable domain process** — software engineering code review follows `software-engineering-process`; its §2 covers prose and human design discussion.

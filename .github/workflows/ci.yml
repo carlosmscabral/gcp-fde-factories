@@ -1,6 +1,6 @@
 # Continuous integration workflow for gcp-fde-factories.
-# Runs static pack checks, Release Kit generation, pytest unit suites, contract canaries,
-# bash and Python syntax checks, and Terraform validation dynamically across all packs/*/pack.yaml.
+# Runs static pack checks, Release Kit generation, pytest unit suites (catalog + ADK scaffold),
+# contract canaries (Scion + GECX + ADK), bash/Python/Terraform/linter gates, and clean-room scan.
 name: Factory Catalog CI
 
 on:
@@ -15,9 +15,9 @@ jobs:
   validate-catalog:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
 
@@ -40,29 +40,39 @@ jobs:
           done
 
       - name: Run unit tests (catalog + ADK scaffold smoke tests)
-        run: |
-          ./build.sh --test
-          pytest -q packs/adk/repo-scaffold/tests
+        run: ./build.sh --test
 
-      - name: Verify contract canaries (GECX CLI + ADK GE Export)
+      - name: Verify contract canaries (Scion + GECX CLI + ADK GE Export)
         run: |
+          python3 canaries/scion/check_cli_contract.py
           python3 canaries/gecx/check_cli_contract.py
           python3 canaries/adk/check_ge_contract.py
 
-      - name: Validate shell and Python syntax across all packs and bootstrap scripts
+      - name: Lint Python and validate syntax across all shell and Python files
         run: |
-          for f in build.sh scripts/hands-on-walkthrough.sh deploy/03-hub-bootstrap/*.sh packs/*/scripts/*.sh; do
-            [ -f "$f" ] && bash -n "$f"
-          done
-          python3 -m py_compile $(find core-gcp-fde scripts packs deploy/03-hub-bootstrap canaries -name '*.py')
+          find . -name '*.sh' -not -path './.git/*' -not -path './.venv/*' -not -path './docs-site/node_modules/*' -print0 \
+            | xargs -0 -n1 bash -n
+          if command -v shellcheck >/dev/null 2>&1; then
+            find . -name '*.sh' -not -path './.git/*' -not -path './.venv/*' -not -path './docs-site/node_modules/*' -print0 \
+              | xargs -0 shellcheck -S error
+          fi
+          find core-gcp-fde scripts packs deploy/03-hub-bootstrap canaries tests -name '*.py' -print0 \
+            | xargs -0 python3 -m py_compile
+          if command -v ruff >/dev/null 2>&1; then
+            ruff check scripts core-gcp-fde/scripts canaries deploy/03-hub-bootstrap
+          fi
 
-      - uses: hashicorp/setup-terraform@v3
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3
         with:
           terraform_version: "1.9.8"
 
-      - name: Validate Terraform stages
+      - name: Format-check and validate Terraform stages
         run: |
+          terraform fmt -check -recursive -diff deploy/
           for dir in deploy/01-landing-zone deploy/02-factory-runtime/lite-vm deploy/02-factory-runtime/ha-gke; do
             terraform -chdir="$dir" init -backend=false -input=false
             terraform -chdir="$dir" validate
           done
+
+      - name: Build smoke test for External Delta Watcher container image
+        run: docker build --check scripts/delta-watcher/ || docker build -t delta-watcher-ci:smoke scripts/delta-watcher/

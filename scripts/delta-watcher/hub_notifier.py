@@ -12,6 +12,7 @@ import urllib.parse
 import urllib.request
 from typing import Any, Callable
 
+from http_retry import urlopen_with_retry
 from intake_filter import WakeupEvent
 
 METADATA_ID_URL = (
@@ -46,14 +47,10 @@ def _default_http_post(
     headers: dict[str, str],
     timeout: float,
 ) -> tuple[int, bytes]:
-    """Posts JSON via stdlib urllib and returns (status_code, body_bytes)."""
+    """Posts JSON via stdlib urllib without retrying non-idempotent Hub wake POSTs (ADV-M16)."""
     body = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(url, data=body, headers=headers, method="POST")
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return int(resp.status), resp.read()
-    except urllib.error.HTTPError as exc:
-        return int(exc.code), exc.read()
+    return urlopen_with_retry(req, timeout=timeout, max_retries=0)
 
 
 def format_wakeup_message(repo_slug: str, provider: str, events: list[WakeupEvent]) -> str:

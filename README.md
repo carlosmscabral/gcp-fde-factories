@@ -5,10 +5,13 @@
 <p align="center">
   <a href="https://carlosmscabral.github.io/gcp-fde-factories/"><img src="https://img.shields.io/badge/Docs_Site-Starlight_Live-1A73E8?style=for-the-badge&logo=astro&logoColor=white" alt="Docs Site" /></a>
   <a href="docs/AGENT_AUTHORING_AND_OPERATIONS.md"><img src="https://img.shields.io/badge/Guia_Didático-0_→_100_(12_Caps)-1E8E3E?style=for-the-badge&logo=bookstack&logoColor=white" alt="Guia Didático" /></a>
-  <img src="https://img.shields.io/badge/Scion-v0.4.0--preview.4-4285F4?style=for-the-badge&logo=googlecloud&logoColor=white" alt="Scion v0.4.0-preview.4" />
-  <img src="https://img.shields.io/badge/Release-v0.7.0+_costela-E37400?style=for-the-badge" alt="Release v0.7.0+ costela" />
-  <img src="https://img.shields.io/badge/Verified-15_Live_GCP_Runs_·_160+_Tests-34A853?style=for-the-badge" alt="Verified 15 Live GCP Runs" />
+  <img src="https://img.shields.io/badge/Scion-v0.4.0--preview.5-4285F4?style=for-the-badge&logo=googlecloud&logoColor=white" alt="Scion v0.4.0-preview.5" />
+  <img src="https://img.shields.io/badge/Release-v0.8.0-E37400?style=for-the-badge" alt="Release v0.8.0" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-34A853?style=for-the-badge" alt="License Apache-2.0" /></a>
 </p>
+
+> [!NOTE]
+> **Aviso / Disclaimer:** **This is not an officially supported Google product.** This project is not eligible for the [Google Open Source Software Vulnerability Rewards Program](https://bughunters.google.com/open-source-security). Este repositório é uma referência comunitária de engenharia licenciada sob [Apache-2.0](LICENSE) (veja [NOTICE](NOTICE) e [SECURITY.md](SECURITY.md)), fornecida "como está" (*as is*), sem garantia ou SLA comercial.
 
 <p align="center">
   <a href="https://carlosmscabral.github.io/gcp-fde-factories/"><strong>📖 Docs Site (GitHub Pages)</strong></a> ·
@@ -62,7 +65,7 @@ Todos os packs compilam via `./build.sh --release-kit` em **Release Kits 100% of
 | **`packs/generic`** | `sw-*` | Qualquer software (Python, Go, TS, Java, Rust, CLI, Web, Monorepo) | **15** / **10** | `generic_sandbox_gate.py --base-ref` + Cloud Run Janitor | [README](packs/generic/README.md) |
 | **`packs/adk`** | `adk-*` | Agentes **ADK 2.15** (`agents-cli`, Dockerfile-first) + Agent Engine & **GE App** | **16** / **18** | `adk_sandbox_gate.py` + `ge_export.py` + Janitor | [README](packs/adk/README.md) |
 | **`packs/gecx`** | `gecx-*` | **CX Agent Studio (CES)** texto e áudio (`BidiRunSession`, `cxas-scrapi`) | **16** / **11** | `gecx-eval-runner.sh` + CES `evaluationRuns` + Janitor | [README](packs/gecx/README.md) |
-| **`packs/_template-pack`** | `example-*` | Esqueleto validado para criar novos domínios | **1** / **0** | Custom runner | [pack.yaml](packs/_template-pack/pack.yaml) |
+| **`packs/_template-pack`** | `example-*` | Esqueleto validado para criar novos domínios | **1** / **1** | Custom runner | [pack.yaml](packs/_template-pack/pack.yaml) |
 
 ---
 
@@ -94,7 +97,7 @@ python3 core-gcp-fde/scripts/factory_onboard.py scan \
 ./build.sh --release-kit packs/gecx    --out /tmp/gecx-kit
 
 # Abrir o Docs Site (Astro Starlight) localmente em http://localhost:4321/gcp-fde-factories/
-cd docs-site && npm ci && npm run dev
+cd docs-site && npm install --no-package-lock && npm run dev
 ```
 
 </details>
@@ -129,8 +132,8 @@ cd docs-site && npm ci && npm run dev
 ### Aprender & Operar
 | Recurso | Descrição |
 | :--- | :--- |
-| **[📖 Docs Site (Astro Starlight)](https://carlosmscabral.github.io/gcp-fde-factories/)** | Documentação navegável no estilo do Scion upstream (`docs-site/`) publicada via GitHub Pages com busca full-text e 13 ilustrações/mockups. |
-| **[🎓 Guia Didático Completo (0 → 100)](docs/AGENT_AUTHORING_AND_OPERATIONS.md)** | Versão em arquivo único (12 capítulos + 13 diagramas): Scion do zero, Raio-X de um agente (`dev-pix`), segurança Split-SA, jornada com AI Coding Agent e Dia 2. |
+| **[📖 Docs Site (Astro Starlight)](https://carlosmscabral.github.io/gcp-fde-factories/)** | Documentação navegável no estilo do Scion upstream (`docs-site/`) publicada via GitHub Pages com busca full-text em todos os guias, ADRs, Invariantes e 17 ilustrações/mockups. |
+| **[🎓 Guia Didático Completo (0 → 100)](docs/AGENT_AUTHORING_AND_OPERATIONS.md)** | Versão em arquivo único (12 capítulos + 16 diagramas): Scion do zero, Raio-X de um agente (`dev-pix`), segurança Split-SA, jornada com AI Coding Agent e Dia 2. |
 | **[🛠️ Hands-On Walkthrough (Zero → Teardown `$0`)](docs/HANDS_ON_WALKTHROUGH.md)** | Roteiro prático passo a passo para `generic`, `adk` e `gecx`, pareado com `./scripts/hands-on-walkthrough.sh`. |
 | **[🏢 Platform Hub Setup (`1 Hub → N Factories`)](docs/PLATFORM_HUB_SETUP.md)** | Separação Phase A (`platform-init`, 1×) vs. Phase B (`apply`, N×) e isolamento entre múltiplas fábricas no mesmo Hub. |
 | **[🗺️ Arquiteturas GCP (Walkthrough HTML Interativo)](docs/gcp-factory-architectures.html)** | Guia visual interativo passo a passo comparando 2-Project No-Sandbox, 3-Project Lite VM + Sandbox e Enterprise HA GKE. |
@@ -139,7 +142,7 @@ cd docs-site && npm ci && npm run dev
 | Recurso | Descrição |
 | :--- | :--- |
 | **[🔐 Landing Zone & Org Policies](docs/CUSTOMER_LANDING_ZONE_REQUIREMENTS.md)** | Topologias 3/2/1 projetos, matriz de APIs, Custom Roles, Split-SA e [Checklist Enterprise](deploy/ENTERPRISE_PREREQUISITES.md). |
-| **[📐 20 Architecture Decision Records (`ADR-001`–`ADR-020`)](docs/adr/README.md)** | Todas as decisões rastreáveis de IAM, Vertex AI, ADK nativo, onboarding Wave 2, Delta Watcher e lockdown de containers. |
-| **[⚖️ 20 Invariantes Arquiteturais (`INV-01`–`INV-20`)](docs/INVARIANTS.md)** | Contratos verificáveis ligando ADRs, caminhos de código e testes automatizados. |
-| **[🏔️ Hillclimbing Qualification (`HC-01`–`HC-15`)](docs/HILLCLIMBING_CHARTER.md)** | 15 campanhas live em GCP com `$0` residual ([Dashboard HTML](docs/hillclimbing-dashboard.html)). |
+| **[📐 21 Architecture Decision Records (`ADR-001`–`ADR-021`)](docs/adr/README.md)** | Todas as decisões rastreáveis de IAM, Vertex AI, ADK nativo, onboarding Wave 2, Delta Watcher, lockdown de containers e FinOps upstream-first. |
+| **[⚖️ 21 Invariantes Arquiteturais (`INV-01`–`INV-21`)](docs/INVARIANTS.md)** | Contratos verificáveis ligando ADRs, caminhos de código e testes automatizados. |
+| **[🏔️ Hillclimbing Qualification (`HC-01`–`HC-16`)](docs/HILLCLIMBING_CHARTER.md)** | 16 campanhas live em GCP com `$0` residual ([Dashboard HTML](docs/hillclimbing-dashboard.html)). |
 | **Camadas do Repositório** | [`core-gcp-fde/`](core-gcp-fde/README.md) · [`deploy/`](deploy/README.md) · [`schemas/`](schemas/README.md) · [`canaries/`](canaries/README.md) · [`docs/specs/`](docs/specs/SPEC_KAIZEN_AND_BROWNFIELD_ONBOARDING.md) |

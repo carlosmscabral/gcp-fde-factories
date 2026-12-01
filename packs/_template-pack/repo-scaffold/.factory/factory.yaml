@@ -1,0 +1,30 @@
+# Starter Wave 2 factory configuration for packs/_template-pack.
+schema_version: "2"
+slug: "example-starter"
+pack: "example-pack"
+pack_version: "0.1.0"
+confirmed_by: "template-scaffold"
+existing_hub: false
+mode: "ci-only"
+deploy_target: "none"
+diversity_profile: "cross-model"
+autonomy: "supervised"
+git_support_tier: "native_github"
+mission: "Starter example factory demonstrating the Wave 2 factory.yaml contract."
+non_goals:
+  - "Direct production deployment without human approval."
+roster:
+  preset: "lean"
+  max_wip: 3
+  reviewer_replicas: 1
+git_flow:
+  base_branch: "main"
+  branch_pattern: "feat/<issue>-<slug>"
+  commit_convention: "conventional-commits"
+  ci_platform: "github-actions"
+commands:
+  build: "true"
+  lint: "true"
+  test: "pytest -q"
+exclude_skills: []
+overlay_skills: []

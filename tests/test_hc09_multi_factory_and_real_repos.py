@@ -67,7 +67,7 @@ def test_hc09_f1_shared_hub_concurrent_409_and_existing_hub_default_guard(tmp_pa
     stub.write_text(
         f"""#!/usr/bin/env bash
 echo "$*" >> "{log_file}"
-if [[ "$1" == "version" ]]; then echo "scion version v0.4.0-preview.3"; exit 0; fi
+if [[ "$1" == "version" ]]; then echo "scion version v0.4.0-preview.5"; exit 0; fi
 if [[ "$1" == "skills" && "$2" == "resolve" ]]; then
   key="$(echo "$3" | tr '/:@' '___')"
   if [[ -f "{state_dir}/$key" ]]; then exit 0; fi

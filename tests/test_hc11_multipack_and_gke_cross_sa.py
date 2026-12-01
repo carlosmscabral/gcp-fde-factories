@@ -36,7 +36,7 @@ def test_hc11_f1_ha_gke_declares_coordinator_and_kaizen_ksas_without_janitor() -
 def test_hc11_f2_landing_zone_supports_multi_repo_github_wif() -> None:
     """Confirms Stage 01 Landing Zone supports both single github_repository and multi-pack github_repositories."""
     vars_tf = (REPO_ROOT / "deploy/01-landing-zone/variables.tf").read_text(encoding="utf-8")
-    iam_tf = (REPO_ROOT / "deploy/01-landing-zone/iam.tf").read_text(encoding="utf-8")
+    iam_tf = "\n".join(p.read_text(encoding="utf-8") for p in sorted((REPO_ROOT / "deploy/01-landing-zone").glob("iam*.tf")))
 
     assert 'variable "github_repositories"' in vars_tf
     assert "wif_repositories = distinct(compact(concat(" in iam_tf

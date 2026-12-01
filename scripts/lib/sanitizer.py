@@ -6,6 +6,7 @@ salted n-gram hashes, and mandatory `source:` citations on normative pack and co
 """
 from __future__ import annotations
 
+import functools
 import hashlib
 import os
 import pathlib
@@ -39,7 +40,10 @@ PII_PATTERNS: dict[str, re.Pattern[str]] = {
     "credit_card": re.compile(r"\b(?:\d{4}[- ]?){3}\d{4}\b"),
 }
 
+TOKEN_RE = re.compile(r"[a-z0-9]+")
+NGRAM_TOKEN_RE = re.compile(r"[a-z0-9_-]+")
 TEST_FIXTURE_ALLOW_MARKER = "sanitizer: allow-negative-test"
+SELF_REL_PATH = "scripts/lib/sanitizer.py"
 
 SOURCE_LINE_RE = re.compile(r"^\s*-\s*source:\s*(https://\S+|canaries/\S+)\s*$")
 TEXT_SUFFIXES = {
@@ -55,6 +59,12 @@ BLOCKED_INTERNAL_TOKEN_HASHES: frozenset[str] = frozenset({
     "32afa9eba9a4a2f89027ae7af786878d8b777ce23f9787cf900f71b0f4ded39a",
     "3ba60c1453c6561a491fab4bcbd44737d7d3baa0cfe978b8413b52ecc8bc8894",
 })
+
+
+@functools.lru_cache(maxsize=16384)
+def _salted_token_digest(token_salt: str, token: str) -> str:
+    """Computes and caches the salted SHA-256 hex digest for one lowercase token."""
+    return hashlib.sha256(f"{token_salt}:{token}".encode("utf-8")).hexdigest()
 
 
 def _is_scannable_file(path: pathlib.Path) -> bool:
@@ -96,9 +106,11 @@ def scan_text_for_leaks(
     """Scans a single text payload for internal Google references, PII, denylist hits, and salted hashes."""
     findings: list[str] = []
     denylist = load_runtime_denylist() if extra_denylist is None else extra_denylist
+    is_test_file = rel_path.startswith("tests/")
+
     for line_no, line in enumerate(text.splitlines(), 1):
         # Allow explicitly marked negative-test fixtures strictly inside tests/ so CI can scan all test files.
-        if rel_path.startswith("tests/") and TEST_FIXTURE_ALLOW_MARKER in line:
+        if is_test_file and TEST_FIXTURE_ALLOW_MARKER in line:
             continue
         for label, pat in INTERNAL_PATTERNS.items():
             if pat.search(line):
@@ -113,15 +125,15 @@ def scan_text_for_leaks(
             if pat.search(line):
                 findings.append(f"{rel_path}:{line_no} matched runtime Tier-C denylist rule #{idx}.")
         if blocked_token_hashes:
-            for tok in re.findall(r"[a-z0-9]+", line.lower()):
-                digest = hashlib.sha256(f"{token_salt}:{tok}".encode("utf-8")).hexdigest()
+            for tok in set(TOKEN_RE.findall(line.lower())):
+                digest = _salted_token_digest(token_salt, tok)
                 if digest in blocked_token_hashes:
                     findings.append(
                         f"{rel_path}:{line_no} matched prohibited internal codename hash {digest[:12]}."
                     )
 
     if salted_ngram_hashes:
-        tokens = re.findall(r"[a-z0-9_-]+", text.lower())
+        tokens = NGRAM_TOKEN_RE.findall(text.lower())
         for i in range(max(0, len(tokens) - 2)):
             ngram = " ".join(tokens[i : i + 3])
             digest = hashlib.sha256(f"{salt}:{ngram}".encode("utf-8")).hexdigest()
@@ -164,24 +176,29 @@ def scan_repository(
     """Scans repository files for public sanitization violations and missing skill citations."""
     findings: list[str] = []
     extra_denylist = load_runtime_denylist(denylist_path)
-    for path in sorted(repo_root.rglob("*")):
-        if not path.is_file():
-            continue
-        rel_parts = path.relative_to(repo_root).parts
-        if any(part in SKIP_DIRS for part in rel_parts):
-            continue
-        if not scan_tests and rel_parts[0] == "tests":
-            continue
-        if path.name == "sanitizer.py":
-            continue
-        if not _is_scannable_file(path):
+    root = repo_root.resolve()
+
+    # Prune ignored directories in-place so os.walk never traverses .git, node_modules, or .venv.
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
+        cur_dir = pathlib.Path(dirpath)
+        rel_dir = cur_dir.relative_to(root)
+        if not scan_tests and rel_dir.parts and rel_dir.parts[0] == "tests":
+            dirnames[:] = []
             continue
 
-        rel = path.relative_to(repo_root).as_posix()
-        text = path.read_text(encoding="utf-8", errors="ignore")
-        findings.extend(scan_text_for_leaks(text, rel, extra_denylist=extra_denylist))
+        for fname in sorted(filenames):
+            path = cur_dir / fname
+            if not _is_scannable_file(path):
+                continue
+            rel = path.relative_to(root).as_posix()
+            # Skip only the exact sanitizer implementation file, never arbitrary files named sanitizer.py.
+            if rel == SELF_REL_PATH:
+                continue
+            text = path.read_text(encoding="utf-8", errors="ignore")
+            findings.extend(scan_text_for_leaks(text, rel, extra_denylist=extra_denylist))
 
-        if path.name == "SKILL.md" and (rel.startswith("packs/") or rel.startswith("core-gcp-fde/")):
-            findings.extend(check_skill_sources(path, rel))
+            if fname == "SKILL.md" and (rel.startswith("packs/") or rel.startswith("core-gcp-fde/")):
+                findings.extend(check_skill_sources(path, rel))
 
     return findings

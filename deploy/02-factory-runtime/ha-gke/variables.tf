@@ -41,7 +41,7 @@ variable "artifact_registry_url" {
 variable "scion_version" {
   description = "Pinned Scion release tag matching compat.yaml."
   type        = string
-  default     = "v0.4.0-preview.4"
+  default     = "v0.4.0-preview.5"
 }
 
 variable "iap_domain" {
@@ -53,4 +53,10 @@ variable "enable_delta_watcher" {
   description = "If true, emits Delta Watcher OIDC and private endpoint contract fields for HA GKE deployment (Issue #2)."
   type        = bool
   default     = false
+}
+
+variable "shared_dir_storage_class" {
+  description = "ReadWriteMany Kubernetes StorageClass for Scion shared directories (for example Filestore CSI scion-filestore-rwx)."
+  type        = string
+  default     = "scion-filestore-rwx"
 }

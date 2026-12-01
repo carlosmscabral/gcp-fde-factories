@@ -72,12 +72,12 @@ class TestHC04Day2ResilienceRegressions(unittest.TestCase):
 
     def test_kaizen_viewer_iam_hub_registration_and_live_rest_adapter(self) -> None:
         """Verifies HC04-F5: kaizen_viewer has Service Usage + predict-only IAM, Hub registration, and built-in REST fetcher."""
-        iam_tf = (REPO_ROOT / "deploy/01-landing-zone/iam.tf").read_text(encoding="utf-8")
+        iam_tf = "\n".join(p.read_text(encoding="utf-8") for p in sorted((REPO_ROOT / "deploy/01-landing-zone").glob("iam*.tf")))
         self.assertIn('resource "google_project_iam_member" "kaizen_inference_predict"', iam_tf)
         self.assertIn('resource "google_project_iam_member" "kaizen_inference_usage"', iam_tf)
         self.assertIn('resource "google_project_iam_member" "kaizen_sandbox_usage"', iam_tf)
 
-        boot_sh = (REPO_ROOT / "deploy/03-hub-bootstrap/bootstrap-hub-project.sh").read_text(encoding="utf-8")
+        boot_sh = ("\n".join(p.read_text(encoding="utf-8") for p in [REPO_ROOT / "deploy/03-hub-bootstrap/bootstrap-hub-project.sh", *sorted((REPO_ROOT / "deploy/03-hub-bootstrap/lib").glob("*.sh"))]))
         self.assertIn('register_and_verify_sa "$kaizen_sa" "$inf_p" "kaizen-viewer"', boot_sh)
 
         from scripts.lib.kaizen_collector import build_kaizen_snapshot

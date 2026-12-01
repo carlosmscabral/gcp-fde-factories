@@ -69,3 +69,6 @@ class TrackerAdapter(Protocol):
 
     def get_closed_item_numbers(self, numbers: set[int]) -> set[int]:
         """Returns the subset of referenced work item numbers currently in a closed state."""
+
+    def get_open_items_by_numbers(self, numbers: set[int]) -> list[WorkItem]:
+        """Returns still-open tracked items by number even after release labels are removed."""

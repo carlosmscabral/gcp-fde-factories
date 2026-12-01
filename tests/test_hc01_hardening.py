@@ -26,7 +26,7 @@ def test_stage01_cross_project_iam_and_apis_hc01_hardening() -> None:
     """Locks in F3, F17, F26, F27, F29, F32, and cross-project Hub/Inf/Sbx bindings."""
     apis_tf = _hcl_without_comments(REPO_ROOT / "deploy/01-landing-zone/apis.tf")
     finops_tf = _hcl_without_comments(REPO_ROOT / "deploy/01-landing-zone/finops.tf")
-    iam_tf = _hcl_without_comments(REPO_ROOT / "deploy/01-landing-zone/iam.tf")
+    iam_tf = "\n".join(_hcl_without_comments(p) for p in sorted((REPO_ROOT / "deploy/01-landing-zone").glob("iam*.tf")))
 
     assert '"policytroubleshooter.googleapis.com"' in apis_tf
     assert '"container.googleapis.com"' in apis_tf
@@ -76,7 +76,7 @@ def test_stage02_vm_and_gke_runtime_contracts_hc01() -> None:
     assert "//deploy/terraform?ref=" not in ha_gke
     assert "deploy/helm/scion-hub" in ha_gke
     assert "deploy/terraform/configurations/hub-gke" in ha_gke
-    assert "standard-rwx" in ha_gke
+    assert "var.shared_dir_storage_class" in ha_gke
     assert "in_cluster_hub_tls_required = true" in ha_gke
     assert "pvc-or-cloudsql-required" in ha_gke
     assert "sandbox-janitor" in ha_gke

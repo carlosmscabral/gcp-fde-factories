@@ -77,6 +77,11 @@ output "sandbox_janitor_sa_email" {
   value = var.enable_sandbox_project ? google_service_account.sandbox_janitor[0].email : null
 }
 
+output "sandbox_janitor_invoker_sa_email" {
+  description = "Cloud Scheduler OAuth invoker Service Account email for the Scheduled Sandbox Janitor Job (ADR-021)."
+  value       = var.enable_sandbox_project && var.enable_scheduled_janitor ? google_service_account.sandbox_janitor_invoker[0].email : null
+}
+
 output "release_builder_sa_email" {
   value = google_service_account.release_builder.email
 }

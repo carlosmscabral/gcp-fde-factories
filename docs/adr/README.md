@@ -28,6 +28,7 @@ flowchart TB
   ADR018["ADR-018<br/>External Delta Watcher & RBAC"]
   ADR019["ADR-019<br/>Wave 2 factory.yaml & 1->N Hub"]
   ADR020["ADR-020<br/>Wave 1 CVE & Strict Dockerfile"]
+  ADR021["ADR-021<br/>Upstream Tokenomics & Janitor"]
 
   ADR001 --> ADR004
   ADR001 --> ADR008
@@ -57,6 +58,9 @@ flowchart TB
   ADR015 --> ADR020
   ADR016 --> ADR019
   ADR008 --> ADR019
+  ADR001 --> ADR021
+  ADR005 --> ADR021
+  ADR007 --> ADR021
 ```
 
 ## Decision Index
@@ -83,6 +87,7 @@ flowchart TB
 | [ADR-018](ADR-018-external-delta-watcher-and-hub-rbac.md) | External Delta Watcher and Least-Privilege Hub RBAC | Accepted | INV-19 | `deploy/01-landing-zone/delta_watcher.tf`, `deploy/02-factory-runtime/lite-vm/delta_watcher.tf`, `scripts/delta-watcher/watcher.py` |
 | [ADR-019](ADR-019-wave2-unified-factory-yaml-and-multifactory-hub.md) | Wave 2 Unified `factory.yaml`, Lean Onboarding, and `1 Hub -> N Factories` | Accepted (amends ADR-008, ADR-016) | INV-12, INV-17 | `schemas/factory.schema.json`, `scripts/lib/onboard_factory_v2.py`, `scripts/lib/onboard_validator.py` |
 | [ADR-020](ADR-020-wave1-container-cve-lockdown-and-strict-dockerfile-gate.md) | Wave 1 Container CVE Lockdown and Strict Dockerfile Gate | Accepted (amends ADR-015) | INV-06, INV-12 | `core-gcp-fde/images/base.Dockerfile`, `scripts/lib/onboard_security.py`, `scripts/lib/dockerfile_recipes.py` |
+| [ADR-021](ADR-021-upstream-first-tokenomics-and-scheduled-janitor.md) | Upstream-First Tokenomics and Scheduled Out-of-Band Sandbox Janitor | Accepted (amends ADR-001, ADR-005, ADR-007) | INV-04, INV-06, INV-08, INV-21 | `scripts/lib/kaizen_usage.py`, `deploy/01-landing-zone/scheduled_janitor.tf`, `deploy/02-factory-runtime/lite-vm/scheduled_janitor.tf` |
 
 ## Canonical Terminology Glossary
 

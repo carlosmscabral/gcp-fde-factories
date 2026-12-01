@@ -89,7 +89,7 @@ def test_container_and_harness_cve_lockdown_and_preview4_compat(tmp_path: pathli
         "packs/_template-pack/compat.yaml",
     ):
         cfg = yaml.safe_load((REPO_ROOT / rel).read_text(encoding="utf-8"))
-        assert cfg["scion"]["downgrade_floor"] == "nightly-20261126", rel
+        assert cfg["scion"]["downgrade_floor"] == "nightly-20261129", rel
 
     for pack in ("adk", "gecx", "generic"):
         delta = (REPO_ROOT / f"packs/{pack}/templates/coordinator/delta.md").read_text(encoding="utf-8")

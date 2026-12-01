@@ -11,6 +11,7 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
 from scripts.lib.budget_engine import check_context_budget, check_workarounds_ttl
+from scripts.lib.compat_checks import check_all_schemas_valid, check_cross_pack_compat_parity
 from scripts.lib.io_utils import load_json, load_yaml
 from scripts.lib.lock_verifier import scan_for_floating_uris, verify_skills_lock
 from scripts.lib.release_kit import build_release_kit
@@ -74,19 +75,23 @@ def run_check(pack_rel: str) -> int:
     if v2_overlay_cfg.exists():
         errors.extend(validate_yaml_file(v2_overlay_cfg, schemas_dir / "factory.schema.json"))
 
-    for schema_name in (
-        "factory.schema.json",
-        "kaizen-snapshot.schema.json",
-        "kaizen-proposal.schema.json",
-        "factory-profile.schema.json",
-        "ge-export.schema.json",
-        "verdict.schema.json",
-    ):
-        schema_path = schemas_dir / schema_name
-        if not schema_path.exists():
-            errors.append(f"Missing required schema: {schema_path}")
-        else:
-            load_json(schema_path)
+    errors.extend(
+        check_all_schemas_valid(
+            schemas_dir,
+            (
+                "pack.schema.json",
+                "compat.schema.json",
+                "hub-project.schema.json",
+                "factory.schema.json",
+                "kaizen-snapshot.schema.json",
+                "kaizen-proposal.schema.json",
+                "factory-profile.schema.json",
+                "ge-export.schema.json",
+                "verdict.schema.json",
+            ),
+        )
+    )
+    errors.extend(check_cross_pack_compat_parity(REPO_ROOT))
 
     toolchain_path = pack_dir / "toolchain-manifest.json"
     if toolchain_path.exists():
@@ -100,9 +105,10 @@ def run_check(pack_rel: str) -> int:
     if ge_manifest_path.exists():
         errors.extend(validate_against_schema(load_json(ge_manifest_path), schemas_dir / "ge-export.schema.json"))
 
-    errors.extend(verify_skills_lock(REPO_ROOT / "skills.lock"))
-    errors.extend(scan_for_floating_uris(pack_dir))
-    errors.extend(scan_for_floating_uris(REPO_ROOT / "core-gcp-fde"))
+    errors.extend(verify_skills_lock(REPO_ROOT / "skills.lock", compat_path=compat_path))
+    for scan_dir in (pack_dir, REPO_ROOT / "core-gcp-fde", REPO_ROOT / "deploy", REPO_ROOT / "scripts"):
+        if scan_dir.is_dir():
+            errors.extend(scan_for_floating_uris(scan_dir))
 
     budget_errs, report = check_context_budget(REPO_ROOT, pack_dir, overlay_cfg if overlay_cfg.exists() else None)
     errors.extend(budget_errs)
