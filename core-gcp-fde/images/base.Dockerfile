@@ -4,7 +4,7 @@
 # so sciontool init PID 1 can configure metadata interception and drop privileges to scion).
 # Packages /opt/gcp-fde/ (0-token Kaizen collector, brownfield scanner, Verdict verifier, schemas).
 ARG BASE_IMAGE=python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
-FROM ghcr.io/astral-sh/uv:0.6.14@sha256:3362a526af7eca2fcd8604e6a07e873fb6e4286d8837cb753503558ce1213664 AS uv_bin
+FROM ghcr.io/astral-sh/uv:0.13.11@sha256:1ea230654c80de5037be1cee4885211349a1cbae3606d4d69c9bd975783759e1 AS uv_bin
 FROM ${BASE_IMAGE}
 
 USER root
