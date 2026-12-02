@@ -10,15 +10,18 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-34A853?style=for-the-badge" alt="License Apache-2.0" /></a>
 </p>
 
+<p align="center"><strong>🇧🇷 Português</strong> · <a href="README.en.md">🇺🇸 English</a></p>
+
 > [!NOTE]
 > **Aviso / Disclaimer:** **This is not an officially supported Google product.** This project is not eligible for the [Google Open Source Software Vulnerability Rewards Program](https://bughunters.google.com/open-source-security). Este repositório é uma referência comunitária de engenharia licenciada sob [Apache-2.0](LICENSE) (veja [NOTICE](NOTICE) e [SECURITY.md](SECURITY.md)), fornecida "como está" (*as is*), sem garantia ou SLA comercial.
 
 <p align="center">
-  <a href="https://carlosmscabral.github.io/gcp-fde-factories/"><strong>📖 Docs Site (GitHub Pages)</strong></a> ·
-  <a href="docs/AGENT_AUTHORING_AND_OPERATIONS.md"><strong>🎓 Guia Didático Visual</strong></a> ·
-  <a href="#-como-começar-em-3-minutos"><strong>⚡ Quickstart</strong></a> ·
-  <a href="#-os-3-packs-prontos"><strong>📦 Packs</strong></a> ·
-  <a href="docs/HANDS_ON_WALKTHROUGH.md"><strong>🛠️ Hands-On GCP</strong></a> ·
+  <a href="https://carlosmscabral.github.io/gcp-fde-factories/"><strong>📖 Docs Site</strong></a> ·
+  <a href="#grill-me"><strong>🚀 Começar via /grill-me</strong></a> ·
+  <a href="#dia-2"><strong>⚙️ Operação Dia 2</strong></a> ·
+  <a href="#packs"><strong>📦 Packs</strong></a> ·
+  <a href="#seguranca"><strong>🛡️ Segurança</strong></a> ·
+  <a href="#faq"><strong>❓ FAQ</strong></a> ·
   <a href="docs/adr/README.md"><strong>📐 ADRs &amp; Invariantes</strong></a>
 </p>
 
@@ -28,7 +31,12 @@
 
 O **[Google Cloud Scion](https://github.com/GoogleCloudPlatform/scion)** fornece o *escritório remoto* onde vários agentes de IA trabalham em paralelo em containers isolados com branches Git independentes.
 
-O **`gcp-fde-factories`** entrega a **linha de montagem corporativa pronta no Google Cloud** em cima do Scion: infraestrutura privada sem IP público (Terraform + IAP), **3 packs de engenharia 100% offline** (`generic`, `adk`, `gecx`), onboarding guiado por **AI Coding Agent (`/grill-me`)**, segurança **Split-SA sem chaves estáticas**, **Verdict Gate** anti-falsificação no CI, **External Delta Watcher** (0 tokens no polling) e **Kaizen diário** fechado às `00:00 BRT`.
+O **`gcp-fde-factories`** adiciona a linha de montagem corporativa pronta no Google Cloud em cima do Scion:
+
+- **Infraestrutura privada no GCP:** Terraform sem IP público (IAP + Cloud NAT) no modelo `1 Hub → N Fábricas`.
+- **Onboarding guiado sem YAML manual:** entrevista `/grill-me` via AI Coding Agent com 3 packs 100% offline (`generic`, `adk`, `gecx`).
+- **Segurança Zero-Key Split-SA:** sem chaves estáticas, separação estrita entre papéis e `DEV / HML / PRD` fora do Hub.
+- **Qualidade e melhoria contínua:** `Verdict Gate` anti-falsificação no CI, `External Delta Watcher` (`0` tokens no polling) e `Kaizen` diário às `00:00 BRT`.
 
 <p align="center">
   <a href="docs/AGENT_AUTHORING_AND_OPERATIONS.md#capítulo-1--o-que-é-o-scion-em-3-minutos-sem-jargão">
@@ -36,14 +44,24 @@ O **`gcp-fde-factories`** entrega a **linha de montagem corporativa pronta no Go
   </a>
 </p>
 
+### Por onde começar?
+
+| Perfil | Objetivo | Próximo Passo |
+| :--- | :--- | :--- |
+| **Tech Lead / PO** | Plugar um repositório na fábrica | [`🚀 Começar via /grill-me`](#grill-me) |
+| **Platform / Cloud Ops** | Subir o Hub privado no GCP | [`docs/PLATFORM_HUB_SETUP.md`](docs/PLATFORM_HUB_SETUP.md) e [`docs/HANDS_ON_WALKTHROUGH.md`](docs/HANDS_ON_WALKTHROUGH.md) |
+| **Segurança / Arquitetura** | Auditar controles e invariantes | [`🛡️ Segurança Zero-Key`](#seguranca), [`docs/INVARIANTS.md`](docs/INVARIANTS.md) e [`docs/adr/README.md`](docs/adr/README.md) |
+
 > [!TIP]
-> **Novo no Scion?** Leia o **[Site de Documentação Interativo](https://carlosmscabral.github.io/gcp-fde-factories/)** (ou o arquivo único [docs/AGENT_AUTHORING_AND_OPERATIONS.md](docs/AGENT_AUTHORING_AND_OPERATIONS.md)) — começa do zero com exemplos concretos, mockups de Web UI/terminal e um Raio-X completo de como um agente nasce e roda por dentro.
+> **Novo no Scion?** Comece pelo **[Docs Site Interativo](https://carlosmscabral.github.io/gcp-fde-factories/)** (ou baixe a versão em arquivo único [docs/AGENT_AUTHORING_AND_OPERATIONS.md](docs/AGENT_AUTHORING_AND_OPERATIONS.md)) para ver exemplos concretos, mockups de Web UI e o Raio-X de um agente por dentro.
 
 ---
 
-## Como Funciona na Prática (AI Coding Agent + 1 Hub → N Fábricas)
+<a id="grill-me"></a>
 
-Você não escreve arquivos YAML gigantes na mão. Você aponta seu **AI Coding Agent** (Antigravity, Gemini CLI, Claude Code ou Cursor) para a skill [`core-gcp-fde/skills/factory-onboard/SKILL.md`](core-gcp-fde/skills/factory-onboard/SKILL.md), revisa o **Blueprint Summary** antes de qualquer escrita, abre o PR e reconcilia o Hub em 1 comando:
+## 🚀 Como Começar via /grill-me
+
+Você não escreve arquivos YAML na mão nem precisa decorar comandos de CLI para configurar uma fábrica. O caminho principal é abrir seu **AI Coding Agent** (Antigravity, Gemini CLI, Claude Code ou Cursor), apontar para a skill [`core-gcp-fde/skills/factory-onboard/SKILL.md`](core-gcp-fde/skills/factory-onboard/SKILL.md) e responder ao `/grill-me` guiado.
 
 <p align="center">
   <a href="docs/AGENT_AUTHORING_AND_OPERATIONS.md#capítulo-11--como-um-usuário-configura-e-opera-uma-fábrica-usando-um-ai-coding-agent">
@@ -51,14 +69,92 @@ Você não escreve arquivos YAML gigantes na mão. Você aponta seu **AI Coding 
   </a>
 </p>
 
-- **Phase A (1× por Hub):** Terraform provisiona a Landing Zone + Hub privado (`lite-vm` ou `ha-gke`) e `bootstrap-hub-project.sh platform-init` trava governança global (`enforce` IAM, `web.decisions`, `hub.artifacts`, `lifecycle.never_suspend` e telemetria).
-- **Phase B (N× no mesmo Hub):** cada repositório (ou subprojeto de monorepo em `.factory/<prefix>/factory.yaml`) passa pelo `/grill-me`, aprova o Blueprint Summary, abre PR e roda `bootstrap-hub-project.sh apply` — que vincula o projeto remoto (até sem Docker local), impõe limites por projeto e sobe o Coordinator em **standby supervisionado**.
+> [!IMPORTANT]
+> **Teste local sem precisar de GCP ou Scion Hub ainda:** você pode rodar o `/grill-me`, revisar o **Blueprint Summary** e gerar o PR de onboarding 100% local no seu repositório hoje mesmo. A infraestrutura no GCP (Phase A / Phase B) só entra depois que o PR for aprovado e mergeado.
+
+### Como Disparar em 2 Passos
+
+1. Clone o `gcp-fde-factories` ao lado do repositório alvo (ex.: `~/meu-app`) ou instale a skill [`core-gcp-fde/skills/factory-onboard/SKILL.md`](core-gcp-fde/skills/factory-onboard/SKILL.md) no seu agente.
+2. Envie este prompt inicial no chat do agente:
+
+```text
+Siga a skill core-gcp-fde/skills/factory-onboard/SKILL.md para configurar uma fábrica autônoma no repositório ~/meu-app usando /grill-me.
+```
+
+### A Jornada em 5 Etapas
+
+1. **Descoberta automática + Sanity Check (`< 2 s`, 0 tokens):** o agente escaneia stacks, workflows de CI, binários presentes/ausentes e arquivos de IA já existentes, exibindo o **Brownfield Discovery Sanity Check** antes de fazer qualquer pergunta.
+2. **Entrevista `/grill-me` em 2 blocos (8 perguntas):**
+   - **Bloco 1 — Product Owner (4 perguntas):** missão em 1 frase e não-objetivos, pack (`generic`/`adk`/`gecx`) e escopo (repo inteiro ou subpasta de monorepo), tamanho do time (**`lean` com 5 papéis** como padrão vs. `full` com 15–16 papéis), invariantes + tarefas Wave-1 e autonomia/intake (`factory:ready`).
+   - **Bloco 2 — Engenharia (4 perguntas já pré-preenchidas pelo CI):** confirmação de `build`/`lint`/`test`/`e2e`, ferramentas extras em `.factory/Dockerfile.customer`, fronteira no GCP + modelo/`thinking_level` por papel + limites de custo, e skills ativas/excluídas + revisão de hazards.
+3. **HARD GATE — Blueprint Summary & loop de ajuste livre:** antes de escrever um único byte no repositório, o agente para e mostra o **Blueprint Summary** consolidado (papéis, modelos, travas de custo, skills, arquivos a gerar e defaults da plataforma Scion). Você pode ajustar qualquer item antes de aprovar — o agente só segue após sua aprovação explícita (`confirmed_by`).
+4. **PR validado (`fail-closed`):** emite um único `.factory/[<prefix>/]factory.yaml`, um bloco cirúrgico (`<= 6 KB`) em `AGENTS.md` com bridge `@AGENTS.md` em `CLAUDE.md`, roda a validação unificada e abre o PR sem sobrescrever convenções legadas do repositório.
+5. **Merge → Fábrica em standby supervisionado (`1 Hub → N Fábricas`):**
+   - **Phase A (1× por organização ou ambiente):** Terraform provisiona a Landing Zone + Hub privado (`lite-vm` ou `ha-gke`) e trava a governança global (detalhes em [docs/PLATFORM_HUB_SETUP.md](docs/PLATFORM_HUB_SETUP.md)).
+   - **Phase B (N× no mesmo Hub):** após o merge do PR, o repositório é reconciliado no Hub (mesmo em estações sem Docker local), recebe limites de custo por projeto e sobe o Coordinator em **standby supervisionado** — aguardando `"Aprovado, pode iniciar a Wave-1"` ou uma issue com `factory:ready`.
+
+<details>
+<summary><strong>Ver exemplo real de um Blueprint Summary e loop de ajuste no chat</strong></summary>
+
+Trecho consolidado que o agente apresenta no **HARD GATE** antes de criar qualquer arquivo em `loja-pagamentos` (`preset: lean`, `max_wip: 2`):
+
+```markdown
+# Factory Blueprint Summary (`loja-pagamentos`)
+- Pack: `generic@0.6.0` | Mode: `sandbox-direct` | Deploy: `cloud-run` | Autonomy: `supervised`
+- Agent Limits: `max_duration=2h` | `max_turns=60` | `max_model_calls=150` | `auto_suspend_idle=true`
+- Kaizen Schedule: `enabled=true` | `0 0 * * *` (`America/Sao_Paulo`, 00:00 BRT) -> `sw-coordinator`
+```
+
+| Role | Template | Harness | Model Tier / ID | Thinking |
+| :--- | :--- | :--- | :--- | :--- |
+| `coordinator` | `sw-coordinator` | `antigravity-vertex` | `extra-large` | `100` |
+| `developer` | `sw-developer` | `antigravity-vertex` | `extra-large` | `100` |
+| `code-reviewer` | `sw-code-reviewer` | `antigravity-vertex` | `large` | `100` |
+| `security-auditor` | `sw-security-auditor` | `antigravity-vertex` | `large` | `100` |
+| `test-engineer` | `sw-test-engineer` | `antigravity-vertex` | `extra-large` | `100` |
+
+**Loop de ajuste livre no chat:**
+- **Você:** *"Gostei, mas muda o `developer` para modelo `medium` com thinking `30`, baixa `max_turns` para `25` e exclui a skill `gcp-kaizen-light`."*
+- **Agente:** atualiza o rascunho e reexibe o Blueprint Summary com as alterações aplicadas (`developer` em `medium`/`30`, `max_turns=25` e `gcp-kaizen-light` removida).
+- **Você:** *"Aprovado (`confirmed_by: Ana Silva`). Pode abrir o PR!"*
+
+</details>
+
+> [!TIP]
+> **Quer ver a sessão inteira passo a passo?** Leia o walkthrough completo (`loja-pagamentos`) no **[Docs Site](https://carlosmscabral.github.io/gcp-fde-factories/plataforma/onboarding-ai-agent/)** ou no **[Capítulo 11 do Guia Didático](docs/AGENT_AUTHORING_AND_OPERATIONS.md#capítulo-11--como-um-usuário-configura-e-opera-uma-fábrica-usando-um-ai-coding-agent)**.
 
 ---
 
+<a id="dia-2"></a>
+
+## ⚙️ Como É Operar no Dia 2
+
+Depois que o PR de onboarding entra na `main` e o Coordinator sobe em standby no Hub, o time opera a fábrica por demanda real:
+
+- **Demanda sem microgerenciar:** etiquete uma issue com `factory:ready` (o **External Delta Watcher** faz polling a `0` tokens e acorda o time) ou converse com o Coordinator no Web UI do Scion.
+- **Entrega com prova verificável:** o **Verdict Gate** anti-falsificação no CI valida execução real em Sandbox antes de aprovar o PR, e o **Janitor** remove recursos temporários automaticamente (`if: always()`).
+- **Melhoria contínua controlada:** o **Kaizen diário** fecha às `00:00 BRT`, coleta telemetria e abre propostas versionadas de melhoria (skills, limites, prompts) sem alterar produção por conta própria.
+
+<details>
+<summary><strong>Ver telas do Dia 2: Web UI do Scion &amp; Ciclo Fechado de Kaizen</strong></summary>
+
+<p align="center">
+  <img src="docs/assets/scion_web_dashboard_map.png" alt="Mapa da Web UI do Scion — Projetos, Agentes, Decisões e Artefatos" width="96%" />
+</p>
+
+<p align="center">
+  <img src="docs/assets/10_kaizen_closed_loop_walkthrough.png" alt="Ciclo Fechado de Kaizen Diário às 00:00 BRT" width="96%" />
+</p>
+
+</details>
+
+---
+
+<a id="packs"></a>
+
 ## 📦 Os 3 Packs Prontos
 
-Todos os packs compilam via `./build.sh --release-kit` em **Release Kits 100% offline** (zero URIs externos, digests `@sha256:` imutáveis, teto `<= 1.800` linhas/papel) e oferecem o preset **`lean` (5 papéis padrão)** ou **`full` (15–16 papéis SEP)**:
+Escolha o pack durante o `/grill-me`. Todos são empacotados em **Release Kits 100% offline** (zero URIs externos, digests `@sha256:` imutáveis, teto `<= 1.800` linhas/papel) e oferecem o preset **`lean` (5 papéis padrão)** ou **`full` (15–16 papéis SEP)**:
 
 | Pack | Prefix | Para Que Serve | Templates / Skills | Gate & Janitor | Guia |
 | :--- | :---: | :--- | :---: | :--- | :---: |
@@ -69,40 +165,7 @@ Todos os packs compilam via `./build.sh --release-kit` em **Release Kits 100% of
 
 ---
 
-## ⚡ Como Começar em 3 Minutos
-
-```bash
-# 1. Crie o ambiente Python 3.12 e instale as ferramentas do catálogo
-uv venv .venv --python 3.12
-uv pip install --python .venv/bin/python -e ".[dev]"
-
-# 2. Valide todos os 4 packs (contratos, SHA-40 lockfile, budget de contexto e clean-room)
-for p in packs/generic packs/adk packs/gecx packs/_template-pack; do ./build.sh --check "$p"; done
-
-# 3. Execute a suíte completa de testes offline (160+ testes)
-./build.sh --test
-
-# 4. (Zero tokens, funciona em Python puro) Escaneie um repositório e gere o Sanity Check + Draft Wave 2
-python3 core-gcp-fde/scripts/factory_onboard.py scan \
-  --repo /caminho/do/seu-repo --pack generic --roster-preset lean --summary
-```
-
-<details>
-<summary><strong>Ver também: gerar Release Kits offline e rodar o Docs Site localmente</strong></summary>
-
-```bash
-# Gerar Release Kits 100% offline
-./build.sh --release-kit packs/generic --out /tmp/generic-kit
-./build.sh --release-kit packs/adk     --out /tmp/adk-kit
-./build.sh --release-kit packs/gecx    --out /tmp/gecx-kit
-
-# Abrir o Docs Site (Astro Starlight) localmente em http://localhost:4321/gcp-fde-factories/
-cd docs-site && npm install --no-package-lock && npm run dev
-```
-
-</details>
-
----
+<a id="seguranca"></a>
 
 ## 🛡️ Segurança Zero-Key & Roteamento Vertex AI
 
@@ -111,7 +174,7 @@ cd docs-site && npm install --no-package-lock && npm run dev
 - **Roteamento Semântico Vertex AI:** tiers genéricos (`small`, `medium`, `large`, `extra-large`) + `thinking_level (0–100)` sem hardcode de versão. Padrão Dia 1 é **`cross-model`** (100% Vertex AI Gemini 1P); **`cross-vendor`** (Gemini escreve, Claude Opus no Model Garden revisa) é opt-in *fail-closed*.
 
 <details>
-<summary><strong>Ver diagrama visual de Segurança Split-SA & Matriz de Modelos Vertex AI</strong></summary>
+<summary><strong>Ver diagrama visual de Segurança Split-SA &amp; Matriz de Modelos Vertex AI</strong></summary>
 
 <p align="center">
   <img src="docs/assets/gcp_landing_zone_and_split_sa.png" alt="Landing Zone GCP, 4 Eixos Ortogonais e Isolamento Split-SA Zero-PII" width="96%" />
@@ -127,6 +190,35 @@ cd docs-site && npm install --no-package-lock && npm run dev
 
 ---
 
+<a id="faq"></a>
+
+## ❓ Perguntas Frequentes
+
+<details>
+<summary><strong>Funciona em repositório legado (<code>brownfield</code>) sem destruir meu <code>AGENTS.md</code>?</strong></summary>
+
+Sim. O scan inicial (`< 2 s`, `0` tokens) detecta stacks, workflows de CI e arquivos de IA pré-existentes sem alterar nada. Durante o `/grill-me`, suas convenções legadas são absorvidas para `skills/<slug>-repo-conventions/SKILL.md`, o `AGENTS.md` existente recebe apenas um bloco cirúrgico (`<= 6 KB`) entre marcadores `<!-- gcp-fde-factory:start/end -->`, o `CLAUDE.md` ganha uma ponte `@AGENTS.md` e toda a configuração da fábrica fica em um único `.factory/factory.yaml`.
+
+</details>
+
+<details>
+<summary><strong>Funciona em monorepo com vários times no mesmo Hub?</strong></summary>
+
+Sim, seguindo o modelo `1 Hub → N Fábricas`. Cada subprojeto ou time recebe seu próprio `.factory/<prefix>/factory.yaml`, uma skill isolada `skills/<slug>-<prefix>-repo-conventions/`, um `harness_config_prefix` dedicado e limites de custo independentes aplicados por projeto no Hub compartilhado.
+
+</details>
+
+<details>
+<summary><strong>Quanto custa manter ocioso e como evito estouro de tokens?</strong></summary>
+
+Em repouso, agentes operam com `auto_suspend_idle: true`, o **External Delta Watcher** faz polling de issues/PRs a `0` tokens e o Coordinator sobe em standby aguardando aprovação humana. Além disso, cada fábrica nasce com travas *fail-closed* por agente (`max_duration=2h`, `max_turns=60`, `max_model_calls=150`) que você ajusta livremente no Blueprint Summary antes de aprovar o PR.
+
+</details>
+
+---
+
+<a id="mapa"></a>
+
 ## 📚 Mapa da Documentação
 
 ### Aprender & Operar
@@ -136,7 +228,7 @@ cd docs-site && npm install --no-package-lock && npm run dev
 | **[🎓 Guia Didático Completo (0 → 100)](docs/AGENT_AUTHORING_AND_OPERATIONS.md)** | Versão em arquivo único (12 capítulos + 16 diagramas): Scion do zero, Raio-X de um agente (`dev-pix`), segurança Split-SA, jornada com AI Coding Agent e Dia 2. |
 | **[🛠️ Hands-On Walkthrough (Zero → Teardown `$0`)](docs/HANDS_ON_WALKTHROUGH.md)** | Roteiro prático passo a passo para `generic`, `adk` e `gecx`, pareado com `./scripts/hands-on-walkthrough.sh`. |
 | **[🏢 Platform Hub Setup (`1 Hub → N Factories`)](docs/PLATFORM_HUB_SETUP.md)** | Separação Phase A (`platform-init`, 1×) vs. Phase B (`apply`, N×) e isolamento entre múltiplas fábricas no mesmo Hub. |
-| **[🗺️ Arquiteturas GCP (Walkthrough HTML Interativo)](docs/gcp-factory-architectures.html)** | Guia visual interativo passo a passo comparando 2-Project No-Sandbox, 3-Project Lite VM + Sandbox e Enterprise HA GKE. |
+| **[🗺️ Arquiteturas GCP (Walkthrough HTML Interativo)](https://carlosmscabral.github.io/gcp-fde-factories/interactive/gcp-factory-architectures.html)** | Guia visual interativo passo a passo comparando 2-Project No-Sandbox, 3-Project Lite VM + Sandbox e Enterprise HA GKE. |
 
 ### Arquitetura, Governança & Provas Live
 | Recurso | Descrição |
@@ -144,5 +236,6 @@ cd docs-site && npm install --no-package-lock && npm run dev
 | **[🔐 Landing Zone & Org Policies](docs/CUSTOMER_LANDING_ZONE_REQUIREMENTS.md)** | Topologias 3/2/1 projetos, matriz de APIs, Custom Roles, Split-SA e [Checklist Enterprise](deploy/ENTERPRISE_PREREQUISITES.md). |
 | **[📐 21 Architecture Decision Records (`ADR-001`–`ADR-021`)](docs/adr/README.md)** | Todas as decisões rastreáveis de IAM, Vertex AI, ADK nativo, onboarding Wave 2, Delta Watcher, lockdown de containers e FinOps upstream-first. |
 | **[⚖️ 21 Invariantes Arquiteturais (`INV-01`–`INV-21`)](docs/INVARIANTS.md)** | Contratos verificáveis ligando ADRs, caminhos de código e testes automatizados. |
-| **[🏔️ Hillclimbing Qualification (`HC-01`–`HC-16`)](docs/HILLCLIMBING_CHARTER.md)** | 16 campanhas live em GCP com `$0` residual ([Dashboard HTML](docs/hillclimbing-dashboard.html)). |
+| **[🏔️ Hillclimbing Qualification (`HC-01`–`HC-16`)](docs/HILLCLIMBING_CHARTER.md)** | 16 campanhas live em GCP com `$0` residual ([Dashboard HTML Interativo](https://carlosmscabral.github.io/gcp-fde-factories/interactive/hillclimbing-dashboard.html)). |
+| **[🧪 Contribuição & Validação Local (`CONTRIBUTING.md`)](CONTRIBUTING.md)** | Setup local (`uv` + `build.sh`), execução da suíte de testes offline, empacotamento de Release Kits e build local do Docs Site. |
 | **Camadas do Repositório** | [`core-gcp-fde/`](core-gcp-fde/README.md) · [`deploy/`](deploy/README.md) · [`schemas/`](schemas/README.md) · [`canaries/`](canaries/README.md) · [`docs/specs/`](docs/specs/SPEC_KAIZEN_AND_BROWNFIELD_ONBOARDING.md) |
