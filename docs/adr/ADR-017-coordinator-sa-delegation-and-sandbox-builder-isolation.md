@@ -41,6 +41,5 @@ Finally, live qualification (`HC-11` and `HC-12`) proved that HTTP `200` foregro
 - `deploy/01-landing-zone/finops.tf`
 - `deploy/03-hub-bootstrap/bootstrap-hub-project.sh`
 - `scripts/audit-silent-403.py`
-- `tests/test_coordinator_sa_and_stage03_hardening.py`
-- `tests/test_costela_adversarial_fixes.py`
-- `tests/test_hc10_autonomous_cross_sa.py`
+- `tests/stage03_bootstrap/test_bootstrap_and_reconcile.py`
+- `tests/stage01_terraform/test_iam_and_boundaries.py`

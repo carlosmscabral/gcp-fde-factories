@@ -44,5 +44,5 @@ Operators needed a lean 80/20 onboarding flow with a strict separation between o
 - `scripts/lib/onboard_tier_a.py`
 - `deploy/03-hub-bootstrap/bootstrap-hub-project.sh`
 - `deploy/03-hub-bootstrap/parse_hub_project.py`
-- `tests/test_wave2_lean_onboarding_and_multifactory.py`
-- `tests/test_hc15_wave2_live_escapes.py`
+- `tests/onboarding/test_factory_yaml_and_grill.py`
+- `tests/stage03_bootstrap/test_bootstrap_and_reconcile.py`

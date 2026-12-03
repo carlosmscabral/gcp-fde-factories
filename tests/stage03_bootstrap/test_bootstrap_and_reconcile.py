@@ -1,0 +1,938 @@
+"""Stage 03 bootstrap-hub-project.sh reconciliation, Scion CLI contract, RBAC, and harness rendering tests."""
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import pathlib
+import shlex
+import stat
+import subprocess
+import sys
+
+import pytest
+import yaml
+
+from scripts.lib.release_kit import build_release_kit
+from tests.helpers.paths import REPO_ROOT
+
+SCION_CONTRACT = REPO_ROOT / "canaries/scion/scion_v0.4.0-preview.3_cli_contract.json"
+
+
+def _load_parse_hub_project():
+    """Dynamically imports deploy/03-hub-bootstrap/parse_hub_project.py for unit testing."""
+    spec = importlib.util.spec_from_file_location(
+        "parse_hub_project_s3",
+        REPO_ROOT / "deploy/03-hub-bootstrap/parse_hub_project.py",
+    )
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["parse_hub_project_s3"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _read_stage03_shell() -> str:
+    """Concatenates bootstrap-hub-project.sh and its modular lib/*.sh helpers."""
+    bs_root = REPO_ROOT / "deploy/03-hub-bootstrap"
+    return "\n".join(
+        p.read_text(encoding="utf-8")
+        for p in [bs_root / "bootstrap-hub-project.sh", *sorted((bs_root / "lib").glob("*.sh"))]
+    )
+
+
+@pytest.mark.regression("HC02-F5")
+def test_hc02_cross_project_quota_project_and_headless_sa_bootstrap(tmp_path: pathlib.Path) -> None:
+    """Locks in HC02-F5 (SCION_HUB_PROJECT_ID resolver) and HC02-F8 (GOOGLE_CLOUD_QUOTA_PROJECT injection)."""
+    mod = _load_parse_hub_project()
+    src = tmp_path / "antigravity.yaml"
+    dst = tmp_path / "rendered.yaml"
+    src.write_text(
+        yaml.safe_dump({
+            "harness": "antigravity",
+            "image": "us-central1-docker.pkg.dev/demo-hub/images/antigravity@sha256:" + ("a" * 64),
+            "auth_selected_type": "vertex-ai",
+        }),
+        encoding="utf-8",
+    )
+    mod.render_harness_config(src, dst, inference_project="demo-inf", gemini_location="global", claude_region="global")
+    rendered = yaml.safe_load(dst.read_text(encoding="utf-8"))
+    assert rendered["env"]["GOOGLE_CLOUD_PROJECT"] == "demo-inf"
+    assert rendered["env"]["GOOGLE_CLOUD_QUOTA_PROJECT"] == "demo-inf"
+
+    boot_sh = _read_stage03_shell()
+    assert "resolve_project_id()" in boot_sh
+    assert "GOOGLE_CLOUD_QUOTA_PROJECT=" in boot_sh
+
+
+@pytest.mark.regression("HC03-F2")
+def test_bootstrap_overlay_sync_uses_project_uuid_and_idempotency_guard() -> None:
+    """Verifies HC03-F2: do_overlay_sync resolves project UUID into skill://scion/project/<id>/<name>@<ver>."""
+    script = _read_stage03_shell()
+    assert 'uri="skill://scion/project/${proj_id}/${sname}@${sver}"' in script
+    assert "SKIP overlay attach:" in script
+    assert 'scion templates sync "$tpl_dir" --name "$tname" "${PROJ_FLAGS[@]}"' in script
+
+
+@pytest.mark.regression("HC08-F2")
+def test_hc08_f2_bootstrap_plan_reflects_roster_and_no_sandbox(tmp_path: pathlib.Path) -> None:
+    """bootstrap-hub-project.sh plan marks disabled roles, sandbox SA skip, and coordinator auto-start."""
+    kit_dir = tmp_path / "kit"
+    build_release_kit(REPO_ROOT, REPO_ROOT / "packs" / "generic", kit_dir)
+
+    repo_dir = tmp_path / "cli-repo"
+    (repo_dir / ".factory").mkdir(parents=True)
+    (repo_dir / ".factory" / "coordinator-bootstrap-brief.md").write_text("# Standby Brief\n", encoding="utf-8")
+    (repo_dir / ".factory" / "hub-project.yaml").write_text(
+        yaml.safe_dump({
+            "schema_version": "1",
+            "pack": "generic",
+            "pack_version": "0.6.0",
+            "mode": "ci-only",
+            "deploy_target": "none",
+            "diversity_profile": "cross-model",
+            "limits": {"default_max_duration": "2h", "default_max_turns": 60, "auto_suspend_idle": True},
+            "overlay_skills": [],
+            "roster": {
+                "enabled_roles": ["coordinator", "developer"],
+                "disabled_roles": ["web-builder", "qa-tester", "generic-deployer"],
+            },
+        }),
+        encoding="utf-8",
+    )
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    scion_stub = bin_dir / "scion"
+    scion_stub.write_text(
+        """#!/usr/bin/env bash
+if [[ "$1" == "version" ]]; then echo "scion version v0.4.0-preview.5"; exit 0; fi
+exit 0
+""",
+        encoding="utf-8",
+    )
+    scion_stub.chmod(scion_stub.stat().st_mode | stat.S_IXUSR)
+
+    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}"}
+    res = subprocess.run(
+        [
+            str(kit_dir / "bootstrap" / "bootstrap-hub-project.sh"),
+            "plan",
+            "--kit", str(kit_dir),
+            "--hub", "http://127.0.0.1:8080",
+            "--repo", str(repo_dir),
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, res.stderr
+    assert "sw-web-builder [SKIP - disabled in roster]" in res.stdout
+    assert "sw-qa-tester [SKIP - disabled in roster]" in res.stdout
+    assert "sw-generic-deployer [SKIP - disabled in roster]" in res.stdout
+    assert "sandbox_service_accounts=skip" in res.stdout
+    assert "coordinator_auto_start=enabled (sw-coordinator, standby via --task-file)" in res.stdout
+
+
+@pytest.mark.regression("HC09-F1")
+def test_hc09_f1_shared_hub_concurrent_409_and_existing_hub_default_guard(tmp_path: pathlib.Path) -> None:
+    """bootstrap-hub-project.sh tolerates 409 global skill/harness races and preserves shared Hub defaults."""
+    kit_dir = tmp_path / "kit"
+    build_release_kit(REPO_ROOT, REPO_ROOT / "packs" / "generic", kit_dir)
+
+    lz = tmp_path / "lz.json"
+    lz.write_text(
+        json.dumps({
+            "hub_project_id": {"value": "cust-hub"},
+            "region": {"value": "us-central1"},
+            "artifact_registry_url": {"value": "us-central1-docker.pkg.dev/cust-hub/factory-images"},
+            "inference_project_id": {"value": "cust-inf"},
+            "worker_sa_email": {"value": "worker@cust-inf.iam.gserviceaccount.com"},
+        }),
+        encoding="utf-8",
+    )
+
+    repo = tmp_path / "shared-proj"
+    (repo / ".factory").mkdir(parents=True)
+    (repo / ".factory" / "hub-project.yaml").write_text(
+        yaml.safe_dump({
+            "schema_version": "1",
+            "pack": "generic",
+            "pack_version": "0.6.0",
+            "mode": "ci-only",
+            "deploy_target": "none",
+            "diversity_profile": "cross-model",
+            "limits": {"default_max_duration": "2h", "default_max_turns": 60, "auto_suspend_idle": True},
+            "overlay_skills": [],
+            "brownfield": {"track": "complete", "existing_hub": True},
+        }),
+        encoding="utf-8",
+    )
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    log_file = tmp_path / "scion.log"
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+
+    stub = bin_dir / "scion"
+    stub.write_text(
+        f"""#!/usr/bin/env bash
+echo "$*" >> "{log_file}"
+if [[ "$1" == "version" ]]; then echo "scion version v0.4.0-preview.5"; exit 0; fi
+if [[ "$1" == "skills" && "$2" == "resolve" ]]; then
+  key="$(echo "$3" | tr '/:@' '___')"
+  if [[ -f "{state_dir}/$key" ]]; then exit 0; fi
+  exit 1
+fi
+if [[ "$1" == "skills" && "$2" == "publish" ]]; then
+  sname="$(basename "$3")"
+  sver=""
+  for ((i=1; i<=$#; i++)); do
+    if [[ "${{!i}}" == "--version" ]]; then j=$((i+1)); sver="${{!j}}"; fi
+  done
+  key="$(echo "skill://scion/global/${{sname}}@${{sver}}" | tr '/:@' '___')"
+  touch "{state_dir}/$key"
+  echo "Error: failed to create skill: conflict: Resource already exists (status: 409)" >&2
+  exit 1
+fi
+if [[ "$1" == "harness-config" && "$2" == "sync" ]]; then
+  if [[ ! -f "{state_dir}/hc_raced" ]]; then
+    touch "{state_dir}/hc_raced"
+    echo "Error: conflict (status: 409)" >&2
+    exit 1
+  fi
+  exit 0
+fi
+if [[ "$*" == *"service-accounts list"* || "$*" == *"schedule list"* || "$*" == *"project skills list"* ]]; then echo "[]"; exit 0; fi
+if [[ "$*" == *"service-accounts add"* ]]; then echo '{{"id":"sa-1"}}'; exit 0; fi
+if [[ "$*" == *"service-accounts verify"* ]]; then echo '{{"verified":true}}'; exit 0; fi
+if [[ "$*" == *"templates pull"* ]]; then exit 1; fi
+exit 0
+""",
+        encoding="utf-8",
+    )
+    stub.chmod(stub.stat().st_mode | stat.S_IXUSR)
+
+    fake_home = tmp_path / "home"
+    fake_home.mkdir()
+    env = {**os.environ, "HOME": str(fake_home), "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}"}
+    real_img = "us-central1-docker.pkg.dev/cust-hub/factory-images/generic-runtime@sha256:" + ("b" * 64)
+    res = subprocess.run(
+        [
+            str(kit_dir / "bootstrap" / "bootstrap-hub-project.sh"),
+            "apply",
+            "--kit", str(kit_dir),
+            "--hub", "http://127.0.0.1:8080",
+            "--project", "shared-proj",
+            "--landing-zone", str(lz),
+            "--repo", str(repo),
+            "--backup-dir", str(tmp_path / "bkp"),
+            "--harness-image-antigravity", real_img,
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, res.stderr
+    assert "concurrent peer published" in res.stdout
+    assert "SKIP hub-global default_harness_config update" in res.stdout
+    assert "hub settings set default_harness_config" not in log_file.read_text(encoding="utf-8")
+
+
+@pytest.mark.regression("HC-10")
+def test_stage03_bootstrap_resolves_dot_scion_project_id_and_hardening_helpers() -> None:
+    """Confirms Stage 03 reads .scion/project-id, registers coordinator SA, checks GITHUB_TOKEN, and prints CI vars."""
+    script_path = REPO_ROOT / "deploy/03-hub-bootstrap/bootstrap-hub-project.sh"
+    hub_api_path = REPO_ROOT / "deploy/03-hub-bootstrap/lib/hub_api.sh"
+    text = _read_stage03_shell()
+
+    res = subprocess.run(["bash", "-n", str(script_path), str(hub_api_path)], capture_output=True, text=True, check=False)
+    assert res.returncode == 0, res.stderr
+
+    assert ".scion/project-id" in text
+    assert ".coordinator_sa_email.value" in text
+    assert 'register_and_verify_sa "$coord_sa" "$inf_p" "factory-coordinator"' in text
+    assert 'ensure_coordinator_started "$pack_prefix" "$default_harness" "$repo_cfg" "${coord_sa:-$worker_sa}"' in text
+    assert "AGY_ADC_AUTH=true" in text
+    assert 'scion hub experiments enable lifecycle.idle_suspend --hub "$HUB_URL"' in text
+    assert 'scion hub settings set telemetry.cloud.gcp_project_id "$hub_p" --hub "$HUB_URL"' in text
+    assert "warn_github_token_injection_mode" in text
+    assert "print_github_ci_variables" in text
+    assert "RUNTIME_IMAGE_DIGEST" in text
+
+
+def test_stage03_scion_preview5_experiments_and_agent_registry_paths() -> None:
+    """Confirms Stage 03 enables Decisions/Artifacts/Tokenomics experiments and ADK templates reference Agent Registry."""
+    bootstrap = _read_stage03_shell()
+    for exp_name in ("web.decisions", "hub.artifacts", "web.artifact_review_editor", "hub.artifact_archive", "tokenomics.usage_ledger"):
+        assert exp_name in bootstrap
+    assert "--never-suspend" in bootstrap
+
+    adk_deployer = (REPO_ROOT / "packs/adk/templates/adk-deployer/delta.md").read_text(encoding="utf-8")
+    adk_eval = (REPO_ROOT / "packs/adk/templates/adk-eval-tester/delta.md").read_text(encoding="utf-8")
+    assert "gcloud agent-registry agents list" in adk_deployer
+    assert "--functional-type=agent --identity-type=agent-identity" in adk_deployer
+    assert "gcloud agent-registry services create" in adk_deployer
+    assert "gcloud agent-registry agents list" in adk_eval
+
+
+@pytest.mark.regression("HC11-F3")
+def test_hc11_f3_bootstrap_resolves_project_id_from_scion_settings_yaml(tmp_path: pathlib.Path) -> None:
+    """Confirms resolve_project_id() reads hub.project_id from .scion/settings.yaml written by scion hub link."""
+    repo_dir = tmp_path / "linked-repo"
+    scion_dir = repo_dir / ".scion"
+    scion_dir.mkdir(parents=True)
+    expected_uuid = "47b3a38e-cb10-4f06-b6ab-fed45d25f602"
+    (scion_dir / "settings.yaml").write_text(
+        f'schema_version: "1"\nhub:\n  project_id: {expected_uuid}\n  linked: true\n',
+        encoding="utf-8",
+    )
+
+    hub_api = REPO_ROOT / "deploy/03-hub-bootstrap/lib/hub_api.sh"
+    cmd = (
+        f"set -euo pipefail\n"
+        f"SCRIPT_DIR={str(REPO_ROOT / 'deploy/03-hub-bootstrap')!r}\n"
+        f'require_cmd() {{ command -v "$1" >/dev/null 2>&1; }}\n'
+        f"TARGET_REPO={str(repo_dir)!r}\n"
+        f"PROJECT_SLUG=''\n"
+        f"RESOLVED_HUB_PROJECT_ID=''\n"
+        f"unset SCION_HUB_PROJECT_ID || true\n"
+        f"source {str(hub_api)!r}\n"
+        f"resolve_project_id\n"
+    )
+    res = subprocess.run(["bash", "-c", cmd], text=True, capture_output=True, check=True)
+    assert res.stdout.strip() == expected_uuid
+
+
+@pytest.mark.regression("HC13-F4")
+def test_hc13_f4_f5_f6_f7_stage03_preview4_ordering_never_suspend_isolation_and_rbac(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Confirms Stage 03 starts Coordinator before Kaizen schedule, enables never_suspend, isolates harness sync, and binds 2-perm RBAC."""
+    src = _read_stage03_shell()
+
+    apply_body = src.split("do_apply() {", 1)[1].split("do_overlay_sync() {", 1)[0]
+    assert apply_body.index("ensure_coordinator_started") < apply_body.index("ensure_kaizen_schedule")
+
+    gov_body = src.split("apply_hub_global_governance() {", 1)[1].split("do_platform_init() {", 1)[0]
+    assert 'scion hub experiments enable lifecycle.never_suspend --hub "$HUB_URL"' in gov_body
+    assert "apply_hub_global_governance" in apply_body
+
+    assert "ensure_delta_watcher_hub_rbac" in src
+    assert '["agent.message","agent.read"]' in src
+    assert '"agent.create"' not in src.split("ensure_delta_watcher_hub_rbac()", 1)[1].split("warn_adk_ge_license_preflight()", 1)[0]
+
+    kit_dir = tmp_path / "adk-kit"
+    build_release_kit(REPO_ROOT, REPO_ROOT / "packs/adk", kit_dir)
+
+    lz = tmp_path / "lz.json"
+    lz.write_text(
+        json.dumps({
+            "hub_project_id": {"value": "hc13-hub"},
+            "region": {"value": "us-central1"},
+            "artifact_registry_url": {"value": "us-central1-docker.pkg.dev/hc13-hub/hc13-images"},
+            "inference_project_id": {"value": "hc13-inf"},
+            "sandbox_project_id": {"value": "hc13-sbx"},
+            "coordinator_sa_email": {"value": "coord@hc13-inf.iam.gserviceaccount.com"},
+            "worker_sa_email": {"value": "worker@hc13-inf.iam.gserviceaccount.com"},
+            "sandbox_deployer_sa_email": {"value": "dep@hc13-sbx.iam.gserviceaccount.com"},
+            "sandbox_evaluator_sa_email": {"value": "eval@hc13-sbx.iam.gserviceaccount.com"},
+            "delta_watcher_sa_email": {"value": "dw@hc13-hub.iam.gserviceaccount.com"},
+        }),
+        encoding="utf-8",
+    )
+
+    repo = tmp_path / "linked-repo"
+    (repo / ".factory").mkdir(parents=True)
+    (repo / ".scion").mkdir(parents=True)
+    (repo / ".scion" / "project-id").write_text("d17e9e44-3c26-404a-88c5-6ddba83820c1\n", encoding="utf-8")
+    (repo / ".factory" / "coordinator-bootstrap-brief.md").write_text("# Brief\nStandby.\n", encoding="utf-8")
+    (repo / ".factory" / "hub-project.yaml").write_text(
+        yaml.safe_dump({
+            "schema_version": "1",
+            "pack": "adk",
+            "pack_version": "0.5.0",
+            "mode": "sandbox-direct",
+            "diversity_profile": "cross-model",
+            "limits": {"default_max_duration": "2h", "default_max_turns": 60, "auto_suspend_idle": True},
+            "overlay_skills": [],
+            "kaizen": {
+                "enabled": True,
+                "schedule_cron": "0 0 * * *",
+                "time_zone": "America/Sao_Paulo",
+                "coordinator_agent": "adk-coordinator",
+            },
+        }),
+        encoding="utf-8",
+    )
+
+    fake_home = tmp_path / "home"
+    poison_dir = fake_home / ".scion" / "harness-configs" / "adk-antigravity-vertex"
+    poison_dir.mkdir(parents=True)
+    poison_cfg = poison_dir / "config.yaml"
+    poison_cfg.write_text("image: us-central1-docker.pkg.dev/stale-hc12-hub/stale@sha256:0000\n", encoding="utf-8")
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    log_file = tmp_path / "scion.log"
+    stub = bin_dir / "scion"
+    stub.write_text(
+        f"""#!/usr/bin/env bash
+echo "$*" >> "{log_file}"
+if [[ "$1" == "version" ]]; then echo "scion version v0.4.0-preview.4"; exit 0; fi
+if [[ "$1" == "help" && "$2" == "start" ]]; then echo "  --never-suspend  Keep alive"; exit 0; fi
+if [[ "$*" == *"service-accounts list"* || "$*" == *"schedule list"* || "$*" == *"project skills list"* || "$*" == *"--format json list"* ]]; then echo "[]"; exit 0; fi
+if [[ "$*" == *"service-accounts add"* ]]; then echo '{{"id":"sa-1"}}'; exit 0; fi
+if [[ "$*" == *"service-accounts verify"* ]]; then echo '{{"verified":true}}'; exit 0; fi
+if [[ "$*" == *"templates pull"* || "$*" == *"skills resolve"* || "$*" == *"harness-config pull"* ]]; then exit 1; fi
+exit 0
+""",
+        encoding="utf-8",
+    )
+    stub.chmod(stub.stat().st_mode | stat.S_IXUSR)
+
+    env = {
+        **os.environ,
+        "HOME": str(fake_home),
+        "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}",
+        "SCION_HUB_TOKEN": "",
+    }
+    real_img = "us-central1-docker.pkg.dev/hc13-hub/hc13-images/adk-antigravity-runtime@sha256:" + ("c" * 64)
+    res = subprocess.run(
+        [
+            str(kit_dir / "bootstrap" / "bootstrap-hub-project.sh"),
+            "apply",
+            "--kit", str(kit_dir),
+            "--hub", "http://127.0.0.1:8080",
+            "--landing-zone", str(lz),
+            "--repo", str(repo),
+            "--backup-dir", str(tmp_path / "bkp"),
+            "--harness-image-antigravity", real_img,
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, res.stderr
+    calls = log_file.read_text(encoding="utf-8")
+
+    assert "harness-config sync adk-antigravity-vertex --scope global --hub" in calls
+    assert "harness-config sync adk-antigravity-vertex --global --hub" not in calls
+    assert "stale-hc12-hub" in poison_cfg.read_text(encoding="utf-8")
+    staged = yaml.safe_load((repo / ".scion" / "harness-configs" / "adk-antigravity-vertex" / "config.yaml").read_text(encoding="utf-8"))
+    assert staged["image"] == real_img
+
+    assert "hub experiments enable lifecycle.never_suspend --hub" in calls
+    start_idx = calls.index("start adk-coordinator ")
+    sched_idx = calls.index("schedule create-recurring ")
+    assert start_idx < sched_idx
+    assert "--never-suspend" in calls.splitlines()[calls[:start_idx].count("\n")]
+
+
+@pytest.mark.regression("HC14-F1")
+def test_hc14_f1_stage03_switches_cwd_to_target_repo_and_keeps_backups_out_of_repo() -> None:
+    """Locks HC14-F1: bootstrap-hub-project.sh enters TARGET_REPO and avoids polluting customer repos with .backups."""
+    text = _read_stage03_shell()
+    assert 'TARGET_REPO="$(cd "$TARGET_REPO" && pwd -P)"' in text
+    assert 'cd "$TARGET_REPO"' in text
+    assert 'dir="${BACKUP_DIR:-${TMPDIR:-/tmp}/scion-hub-backups/$ts}"' in text
+    assert "$(pwd)/.backups" not in text
+
+
+@pytest.mark.regression("HC15-F2")
+def test_hc15_f2_customer_dockerfile_cloudbuild_wraps_scion_pid1_after_nonroot_verify() -> None:
+    """Locks HC15-F2: customer image verifies as USER scion (--network=none), then wraps metadata-only USER root."""
+    text = _read_stage03_shell()
+    assert ".scion-verify.Dockerfile" in text
+    assert ".scion-runtime.Dockerfile" in text
+    assert "wrap-scion-pid1-user-root" in text
+    assert 'f"FROM {local_build_tag}\\nUSER root\\n"' in text
+    assert text.index("verify-binaries-network-none") < text.index("wrap-scion-pid1-user-root")
+
+
+@pytest.mark.regression("HC15-F3")
+def test_hc15_f3_auto_suspend_idle_false_does_not_fail_jq_exit_status() -> None:
+    """Locks HC15-F3: jq extraction handles auto_suspend_idle=false cleanly with exit code 0."""
+    text = _read_stage03_shell()
+    assert "jq -re '.limits.auto_suspend_idle'" not in text
+    expr = "(if .limits.auto_suspend_idle == null then true else .limits.auto_suspend_idle end) | tostring"
+    assert expr in text
+
+    for payload, expected in (
+        ('{"limits":{"auto_suspend_idle":false}}', "false"),
+        ('{"limits":{"auto_suspend_idle":true}}', "true"),
+        ('{"limits":{}}', "true"),
+    ):
+        proc = subprocess.run(["jq", "-re", expr], input=payload, capture_output=True, text=True, check=False)
+        assert proc.returncode == 0, proc.stderr
+        assert proc.stdout.strip() == expected
+
+
+@pytest.mark.regression("HC15-F4")
+def test_hc15_f4_kaizen_schedule_reconciler_replaces_paused_target_deleted_schedules() -> None:
+    """Locks HC15-F4: ensure_kaizen_schedule skips only active schedules and self-heals paused ones."""
+    text = _read_stage03_shell()
+    assert '((.status // "active") == "active")' in text
+
+
+@pytest.mark.regression("HC16-F3")
+def test_hc16_f3_stage03_prefers_factory_venv() -> None:
+    """bootstrap-hub-project.sh must resolve .venv or /opt/gcp-fde/.venv when system python3 lacks deps."""
+    script = (REPO_ROOT / "deploy" / "03-hub-bootstrap" / "bootstrap-hub-project.sh").read_text(encoding="utf-8")
+    assert "import yaml, jsonschema" in script
+    assert ".venv/bin" in script
+    assert "/opt/gcp-fde/.venv/bin" in script
+
+
+@pytest.mark.regression("HC16-F4")
+def test_hc16_f4_kaizen_schedule_defers_when_coordinator_skipped_and_absent(tmp_path: pathlib.Path) -> None:
+    """ensure_kaizen_schedule must defer cleanly on cold --no-start-coordinator and create when agent exists."""
+    reconcile_sh = REPO_ROOT / "deploy" / "03-hub-bootstrap" / "lib" / "hub_reconcile.sh"
+    stub_bin = tmp_path / "bin"
+    stub_bin.mkdir()
+    calls_log = tmp_path / "scion_calls.log"
+    stub_scion = stub_bin / "scion"
+    stub_scion.write_text(
+        f"""#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "{calls_log}"
+if [[ "$*" == *"schedule list"* ]]; then
+  echo '[]'
+  exit 0
+fi
+if [[ "$*" == *" list "* ]]; then
+  echo "${{STUB_AGENTS_JSON:-[]}}"
+  exit 0
+fi
+if [[ "$*" == *"schedule create-recurring"* ]]; then
+  echo '{{"id":"sched-1"}}'
+  exit 0
+fi
+exit 0
+""",
+        encoding="utf-8",
+    )
+    stub_scion.chmod(stub_scion.stat().st_mode | stat.S_IXUSR)
+    base_env = {**os.environ, "PATH": f"{stub_bin}:{os.environ.get('PATH', '')}"}
+
+    res_skip = subprocess.run(
+        [
+            "bash", "-euo", "pipefail", "-c",
+            f'source "{reconcile_sh}"\nHUB_URL="http://127.0.0.1:18080"\nPROJ_FLAGS=(--project p1)\nCOORDINATOR_START_SKIPPED="true"\nensure_kaizen_schedule "sw" "true" "0 23 * * *" "America/Sao_Paulo" "sw-coordinator" "false" "false" "false"\n',
+        ],
+        capture_output=True, text=True, check=False, env={**base_env, "STUB_AGENTS_JSON": "[]"},
+    )
+    assert res_skip.returncode == 0, res_skip.stderr
+    assert "SKIP schedule:" in res_skip.stdout
+    assert "schedule create-recurring" not in calls_log.read_text(encoding="utf-8")
+
+    calls_log.write_text("", encoding="utf-8")
+    res_run = subprocess.run(
+        [
+            "bash", "-euo", "pipefail", "-c",
+            f'source "{reconcile_sh}"\nHUB_URL="http://127.0.0.1:18080"\nPROJ_FLAGS=(--project p1)\nCOORDINATOR_START_SKIPPED="true"\nensure_kaizen_schedule "sw" "true" "0 23 * * *" "America/Sao_Paulo" "sw-coordinator" "false" "false" "false"\n',
+        ],
+        capture_output=True, text=True, check=False, env={**base_env, "STUB_AGENTS_JSON": '[{"name":"sw-coordinator"}]'},
+    )
+    assert res_run.returncode == 0, res_run.stderr
+    assert "SCHEDULED KAIZEN:" in res_run.stdout
+    assert "schedule create-recurring" in calls_log.read_text(encoding="utf-8")
+
+
+@pytest.mark.regression("ADV-v0.6.0-H1")
+def test_h1_h2_h3_m7_stage03_contract_fail_closed_idempotency_and_core_version(tmp_path: pathlib.Path) -> None:
+    """Locks in H1 (CLI contract flags), H2 (fail-closed list), H3 (v0.5.0 non-regression & disabled coord), and M7."""
+    contract = json.loads(SCION_CONTRACT.read_text(encoding="utf-8"))
+    allowed_start = set(contract["start_flags"]) | set(contract["global_flags"])
+    allowed_list = set(contract["list_flags"]) | set(contract["global_flags"])
+
+    kit_dir = tmp_path / "generic-kit"
+    manifest = build_release_kit(REPO_ROOT, REPO_ROOT / "packs/generic", kit_dir)
+    assert manifest["core_version"] == "0.8.0"
+
+    lz = tmp_path / "lz.json"
+    lz.write_text(
+        json.dumps({
+            "hub_project_id": {"value": "cust-hub"},
+            "region": {"value": "us-central1"},
+            "artifact_registry_url": {"value": "us-central1-docker.pkg.dev/cust-hub/factory-images"},
+            "inference_project_id": {"value": "cust-inf"},
+            "worker_sa_email": {"value": "worker@cust-inf.iam.gserviceaccount.com"},
+        }),
+        encoding="utf-8",
+    )
+
+    dry = subprocess.run(
+        [str(kit_dir / "bootstrap" / "stage-release-kit.sh"), "--kit", str(kit_dir), "--landing-zone", str(lz), "--dry-run"],
+        capture_output=True, text=True, check=False,
+    )
+    assert dry.returncode == 0, dry.stderr
+    assert "_CORE_VERSION=0.8.0" in dry.stdout
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    log_file = tmp_path / "scion.log"
+    list_mode = tmp_path / "list_mode.txt"
+    stub = bin_dir / "scion"
+    stub.write_text(
+        f"""#!/usr/bin/env bash
+echo "$*" >> "{log_file}"
+if [[ "$1" == "version" ]]; then echo "scion version v0.4.0-preview.5"; exit 0; fi
+if [[ "$*" == *"--format json list"* ]]; then
+  mode="$(cat "{list_mode}")"
+  if [[ "$mode" == "fail" ]]; then exit 1; fi
+  if [[ "$mode" == "banner" ]]; then echo "Banner line"; echo '[{{"name":"sw-coordinator"}}]'; exit 0; fi
+  if [[ "$mode" == "other_proj" ]]; then echo '[{{"name":"sw-coordinator","projectSlug":"other-proj"}}]'; exit 0; fi
+  echo "[]"
+  exit 0
+fi
+if [[ "$*" == *"service-accounts list"* || "$*" == *"schedule list"* || "$*" == *"project skills list"* ]]; then echo "[]"; exit 0; fi
+if [[ "$*" == *"service-accounts add"* ]]; then echo '{{"id":"sa-1"}}'; exit 0; fi
+if [[ "$*" == *"service-accounts verify"* ]]; then echo '{{"verified":true}}'; exit 0; fi
+if [[ "$*" == *"skills resolve"* || "$*" == *"templates pull"* ]]; then exit 1; fi
+exit 0
+""",
+        encoding="utf-8",
+    )
+    stub.chmod(stub.stat().st_mode | stat.S_IXUSR)
+
+    fake_home = tmp_path / "home"
+    fake_home.mkdir()
+    env = {**os.environ, "HOME": str(fake_home), "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}"}
+    bootstrap = kit_dir / "bootstrap" / "bootstrap-hub-project.sh"
+    real_img = "us-central1-docker.pkg.dev/cust-hub/factory-images/generic-runtime@sha256:" + ("f" * 64)
+
+    def _run_apply(repo_dir: pathlib.Path, extra: list[str] | None = None) -> subprocess.CompletedProcess[str]:
+        log_file.write_text("", encoding="utf-8")
+        cmd = [
+            str(bootstrap), "apply", "--kit", str(kit_dir), "--hub", "http://127.0.0.1:8080",
+            "--project", "my-proj", "--landing-zone", str(lz), "--repo", str(repo_dir),
+            "--backup-dir", str(tmp_path / f"bkp-{repo_dir.name}"), "--harness-image-antigravity", real_img,
+            *(extra or []),
+        ]
+        return subprocess.run(cmd, env=env, capture_output=True, text=True, check=False)
+
+    legacy = tmp_path / "legacy-v050"
+    (legacy / ".factory").mkdir(parents=True)
+    (legacy / ".factory" / "hub-project.yaml").write_text(
+        yaml.safe_dump({
+            "schema_version": "1", "pack": "generic", "pack_version": "0.6.0", "mode": "ci-only",
+            "diversity_profile": "cross-model", "limits": {"default_max_duration": "2h", "default_max_turns": 60, "auto_suspend_idle": True},
+            "overlay_skills": [],
+        }),
+        encoding="utf-8",
+    )
+    list_mode.write_text("empty", encoding="utf-8")
+    r_leg = _run_apply(legacy)
+    assert r_leg.returncode == 0, r_leg.stderr
+    assert "start " not in log_file.read_text(encoding="utf-8")
+
+    dis = tmp_path / "disabled-coord"
+    (dis / ".factory").mkdir(parents=True)
+    (dis / ".factory" / "coordinator-bootstrap-brief.md").write_text("# Brief\n", encoding="utf-8")
+    (dis / ".factory" / "hub-project.yaml").write_text(
+        yaml.safe_dump({
+            "schema_version": "1", "pack": "generic", "pack_version": "0.6.0", "mode": "ci-only",
+            "diversity_profile": "cross-model", "limits": {"default_max_duration": "2h", "default_max_turns": 60, "auto_suspend_idle": True},
+            "overlay_skills": [], "roster": {"enabled_roles": ["developer"], "disabled_roles": ["coordinator"]},
+        }),
+        encoding="utf-8",
+    )
+    r_dis = _run_apply(dis)
+    assert r_dis.returncode == 0, r_dis.stderr
+    assert "coordinator role is disabled" in r_dis.stdout
+    assert "start " not in log_file.read_text(encoding="utf-8")
+
+    v6 = tmp_path / "v060-repo"
+    (v6 / ".factory").mkdir(parents=True)
+    (v6 / ".factory" / "coordinator-bootstrap-brief.md").write_text("# Brief\n", encoding="utf-8")
+    (v6 / ".factory" / "hub-project.yaml").write_text(
+        yaml.safe_dump({
+            "schema_version": "1", "pack": "generic", "pack_version": "0.6.0", "mode": "ci-only", "deploy_target": "none",
+            "diversity_profile": "cross-model", "limits": {"default_max_duration": "2h", "default_max_turns": 60, "auto_suspend_idle": True},
+            "overlay_skills": [], "kaizen": {"enabled": True, "schedule_cron": "0 17 * * 5", "time_zone": "America/Sao_Paulo", "coordinator_agent": "sw-coordinator"},
+        }),
+        encoding="utf-8",
+    )
+    for bad_mode in ("fail", "banner"):
+        list_mode.write_text(bad_mode, encoding="utf-8")
+        res_bad = _run_apply(v6)
+        assert res_bad.returncode == 0, res_bad.stderr
+        assert "Skipping automatic coordinator start" in res_bad.stderr
+        assert "start sw-coordinator" not in log_file.read_text(encoding="utf-8")
+
+    list_mode.write_text("other_proj", encoding="utf-8")
+    res_ok = _run_apply(v6)
+    assert res_ok.returncode == 0, res_ok.stderr
+    calls = log_file.read_text(encoding="utf-8").splitlines()
+    start_lines = [ln for ln in calls if ln.startswith("start ")]
+    list_lines = [ln for ln in calls if "--format json list" in ln]
+    assert len(start_lines) == 1 and len(list_lines) == 1
+    for tok in shlex.split(start_lines[0]):
+        if tok.startswith("-"):
+            assert tok in allowed_start, f"Unverified scion start flag: {tok}"
+    for tok in shlex.split(list_lines[0]):
+        if tok.startswith("-"):
+            assert tok in allowed_list, f"Unverified scion list flag: {tok}"
+
+
+def test_stage03_filters_roster_skips_sa_on_deploy_none_and_starts_coordinator_idempotently(tmp_path: pathlib.Path) -> None:
+    """Tests Stage 03 apply with packs/generic: roster filtering, 2-project deploy_target=none, idempotent start, and opt-out."""
+    kit_dir = tmp_path / "generic-kit"
+    build_release_kit(REPO_ROOT, REPO_ROOT / "packs/generic", kit_dir)
+
+    repo = tmp_path / "billing-repo"
+    (repo / ".factory").mkdir(parents=True)
+    (repo / "services" / "billing-api").mkdir(parents=True)
+    (repo / ".factory" / "coordinator-bootstrap-brief.md").write_text("# Standby Brief\n", encoding="utf-8")
+    (repo / ".factory" / "hub-project.yaml").write_text(
+        yaml.safe_dump({
+            "schema_version": "1",
+            "pack": "generic",
+            "pack_version": "0.6.0",
+            "mode": "sandbox-direct",
+            "deploy_target": "none",
+            "diversity_profile": "cross-model",
+            "limits": {"default_max_duration": "2h", "default_max_turns": 60, "auto_suspend_idle": True},
+            "overlay_skills": [],
+            "kaizen": {"enabled": True, "schedule_cron": "0 17 * * 5", "time_zone": "America/Sao_Paulo", "coordinator_agent": "billing-coordinator"},
+            "monorepo": {"enabled": True, "subdir": "services/billing-api", "agent_prefix": "billing"},
+            "roster": {
+                "enabled_roles": ["coordinator", "developer", "code-reviewer", "security-auditor"],
+                "disabled_roles": ["web-builder", "generic-deployer"],
+                "max_wip": 3,
+                "reviewer_replicas": 1,
+            },
+        }),
+        encoding="utf-8",
+    )
+
+    lz = tmp_path / "lz-2proj.json"
+    lz.write_text(
+        json.dumps({
+            "inference_project_id": {"value": "cust-inf-proj"},
+            "worker_sa_email": {"value": "worker@cust-inf-proj.iam.gserviceaccount.com"},
+        }),
+        encoding="utf-8",
+    )
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    log_file = tmp_path / "scion.log"
+    state_file = tmp_path / "agents_list.json"
+    state_file.write_text("[]", encoding="utf-8")
+    stub = bin_dir / "scion"
+    stub.write_text(
+        f"""#!/usr/bin/env bash
+echo "$*" >> "{log_file}"
+if [[ "$1" == "version" ]]; then echo "scion version v0.4.0-preview.5"; exit 0; fi
+if [[ "$*" == *"--format json list"* ]]; then cat "{state_file}"; exit 0; fi
+if [[ "$*" == *"service-accounts list"* || "$*" == *"schedule list"* || "$*" == *"project skills list"* ]]; then echo "[]"; exit 0; fi
+if [[ "$*" == *"service-accounts add"* ]]; then echo '{{"id":"sa-stub-1"}}'; exit 0; fi
+if [[ "$*" == *"service-accounts verify"* ]]; then echo '{{"verified":true}}'; exit 0; fi
+if [[ "$*" == *"skills resolve"* || "$*" == *"templates pull"* ]]; then exit 1; fi
+exit 0
+""",
+        encoding="utf-8",
+    )
+    stub.chmod(stub.stat().st_mode | stat.S_IXUSR)
+
+    fake_home = tmp_path / "home"
+    fake_home.mkdir()
+    env = {**os.environ, "HOME": str(fake_home), "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}"}
+    bootstrap = kit_dir / "bootstrap" / "bootstrap-hub-project.sh"
+    real_img = "us-central1-docker.pkg.dev/cust-hub/factory-images/generic-runtime@sha256:" + ("e" * 64)
+
+    res1 = subprocess.run(
+        [
+            str(bootstrap), "apply", "--kit", str(kit_dir), "--hub", "http://127.0.0.1:8080",
+            "--landing-zone", str(lz), "--repo", str(repo), "--backup-dir", str(tmp_path / "bkp1"),
+            "--harness-image-antigravity", real_img,
+        ],
+        env=env, capture_output=True, text=True, check=False,
+    )
+    assert res1.returncode == 0, res1.stderr
+    calls1 = log_file.read_text(encoding="utf-8")
+    assert "templates sync" in calls1 and "--name sw-coordinator" in calls1
+    assert "--name sw-web-builder" not in calls1
+    assert "--name sw-generic-deployer" not in calls1
+    assert "sw-deployer" not in calls1
+    assert "start billing-coordinator -t sw-coordinator --role full --harness-config sw-antigravity-vertex" in calls1
+    assert " -w " not in calls1
+    assert "--task-file" in calls1 and "coordinator-bootstrap-brief.md" in calls1
+
+    log_file.write_text("", encoding="utf-8")
+    state_file.write_text('[{"name":"billing-coordinator","phase":"running"}]', encoding="utf-8")
+    res2 = subprocess.run(
+        [
+            str(bootstrap), "apply", "--kit", str(kit_dir), "--hub", "http://127.0.0.1:8080",
+            "--landing-zone", str(lz), "--repo", str(repo), "--backup-dir", str(tmp_path / "bkp2"),
+            "--harness-image-antigravity", real_img,
+        ],
+        env=env, capture_output=True, text=True, check=False,
+    )
+    assert res2.returncode == 0, res2.stderr
+    assert "SKIP coordinator start: billing-coordinator already exists" in res2.stdout
+    assert "start billing-coordinator" not in log_file.read_text(encoding="utf-8")
+
+    log_file.write_text("", encoding="utf-8")
+    state_file.write_text("[]", encoding="utf-8")
+    res3 = subprocess.run(
+        [
+            str(bootstrap), "apply", "--kit", str(kit_dir), "--hub", "http://127.0.0.1:8080",
+            "--landing-zone", str(lz), "--repo", str(repo), "--backup-dir", str(tmp_path / "bkp3"),
+            "--harness-image-antigravity", real_img, "--no-start-coordinator",
+        ],
+        env=env, capture_output=True, text=True, check=False,
+    )
+    assert res3.returncode == 0, res3.stderr
+    assert "COORDINATOR START SKIPPED" in res3.stdout
+    assert "start billing-coordinator" not in log_file.read_text(encoding="utf-8")
+
+
+def test_stage03_github_app_object_status_pre_mutation_remote_gate_and_phase_resume(tmp_path: pathlib.Path) -> None:
+    """Locks in H3 (githubAppStatus object parsing), M1 (pre-mutation remote gate), M6 (opt-in broker lock), and L2 (.phase resume)."""
+    kit_dir = tmp_path / "generic-kit"
+    build_release_kit(REPO_ROOT, REPO_ROOT / "packs/generic", kit_dir)
+    bootstrap = kit_dir / "bootstrap/bootstrap-hub-project.sh"
+
+    jq_err = subprocess.run(
+        [
+            "bash", "-c",
+            """
+            proj_json='{"githubInstallationId":12345,"githubAppStatus":{"state":"error","error_code":"suspended"}}'
+            gh_install_id="$(jq -r '(.githubInstallationId // "") | tostring' <<< "$proj_json")"
+            gh_app_state="$(jq -r '(.githubAppStatus // "") | if type == "object" then (.state // "") else tostring end' <<< "$proj_json")"
+            echo "${gh_install_id}:${gh_app_state}"
+            """,
+        ],
+        capture_output=True, text=True, check=True,
+    )
+    assert jq_err.stdout.strip() == "12345:error"
+
+    lz = tmp_path / "lz.json"
+    lz.write_text(
+        json.dumps({
+            "hub_project_id": {"value": "w1-hub"},
+            "region": {"value": "us-central1"},
+            "artifact_registry_url": {"value": "us-central1-docker.pkg.dev/w1-hub/imgs"},
+            "inference_project_id": {"value": "w1-inf"},
+            "sandbox_project_id": {"value": "w1-sbx"},
+            "coordinator_sa_email": {"value": "coord@w1-inf.iam.gserviceaccount.com"},
+            "worker_sa_email": {"value": "worker@w1-inf.iam.gserviceaccount.com"},
+            "sandbox_deployer_sa_email": {"value": "dep@w1-sbx.iam.gserviceaccount.com"},
+            "sandbox_evaluator_sa_email": {"value": "eval@w1-sbx.iam.gserviceaccount.com"},
+            "sandbox_janitor_sa_email": {"value": "jan@w1-sbx.iam.gserviceaccount.com"},
+            "github_wif_provider_name": {"value": "projects/123/locations/global/workloadIdentityPools/p/providers/g"},
+        }),
+        encoding="utf-8",
+    )
+
+    origin = tmp_path / "origin.git"
+    subprocess.run(["git", "init", "--bare", "-b", "main", str(origin)], check=True, capture_output=True)
+    repo = tmp_path / "customer-repo"
+    subprocess.run(["git", "clone", str(origin), str(repo)], check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=str(repo), check=True)
+    subprocess.run(["git", "config", "user.name", "T"], cwd=str(repo), check=True)
+    (repo / "README.md").write_text("# App\n", encoding="utf-8")
+    subprocess.run(["git", "add", "README.md"], cwd=str(repo), check=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=str(repo), check=True, capture_output=True)
+    subprocess.run(["git", "push", "-u", "origin", "main"], cwd=str(repo), check=True, capture_output=True)
+    subprocess.run(["git", "remote", "set-head", "origin", "main"], cwd=str(repo), check=True, capture_output=True)
+
+    (repo / ".factory").mkdir(parents=True)
+    (repo / ".scion").mkdir(parents=True)
+    (repo / ".scion/project-id").write_text("d17e9e44-3c26-404a-88c5-6ddba83820c1\n", encoding="utf-8")
+    (repo / ".factory/hub-project.yaml").write_text(
+        yaml.safe_dump({
+            "schema_version": "1",
+            "pack": "generic",
+            "pack_version": "0.6.0",
+            "mode": "sandbox-direct",
+            "deploy_target": "cloud-run",
+            "diversity_profile": "cross-model",
+            "limits": {"default_max_duration": "2h", "default_max_turns": 60, "auto_suspend_idle": True},
+            "overlay_skills": [],
+            "kaizen": {"enabled": True, "schedule_cron": "0 0 * * *", "time_zone": "America/Sao_Paulo", "coordinator_agent": "sw-coordinator"},
+            "intake": {"enabled": True, "provider": "github", "max_concurrent_issues": 2, "release_label": "factory:ready", "hold_label": "factory:hold", "paused": False},
+        }),
+        encoding="utf-8",
+    )
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    log_file = tmp_path / "scion.log"
+    stub = bin_dir / "scion"
+    stub.write_text(
+        f"""#!/usr/bin/env bash
+echo "$*" >> "{log_file}"
+if [[ "$1" == "version" ]]; then echo "scion version v0.4.0-preview.4"; exit 0; fi
+if [[ "$*" == *"service-accounts list"* || "$*" == *"schedule list"* || "$*" == *"project skills list"* ]]; then echo "[]"; exit 0; fi
+if [[ "$*" == *"--format json list"* ]]; then echo '[{{"name":"sw-coordinator","projectId":"d17e9e44-3c26-404a-88c5-6ddba83820c1","phase":"suspended"}}]'; exit 0; fi
+if [[ "$*" == *"service-accounts add"* ]]; then echo '{{"id":"sa-1"}}'; exit 0; fi
+if [[ "$*" == *"service-accounts verify"* ]]; then echo '{{"verified":true}}'; exit 0; fi
+if [[ "$*" == *"templates pull"* || "$*" == *"skills resolve"* || "$*" == *"harness-config pull"* ]]; then exit 1; fi
+exit 0
+""",
+        encoding="utf-8",
+    )
+    stub.chmod(stub.stat().st_mode | stat.S_IXUSR)
+    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}", "SCION_HUB_TOKEN": ""}
+    img = "us-central1-docker.pkg.dev/w1-hub/imgs/generic-antigravity@sha256:" + ("e" * 64)
+
+    blocked = subprocess.run(
+        [
+            str(bootstrap), "apply", "--kit", str(kit_dir), "--hub", "http://127.0.0.1:8080",
+            "--landing-zone", str(lz), "--repo", str(repo),
+            "--backup-dir", str(tmp_path / "bkp1"), "--harness-image-antigravity", img,
+        ],
+        env=env, capture_output=True, text=True, check=False,
+    )
+    assert blocked.returncode == 1
+    assert "is not landed on origin/main" in blocked.stderr
+    assert "templates sync" not in log_file.read_text(encoding="utf-8")
+
+    subprocess.run(["git", "add", ".factory/hub-project.yaml"], cwd=str(repo), check=True)
+    subprocess.run(["git", "commit", "-m", "chore: land factory config"], cwd=str(repo), check=True, capture_output=True)
+    subprocess.run(["git", "push", "origin", "main"], cwd=str(repo), check=True, capture_output=True)
+    log_file.write_text("", encoding="utf-8")
+
+    ok = subprocess.run(
+        [
+            str(bootstrap), "apply", "--kit", str(kit_dir), "--hub", "http://127.0.0.1:8080",
+            "--landing-zone", str(lz), "--repo", str(repo),
+            "--backup-dir", str(tmp_path / "bkp2"), "--harness-image-antigravity", img, "--start-coordinator",
+        ],
+        env={**env, "ENFORCE_ADMIN_MANAGED_BROKERS": "true"},
+        capture_output=True, text=True, check=False,
+    )
+    assert ok.returncode == 0, ok.stdout + ok.stderr
+    calls = log_file.read_text(encoding="utf-8")
+    assert "hub env set --project=d17e9e44-3c26-404a-88c5-6ddba83820c1 --always GOOGLE_CLOUD_PROJECT=w1-inf" in calls
+    assert "hub experiments enable hub.admin_managed_brokers" in calls
+    assert "hub settings set broker_policy.admin_managed_only true" in calls
+    assert "scion resume sw-coordinator" in ok.stdout
+    assert "GENERIC_RUNTIME_IMAGE_DIGEST" in ok.stdout
+    assert 'delta_watcher_coordinator_agent     = "sw-coordinator"' in ok.stdout
+
+
+@pytest.mark.regression("ADV-v0.7.0-H4")
+def test_h4_read_scion_project_id_ignores_nested_keys_and_blocks_path_traversal(tmp_path: pathlib.Path) -> None:
+    """Confirms YAML parser reads only hub.project_id, ignores nested keys, and rejects non-UUID traversal (H4)."""
+    mod = _load_parse_hub_project()
+
+    valid_uuid = "47b3a38e-cb10-4f06-b6ab-fed45d25f602"
+    settings = tmp_path / "settings.yaml"
+    settings.write_text(
+        f'schema_version: "1"\nruntime:\n  gcp:\n    project_id: example-hub-project\nhub:\n  project_id: "{valid_uuid}"\n',
+        encoding="utf-8",
+    )
+    assert mod.read_scion_project_id(settings) == valid_uuid
+
+    traversal = tmp_path / "bad.yaml"
+    traversal.write_text('hub:\n  project_id: "../../projects/other-uuid"\n', encoding="utf-8")
+    with pytest.raises(ValueError, match="Invalid hub.project_id UUID"):
+        mod.read_scion_project_id(traversal)

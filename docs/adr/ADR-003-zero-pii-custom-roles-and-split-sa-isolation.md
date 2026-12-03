@@ -38,4 +38,4 @@ Allowing a single identity to write agent code, deploy apps, run evaluations, an
 - `deploy/01-landing-zone/iam.tf`
 - `deploy/01-landing-zone/finops.tf`
 - `deploy/03-hub-bootstrap/bootstrap-hub-project.sh`
-- `tests/test_terraform_and_scaffold_parity.py`
+- `tests/stage01_terraform/test_iam_and_boundaries.py`

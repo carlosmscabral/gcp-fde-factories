@@ -1,0 +1,201 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gcp-fde-factories.invalid/schemas/qualification-run.schema.json",
+  "title": "GCP FDE Factory Tiered Qualification Run Ledger Entry (v2)",
+  "description": "Schema for schema_version '2' entries appended to docs/hillclimbing-runs.jsonl with S1-S6 suite status, honest NOT_RUN support, and optional Phase 2 quality metrics.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "run_id",
+    "date_brt",
+    "completed_at_brt",
+    "release_tag",
+    "release_version",
+    "release_display",
+    "scion_version",
+    "tier",
+    "topology",
+    "suites",
+    "evolution_metrics",
+    "teardown"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "2"
+    },
+    "run_id": {
+      "type": "string",
+      "pattern": "^(HC|Q)-\\d{4}-\\d{2}-\\d{2}-\\d{2}$"
+    },
+    "date_brt": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+    },
+    "completed_at_brt": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2} BRT$"
+    },
+    "release_tag": {
+      "type": "string",
+      "minLength": 1
+    },
+    "release_version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "release_display": {
+      "type": "string",
+      "minLength": 1
+    },
+    "scion_version": {
+      "type": "string",
+      "pattern": "^v\\d+\\.\\d+\\.\\d+(?:-[A-Za-z0-9.]+)?$"
+    },
+    "tier": {
+      "type": "string",
+      "enum": [
+        "L2_pr_merge",
+        "L3_release_matrix",
+        "L3_soak",
+        "L3_quality_benchmark"
+      ]
+    },
+    "topology": {
+      "type": "string",
+      "minLength": 1
+    },
+    "suites": {
+      "type": "object",
+      "required": ["S1", "S2", "S3", "S4", "S5", "S6"],
+      "minProperties": 6,
+      "maxProperties": 6,
+      "additionalProperties": false,
+      "patternProperties": {
+        "^S[1-6]$": {
+          "type": "object",
+          "required": ["status"],
+          "additionalProperties": false,
+          "properties": {
+            "status": {
+              "type": "string",
+              "enum": ["PASS", "PASS_WITH_FRICTION", "PARTIAL", "FAIL", "NOT_RUN"]
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1
+            },
+            "checks": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "proofs": {
+              "type": "object"
+            },
+            "duration_min": {
+              "type": "number",
+              "minimum": 0
+            }
+          },
+          "if": {
+            "properties": {
+              "status": {
+                "enum": ["NOT_RUN", "FAIL", "PARTIAL"]
+              }
+            },
+            "required": ["status"]
+          },
+          "then": {
+            "required": ["reason"]
+          }
+        }
+      }
+    },
+    "evolution_metrics": {
+      "type": "object",
+      "required": [
+        "cold_start_first_pass_count",
+        "cold_start_first_pass_rate_pct",
+        "executed_suites_count",
+        "not_run_suites_count",
+        "end_of_round_pass_count",
+        "end_of_round_pass_rate_pct",
+        "manual_friction_count",
+        "mock_to_reality_escape_rate"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "cold_start_first_pass_count": { "type": "integer", "minimum": 0 },
+        "cold_start_first_pass_rate_pct": { "type": "number", "minimum": 0, "maximum": 100 },
+        "executed_suites_count": { "type": "integer", "minimum": 0, "maximum": 6 },
+        "not_run_suites_count": { "type": "integer", "minimum": 0, "maximum": 6 },
+        "end_of_round_pass_count": { "type": "integer", "minimum": 0, "maximum": 6 },
+        "end_of_round_partial_count": { "type": "integer", "minimum": 0, "maximum": 6 },
+        "end_of_round_pass_rate_pct": { "type": "number", "minimum": 0, "maximum": 100 },
+        "manual_friction_count": {
+          "type": "object",
+          "required": ["total", "showstoppers", "minor"],
+          "additionalProperties": false,
+          "properties": {
+            "total": { "type": "integer", "minimum": 0 },
+            "showstoppers": { "type": "integer", "minimum": 0 },
+            "minor": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "mock_to_reality_escape_rate": {
+          "type": "object",
+          "required": ["count", "pct_of_friction", "finding_ids"],
+          "additionalProperties": false,
+          "properties": {
+            "count": { "type": "integer", "minimum": 0 },
+            "pct_of_friction": { "type": "number", "minimum": 0, "maximum": 100 },
+            "finding_ids": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 }
+            }
+          }
+        }
+      }
+    },
+    "teardown": {
+      "type": "object",
+      "required": ["residual_usd", "verified"],
+      "additionalProperties": false,
+      "properties": {
+        "residual_usd": { "type": "number", "minimum": 0 },
+        "verified": { "type": "boolean" },
+        "notes": { "type": "string" }
+      }
+    },
+    "tracks": {
+      "type": "object"
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "live_proofs": {
+      "type": "object"
+    },
+    "quality_metrics": {
+      "type": "object",
+      "required": ["task_id", "pass_at_1", "first_pass_verdict_rate_pct", "review_rounds", "verdict_level"],
+      "additionalProperties": false,
+      "properties": {
+        "task_id": { "type": "string", "minLength": 1 },
+        "pass_at_1": { "type": "boolean" },
+        "first_pass_verdict_rate_pct": { "type": "number", "minimum": 0, "maximum": 100 },
+        "review_rounds": { "type": "integer", "minimum": 0 },
+        "wall_clock_min": { "type": "number", "minimum": 0 },
+        "tokens_total": { "type": "integer", "minimum": 0 },
+        "cost_usd": { "type": "number", "minimum": 0 },
+        "verdict_level": { "type": "string", "minLength": 1 }
+      }
+    }
+  }
+}

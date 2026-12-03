@@ -55,4 +55,4 @@ Three operational gaps also surfaced during live `v0.5.0` operation:
 - `schemas/factory-profile.schema.json`, `schemas/hub-project.schema.json`, and `canaries/scion/scion_v0.4.0-preview.3_cli_contract.json`
 - `packs/generic/**` and `deploy/01-landing-zone/{variables,apis,finops,iam,iam_generic,outputs}.tf`
 - `deploy/03-hub-bootstrap/{parse_hub_project.py,bootstrap-hub-project.sh,stage-release-kit.sh,cloudbuild.yaml}`
-- `tests/test_v060_onboarding_and_generic_pack.py`
+- `tests/pack_runtimes/test_generic_pack_and_gates.py`

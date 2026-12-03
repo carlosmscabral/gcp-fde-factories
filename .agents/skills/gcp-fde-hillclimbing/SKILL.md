@@ -1,24 +1,26 @@
 ---
 name: gcp-fde-hillclimbing
 description: >-
-  Executes live GCP Hillclimbing qualification rounds (HC-*) and release cuts for
-  gcp-fde-factories: ephemeral 3-project sandbox provisioning, Cloud Build staging,
-  Scion Hub OIDC + IAP tunnel checks, INV-18 zero-silent-403 audits, $0 residual teardown,
-  clean-room ledger/dashboard regeneration, and GitHub Release publishing.
-  Use when running a live HC qualification round, qualifying a new Scion version or feature
-  on GCP, tearing down ephemeral HC projects, or cutting and publishing a release.
+  Executes tiered GCP qualification (L0-L3) across permanent Capability Suites S1-S6 and
+  release cuts for gcp-fde-factories: shift-left L1 container + live Scion smoke,
+  ephemeral GCP sandbox provisioning, Cloud Build staging, Scion Hub OIDC + IAP tunnel
+  checks, INV-18 zero-silent-403 audits, $0 residual teardown, Ledger v2 (S1-S6 + NOT_RUN)
+  dashboard regeneration, and GitHub Release publishing.
+  Use when running L1/L2/L3 qualification rounds, refreshing stale S1-S6 suites after a Scion
+  upgrade, benchmarking Phase 2 agent quality metrics, tearing down ephemeral GCP projects,
+  or cutting and publishing a release.
 ---
 
-# GCP FDE Factories — Live Hillclimbing & Release Runbook
+# GCP FDE Factories — Tiered Qualification (`L0`–`L3`) & Release Runbook
 
-Run live qualification campaigns (`HC-*`) and release cuts for `gcp-fde-factories` with
-zero silent 403s (`INV-18`), zero clean-room leaks (`INV-15`), and guaranteed `$0` residual teardown.
+Run shift-left CI (`L0`–`L1`) and live GCP qualification campaigns (`L2`–`L3`) across Capability Suites `S1`–`S6` for `gcp-fde-factories` with zero silent 403s (`INV-18`), zero clean-room leaks (`INV-15`), honest `NOT_RUN` reporting, and guaranteed `$0` residual teardown.
 
 ## 1. Non-Negotiable Safety Guardrails
 
-1. **Protect pre-existing projects:** Never mutate or delete pre-existing non-ephemeral projects. Record their names before provisioning and verify `lifecycleState == ACTIVE` after teardown.
-2. **Isolate Terraform & gcloud credentials:** Export `CLOUDSDK_ACTIVE_CONFIG_NAME=<sandbox-config>` and `GOOGLE_OAUTH_ACCESS_TOKEN="$(gcloud auth print-access-token)"` before every `terraform apply` or `terraform destroy` so workstation default ADC never leaks into Terraform. Refresh the OAuth token before `destroy`.
-3. **Preserve clean-room ledger hygiene (`INV-15`):** Never write organization names, real project IDs, project numbers, or personal domains into `docs/hillclimbing-runs.jsonl`. Always use anonymized placeholders (`<hcNN-hub>`, `<hcNN-inf>`, `<hcNN-sbx>`, `<preexisting-project>`).
+1. **Shift left before spending GCP quota:** Never provision ephemeral GCP projects until `L0` (`./build.sh --test --cov`) and `L1` (`./scripts/ci-l1-smoke.sh --all`) pass at `$0`.
+2. **Protect pre-existing projects:** Never mutate or delete pre-existing non-ephemeral projects. Record their names before provisioning and verify `lifecycleState == ACTIVE` after teardown.
+3. **Isolate Terraform & gcloud credentials:** Export `CLOUDSDK_ACTIVE_CONFIG_NAME=<sandbox-config>` and `GOOGLE_OAUTH_ACCESS_TOKEN="$(gcloud auth print-access-token)"` before every `terraform apply` or `terraform destroy` so workstation default ADC never leaks into Terraform. Refresh the OAuth token before `destroy`.
+4. **Preserve clean-room ledger hygiene (`INV-15`):** Never write organization names, real project IDs, project numbers, or personal domains into `docs/hillclimbing-runs.jsonl`. Always use anonymized placeholders (`<hcNN-hub>`, `<hcNN-inf>`, `<hcNN-sbx>`, `<preexisting-project>`).
 
 ## 2. Cold-Start Provisioning & Staging Gotchas
 
@@ -28,24 +30,28 @@ zero silent 403s (`INV-18`), zero clean-room leaks (`INV-15`), and guaranteed `$
 4. **Scion Hub OIDC auth:** Export **only** `SCION_HUB_TOKEN="$(gcloud auth print-identity-token)"` and explicitly run `unset SCION_AUTH_TOKEN` (setting `SCION_AUTH_TOKEN` forces Agent-JWT mode and fails with `401 invalid_token`).
 5. **IAM impersonation propagation:** After granting temporary `roles/iam.serviceAccountTokenCreator` in an ephemeral sandbox project, poll `gcloud auth print-access-token --impersonate-service-account=...` up to `10 x 6s` before running `scripts/verify-verdict.py --require-live`.
 
-## 3. Qualification & Verification Gates
+## 3. Tiered Qualification Gates (`L0`–`L3` & `S1`–`S6`)
 
-1. **Pre-HC Cross-Vendor Adversarial Audit:** Run an independent cross-vendor reviewer before provisioning live GCP projects and remediate all Critical, High, and Medium findings.
-2. **Live Scenarios:** Verify Hub `/healthz` + `scion version`, `platform-init` + 2x idempotent `apply`, a real Vertex AI agent turn + `scion usage --json` -> `core-gcp-fde/scripts/kaizen_collect.py` (`collection_errors: null`), `/opt/*` container immutability as `USER scion`, pack live verdict PASS + forged verdict rejection, opt-in Scheduled Janitor Cloud Scheduler -> Cloud Run v2 Job sweep (when enabled), and `fde-factory doctor --json`.
-3. **INV-18 Audit:** Run `.venv/bin/python scripts/audit-silent-403.py --projects <hub> <inf> <sbx> --since-minutes 90 --gcloud-config <sandbox-config>` and require `total_unexpected_denials == 0`.
-4. **Lock Every Live Escape:** Fix every `HC<NN>-F*` escape in source code and add a deterministic regression test under `tests/test_hc<nn>_*.py`.
+1. **Select target suites using the Freshness Matrix (`S1`–`S6`):** Inspect `docs/hillclimbing-dashboard.html` (or `compute_coverage_freshness` in `scripts/lib/hillclimbing_matrix.py`) before spending cloud quota:
+   - **`L1` (`./scripts/ci-l1-smoke.sh --all`, `$0`):** Validates live `scion` CLI contracts against `compat.yaml` and builds/probes all hardened Docker containers (`base`, `generic`, `adk`, `gecx`, `delta-watcher`).
+   - **`L2` (Feature PR Merge):** Qualify only the affected `S1`–`S6` suites on ephemeral GCP projects and record unexecuted suites as `NOT_RUN` with an explicit `reason`.
+   - **`L3` (Release Cut / Scion Bump):** Re-qualify every `STALE` suite across `S1`–`S6` (`S1` Generic/No-Sandbox, `S2` ADK/Agent Engine, `S3` GECX/CES, `S4` HA GKE/WI, `S5` Delta Watcher/Kaizen, `S6` Security 403/PT) and capture Phase 2 `quality_metrics` (`pass@1`, first-pass Verdict rate, review rounds).
+2. **Pre-Live Cross-Vendor Adversarial Audit:** Run an independent cross-vendor reviewer before provisioning live GCP projects and remediate all Critical, High, and Medium findings.
+3. **Live Verification Proofs:** Verify Hub `/healthz` + `scion version`, `platform-init` + 2x idempotent `apply`, a real Vertex AI agent turn + `scion usage --json` -> `core-gcp-fde/scripts/kaizen_collect.py` (`collection_errors: null`), `/opt/*` container immutability as `USER scion`, pack live Verdict PASS + forged Verdict rejection, opt-in Scheduled Janitor sweep (when enabled), and `fde-factory doctor --json`.
+4. **INV-18 Audit:** Run `.venv/bin/python scripts/audit-silent-403.py --projects <hub> <inf> <sbx> --since-minutes 90 --gcloud-config <sandbox-config>` and require `total_unexpected_denials == 0`.
+5. **Lock Every Escape by Domain (`ADR-022`):** Fix every live escape in source code and add a deterministic regression test inside the matching domain package under `tests/<domain>/test_*.py` marked with `@pytest.mark.regression("<ID>")` (never create flat `tests/test_hc*.py` files).
 
 ## 4. Mandatory `$0` Residual Teardown
 
 1. Terminate any background IAP SSH tunnel daemon first.
 2. Refresh `GOOGLE_OAUTH_ACCESS_TOKEN` and run `terraform destroy -auto-approve` in Stage 02 first, then Stage 01.
-3. If Cloud Run Direct VPC Egress holds an async `serverless-ipv4-cloudrun-*` lease on the hub subnet after service deletion, proceed directly to `gcloud projects delete` on all ephemeral HC projects so project deletion reclaims the subnet.
-4. Verify every ephemeral project reports `DELETE_REQUESTED`, pre-existing projects report `ACTIVE`, and remove `/tmp/hc<nn>`.
+3. If Cloud Run Direct VPC Egress holds an async `serverless-ipv4-cloudrun-*` lease on the hub subnet after service deletion, proceed directly to `gcloud projects delete` on all ephemeral projects so project deletion reclaims the subnet.
+4. Verify every ephemeral project reports `DELETE_REQUESTED`, pre-existing projects report `ACTIVE`, and remove `/tmp/hc<nn>` or `/tmp/q-<id>`.
 
-## 5. Ledger, Dashboard, Tag & GitHub Release
+## 5. Ledger v2, Dashboard, Tag & GitHub Release
 
-1. Append the anonymized run entry to `docs/hillclimbing-runs.jsonl` and regenerate `docs/hillclimbing-dashboard.html` via `.venv/bin/python scripts/render-hillclimbing-report.py` (syncing any configured external dashboard mirror if used).
-2. Rebuild `docs-site/` (`node scripts/sync-guide.mjs`, `node scripts/sync-assets.mjs`, `node --test scripts/sync-guide.test.mjs`, `./node_modules/.bin/astro check`, `./node_modules/.bin/astro build`).
-3. Run the complete offline matrix: `4/4` `./build.sh --check`, `./build.sh --test`, `3/3` canaries, `terraform fmt -check -recursive deploy/` + `terraform validate` across all 3 directories, `.venv/bin/python scripts/sanitize-public-check.py`, and `bash -n` on all `.sh` files.
+1. Append a `schema_version: "2"` run entry validated by `schemas/qualification-run.schema.json` (and enforced by `load_ledger`) to `docs/hillclimbing-runs.jsonl` using `executed_suites_count` and `not_run_suites_count`. Keep `HC-01`–`HC-16` v1 entries immutable, and record any skipped, partial, or failed suite with an explicit `reason`. Then regenerate `docs/hillclimbing-dashboard.html` via `.venv/bin/python scripts/render-hillclimbing-report.py` and verify `--check`.
+2. Rebuild `docs-site/` (`node scripts/sync-guide.mjs`, `node scripts/sync-assets.mjs`, `node --test scripts/*.test.mjs`, `./node_modules/.bin/astro check`, `./node_modules/.bin/astro build`).
+3. Run the complete offline matrix: `4/4` `./build.sh --check`, `./build.sh --test --cov`, `./scripts/ci-l1-smoke.sh --live-scion`, `3/3` canaries, `terraform fmt -check -recursive deploy/` + `terraform validate`, `.venv/bin/python scripts/sanitize-public-check.py`, `.venv/bin/python scripts/render-hillclimbing-report.py --check`, and `bash -n` on all `.sh` files.
 4. Use single-quoted heredocs (`git commit -F - <<'EOF'`) and single-quoted tag messages (`git tag -a <tag> -m '... $0 ...'`) so `$0` never expands in Bash.
 5. Push with `git push origin main --follow-tags` and publish the GitHub Release matching `CHANGELOG.md`. If `gh auth status` is unauthenticated while `git push` succeeds, pass the credential from `git credential fill` to `gh release create` via subshell without printing the token.

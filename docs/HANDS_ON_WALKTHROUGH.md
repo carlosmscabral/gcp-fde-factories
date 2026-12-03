@@ -66,7 +66,8 @@ PACK=generic   # ou gecx / adk
 uv venv .venv --python 3.12
 uv pip install --python .venv/bin/python -e ".[dev]"
 ./build.sh --check "packs/${PACK}"
-./build.sh --test
+./build.sh --test --cov
+./scripts/ci-l1-smoke.sh --live-scion
 ./build.sh --release-kit "packs/${PACK}" --out "/tmp/${PACK}-kit"
 ```
 

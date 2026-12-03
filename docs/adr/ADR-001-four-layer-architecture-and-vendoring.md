@@ -34,4 +34,4 @@ Direct symlinks between packs and shared directories break inside Docker builds 
 - `scripts/build.py`
 - `scripts/lib/release_kit.py`
 - `scripts/lib/lock_verifier.py`
-- `tests/test_release_kit_build.py`
+- `tests/catalog_governance/test_release_kit_and_packs.py`

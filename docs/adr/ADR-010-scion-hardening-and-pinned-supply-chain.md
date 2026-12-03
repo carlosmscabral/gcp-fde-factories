@@ -37,4 +37,4 @@ Third, Kubernetes runtime requires `https://` for in-cluster Hub endpoints, anno
 - `compat.yaml`
 - `deploy/02-factory-runtime/lite-vm/{vm.tf,cloud-init.tftpl,variables.tf}`
 - `deploy/03-hub-bootstrap/bootstrap-hub-project.sh`
-- `tests/test_terraform_and_scaffold_parity.py`
+- `tests/stage01_terraform/test_iam_and_boundaries.py`

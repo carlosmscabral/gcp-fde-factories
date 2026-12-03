@@ -53,4 +53,4 @@ Under `ADR-001`, this repository avoids duplicating controls that Scion provides
 - `packs/gecx/scripts/sandbox_janitor.py`
 - `packs/adk/scripts/sandbox_janitor.py`
 - `packs/generic/scripts/sandbox_janitor.py`
-- `tests/test_finops_upstream_and_scheduled_janitor.py`
+- `tests/stage01_terraform/test_finops_and_scheduled_janitor.py`

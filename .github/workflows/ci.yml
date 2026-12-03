@@ -40,13 +40,14 @@ jobs:
           done
 
       - name: Run unit tests (catalog + ADK scaffold smoke tests)
-        run: ./build.sh --test
+        run: ./build.sh --test --cov
 
-      - name: Verify contract canaries (Scion + GECX CLI + ADK GE Export)
+      - name: Verify contract canaries (Scion + GECX CLI + ADK GE Export) and dashboard sync
         run: |
           python3 canaries/scion/check_cli_contract.py
           python3 canaries/gecx/check_cli_contract.py
           python3 canaries/adk/check_ge_contract.py
+          python3 scripts/render-hillclimbing-report.py --check
 
       - name: Lint Python and validate syntax across all shell and Python files
         run: |
@@ -74,5 +75,23 @@ jobs:
             terraform -chdir="$dir" validate
           done
 
-      - name: Build smoke test for External Delta Watcher container image
-        run: docker build --check scripts/delta-watcher/ || docker build -t delta-watcher-ci:smoke scripts/delta-watcher/
+  l1-containers-and-live-scion:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python dependencies for L1 checks
+        run: python3 -m pip install pyyaml==6.0.2
+
+      - name: Run L1 live Scion binary contract smoke
+        run: ./scripts/ci-l1-smoke.sh --live-scion
+
+      - name: Run L1 container build and runtime smoke across all packs
+        run: ./scripts/ci-l1-smoke.sh --containers

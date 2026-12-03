@@ -30,4 +30,4 @@ Forcing teams to move source files into a rigid greenfield layout breaks existin
 - `scripts/lib/onboard_emitter.py`
 - `schemas/factory-profile.schema.json`
 - `schemas/hub-project.schema.json`
-- `tests/test_brownfield_onboard_v040.py`
+- `tests/onboarding/test_brownfield_scan_and_emit.py`

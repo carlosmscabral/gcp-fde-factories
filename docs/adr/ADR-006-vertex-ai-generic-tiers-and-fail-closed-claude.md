@@ -34,4 +34,4 @@ Additionally, enabling `CLAUDE_CODE_USE_VERTEX=1` without `ANTHROPIC_VERTEX_PROJ
 - `scripts/lib/model_routing.py`
 - `deploy/03-hub-bootstrap/parse_hub_project.py`
 - `deploy/03-hub-bootstrap/bootstrap-hub-project.sh`
-- `tests/test_release_kit_build.py`
+- `tests/catalog_governance/test_release_kit_and_packs.py`

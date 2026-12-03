@@ -1,0 +1,191 @@
+"""Tests for ADR/invariant governance integrity, acyclic scripts/lib imports, ASD-STE100 prose, and domain suite hygiene."""
+from __future__ import annotations
+
+import ast
+import pathlib
+import re
+import subprocess
+
+import pytest
+
+from tests.helpers.paths import REPO_ROOT
+
+ADR_DIR = REPO_ROOT / "docs" / "adr"
+ADR_README = ADR_DIR / "README.md"
+INVARIANTS_MD = REPO_ROOT / "docs" / "INVARIANTS.md"
+
+LINK_RE = re.compile(r"(?<!!)\[[^\]]+\]\(([^)]+)\)")
+ADR_FILE_RE = re.compile(r"\b(ADR-\d{3}-[a-z0-9-]+\.md)\b")
+BACKTICK_PATH_RE = re.compile(r"`((?:tests|scripts|schemas|canaries)/[A-Za-z0-9_./-]+\.(?:py|sh|json|yaml))`")
+
+
+def _tracked_files() -> set[str]:
+    """Returns the set of Git-tracked repository paths in POSIX format."""
+    proc = subprocess.run(
+        ["git", "ls-files"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return {line.strip() for line in proc.stdout.splitlines() if line.strip()}
+
+
+def _strip_fenced_code_blocks(text: str) -> str:
+    """Removes triple-backtick fenced blocks so link and punctuation checks ignore code samples."""
+    out: list[str] = []
+    in_fence = False
+    for line in text.splitlines():
+        if line.lstrip().startswith("```"):
+            in_fence = not in_fence
+            continue
+        if not in_fence:
+            out.append(line)
+    return "\n".join(out)
+
+
+def test_every_adr_in_readme_exists_and_is_git_tracked() -> None:
+    """Confirms every ADR file on disk and in docs/adr/README.md is tracked by Git."""
+    tracked = _tracked_files()
+    readme_text = ADR_README.read_text(encoding="utf-8")
+    indexed_adrs = set(ADR_FILE_RE.findall(readme_text))
+    disk_adrs = {p.name for p in ADR_DIR.glob("ADR-*.md")}
+
+    assert disk_adrs, "Expected ADR-*.md files in docs/adr/."
+    assert disk_adrs == indexed_adrs, (
+        f"ADR index drift. Only on disk: {sorted(disk_adrs - indexed_adrs)}. "
+        f"Only in README: {sorted(indexed_adrs - disk_adrs)}."
+    )
+    untracked = sorted(
+        f"docs/adr/{name}" for name in disk_adrs if f"docs/adr/{name}" not in tracked
+    )
+    assert untracked == [], f"ADR files are not tracked in Git (check .gitignore): {untracked}"
+
+
+def test_invariants_and_adr_bidirectional_consistency() -> None:
+    """Confirms every INV-01..INV-21 row links to an existing ADR file."""
+    inv_text = INVARIANTS_MD.read_text(encoding="utf-8")
+    inv_ids = set(re.findall(r"\bINV-(\d{2})\b", inv_text))
+    expected_ids = {f"{n:02d}" for n in range(1, 22)}
+    assert expected_ids.issubset(inv_ids), f"Missing invariants in docs/INVARIANTS.md: {sorted(expected_ids - inv_ids)}"
+
+    referenced_adrs = set(ADR_FILE_RE.findall(inv_text))
+    missing_adrs = sorted(name for name in referenced_adrs if not (ADR_DIR / name).is_file())
+    assert missing_adrs == [], f"docs/INVARIANTS.md links missing ADRs: {missing_adrs}"
+
+
+def test_adr_and_invariant_backtick_paths_exist() -> None:
+    """Confirms backticked test, script, schema, and canary paths in ADRs and INVARIANTS.md exist."""
+    missing: list[str] = []
+    files_to_check = [INVARIANTS_MD, *sorted(ADR_DIR.glob("ADR-*.md"))]
+    for doc_path in files_to_check:
+        text = _strip_fenced_code_blocks(doc_path.read_text(encoding="utf-8"))
+        rel_doc = doc_path.relative_to(REPO_ROOT).as_posix()
+        for match in BACKTICK_PATH_RE.finditer(text):
+            rel_target = match.group(1)
+            # Skip wildcard or placeholder paths documented as conceptual templates.
+            if any(ch in rel_target for ch in ("*", "<", ">")):
+                continue
+            if not (REPO_ROOT / rel_target).exists():
+                missing.append(f"{rel_doc} -> {rel_target}")
+    assert missing == [], f"Governance docs cite missing repository paths: {missing}"
+
+
+def test_all_tracked_markdown_relative_links_resolve() -> None:
+    """Confirms every relative Markdown link across tracked .md files resolves to an existing path."""
+    broken: list[str] = []
+    for rel_path in sorted(_tracked_files()):
+        if not rel_path.endswith(".md") or rel_path.startswith("docs-site/"):
+            continue
+        md_file = REPO_ROOT / rel_path
+        if not md_file.is_file():
+            continue
+        text = _strip_fenced_code_blocks(md_file.read_text(encoding="utf-8", errors="ignore"))
+        for match in LINK_RE.finditer(text):
+            raw_target = match.group(1).strip().strip("<>")
+            if not raw_target or raw_target.startswith(("#", "http://", "https://", "mailto:")):
+                continue
+            target_no_anchor = raw_target.split("#", 1)[0].split("?", 1)[0]
+            if not target_no_anchor:
+                continue
+            resolved = (md_file.parent / target_no_anchor).resolve()
+            if not resolved.exists():
+                broken.append(f"{rel_path} -> {raw_target}")
+    assert broken == [], f"Broken relative Markdown links found: {broken}"
+
+
+def test_scripts_lib_has_zero_import_cycles() -> None:
+    """Walks the AST of scripts/lib/*.py and fails if any circular import chain exists."""
+    lib_dir = REPO_ROOT / "scripts" / "lib"
+    graph: dict[str, set[str]] = {}
+    for py_file in sorted(lib_dir.glob("*.py")):
+        tree = ast.parse(py_file.read_text(encoding="utf-8"))
+        deps: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module and node.module.startswith("scripts.lib."):
+                deps.add(node.module.split(".")[2])
+        graph[py_file.stem] = deps
+
+    cycles: list[list[str]] = []
+
+    def dfs(mod: str, path: list[str]) -> None:
+        for nxt in sorted(graph.get(mod, ())):
+            if nxt in path:
+                cycles.append(path[path.index(nxt) :] + [nxt])
+            elif nxt in graph:
+                dfs(nxt, path + [nxt])
+
+    for mod in sorted(graph):
+        dfs(mod, [mod])
+
+    assert cycles == [], f"Circular imports detected in scripts/lib/: {cycles}"
+
+
+def test_formal_governance_docs_enforce_asd_ste100_zero_semicolons() -> None:
+    """ASD-STE100 Rule 8.1: zero semicolons in prose of Charter, Invariants, Enterprise Prereqs, and ADRs."""
+    formal_docs = [
+        REPO_ROOT / "docs/HILLCLIMBING_CHARTER.md",
+        REPO_ROOT / "docs/INVARIANTS.md",
+        REPO_ROOT / "deploy/ENTERPRISE_PREREQUISITES.md",
+        *sorted((REPO_ROOT / "docs/adr").glob("ADR-*.md")),
+    ]
+    for doc in formal_docs:
+        in_code = False
+        for line_no, line in enumerate(doc.read_text(encoding="utf-8").splitlines(), 1):
+            if line.strip().startswith("```"):
+                in_code = not in_code
+                continue
+            if not in_code:
+                assert ";" not in line, f"ASD-STE100 Rule 8.1 violation (semicolon) in {doc.name}:{line_no}"
+
+
+@pytest.mark.regression("HC-02")
+@pytest.mark.regression("HC-04")
+@pytest.mark.regression("HC-05")
+def test_enterprise_prerequisites_documents_drs_shielded_and_partner_models() -> None:
+    """Verifies HC02/HC04/HC05: ENTERPRISE_PREREQUISITES documents DRS, Shielded VMs, partner models, and ADR-013 STE100."""
+    prereqs = REPO_ROOT / "deploy/ENTERPRISE_PREREQUISITES.md"
+    adr13 = REPO_ROOT / "docs/adr/ADR-013-cross-project-adc-quota-and-sandbox-runtime-sa.md"
+    assert prereqs.is_file()
+    assert adr13.is_file()
+
+    doc = prereqs.read_text(encoding="utf-8")
+    assert "constraints/iam.allowedPolicyMemberDomains" in doc
+    assert "enable_budget_pubsub_topic = false" in doc
+    assert "constraints/vertexai.allowedPartnerModelFeatures" in doc
+    assert "ADK_RUNTIME_IMAGE_DIGEST" in doc
+    assert "constraints/compute.requireShieldedVm" in doc
+    assert "--shielded-secure-boot" in doc
+
+
+def test_tests_are_organized_by_domain_not_chronological_hc_files() -> None:
+    """Prevents return of tracked or chronological flat tests/test_*.py modules (ADR-022 domain compaction)."""
+    tracked_root = sorted(f for f in _tracked_files() if re.fullmatch(r"tests/test_[^/]+\.py", f))
+    assert tracked_root == [], (
+        f"Place tests inside domain packages under tests/<domain>/ rather than tracked flat files: {tracked_root}"
+    )
+    chrono_re = re.compile(r"^test_(hc\d+|v\d+|wave\d+|costela).*\.py$")
+    chronological = sorted(p.name for p in (REPO_ROOT / "tests").glob("test_*.py") if chrono_re.match(p.name))
+    assert chronological == [], (
+        f"Chronological test modules are forbidden under tests/: {chronological}"
+    )

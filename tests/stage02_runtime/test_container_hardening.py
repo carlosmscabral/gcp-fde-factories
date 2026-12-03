@@ -1,0 +1,208 @@
+"""Stage 02 container CVE lockdown, login-shell PATH, shallow script paths, and L1 smoke script tests."""
+from __future__ import annotations
+
+import importlib.util
+import os
+import pathlib
+import subprocess
+import sys
+
+import pytest
+import yaml
+
+from tests.helpers.fake_cli import write_executable
+from tests.helpers.paths import REPO_ROOT
+
+
+def _load_mod(name: str, path: pathlib.Path):
+    """Loads a standalone script module by file path for direct unit testing."""
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_container_and_harness_cve_lockdown_and_preview4_compat(tmp_path: pathlib.Path) -> None:
+    """Confirms base.Dockerfile installs gh/git-lfs with hook lockdown, claude-vertex locks MCP/settings, and compat floors match."""
+    base_df = (REPO_ROOT / "core-gcp-fde/images/base.Dockerfile").read_text(encoding="utf-8")
+    for token in ("gh", "git-lfs", "git config --system core.hooksPath /dev/null", "HUSKY=0"):
+        assert token in base_df
+    assert "npm_config_ignore_scripts=true" not in base_df
+
+    guardrails = (REPO_ROOT / "core-gcp-fde/skills/gcp-fde-guardrails/SKILL.md").read_text(encoding="utf-8")
+    assert "Read root `AGENTS.md`" in guardrails
+    assert "git lfs push" in guardrails
+
+    parse_mod = _load_mod("parse_hub_wave1_c", REPO_ROOT / "deploy/03-hub-bootstrap/parse_hub_project.py")
+    base_claude = tmp_path / "base-claude.yaml"
+    base_claude.write_text(
+        yaml.safe_dump({"harness": "claude", "command": {"base": ["claude", "--no-chrome", "--dangerously-skip-permissions"]}}),
+        encoding="utf-8",
+    )
+    dst = tmp_path / "rendered-claude.yaml"
+    parse_mod.render_harness_config(
+        REPO_ROOT / "core-gcp-fde/harness-configs/claude-vertex.yaml",
+        dst,
+        inference_project="demo-inf",
+        gemini_location="global",
+        claude_region="global",
+        image_override="us-central1-docker.pkg.dev/demo/repo/sw-claude@sha256:" + ("a" * 64),
+        base_yaml=base_claude,
+    )
+    rendered = yaml.safe_load(dst.read_text(encoding="utf-8"))
+    assert rendered["args"] == ["--setting-sources", "user", "--strict-mcp-config"]
+    assert rendered["env"]["ANTHROPIC_VERTEX_PROJECT_ID"] == "demo-inf"
+
+    for rel in (
+        "compat.yaml",
+        "packs/adk/compat.yaml",
+        "packs/gecx/compat.yaml",
+        "packs/generic/compat.yaml",
+        "packs/_template-pack/compat.yaml",
+    ):
+        cfg = yaml.safe_load((REPO_ROOT / rel).read_text(encoding="utf-8"))
+        assert cfg["scion"]["downgrade_floor"] == "nightly-20261129", rel
+
+    for pack in ("adk", "gecx", "generic"):
+        delta = (REPO_ROOT / f"packs/{pack}/templates/coordinator/delta.md").read_text(encoding="utf-8")
+        assert "scion resume" in delta
+
+
+@pytest.mark.regression("HC14-F2")
+def test_hc14_f2_base_dockerfile_persists_venv_path_across_login_shells() -> None:
+    """Locks HC14-F2: base.Dockerfile installs python3-yaml, /etc/profile.d/gcp-fde.sh, and runs su -l smoke test."""
+    text = (REPO_ROOT / "core-gcp-fde" / "images" / "base.Dockerfile").read_text(encoding="utf-8")
+    assert "python3-yaml" in text
+    assert "/etc/profile.d/gcp-fde.sh" in text
+    assert "/etc/bash.bashrc" in text
+    assert "su -l scion -c" in text
+    assert '/usr/bin/python3 -c "import yaml"' in text
+
+
+@pytest.mark.regression("HC15-F1")
+def test_hc15_f1_base_dockerfile_persists_venv_for_zsh_and_bash_login_shells() -> None:
+    """Locks HC15-F1: base.Dockerfile configures /etc/zsh/zshenv + /etc/zsh/zprofile and tests zsh + bash."""
+    text = (REPO_ROOT / "core-gcp-fde" / "images" / "base.Dockerfile").read_text(encoding="utf-8")
+    assert "/etc/zsh/zshenv" in text
+    assert "/etc/zsh/zprofile" in text
+    assert "su -l scion -c" in text
+    assert "su -s /bin/bash -l scion -c" in text
+
+
+@pytest.mark.regression("HC16-F1")
+def test_hc16_f1_sandbox_janitors_guard_shallow_container_parents_and_run_at_depth_2(tmp_path: pathlib.Path) -> None:
+    """All three pack sandbox_janitor.py scripts must guard parents[3] and execute --help at /opt/<pack>/ depth."""
+    janitors = [
+        REPO_ROOT / "packs" / "generic" / "scripts" / "sandbox_janitor.py",
+        REPO_ROOT / "packs" / "adk" / "scripts" / "sandbox_janitor.py",
+        REPO_ROOT / "packs" / "gecx" / "scripts" / "sandbox_janitor.py",
+    ]
+    for script_path in janitors:
+        src = script_path.read_text(encoding="utf-8")
+        assert "parents[3]" not in src.replace("_PARENTS[3]", ""), f"{script_path} must guard parents[3]"
+        assert "len(_PARENTS) > 3" in src, f"{script_path} must check len(_PARENTS) > 3"
+
+    for pack in ("generic", "adk", "gecx"):
+        df = (REPO_ROOT / "packs" / pack / "Dockerfile").read_text(encoding="utf-8")
+        assert "sandbox_janitor.py --help" in df, f"packs/{pack}/Dockerfile must smoke-test sandbox_janitor.py"
+
+    import tempfile
+
+    common_src = REPO_ROOT / "core-gcp-fde" / "scripts" / "janitor_common.py"
+    with tempfile.TemporaryDirectory(prefix="hc16j_", dir="/tmp") as shallow_tmp:
+        shallow_dir = pathlib.Path(shallow_tmp)
+        (shallow_dir / "janitor_common.py").write_text(common_src.read_text(encoding="utf-8"), encoding="utf-8")
+        for pack in ("generic", "adk", "gecx"):
+            src = REPO_ROOT / "packs" / pack / "scripts" / "sandbox_janitor.py"
+            dst = shallow_dir / f"{pack}_janitor.py"
+            dst.write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
+            assert len(dst.resolve().parents) <= 3, f"Test fixture not shallow enough: {dst}"
+            res = subprocess.run(
+                [sys.executable, str(dst), "--help"],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=15,
+                env={**os.environ, "PYTHONPATH": str(shallow_dir)},
+            )
+            assert res.returncode == 0, f"{pack} janitor failed at shallow depth: {res.stderr}"
+
+
+def test_ci_l1_smoke_script_live_scion_and_containers_contract(tmp_path: pathlib.Path) -> None:
+    """Verifies scripts/ci-l1-smoke.sh usage guards, fail-closed server flag checks, and stubbed docker builds."""
+    smoke_sh = REPO_ROOT / "scripts" / "ci-l1-smoke.sh"
+    assert smoke_sh.is_file()
+    syntax = subprocess.run(["bash", "-n", str(smoke_sh)], capture_output=True, text=True, check=False)
+    assert syntax.returncode == 0, syntax.stderr
+
+    # Missing arguments exits 2 cleanly.
+    no_args = subprocess.run([str(smoke_sh)], capture_output=True, text=True, check=False)
+    assert no_args.returncode == 2
+
+    # Stubbed scion passing cli_contract.json checks yet missing --enable-web on `server start --help` must fail closed.
+    from canaries.scion.check_cli_contract import REQUIRED_FLAGS
+
+    bin_dir = tmp_path / "bin"
+    cases = ['case "$*" in']
+    for cmd_key, req_flags in REQUIRED_FLAGS.items():
+        arg_str = "--help" if cmd_key == "root" else f"{cmd_key} --help"
+        flag_str = " ".join(req_flags)
+        cases.append(f'  "{arg_str}") echo "  {flag_str}" ;;')
+    cases.append('  "server start --help") echo "  --hub string --format string --host string" ;;')
+    cases.append('  *) ;;')
+    cases.append("esac")
+    bad_scion = bin_dir / "scion-bad"
+    write_executable(
+        bad_scion,
+        "#!/usr/bin/env bash\n" + "\n".join(cases) + "\nexit 0\n",
+    )
+    res_bad = subprocess.run(
+        [str(smoke_sh), "--live-scion", "--scion-bin", str(bad_scion)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_bad.returncode != 0
+    assert "--enable-web" in res_bad.stderr
+
+    # Stubbed docker exercises --containers builds and runs across base, generic, adk, gecx, root, and delta-watcher.
+    docker_log = tmp_path / "docker.log"
+    write_executable(
+        bin_dir / "docker",
+        f"""#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "{docker_log}"
+exit 0
+""",
+    )
+    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}"}
+    res_cnt = subprocess.run([str(smoke_sh), "--containers"], env=env, capture_output=True, text=True, check=False)
+    assert res_cnt.returncode == 0, res_cnt.stderr
+    logged = docker_log.read_text(encoding="utf-8")
+    for expected in (
+        "build -t core-gcp-fde-base:ci-smoke",
+        "build -t gcp-fde-generic:ci-smoke",
+        "build -t gcp-fde-adk:ci-smoke",
+        "build -t gcp-fde-gecx:ci-smoke",
+        "FINAL_USER=root",
+        "build -t delta-watcher:ci-smoke",
+        "run --rm --entrypoint /bin/sh gcp-fde-generic:ci-smoke",
+        "run --rm --entrypoint /bin/sh gcp-fde-adk:ci-smoke",
+        "run --rm --entrypoint /bin/sh gcp-fde-gecx:ci-smoke",
+        "run --rm --entrypoint /bin/sh delta-watcher:ci-smoke",
+    ):
+        assert expected in logged
+
+    # Verify sh -ec tamper probe in ci-l1-smoke.sh fails non-zero on a writable directory (not bypassed by !).
+    writable_dir = tmp_path / "writable_opt"
+    writable_dir.mkdir()
+    probe_res = subprocess.run(
+        ["/bin/sh", "-ec", f'for d in "{writable_dir}"; do if touch "$d/.tamper" 2>/dev/null; then exit 1; fi; done'],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert probe_res.returncode == 1
+    smoke_text = smoke_sh.read_text(encoding="utf-8")
+    assert "if touch" in smoke_text and "Writable protected directory" in smoke_text

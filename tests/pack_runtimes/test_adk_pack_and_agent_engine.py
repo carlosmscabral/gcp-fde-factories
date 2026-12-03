@@ -1,0 +1,602 @@
+"""Tests for packs/adk: budget, Dockerfile scaffold, Agent Engine, GE App export/preflight, gate, and janitor."""
+from __future__ import annotations
+
+import datetime as dt
+import http.client
+import json
+import pathlib
+import shutil
+import subprocess
+import sys
+import tempfile
+from typing import Any
+from unittest import mock
+
+import pytest
+
+from canaries.adk.check_ge_contract import check_ge_export_contract
+from packs.adk.scripts import adk_sandbox_gate, ge_export
+from packs.adk.scripts.adk_sandbox_gate import _resolve_agent_dir, validate_dockerfile_contract
+from packs.adk.scripts.lib.agent_engine_smoke import (
+    _stream_has_non_empty_content,
+    default_http_post,
+    run_remote_agent_engine_smoke,
+)
+from packs.adk.scripts.lib.ge_payload import (
+    build_agent_card,
+    build_ge_agents_url,
+    build_ge_registration_payload,
+    delete_ge_agent,
+    export_ge_bundle,
+    patch_ge_agent,
+    register_ge_agent,
+    validate_ge_manifest,
+)
+from packs.adk.scripts.lib.ge_preflight import classify_ge_registration_error, preflight_ge_registration
+from packs.adk.scripts.sandbox_janitor import run_janitor, select_expired_ci_resources
+from scripts.lib.budget_engine import check_context_budget
+from scripts.lib.io_utils import sha256_tree
+from scripts.lib.onboard_parsers import detect_binaries_and_commands
+from scripts.lib.schema_validator import validate_yaml_file
+from scripts.lib.verdict_checker import _project_matches, verify_verdict
+from tests.helpers.hcl import iter_blocks, load_tf_tree
+from tests.helpers.paths import REPO_ROOT
+
+GE_SCHEMA = REPO_ROOT / "schemas/ge-export.schema.json"
+VERDICT_SCHEMA = REPO_ROOT / "schemas/verdict.schema.json"
+
+
+def test_adk_pack_budget_schemas_dockerfile_and_scaffold_parity() -> None:
+    """Confirms packs/adk passes schemas, context budget, canary, Dockerfile-first scaffold, and parity."""
+    assert validate_yaml_file(REPO_ROOT / "packs/adk/pack.yaml", REPO_ROOT / "schemas/pack.schema.json") == []
+    assert validate_yaml_file(REPO_ROOT / "packs/adk/compat.yaml", REPO_ROOT / "schemas/compat.schema.json") == []
+    assert (
+        validate_yaml_file(
+            REPO_ROOT / "packs/adk/repo-scaffold/.factory/hub-project.yaml",
+            REPO_ROOT / "schemas/hub-project.schema.json",
+        )
+        == []
+    )
+    errs, report = check_context_budget(
+        REPO_ROOT,
+        REPO_ROOT / "packs/adk",
+        REPO_ROOT / "packs/adk/repo-scaffold/.factory/hub-project.yaml",
+    )
+    assert errs == []
+    assert {"adk-deployer", "adk-eval-tester", "kaizen-analyst"}.issubset(report["roles"].keys())
+    assert check_ge_export_contract(REPO_ROOT / "canaries/adk/ge_export_contract.json") == []
+
+    scaffold = REPO_ROOT / "packs/adk/repo-scaffold"
+    assert (scaffold / "Dockerfile").is_file()
+    dockerfile_text = (scaffold / "Dockerfile").read_text(encoding="utf-8")
+    assert "uvicorn app.fast_api_app:app" in dockerfile_text
+    assert "USER appuser" in dockerfile_text
+    assert (scaffold / "agents-cli-manifest.yaml").is_file()
+    assert (scaffold / "pyproject.toml").is_file()
+    assert not (scaffold / "deployment").exists(), "Stage 01 owns infra; omit duplicate deployment/terraform/."
+    assert not (scaffold / "agent").exists(), "ADR-014 replaced legacy agent/ with native agents-cli app/."
+    for rel in (
+        "app/__init__.py", "app/agent.py", "app/config.py", "app/prompts.py",
+        "app/tools.py", "app/fast_api_app.py", "app/app_utils/__init__.py",
+        "app/app_utils/a2a.py", "app/app_utils/services.py", "app/app_utils/reasoning_engine_adapter.py",
+    ):
+        assert (scaffold / rel).is_file(), f"Missing ADR-014 scaffold file: {rel}"
+    agents = (scaffold / "AGENTS.md").read_bytes()
+    assert (scaffold / "CLAUDE.md").read_bytes() == agents
+    assert (scaffold / "GEMINI.md").read_bytes() == agents
+
+    guardrails = (REPO_ROOT / "packs/adk/skills/adk-domain-guardrails/SKILL.md").read_text(encoding="utf-8")
+    deployer_delta = (REPO_ROOT / "packs/adk/templates/adk-deployer/delta.md").read_text(encoding="utf-8")
+    for text in (guardrails, deployer_delta):
+        assert "GOOGLE_CLOUD_QUOTA_PROJECT" in text
+        assert "deploymentSpec.env" in text
+
+
+def test_ge_export_supports_agent_engine_a2a_patch_and_rejects_bad_inputs(tmp_path: pathlib.Path) -> None:
+    """Confirms GE export emits valid payloads (zero toolSettings), supports PATCH, and rejects invalid inputs."""
+    ae_spec = json.loads((REPO_ROOT / "packs/adk/repo-scaffold/ge_manifest.json").read_text(encoding="utf-8"))
+    assert validate_ge_manifest(ae_spec, GE_SCHEMA) == []
+    ae_payload = build_ge_registration_payload(ae_spec)
+    assert "adkAgentDefinition" in ae_payload
+    assert "toolSettings" not in ae_payload["adkAgentDefinition"]
+    assert "a2aAgentDefinition" not in ae_payload
+
+    ae_bundle = export_ge_bundle(ae_spec, tmp_path / "ae-out", GE_SCHEMA)
+    assert ae_bundle["export_mode"] == "agent_engine"
+    assert (tmp_path / "ae-out" / "ge_registration_payload.json").exists()
+
+    a2a_spec = {
+        "schema_version": "1",
+        "export_mode": "a2a",
+        "display_name": "Order Support A2A Agent",
+        "description": "Handles order inquiries via A2A protocol.",
+        "gemini_enterprise": {
+            "project_id": "demo-ge-sandbox", "location": "eu", "endpoint_location": "eu",
+            "app_id": "ge-app-eu", "assistant_id": "default_assistant",
+        },
+        "a2a": {
+            "url": "https://orders-agent.example.com/a2a", "protocol_version": "0.3.0", "version": "1.0.0",
+            "streaming": True, "default_input_modes": ["text/plain"], "default_output_modes": ["text/plain"],
+            "skills": [{"id": "orders", "name": "Order Lookup", "description": "Fetches order status.", "tags": ["orders"]}],
+        },
+        "agent_authorization": "projects/demo-ge-sandbox/locations/eu/authorizations/a2a-oauth",
+    }
+    assert validate_ge_manifest(a2a_spec, GE_SCHEMA) == []
+    assert build_ge_agents_url(a2a_spec["gemini_enterprise"]).startswith("https://eu-discoveryengine.googleapis.com/v1alpha/")
+    card = build_agent_card(a2a_spec)
+    assert card["protocolVersion"] == "0.3.0" and card["skills"][0]["tags"] == ["orders"]
+    a2a_payload = build_ge_registration_payload(a2a_spec)
+    assert a2a_payload["authorizationConfig"]["agentAuthorization"] == a2a_spec["agent_authorization"]
+    assert "toolAuthorizations" not in a2a_payload["authorizationConfig"]
+
+    no_tags = json.loads(json.dumps(a2a_spec))
+    del no_tags["a2a"]["skills"][0]["tags"]
+    assert validate_ge_manifest(no_tags, GE_SCHEMA) != []
+
+    bad_loc = json.loads(json.dumps(a2a_spec))
+    bad_loc["gemini_enterprise"]["endpoint_location"] = "us"
+    assert validate_ge_manifest(bad_loc, GE_SCHEMA) != []
+
+    seen_calls: list[tuple[str, str]] = []
+
+    def fake_http(method: str, url: str, headers: dict, body: dict | None) -> tuple[int, dict]:
+        seen_calls.append((method, url))
+        return 200, {"name": "projects/demo-ge-sandbox/locations/eu/collections/default_collection/engines/ge-app-eu/assistants/default_assistant/agents/ag-99"}
+
+    st, body = register_ge_agent(a2a_spec, "tok-adk", "demo-ge-sandbox", http_fn=fake_http)
+    assert st == 200
+    p_st, _ = patch_ge_agent(body["name"], a2a_spec, "tok-adk", "demo-ge-sandbox", http_fn=fake_http)
+    assert p_st == 200
+    assert "authorizationConfig" in seen_calls[-1][1]
+    d_st, _ = delete_ge_agent(body["name"], "eu", "tok-adk", "demo-ge-sandbox", http_fn=fake_http)
+    assert d_st == 200
+    assert [m for m, _ in seen_calls] == ["POST", "PATCH", "DELETE"]
+
+    with pytest.raises(ValueError, match="Refusing cross-project DELETE"):
+        delete_ge_agent(
+            "projects/other-prod/locations/eu/collections/default_collection/engines/e1/assistants/default_assistant/agents/a1",
+            "eu", "tok-adk", "demo-ge-sandbox", http_fn=fake_http,
+        )
+
+
+def test_adk_sandbox_gate_level1_honesty_and_dual_janitor(tmp_path: pathlib.Path) -> None:
+    """Confirms Level 1 emits static-check-only without tests, live Verdict enforces PR/SHA binding, and Janitor sweeps both."""
+    repo = tmp_path / "adk-repo"
+    repo.mkdir()
+    (repo / "evals").mkdir()
+    (repo / "evals" / "case.json").write_text('{"id":"c1"}\n', encoding="utf-8")
+    (repo / "ge_manifest.json").write_text((REPO_ROOT / "packs/adk/repo-scaffold/ge_manifest.json").read_text(encoding="utf-8"), encoding="utf-8")
+    (repo / "Dockerfile").write_text((REPO_ROOT / "packs/adk/repo-scaffold/Dockerfile").read_text(encoding="utf-8"), encoding="utf-8")
+
+    verdict_out = tmp_path / "verdict.json"
+    commit = "b" * 40
+    res = subprocess.run(
+        [sys.executable, str(REPO_ROOT / "packs/adk/scripts/adk_sandbox_gate.py"), "--repo-dir", str(repo), "--pr-number", "12", "--commit-sha", commit, "--mode", "level1-only", "--verdict-out", str(verdict_out)],
+        capture_output=True, text=True, check=False,
+    )
+    assert res.returncode == 0, res.stderr
+    vdata = json.loads(verdict_out.read_text(encoding="utf-8"))
+    assert vdata["verdict"] == "static-check-only"
+    assert "l1:dockerfile-contract" in vdata["gates_executed"]
+    assert verify_verdict(verdict_out, VERDICT_SCHEMA, commit, repo / "evals") == []
+
+    bad_df_repo = tmp_path / "bad-df-repo"
+    bad_df_repo.mkdir()
+    (bad_df_repo / "evals").mkdir()
+    (bad_df_repo / "Dockerfile").write_text("FROM python:3.12-slim\nUSER root\n", encoding="utf-8")
+    bad_res = subprocess.run(
+        [sys.executable, str(REPO_ROOT / "packs/adk/scripts/adk_sandbox_gate.py"), "--repo-dir", str(bad_df_repo), "--pr-number", "13", "--commit-sha", commit, "--mode", "level1-only", "--verdict-out", str(tmp_path / "bad-verdict.json")],
+        capture_output=True, text=True, check=False,
+    )
+    assert bad_res.returncode == 1
+    assert json.loads((tmp_path / "bad-verdict.json").read_text(encoding="utf-8"))["verdict"] == "verifier-failed"
+
+    ge_res = "projects/sbx/locations/global/collections/default_collection/engines/eng-1/assistants/default_assistant/agents/ag-1"
+    live_verdict = tmp_path / "live-verdict.json"
+    live_verdict.write_text(
+        json.dumps({
+            "schema_version": "1", "pack": "adk", "pr_number": 12, "commit_sha": commit, "diversity_profile": "cross-vendor",
+            "ephemeral_app_name": "projects/sbx/locations/us-central1/reasoningEngines/re-123", "ge_agent_resource": ge_res,
+            "evaluation_run_ids": [], "expected_evaluator_sa": "adk-eval@sbx.iam.gserviceaccount.com",
+            "evals_tree_sha256": sha256_tree(repo / "evals"),
+            "gates_executed": ["l1:ge-export-bundle", "l2:agent-engine-remote-smoke", "l2:adk-eval", "l2:ge-sandbox-register"],
+            "gates_skipped": [], "not_verifiable_surfaces": [], "verdict": "live-gcp-verified", "created_at_utc": "2026-11-24T13:00:00Z",
+        }),
+        encoding="utf-8",
+    )
+
+    def fake_live_get(url: str, token: str, proj: str) -> tuple[int, dict]:
+        if "reasoningEngines/re-123" in url:
+            return 200, {"name": "projects/sbx/locations/us-central1/reasoningEngines/re-123", "displayName": f"[CI] PR-12 {commit[:7]}"}
+        return 200, {"name": ge_res, "displayName": f"[CI] PR-12 {commit[:7]}"}
+
+    assert verify_verdict(live_verdict, VERDICT_SCHEMA, commit, repo / "evals", sandbox_project="sbx", expected_evaluator_sa="adk-eval@sbx.iam.gserviceaccount.com", access_token="tok", fetch_fn=fake_live_get) == []
+
+    now = dt.datetime(2026, 11, 24, 15, 0, tzinfo=dt.timezone.utc)
+    resources = [
+        {"name": "projects/sbx/locations/us-central1/reasoningEngines/old", "displayName": "[CI] PR-1", "createTime": "2026-11-24T09:00:00Z"},
+        {"name": "projects/sbx/locations/us-central1/reasoningEngines/new", "displayName": "[CI] PR-2", "createTime": "2026-11-24T13:30:00Z"},
+        {"name": "projects/sbx/locations/us-central1/reasoningEngines/human", "displayName": "Manual Agent", "createTime": "2026-11-20T09:00:00Z"},
+    ]
+    assert select_expired_ci_resources(resources, now, max_age_hours=4.0) == ["projects/sbx/locations/us-central1/reasoningEngines/old"]
+
+    deleted_urls: list[str] = []
+
+    def fake_janitor_http(method: str, url: str, token: str, proj: str) -> tuple[int, dict]:
+        if method == "GET" and "reasoningEngines" in url:
+            if "pageToken=p2" in url:
+                return 200, {"reasoningEngines": [{"name": "projects/sbx/locations/us-central1/reasoningEngines/old2", "displayName": "[CI] PR-2", "createTime": "2026-11-24T08:00:00Z"}]}
+            return 200, {"reasoningEngines": [resources[0]], "nextPageToken": "p2"}
+        if method == "GET" and "run.googleapis.com/v2/" in url and "/services" in url:
+            return 200, {"services": [{"name": "projects/sbx/locations/us-central1/services/ci-orphan", "labels": {"factory_ci": "true"}, "createTime": "2026-11-24T08:00:00Z"}, {"name": "projects/sbx/locations/us-central1/services/customer-prod-control", "labels": {"env": "prod"}, "createTime": "2026-11-24T08:00:00Z"}]}
+        if method == "GET" and "/agents" in url:
+            return 200, {"agents": [{"name": ge_res, "displayName": "[CI] PR-1", "createTime": "2026-11-24T08:00:00Z"}]}
+        if method == "DELETE":
+            deleted_urls.append(url)
+            if "old2" in url:
+                return 500, {"error": "internal"}
+            return 200, {}
+        return 404, {}
+
+    rc, summary = run_janitor(project="sbx", regions=["us-central1"], token="tok", ge_location="global", ge_app="eng-1", max_age_hours=4.0, apply=True, now_utc=now, rest_fn=fake_janitor_http)
+    assert rc == 1
+    assert any("reasoningEngines/old?force=true" in u for u in deleted_urls)
+    assert any("services/ci-orphan" in u for u in deleted_urls)
+    assert not any("customer-prod-control" in u for u in deleted_urls)
+    assert any(ge_res in u for u in deleted_urls)
+    assert len(summary["failures"]) == 1
+
+
+def test_adk_dockerfile_multistage_contract_and_offline_scaffold_smoke(tmp_path: pathlib.Path) -> None:
+    """Negative tests (B-12/B-25/B-10): final-stage USER check, scaffold offline pytest, and janitor skip_resources."""
+    for bad_name, content in (
+        ("root_group", 'FROM python:3.12-slim\nUSER root:root\nCMD ["adk"]\n'),
+        ("uid_zero", 'FROM python:3.12-slim\nUSER 0:1000\nCMD ["adk"]\n'),
+        ("var_user", 'FROM python:3.12-slim\nUSER ${APP_USER}\nCMD ["adk"]\n'),
+        ("multistage_missing_user", 'FROM python:3.12 AS builder\nUSER scion\nFROM python:3.12-slim\nCMD ["adk"]\n'),
+    ):
+        df = tmp_path / f"Dockerfile.{bad_name}"
+        df.write_text(content, encoding="utf-8")
+        assert validate_dockerfile_contract(df) != [], f"{bad_name} should fail"
+
+    smoke = subprocess.run(
+        [sys.executable, "-m", "pytest", "tests/test_agent_smoke.py", "-q"],
+        cwd=str(REPO_ROOT / "packs/adk/repo-scaffold"),
+        capture_output=True, text=True, check=False,
+    )
+    assert smoke.returncode == 0, smoke.stdout + smoke.stderr
+
+    now = dt.datetime(2026, 11, 24, 15, 0, tzinfo=dt.timezone.utc)
+    ge_items = [
+        {"name": "agents/reused-fresh", "displayName": "[CI] PR-5", "createTime": "2026-11-20T00:00:00Z", "updateTime": "2026-11-24T14:30:00Z"},
+        {"name": "agents/pinned-skip", "displayName": "[CI] PR-4", "createTime": "2026-11-20T00:00:00Z"},
+    ]
+    assert select_expired_ci_resources(ge_items, now, max_age_hours=4.0, skip_resources={"agents/pinned-skip"}) == []
+
+
+@pytest.mark.regression("HC-01")
+def test_adk_scaffold_defaults_and_gitignore() -> None:
+    """Locks in F16, F30, F31, and ADR-014 defaults across ADK and GECX repo scaffolds."""
+    cfg = (REPO_ROOT / "packs/adk/repo-scaffold/app/config.py").read_text(encoding="utf-8")
+    assert '"gemini-4-neon"' in cfg
+    assert "gemini-4-neon-high" not in cfg
+    assert '"app"' in cfg
+
+    gcloudignore = (REPO_ROOT / "packs/adk/repo-scaffold/.gcloudignore").read_text(encoding="utf-8")
+    assert ".agents/" in gcloudignore
+    assert ".git/" in gcloudignore
+
+    for pack in ("adk", "gecx"):
+        gi = (REPO_ROOT / f"packs/{pack}/repo-scaffold/.gitignore").read_text(encoding="utf-8")
+        assert ".scion/agents/" in gi
+
+
+@pytest.mark.regression("HC03-F4")
+def test_adk_repo_scaffold_ships_dynamic_agents_cli_a2a_surface() -> None:
+    """Verifies HC03-F4 evolved via ADR-014: dynamic A2A v0.3 compat via app/fast_api_app.py without static agent.json."""
+    scaffold = REPO_ROOT / "packs/adk/repo-scaffold"
+    a2a_py = (scaffold / "app/app_utils/a2a.py").read_text(encoding="utf-8")
+    fast_api_py = (scaffold / "app/fast_api_app.py").read_text(encoding="utf-8")
+    adapter_py = (scaffold / "app/app_utils/reasoning_engine_adapter.py").read_text(encoding="utf-8")
+    manifest_text = (scaffold / "agents-cli-manifest.yaml").read_text(encoding="utf-8")
+
+    assert "AgentCardBuilder" in a2a_py
+    assert "enable_v0_3_compat=True" in a2a_py
+    assert 'protocol_version="0.3"' in a2a_py
+    assert "APP_URL" in a2a_py
+    assert "attach_a2a_routes" in fast_api_py
+    assert "attach_reasoning_engine_routes" in fast_api_py
+    assert "/api/reasoning_engine" in adapter_py
+    assert "/api/stream_reasoning_engine" in adapter_py
+    assert "is_a2a: true" in manifest_text
+    assert 'app_name: "app"' in manifest_text
+    assert not (scaffold / "agent/agent.json").exists()
+
+    assert _resolve_agent_dir(scaffold, "") == "app"
+    bins, _, stacks, _ = detect_binaries_and_commands(scaffold)
+    assert "adk" in stacks
+    assert "agents-cli" in bins
+    with tempfile.TemporaryDirectory() as tmp:
+        legacy = pathlib.Path(tmp)
+        (legacy / "agent").mkdir()
+        assert _resolve_agent_dir(legacy, "") == "agent"
+        assert _resolve_agent_dir(scaffold, "custom_pkg") == "custom_pkg"
+
+
+@pytest.mark.regression("HC05-F6")
+def test_hc05_f6_adk_dockerfile_folds_optional_uv_lock_with_existing_files() -> None:
+    """Locks in HC05-F6: no standalone wildcard COPY uv.lock* line in packs/adk/repo-scaffold/Dockerfile."""
+    df_lines = (REPO_ROOT / "packs/adk/repo-scaffold/Dockerfile").read_text(encoding="utf-8").splitlines()
+    copy_lines = [ln.strip() for ln in df_lines if ln.strip().upper().startswith("COPY ")]
+    uv_lock_copies = [ln for ln in copy_lines if "uv.lock*" in ln]
+    assert len(uv_lock_copies) == 1
+    assert "pyproject.toml" in uv_lock_copies[0]
+
+
+@pytest.mark.regression("HC10-F7")
+def test_hc10_f7_adk_sandbox_gate_detaches_stdin_devnull(tmp_path: pathlib.Path) -> None:
+    """Confirms run_cli attaches stdin=DEVNULL so fresh-HOME ADK CLI prompts never hang."""
+    captured: dict[str, object] = {}
+
+    def fake_run(*args, **kwargs):
+        captured.update(kwargs)
+        return subprocess.CompletedProcess(args[0], 0, stdout="ok", stderr="")
+
+    with mock.patch.object(adk_sandbox_gate.subprocess, "run", side_effect=fake_run):
+        res = adk_sandbox_gate.run_cli(["echo", "ok"], {"PATH": "/usr/bin"}, tmp_path, timeout=30)
+
+    assert res.returncode == 0
+    assert captured.get("stdin") is subprocess.DEVNULL
+
+
+@pytest.mark.regression("HC10-F9")
+def test_hc10_f9_services_rejects_global_location_and_eval_config_pins_judge_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Confirms ADK session location helper never returns global and eval_config pins a real global judge model."""
+    services_src = (REPO_ROOT / "packs/adk/repo-scaffold/app/app_utils/services.py").read_text(encoding="utf-8")
+    assert "def _resolve_agent_engine_location()" in services_src
+    assert 'val.lower() != "global"' in services_src
+
+    namespace: dict[str, object] = {"os": __import__("os")}
+    fn_start = services_src.index("def _resolve_agent_engine_location()")
+    fn_end = services_src.index("@functools.cache", fn_start)
+    exec(services_src[fn_start:fn_end], namespace)
+    resolve_loc = namespace["_resolve_agent_engine_location"]
+
+    for key in ("ADK_AGENT_ENGINE_REGION", "AGENT_ENGINE_REGION", "CLOUD_RUN_REGION", "GOOGLE_CLOUD_REGION", "GOOGLE_CLOUD_LOCATION"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("GOOGLE_CLOUD_LOCATION", "global")
+    assert resolve_loc() == "us-central1"
+
+    monkeypatch.setenv("ADK_AGENT_ENGINE_REGION", "europe-west4")
+    assert resolve_loc() == "europe-west4"
+
+    eval_cfg = json.loads((REPO_ROOT / "packs/adk/repo-scaffold/evals/eval_config.json").read_text(encoding="utf-8"))
+    match_v2 = eval_cfg["criteria"]["final_response_match_v2"]
+    assert isinstance(match_v2, dict)
+    assert match_v2["judgeModelOptions"]["judgeModel"] == "gemini-4-neon"
+
+    deployer_delta = (REPO_ROOT / "packs/adk/templates/adk-deployer/delta.md").read_text(encoding="utf-8")
+    assert "ADK_AGENT_ENGINE_REGION" in deployer_delta
+    assert "GOOGLE_CLOUD_LOCATION=global" in deployer_delta
+
+
+@pytest.mark.regression("HC11-F4")
+def test_hc11_f4_f5_agent_engine_avoids_reserved_prefix_and_keeps_global_model_split(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Confirms ADK deployer avoids setting GOOGLE_CLOUD_AGENT_ENGINE_* while services reads runtime region."""
+    services_src = (REPO_ROOT / "packs/adk/repo-scaffold/app/app_utils/services.py").read_text(encoding="utf-8")
+    assert '"ADK_AGENT_ENGINE_REGION"' in services_src
+
+    namespace: dict[str, object] = {"os": __import__("os")}
+    fn_start = services_src.index("def _resolve_agent_engine_location()")
+    fn_end = services_src.index("@functools.cache", fn_start)
+    exec(services_src[fn_start:fn_end], namespace)
+    resolve_loc = namespace["_resolve_agent_engine_location"]
+
+    monkeypatch.delenv("GOOGLE_CLOUD_AGENT_ENGINE_LOCATION", raising=False)
+    monkeypatch.setenv("GOOGLE_CLOUD_LOCATION", "global")
+    monkeypatch.setenv("ADK_AGENT_ENGINE_REGION", "southamerica-east1")
+    assert resolve_loc() == "southamerica-east1"
+
+    prereqs = (REPO_ROOT / "deploy/ENTERPRISE_PREREQUISITES.md").read_text(encoding="utf-8")
+    assert "ADK_AGENT_ENGINE_REGION" in prereqs
+    assert "GOOGLE_CLOUD_LOCATION=global" in prereqs
+
+
+@pytest.mark.regression("HC11-F5")
+def test_remote_agent_engine_smoke_catches_403_empty_and_multi_event_errors() -> None:
+    """Confirms remote Agent Engine smoke fails closed on session 403, empty streams, and multi-event error_code."""
+    re_name = "projects/222222222222/locations/us-central1/reasoningEngines/1000000000000000004"
+
+    def ok_post(url: str, headers: dict[str, str], body: dict[str, object]) -> tuple[int, str]:
+        if url.endswith(":query"):
+            return 200, json.dumps({"output": {"id": "sess-123"}})
+        return 200, json.dumps({"content": {"parts": [{"text": "Status is operational."}]}})
+
+    ok, info = run_remote_agent_engine_smoke(re_name, "tok", "sbx-proj", post_fn=ok_post)
+    assert ok is True and info == "sess-123"
+
+    ok_403, err_403 = run_remote_agent_engine_smoke(
+        re_name, "tok", "sbx-proj",
+        post_fn=lambda u, h, b: (403, '{"error":{"code":403,"message":"Permission aiplatform.sessions.create denied"}}'),
+    )
+    assert ok_403 is False and "403" in err_403
+
+    ok_empty, err_empty = run_remote_agent_engine_smoke(
+        re_name, "tok", "sbx-proj",
+        post_fn=lambda u, h, b: (200, json.dumps({"output": {"id": "sess-456"}}) if u.endswith(":query") else ""),
+    )
+    assert ok_empty is False and "empty" in err_empty.lower()
+
+    err_404 = json.dumps({"error_code": "NOT_FOUND", "error_message": "404 NOT_FOUND: Publisher model gemini-4-neon not found in us-central1"})
+    ok_event = json.dumps({"content": {"parts": [{"text": "partial"}]}})
+    assert _stream_has_non_empty_content(err_404) is False
+    assert _stream_has_non_empty_content(f"data: {ok_event}\ndata: {err_404}\n") is False
+    assert _stream_has_non_empty_content(f"data: {ok_event}\n") is True
+
+    ok_multi, detail = run_remote_agent_engine_smoke(
+        re_name, "tok", "example-sbx",
+        post_fn=lambda u, h, b: (200, json.dumps({"output": {"id": "7701880318923374592"}}) if u.endswith(":query") else err_404),
+    )
+    assert ok_multi is False and "NOT_FOUND" in detail
+
+
+@pytest.mark.regression("ADV-v0.7.0-H1")
+def test_h1_skip_remote_smoke_requires_unit_test_env_and_never_emits_live_verified(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Confirms --skip-remote-smoke fails closed in prod and downgrades verdict even in unit tests (H1)."""
+    repo = tmp_path / "repo"
+    (repo / "evals" / "synthetic").mkdir(parents=True)
+    (repo / "evals" / "synthetic" / "smoke.evalset.json").write_text('{"eval_cases": []}\n', encoding="utf-8")
+    (repo / "app").mkdir()
+    out = tmp_path / "v.json"
+    commit = "b" * 40
+    re_name = "projects/111111111111/locations/us-central1/reasoningEngines/1000000000000000001"
+
+    monkeypatch.setenv("ADK_EVALUATOR_OAUTH_TOKEN", "tok")
+    monkeypatch.delenv("ADK_GATE_UNIT_TEST", raising=False)
+
+    rc_prod = adk_sandbox_gate.main([
+        "--repo-dir", str(repo), "--pr-number", "1", "--commit-sha", commit, "--mode", "sandbox-live",
+        "--phase", "evaluate", "--sandbox-project", "sbx", "--sandbox-project-number", "111111111111",
+        "--reasoning-engine", re_name, "--expected-evaluator-sa", "eval@sbx.iam.gserviceaccount.com",
+        "--skip-remote-smoke", "--verdict-out", str(out),
+    ])
+    assert rc_prod == 1
+    assert json.loads(out.read_text(encoding="utf-8"))["verdict"] == "verifier-blocked"
+
+    monkeypatch.setenv("ADK_GATE_UNIT_TEST", "1")
+    fake_eval = subprocess.CompletedProcess(["adk"], 0, stdout="Tests passed: 1\nTests failed: 0\n", stderr="")
+    with mock.patch.object(adk_sandbox_gate, "run_cli", return_value=fake_eval):
+        rc_test = adk_sandbox_gate.main([
+            "--repo-dir", str(repo), "--pr-number", "1", "--commit-sha", commit, "--mode", "sandbox-live",
+            "--phase", "evaluate", "--sandbox-project", "sbx", "--sandbox-project-number", "111111111111",
+            "--reasoning-engine", re_name, "--expected-evaluator-sa", "eval@sbx.iam.gserviceaccount.com",
+            "--skip-remote-smoke", "--verdict-out", str(out),
+        ])
+    assert rc_test == 0
+    assert json.loads(out.read_text(encoding="utf-8"))["verdict"] == "unit-test-verified"
+
+    forged = tmp_path / "forged.json"
+    forged.write_text(
+        json.dumps({
+            "schema_version": "1", "pack": "adk", "pr_number": 1, "commit_sha": commit, "diversity_profile": "cross-model",
+            "ephemeral_app_name": re_name, "ge_agent_resource": None, "evaluation_run_ids": [],
+            "expected_evaluator_sa": "eval@sbx.iam.gserviceaccount.com", "evals_tree_sha256": sha256_tree(repo / "evals"),
+            "gates_executed": ["l1:pytest", "l2:adk-eval"], "gates_skipped": ["l2:agent-engine-remote-smoke"],
+            "not_verifiable_surfaces": [], "verdict": "live-gcp-verified", "created_at_utc": "2026-11-26T23:00:00Z",
+        }),
+        encoding="utf-8",
+    )
+    errs = verify_verdict(
+        forged, VERDICT_SCHEMA, commit, repo / "evals", sandbox_project="sbx",
+        sandbox_project_number="111111111111", expected_evaluator_sa="eval@sbx.iam.gserviceaccount.com",
+        access_token="tok", fetch_fn=lambda url, t, p: (200, {"name": re_name, "displayName": f"[CI] PR-1-{commit[:7]}"}),
+        require_live=True,
+    )
+    assert any("l2:agent-engine-remote-smoke" in e for e in errs)
+
+
+@pytest.mark.regression("ADV-v0.7.0-M1")
+def test_m1_l1_l2_l3_remote_smoke_rejects_error_streams_bad_loc_http_errors_and_cleans_session() -> None:
+    """Confirms SSE parser rejects error payloads, validates loc, catches HTTPException, and deletes smoke session."""
+    assert _stream_has_non_empty_content('{"output":"Error: 403 PERMISSION_DENIED"}') is False
+    assert _stream_has_non_empty_content('{"text":"Internal Server Error"}') is False
+    assert _stream_has_non_empty_content('{"content":{"role":"model","parts":[{"text":"   "}]}}') is False
+    assert _stream_has_non_empty_content('{"content":{"role":"user","parts":[{"text":"Hello"}]}}') is False
+    assert _stream_has_non_empty_content('data: {"content":{"role":"model","parts":[{"text":"ok"}]}}\ndata: {"code":13,"message":"internal"}\n') is False
+    assert _stream_has_non_empty_content('data: {"content":{"role":"model","parts":[{"text":"ok"}]}}\ndata: [{"error":{"code":500,"message":"boom"}}]\n') is False
+    assert _stream_has_non_empty_content('data: {"content":{"role":"model","parts":[{"text":"ok"}]}}\nTraceback (most recent call last):\n') is False
+    assert _stream_has_non_empty_content(json.dumps([{"content": {"role": "model", "parts": [{"text": "Healthy"}]}}], indent=2)) is True
+    assert _stream_has_non_empty_content('event: message\ndata: {"content":{"role":"model","parts":[{"functionCall":{"name":"health_ping"}}]}}\n') is True
+
+    called = False
+
+    def fail_if_called(url, headers, body):
+        nonlocal called
+        called = True
+        return 200, ""
+
+    ok_loc, err_loc = run_remote_agent_engine_smoke("projects/sbx/locations/evil.com#/reasoningEngines/1", "tok", "sbx", post_fn=fail_if_called)
+    assert ok_loc is False and called is False and "Invalid ReasoningEngine location" in err_loc
+
+    with mock.patch("urllib.request.urlopen", side_effect=http.client.IncompleteRead(b"partial")):
+        code, msg = default_http_post("https://us-central1-aiplatform.googleapis.com/v1beta1/test", {}, {})
+    assert code == 0 and "IncompleteRead" in msg
+
+    methods: list[str] = []
+
+    def track_post(url: str, headers: dict[str, str], body: dict[str, object]) -> tuple[int, str]:
+        methods.append(str(body.get("class_method") or ""))
+        if body.get("class_method") == "async_create_session":
+            return 200, json.dumps({"output": {"id": "sess-999"}})
+        if body.get("class_method") == "async_stream_query":
+            return 200, json.dumps({"content": {"role": "model", "parts": [{"text": "All systems green."}]}})
+        return 200, "{}"
+
+    ok_clean, sess_id = run_remote_agent_engine_smoke(
+        "projects/111111111111/locations/us-central1/reasoningEngines/1000000000000000001",
+        "tok", "sbx", post_fn=track_post,
+    )
+    assert ok_clean is True and sess_id == "sess-999"
+    assert methods == ["async_create_session", "async_stream_query", "async_delete_session"]
+
+    assert _project_matches("foreign-proj", "sbx", "foreign-proj") is False
+    assert _project_matches("111111111111", "sbx", "111111111111") is True
+
+
+def test_ge_license_preflight_classifies_states_and_keeps_zero_pii_iam(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Confirms GE preflight separates IAM vs license gaps and adkSandboxDeployer stays Zero-PII."""
+    active_lc = "projects/222222222222/locations/global/licenseConfigs/example_ge_license_config"
+
+    def ready_http(method: str, url: str, headers: dict[str, str], body: object) -> tuple[int, dict[str, object]]:
+        if url.endswith("/licenseConfigs"):
+            return 200, {"licenseConfigs": [{"name": active_lc, "state": "ACTIVE"}]}
+        return 200, {"defaultLicenseConfig": active_lc, "enableLicenseAutoRegister": True}
+
+    res_ready = preflight_ge_registration("222222222222", "global", "tok", http_fn=ready_http)
+    assert res_ready["status"] == "READY" and res_ready["ready"] is True
+
+    res_none = preflight_ge_registration("222222222222", "global", "tok", http_fn=lambda m, u, h, b: (200, {"licenseConfigs": [{"name": active_lc, "state": "EXPIRED"}]}))
+    assert res_none["status"] == "NO_PROJECT_LICENSE" and res_none["ready"] is False
+
+    def auto_off_http(method: str, url: str, headers: dict[str, str], body: object) -> tuple[int, dict[str, object]]:
+        if url.endswith("/licenseConfigs"):
+            return 200, {"licenseConfigs": [{"name": active_lc, "state": "ACTIVE"}]}
+        return 200, {"defaultLicenseConfig": active_lc, "enableLicenseAutoRegister": False}
+
+    res_off = preflight_ge_registration("222222222222", "global", "tok", http_fn=auto_off_http)
+    assert res_off["status"] == "AUTO_REGISTER_DISABLED" and res_off["ready"] is False
+
+    assert preflight_ge_registration("222222222222", "global", "tok", http_fn=lambda m, u, h, b: (403, {"error": "PERMISSION_DENIED"}))["status"] == "IAM_DENIED"
+    assert classify_ge_registration_error(400, {"error": "an active Gemini Enterprise license is not available"}) == "LICENSE_REQUIRED"
+    assert classify_ge_registration_error(403, {"error": "PERMISSION_DENIED"}) == "IAM_DENIED"
+
+    monkeypatch.setenv("ADK_DEPLOYER_OAUTH_TOKEN", "tok")
+    with mock.patch.object(ge_export, "preflight_ge_registration", return_value=res_none):
+        assert ge_export.main(["preflight", "--project", "222222222222", "--location", "global"]) == 2
+        assert '"NO_PROJECT_LICENSE"' in capsys.readouterr().out
+    with mock.patch.object(ge_export, "preflight_ge_registration", return_value=res_ready):
+        assert ge_export.main(["preflight", "--project", "222222222222", "--location", "global"]) == 0
+        assert '"READY"' in capsys.readouterr().out
+
+    iam_tf = load_tf_tree(REPO_ROOT / "deploy/01-landing-zone", "iam*.tf")
+    dep_blocks = [b for _, n, b in iter_blocks(iam_tf, "resource", "google_project_iam_custom_role") if n == "adk_sandbox_deployer"]
+    assert len(dep_blocks) == 1
+    assert '"discoveryengine.licenseConfigs.list"' in dep_blocks[0]
+    assert '"discoveryengine.userStores.get"' in dep_blocks[0]
+    assert '"discoveryengine.userStores.listUserLicenses"' not in iam_tf
+
+    iso = tmp_path / "opt_adk_factory"
+    shutil.copytree(REPO_ROOT / "packs/adk/scripts", iso)
+    gcp_fde = tmp_path / "opt_gcp_fde"
+    shutil.copytree(REPO_ROOT / "scripts", gcp_fde / "scripts")
+    proc = subprocess.run(
+        [sys.executable, str(iso / "ge_export.py"), "preflight", "--help"],
+        cwd=str(tmp_path), env={"PATH": "/usr/bin:/bin", "PYTHONPATH": str(gcp_fde)},
+        capture_output=True, text=True, check=False,
+    )
+    assert proc.returncode == 0, f"Standalone container import failed: {proc.stderr}"
+    assert "--project" in proc.stdout

@@ -9,6 +9,8 @@ import html
 import re
 from typing import Any
 
+from scripts.lib.hillclimbing_matrix import normalize_run_metrics
+
 CORE_GATE_ORDER = [
     "M0.1", "M0.2", "M0.3", "M0.4", "M1.1", "M1.2", "M1.3",
     "M2.1", "M2.2", "M2.3", "M3.1", "M3.2", "M4.1", "M4.2",
@@ -48,9 +50,15 @@ def esc(val: Any) -> str:
 
 
 def short_run_code(run_id: str) -> str:
-    """Shortens HC-YYYY-MM-DD-NN identifiers into compact HC-NN chart labels."""
-    match = re.search(r"-(\d{2,3})$", run_id or "")
-    return f"HC-{match.group(1)}" if match else run_id
+    """Shortens HC-YYYY-MM-DD-NN as HC-NN and Q-YYYY-MM-DD-NN as Q-NN."""
+    match = re.match(r"^(HC|Q)-.*-(\d{2,3})$", run_id or "")
+    return f"{match.group(1)}-{match.group(2)}" if match else run_id
+
+
+def _chart_axis_code(run_id: str) -> str:
+    """Shortens HC-01 to 01 for dense X-axis ticks while preserving Q-01."""
+    code = short_run_code(run_id)
+    return code[3:] if code.startswith("HC-") else code
 
 
 def release_group_key(run: dict[str, Any]) -> str:
@@ -63,22 +71,36 @@ def build_program_summary(runs: list[dict[str, Any]]) -> dict[str, Any]:
     """Aggregates lifetime metrics across all recorded Hillclimbing qualification runs."""
     total_findings = sum(len(r.get("findings") or []) for r in runs)
     total_fixed = sum(1 for r in runs for f in (r.get("findings") or []) if str(f.get("status", "")).lower() == "fixed")
-    total_escapes = sum(int(r["core_v1"]["evolution_metrics"]["mock_to_reality_escape_rate"]["count"]) for r in runs)
-    total_residual = sum(float((r.get("teardown") or {}).get("residual_cost_usd", 0) or 0) for r in runs)
+    total_escapes = 0
+    for run in runs:
+        ev = run["evolution_metrics"] if str(run.get("schema_version") or "") == "2" else run["core_v1"]["evolution_metrics"]
+        total_escapes += int((ev.get("mock_to_reality_escape_rate") or {}).get("count", 0))
+    total_residual = sum(
+        float((r.get("teardown") or {}).get("residual_usd", (r.get("teardown") or {}).get("residual_cost_usd", 0)) or 0)
+        for r in runs
+    )
     latest, first = runs[-1], runs[0]
-    latest_ev, first_ev = latest["core_v1"]["evolution_metrics"], first["core_v1"]["evolution_metrics"]
+    latest_m, first_m = normalize_run_metrics(latest), normalize_run_metrics(first)
+    if str(latest.get("schema_version") or "") == "2":
+        latest_ev = latest["evolution_metrics"]
+        latest_end_pass = int(latest_ev["end_of_round_pass_count"])
+        latest_gate_count = int(latest_ev.get("executed_suites_count", latest_ev.get("executed_gates_count", 0)))
+    else:
+        latest_ev = latest["core_v1"]["evolution_metrics"]
+        latest_end_pass = int(latest_ev["end_of_round_pass_count"])
+        latest_gate_count = int(latest["core_v1"]["gate_count"])
     return {
         "total_runs": len(runs),
         "total_findings": total_findings,
         "total_fixed": total_fixed,
         "total_escapes": total_escapes,
         "total_residual_usd": total_residual,
-        "latest_fp_pct": float(latest_ev["cold_start_first_pass_rate_pct"]),
-        "baseline_fp_pct": float(first_ev["cold_start_first_pass_rate_pct"]),
-        "latest_end_pass": int(latest_ev["end_of_round_pass_count"]),
-        "latest_gate_count": int(latest["core_v1"]["gate_count"]),
-        "latest_showstoppers": int(latest_ev["manual_friction_count"]["showstoppers"]),
-        "baseline_showstoppers": int(first_ev["manual_friction_count"]["showstoppers"]),
+        "latest_fp_pct": latest_m["cold_start_first_pass_rate_pct"],
+        "baseline_fp_pct": first_m["cold_start_first_pass_rate_pct"],
+        "latest_end_pass": latest_end_pass,
+        "latest_gate_count": latest_gate_count,
+        "latest_showstoppers": latest_m["friction_showstoppers"],
+        "baseline_showstoppers": first_m["friction_showstoppers"],
     }
 
 
@@ -134,7 +156,7 @@ def render_trend_first_pass_svg(runs: list[dict[str, Any]]) -> str:
         tx = bx if b_idx == n - 1 else bx + 3
         parts.append(f'<text x="{tx:.1f}" y="{pad_t - 9}" text-anchor="{anchor}" font-size="10" font-weight="600" fill="currentColor" opacity="0.6">{esc(short_rel)}</text>')
 
-    coords = [(x_at(i), y_at(float(r["core_v1"]["evolution_metrics"]["cold_start_first_pass_rate_pct"]))) for i, r in enumerate(runs)]
+    coords = [(x_at(i), y_at(normalize_run_metrics(r)["cold_start_first_pass_rate_pct"])) for i, r in enumerate(runs)]
     poly = " ".join(f"{x:.1f},{y:.1f}" for x, y in coords)
     area = f"M {coords[0][0]:.1f},{pad_t + plot_h:.1f} " + " ".join(f"L {x:.1f},{y:.1f}" for x, y in coords) + f" L {coords[-1][0]:.1f},{pad_t + plot_h:.1f} Z"
     parts.append(f'<path d="{area}" fill="url(#fpAreaGrad)"/>')
@@ -143,10 +165,10 @@ def render_trend_first_pass_svg(runs: list[dict[str, Any]]) -> str:
     stride = 1 if n <= 18 else (2 if n <= 36 else 3)
     for i, (run, (x, y)) in enumerate(zip(runs, coords)):
         rid = run["run_id"]
-        pct = float(run["core_v1"]["evolution_metrics"]["cold_start_first_pass_rate_pct"])
-        short_lbl = short_run_code(rid).replace("HC-", "")
+        pct = normalize_run_metrics(run)["cold_start_first_pass_rate_pct"]
+        short_lbl = _chart_axis_code(rid)
         parts.append(
-            f'<g class="chart-pt" data-run="{esc(rid)}" onclick="selectRun(\'{esc(rid)}\')" style="cursor:pointer">'
+            f'<g class="chart-pt" data-run="{esc(rid)}" style="cursor:pointer">'
             f'<circle cx="{x:.1f}" cy="{y:.1f}" r="9" fill="transparent"/>'
             f'<circle class="pt-dot" cx="{x:.1f}" cy="{y:.1f}" r="4.2" fill="#ffffff" stroke="#1a73e8" stroke-width="2.2"/>'
             f'<title>{esc(rid)} ({esc(run.get("release_display", ""))}): {pct:.1f}% Cold-Start First-Pass</title></g>'
@@ -171,7 +193,7 @@ def render_trend_friction_svg(runs: list[dict[str, Any]]) -> str:
     svg_w, svg_h = pad_l + plot_w + pad_r, 224
     plot_h = svg_h - pad_t - pad_b
 
-    totals = [int(r["core_v1"]["evolution_metrics"]["manual_friction_count"]["total"]) for r in runs]
+    totals = [normalize_run_metrics(r)["friction_total"] for r in runs]
     max_val = max(totals + [4])
     y_cap = int(((max_val + 4) // 5) * 5) if max_val > 5 else max(5, max_val)
 
@@ -188,16 +210,16 @@ def render_trend_friction_svg(runs: list[dict[str, Any]]) -> str:
     base_y = pad_t + plot_h
     for i, run in enumerate(runs):
         rid = run["run_id"]
-        fric = run["core_v1"]["evolution_metrics"]["manual_friction_count"]
-        show, minor = int(fric["showstoppers"]), int(fric["minor"])
+        metrics = normalize_run_metrics(run)
+        show, minor = metrics["friction_showstoppers"], metrics["friction_minor"]
         tot = show + minor
         cx = pad_l + (i + 0.5) * (plot_w / max(1, n))
         bx = cx - bar_w / 2.0
         show_h = (show / max(1, y_cap)) * plot_h
         minor_h = (minor / max(1, y_cap)) * plot_h
-        short_lbl = short_run_code(rid).replace("HC-", "")
+        short_lbl = _chart_axis_code(rid)
 
-        parts.append(f'<g class="chart-bar" data-run="{esc(rid)}" onclick="selectRun(\'{esc(rid)}\')" style="cursor:pointer">')
+        parts.append(f'<g class="chart-bar" data-run="{esc(rid)}" style="cursor:pointer">')
         parts.append(f'<title>{esc(rid)}: {tot} total ({show} Showstoppers, {minor} Minor)</title>')
         if show > 0:
             parts.append(f'<rect x="{bx:.1f}" y="{base_y - show_h:.1f}" width="{bar_w}" height="{max(2.0, show_h):.1f}" rx="3" fill="#c5221f"/>')

@@ -26,4 +26,4 @@ Accidental commits of internal corporate links, sandbox project identifiers, bil
 - `scripts/sanitize-public-check.py`
 - `scripts/lib/sanitizer.py`
 - `build.sh`
-- `tests/test_sanitizer.py`
+- `tests/catalog_governance/test_schemas_cli_and_sanitizer.py`

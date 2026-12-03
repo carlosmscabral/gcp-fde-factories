@@ -14,7 +14,7 @@ usage() {
 Usage:
   ./build.sh --check <pack-dir>
   ./build.sh --release-kit <pack-dir> --out <output-dir>
-  ./build.sh --test
+  ./build.sh --test [--cov]
 EOF
   exit 2
 }
@@ -30,7 +30,25 @@ case "$ACTION" in
     exec "$PYTHON_BIN" "$REPO_ROOT/scripts/build.py" release-kit --pack "$2" --out "$4"
     ;;
   --test)
-    "$PYTHON_BIN" -m pytest -v "$REPO_ROOT/tests"
+    COV_ARGS=()
+    if [[ "${2:-}" == "--cov" ]] || { [[ "${CI:-false}" == "true" ]] && "$PYTHON_BIN" -c "import pytest_cov" >/dev/null 2>&1; }; then
+      if "$PYTHON_BIN" -c "import pytest_cov" >/dev/null 2>&1; then
+        COV_ARGS=(
+          --cov=scripts/lib
+          --cov=core-gcp-fde/scripts
+          --cov=packs/adk/scripts
+          --cov=packs/generic/scripts
+          --cov=packs/gecx/scripts
+          --cov-report=term-missing:skip-covered
+        )
+      elif [[ "${CI:-false}" == "true" ]]; then
+        echo "pytest-cov is mandatory in CI when running --cov." >&2
+        exit 2
+      elif [[ "${2:-}" == "--cov" ]]; then
+        echo "WARN: pytest-cov not installed in ${PYTHON_BIN} (running without --cov)." >&2
+      fi
+    fi
+    "$PYTHON_BIN" -m pytest -v ${COV_ARGS[@]+"${COV_ARGS[@]}"} "$REPO_ROOT/tests"
     exec "$PYTHON_BIN" -m pytest -v "$REPO_ROOT/packs/adk/repo-scaffold/tests"
     ;;
   *)
