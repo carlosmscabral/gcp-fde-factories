@@ -169,3 +169,33 @@ def test_compat_scion_preview5_pins_and_stage02_defaults() -> None:
     assert f'default     = "{expected_tag}"' in lite_vars
     assert f'default     = "{expected_sha}"' in lite_vars
     assert f'default     = "{expected_tag}"' in ha_vars
+
+
+@pytest.mark.regression("DEPS-HYGIENE")
+def test_docs_workflow_concurrency_and_dependabot_guardrails() -> None:
+    """Checks that docs.yml isolates PR concurrency and dependabot.yml groups and guards breaking bumps."""
+    docs_wf = yaml.safe_load((REPO_ROOT / ".github/workflows/docs.yml").read_text(encoding="utf-8"))
+    concurrency = docs_wf.get("concurrency") or {}
+    group_expr = str(concurrency.get("group", ""))
+    assert group_expr != "pages", "docs.yml must isolate PR concurrency so concurrent PR builds never cancel"
+    assert "pull_request.number" in group_expr
+
+    dep_cfg = yaml.safe_load((REPO_ROOT / ".github/dependabot.yml").read_text(encoding="utf-8"))
+    updates = dep_cfg.get("updates") or []
+    assert len(updates) >= 5
+    for entry in updates:
+        assert (entry.get("cooldown") or {}).get("default-days", 0) >= 7, (
+            f"dependabot entry {entry.get('package-ecosystem')} must declare a >=7-day cooldown"
+        )
+
+    by_dir = {entry.get("directory"): entry for entry in updates if "directory" in entry}
+    docs_npm = by_dir["/docs-site"]
+    assert "groups" in docs_npm
+    ignored_npm = {item["dependency-name"]: item["update-types"] for item in docs_npm.get("ignore", [])}
+    assert "version-update:semver-major" in ignored_npm["astro"]
+    assert "version-update:semver-minor" in ignored_npm["@astrojs/starlight"]
+
+    for docker_dir in ("/core-gcp-fde/images", "/scripts/delta-watcher"):
+        ignored_docker = {item["dependency-name"]: item["update-types"] for item in by_dir[docker_dir].get("ignore", [])}
+        assert "version-update:semver-minor" in ignored_docker["python"]
+        assert "version-update:semver-major" in ignored_docker["python"]
