@@ -173,7 +173,7 @@ def test_compat_scion_preview5_pins_and_stage02_defaults() -> None:
 
 @pytest.mark.regression("DEPS-HYGIENE")
 def test_docs_workflow_concurrency_and_dependabot_guardrails() -> None:
-    """Checks that docs.yml isolates PR concurrency and dependabot.yml groups and guards breaking bumps."""
+    """Checks that docs.yml isolates PR concurrency and dependabot.yml limits proactive updates to monthly Actions."""
     docs_wf = yaml.safe_load((REPO_ROOT / ".github/workflows/docs.yml").read_text(encoding="utf-8"))
     concurrency = docs_wf.get("concurrency") or {}
     group_expr = str(concurrency.get("group", ""))
@@ -182,20 +182,16 @@ def test_docs_workflow_concurrency_and_dependabot_guardrails() -> None:
 
     dep_cfg = yaml.safe_load((REPO_ROOT / ".github/dependabot.yml").read_text(encoding="utf-8"))
     updates = dep_cfg.get("updates") or []
-    assert len(updates) >= 5
-    for entry in updates:
-        assert (entry.get("cooldown") or {}).get("default-days", 0) >= 7, (
-            f"dependabot entry {entry.get('package-ecosystem')} must declare a >=7-day cooldown"
-        )
-
-    by_dir = {entry.get("directory"): entry for entry in updates if "directory" in entry}
-    docs_npm = by_dir["/docs-site"]
-    assert "groups" in docs_npm
-    ignored_npm = {item["dependency-name"]: item["update-types"] for item in docs_npm.get("ignore", [])}
-    assert "version-update:semver-major" in ignored_npm["astro"]
-    assert "version-update:semver-minor" in ignored_npm["@astrojs/starlight"]
-
-    for docker_dir in ("/core-gcp-fde/images", "/scripts/delta-watcher"):
-        ignored_docker = {item["dependency-name"]: item["update-types"] for item in by_dir[docker_dir].get("ignore", [])}
-        assert "version-update:semver-minor" in ignored_docker["python"]
-        assert "version-update:semver-major" in ignored_docker["python"]
+    assert len(updates) == 1, "dependabot.yml must keep only the monthly grouped github-actions entry"
+    actions_entry = updates[0]
+    assert actions_entry.get("package-ecosystem") == "github-actions"
+    assert (actions_entry.get("schedule") or {}).get("interval") == "monthly"
+    assert actions_entry.get("open-pull-requests-limit") == 1
+    assert (actions_entry.get("cooldown") or {}).get("default-days", 0) >= 14
+    assert "*" in ((actions_entry.get("groups") or {}).get("github-actions") or {}).get("patterns", [])
+    assert set(actions_entry.get("directories") or []) >= {
+        "/",
+        "/packs/gecx/repo-scaffold",
+        "/packs/adk/repo-scaffold",
+        "/packs/generic/repo-scaffold",
+    }

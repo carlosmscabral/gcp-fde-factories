@@ -1,5 +1,6 @@
-# Automated dependency update policy for GitHub Actions, Python, Docs Site npm packages, and Dockerfiles.
-# Uses 7-day cooldowns, PR grouping, and version-floor ignores to avoid noisy or breaking bumps.
+# Low-noise dependency update policy limited to monthly grouped GitHub Actions SHA refreshes.
+# Python, Docker, and Docs Site upgrades follow planned compat.yaml windows and upstream-drift-watch.yml.
+# Native GitHub Dependabot Security Alerts still surface real CVEs across all ecosystems.
 version: 2
 updates:
   - package-ecosystem: "github-actions"
@@ -9,78 +10,12 @@ updates:
       - "/packs/adk/repo-scaffold"
       - "/packs/generic/repo-scaffold"
     schedule:
-      interval: "weekly"
-    open-pull-requests-limit: 5
+      interval: "monthly"
+    open-pull-requests-limit: 1
     cooldown:
-      default-days: 7
+      default-days: 14
     groups:
       github-actions:
         patterns:
           - "*"
     labels: ["dependencies", "ci"]
-
-  - package-ecosystem: "pip"
-    directory: "/"
-    schedule:
-      interval: "weekly"
-    open-pull-requests-limit: 5
-    cooldown:
-      default-days: 7
-    groups:
-      python-minor-and-patch:
-        update-types:
-          - "minor"
-          - "patch"
-        patterns:
-          - "*"
-    labels: ["dependencies", "python"]
-
-  - package-ecosystem: "npm"
-    directory: "/docs-site"
-    schedule:
-      interval: "weekly"
-    open-pull-requests-limit: 5
-    cooldown:
-      default-days: 7
-    groups:
-      docs-site-minor-and-patch:
-        update-types:
-          - "minor"
-          - "patch"
-        patterns:
-          - "*"
-    ignore:
-      # Astro and Starlight majors require coordinated peer-dependency and CSS specificity upgrades.
-      - dependency-name: "astro"
-        update-types: ["version-update:semver-major"]
-      - dependency-name: "@astrojs/starlight"
-        update-types: ["version-update:semver-major", "version-update:semver-minor"]
-      - dependency-name: "starlight-links-validator"
-        update-types: ["version-update:semver-major", "version-update:semver-minor"]
-    labels: ["dependencies", "docs"]
-
-  - package-ecosystem: "docker"
-    directory: "/core-gcp-fde/images"
-    schedule:
-      interval: "weekly"
-    open-pull-requests-limit: 3
-    cooldown:
-      default-days: 7
-    ignore:
-      # Keep base runtime pinned to Python 3.12 patch and digest refreshes for CI and pack parity.
-      - dependency-name: "python"
-        update-types: ["version-update:semver-major", "version-update:semver-minor"]
-    labels: ["dependencies", "docker"]
-
-  - package-ecosystem: "docker"
-    directory: "/scripts/delta-watcher"
-    schedule:
-      interval: "weekly"
-    open-pull-requests-limit: 3
-    cooldown:
-      default-days: 7
-    ignore:
-      # Keep delta-watcher pinned to Python 3.12 patch and digest refreshes for base.Dockerfile parity.
-      - dependency-name: "python"
-        update-types: ["version-update:semver-major", "version-update:semver-minor"]
-    labels: ["dependencies", "docker"]
