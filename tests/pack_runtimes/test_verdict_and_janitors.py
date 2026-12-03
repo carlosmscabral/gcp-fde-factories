@@ -725,3 +725,43 @@ def test_q04_a_f1_ces_errored_golden_run_fails_closed_in_gate_and_verifier() -> 
     assert verify_ces_runs(verdict_ces, "sbx", "ci-eval@sbx.iam.gserviceaccount.com", "tok", fetch_for(passed_run)) == []
     errs_partial = verify_ces_runs(verdict_ces, "sbx", "ci-eval@sbx.iam.gserviceaccount.com", "tok", fetch_for(partial_run))
     assert any("passed 1 of 2" in e for e in errs_partial)
+
+
+@pytest.mark.regression("Q04-A-F4")
+def test_q04_a_f4_gke_bootstrap_rbac_denials_counted_separately_but_scion_namespace_flagged(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Locks Q04-A-F4: GKE-managed bootstrap RBAC denials (status code 7) never block INV-18 and never hide.
+
+    Live Q-04 Agent A S4 cluster creation produced 207 k8s_cluster audit denials from kubelet-nodepool-bootstrap,
+    kube-system controllers, and gmp-system. A denial for a scion workload KSA must stay unexpected.
+    """
+    mod = _load_script("audit_silent_403_q04", "scripts/audit-silent-403.py")
+
+    def k8s_denial(principal: str, method: str) -> dict[str, Any]:
+        return {
+            "timestamp": "2026-12-03T18:49:43Z", "severity": "WARNING", "resource": {"type": "k8s_cluster"},
+            "protoPayload": {"methodName": method, "authenticationInfo": {"principalEmail": principal},
+                             "status": {"code": 7, "message": "forbidden"}},
+        }
+
+    platform = [
+        k8s_denial("kubelet-nodepool-bootstrap", "io.k8s.certificates.v1.certificatesigningrequests.create"),
+        k8s_denial("system:serviceaccount:kube-system:replicaset-controller", "io.k8s.core.v1.pods.create"),
+        k8s_denial("system:serviceaccount:gmp-system:operator", "io.k8s.admissionregistration.v1.validatingwebhookconfigurations.delete"),
+    ]
+    workload = k8s_denial("system:serviceaccount:scion:scion-hub", "io.k8s.core.v1.serviceaccounts.list")
+    assert all(mod.is_gke_platform_denial(e) for e in platform)
+    assert not mod.is_gke_platform_denial(workload)
+    assert not mod.is_gke_platform_denial({**platform[0], "resource": {"type": "audited_resource"}})
+    findings = mod.classify_log_entries([*platform, workload])
+    assert [f["principal"] for f in findings] == ["system:serviceaccount:scion:scion-hub"]
+
+    monkeypatch.setattr(mod, "_resolve_token", lambda _: "tok")
+    monkeypatch.setattr(mod, "fetch_project_denial_entries", lambda proj, since, tok: platform)
+    assert mod.main(["--projects", "demo-hub"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["total_gke_platform_denials"] == 3 and report["projects"]["demo-hub"]["gke_platform_denials"] == 3
+    monkeypatch.setattr(mod, "fetch_project_denial_entries", lambda proj, since, tok: [*platform, workload])
+    assert mod.main(["--projects", "demo-hub"]) == 1
+    assert json.loads(capsys.readouterr().out)["total_unexpected_denials"] == 1

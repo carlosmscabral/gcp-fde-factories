@@ -109,7 +109,7 @@ The operator records ingestion evidence under suite `S5` and negative IAM eviden
 | **Read-only view queries** | Query `v_po_weekly_summary` and `v_flaky_tests_30d` as `kaizen_viewer` (requires `enable_kaizen_gcp_obs = true`). | Both queries succeed. `kaizen_viewer` performs zero writes. |
 | **Negative Split-SA probes** | Attempt a table write as `worker` and as `kaizen_viewer`. Attempt a table delete and a schema update as `analytics_writer`. | Every attempt returns HTTP `403`. |
 | **Staging cleanup** | List the tables in `<dataset>_staging` after all exports. | The table count is `0`. |
-| **Silent denial audit** | Wait about 3 minutes after the last probe. Run `scripts/audit-silent-403.py` with one `--probe-principal` per probe service account (`INV-18`). | The audit reports zero unexpected denials. Probe denials appear under `probe_findings` because the audit counts status code `7` (`Q03-F3`). |
+| **Silent denial audit** | Wait about 3 minutes after the last probe. Run `scripts/audit-silent-403.py` with one `--probe-principal` per probe service account (`INV-18`). | The audit reports zero unexpected denials. Probe denials appear under `probe_findings` because the audit counts status code `7` (`Q03-F3`). GKE bootstrap RBAC denials appear under `gke_platform_denials` (`Q04-A-F4`). |
 
 The duplicate-key query below checks `pr_verdicts`.
 The operator applies the same pattern to the other core tables with their `MERGE` keys from `scripts/lib/bq_schema.py`.
