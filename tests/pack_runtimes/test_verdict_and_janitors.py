@@ -685,3 +685,43 @@ def test_verdict_optional_issue_number_and_tokenomics_summary_non_blocking(tmp_p
     gen_data = json.loads(out_json.read_text(encoding="utf-8"))
     assert gen_data["ok"] is True and "issue_number" not in gen_data and "tokenomics_summary" not in gen_data
     assert "WARNING:" in res.stderr
+
+
+@pytest.mark.regression("Q04-A-F1")
+def test_q04_a_f1_ces_errored_golden_run_fails_closed_in_gate_and_verifier() -> None:
+    """Locks Q04-A-F1: a COMPLETED CES run whose only case errored must not pass the gate or the CI verifier.
+
+    The live Q-04 S3 attempt 1 returned progress {"totalCount": 1, "errorCount": 1} with no failedCount and
+    no passedCount, because CES v1beta omits zero-valued counters. Both checks accepted it before the fix.
+    """
+    errored_run = {
+        "name": "projects/sbx/locations/us/apps/app-1/evaluationRuns/r1", "state": "COMPLETED",
+        "progress": {"totalCount": 1, "errorCount": 1}, "initiatedBy": "ci-eval@sbx.iam.gserviceaccount.com",
+    }
+    passed_run = dict(errored_run, progress={"totalCount": 1, "completedCount": 1, "passedCount": 1})
+    partial_run = dict(errored_run, progress={"totalCount": 2, "completedCount": 2, "passedCount": 1})
+
+    ok, _, reasons = evaluate_rest_runs([errored_run], "ci-eval@sbx.iam.gserviceaccount.com")
+    assert ok is False and any("errored case" in r for r in reasons)
+    ok_pass, names, reasons_pass = evaluate_rest_runs([passed_run], "ci-eval@sbx.iam.gserviceaccount.com")
+    assert ok_pass is True and names == [errored_run["name"]] and reasons_pass == []
+
+    verdict_ces = {
+        "pack": "gecx", "pr_number": 3, "commit_sha": "c" * 40,
+        "ephemeral_app_name": "projects/sbx/locations/us/apps/app-1",
+        "evaluation_run_ids": [errored_run["name"]],
+        "expected_evaluator_sa": "ci-eval@sbx.iam.gserviceaccount.com",
+    }
+
+    def fetch_for(run: dict) -> Any:
+        def _fetch(url: str, tok: str, proj: str) -> tuple[int, dict]:
+            if url.endswith("/evaluationRuns"):
+                return 200, {"evaluationRuns": [run]}
+            return 200, {"name": "projects/sbx/locations/us/apps/app-1", "displayName": f"[CI] PR-3-{'c' * 7}-gecx-eval-tester"}
+        return _fetch
+
+    errs = verify_ces_runs(verdict_ces, "sbx", "ci-eval@sbx.iam.gserviceaccount.com", "tok", fetch_for(errored_run))
+    assert any("errored case" in e for e in errs)
+    assert verify_ces_runs(verdict_ces, "sbx", "ci-eval@sbx.iam.gserviceaccount.com", "tok", fetch_for(passed_run)) == []
+    errs_partial = verify_ces_runs(verdict_ces, "sbx", "ci-eval@sbx.iam.gserviceaccount.com", "tok", fetch_for(partial_run))
+    assert any("passed 1 of 2" in e for e in errs_partial)

@@ -30,7 +30,7 @@ This skill adapts the Apache-2.0 `cxas-agent-foundry` scripts vendored at `${GEC
 3. Invoke the split-SA runner (`packs/gecx/scripts/gecx-eval-runner.sh`), which runs:
    - Deployer SA: `cxas --no-input push` + `cxas --no-input push-eval --app-name <app> --file <yaml>`
    - Evaluator SA: `cxas --no-input test-tools --app-name <app> --test-file <yaml>` + `cxas --no-input run --app-name <app> --eval-type all --wait`
-   - Evaluator SA: independent `GET /v1beta/<app>/evaluationRuns` readback enforcing `totalCount > 0` and `failedCount == 0`.
+   - Evaluator SA: independent `GET /v1beta/<app>/evaluationRuns` readback enforcing `totalCount > 0`, `failedCount == 0`, and `errorCount == 0` (live CES omits zero counters and reports crashed cases only as `errorCount`).
 - source: canaries/gecx/cxas_1.11.0_cli_contract.json
 
 ## 4. Using Foundry Reference Docs and Analysis Scripts

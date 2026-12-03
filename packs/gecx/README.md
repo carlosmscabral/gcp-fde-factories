@@ -74,7 +74,7 @@ sequenceDiagram
     Runner->>Eval: Run cxas test-tools and cxas run eval-type all wait
     Eval->>CES: Execute tool tests, goldens, and synthetic audio
     Eval->>CES: GET /v1beta/app/evaluationRuns
-    CES-->>Eval: Confirm totalCount > 0 and failedCount == 0
+    CES-->>Eval: Confirm totalCount > 0, failedCount == 0, and errorCount == 0
     Eval-->>Runner: Write validated .factory/verdicts/pr-N.json
     CI->>CES: Independent GET app + evaluationRuns (inside pinned image)
     CES-->>CI: Confirm [CI] PR-N-sha7 binding & initiatedBy == Evaluator SA
