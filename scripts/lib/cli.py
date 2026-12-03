@@ -151,7 +151,12 @@ def _build_parser() -> argparse.ArgumentParser:
     p_pre.add_argument("--out-dir", type=pathlib.Path, default=None)
     p_pre.add_argument("--json", action="store_true", dest="as_json")
 
-    for cmd_name, help_txt in (("onboard", "Delegate to factory_onboard.py."), ("kaizen", "Delegate to kaizen_collect.py."), ("verify-verdict", "Delegate to verify-verdict.py.")):
+    for cmd_name, help_txt in (
+        ("onboard", "Delegate to factory_onboard.py."),
+        ("kaizen", "Delegate to kaizen_collect.py."),
+        ("verify-verdict", "Delegate to verify-verdict.py."),
+        ("sync-upstreams", "Delegate to sync-upstreams.py."),
+    ):
         sub.add_parser(cmd_name, help=help_txt).add_argument("args", nargs=argparse.REMAINDER)
     return parser
 
@@ -189,7 +194,12 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.cmd == "prereqs":
         return _handle_prereqs(repo_root, args)
-    script_map = {"onboard": "core-gcp-fde/scripts/factory_onboard.py", "kaizen": "core-gcp-fde/scripts/kaizen_collect.py", "verify-verdict": "scripts/verify-verdict.py"}
+    script_map = {
+        "onboard": "core-gcp-fde/scripts/factory_onboard.py",
+        "kaizen": "core-gcp-fde/scripts/kaizen_collect.py",
+        "verify-verdict": "scripts/verify-verdict.py",
+        "sync-upstreams": "scripts/sync-upstreams.py",
+    }
     return _run_python_script(repo_root, script_map[args.cmd], [a for a in args.args if a != "--"]) if args.cmd in script_map else 2
 
 

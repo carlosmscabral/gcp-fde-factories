@@ -7,6 +7,7 @@ on:
   pull_request:
   push:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -42,11 +43,12 @@ jobs:
       - name: Run unit tests (catalog + ADK scaffold smoke tests)
         run: ./build.sh --test --cov
 
-      - name: Verify contract canaries (Scion + GECX CLI + ADK GE Export) and dashboard sync
+      - name: Verify contract canaries (Scion + GECX CLI + ADK GE Export + Phase 2 Benchmarks) and dashboard sync
         run: |
           python3 canaries/scion/check_cli_contract.py
           python3 canaries/gecx/check_cli_contract.py
           python3 canaries/adk/check_ge_contract.py
+          python3 canaries/benchmarks/check_benchmark_catalog.py
           python3 scripts/render-hillclimbing-report.py --check
 
       - name: Lint Python and validate syntax across all shell and Python files

@@ -154,6 +154,12 @@ const REFERENCE_DOCS = [
     description: 'Carta de qualificação E2E live no GCP, scorecard e disciplina de teardown até $0.',
   },
   {
+    slug: 'guias/upgrade-and-maintenance',
+    sourceRel: 'docs/UPGRADE_AND_MAINTENANCE.md',
+    title: 'Upgrades, Workarounds & Destilação',
+    description: 'Sincronização semanal de upstreams, gate de promoção em 2 etapas, TTL de workarounds e destilação de campo.',
+  },
+  {
     slug: 'guias/adrs',
     sourceRel: 'docs/adr/README.md',
     title: 'Índice de Architecture Decision Records (ADRs)',

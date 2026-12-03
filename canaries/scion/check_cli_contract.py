@@ -39,8 +39,12 @@ FORBIDDEN_FLAGS: dict[str, tuple[str, ...]] = {
 }
 
 
-def check_contract_snapshot(snapshot_path: pathlib.Path, contract_path: pathlib.Path) -> list[str]:
-    """Verifies required and forbidden flags against the committed Scion snapshot and contract."""
+def check_contract_snapshot(
+    snapshot_path: pathlib.Path,
+    contract_path: pathlib.Path,
+    compat_path: pathlib.Path | None = None,
+) -> list[str]:
+    """Verifies required and forbidden flags against the committed Scion snapshot, contract, and compat.yaml."""
     snap = json.loads(snapshot_path.read_text(encoding="utf-8"))
     contract = json.loads(contract_path.read_text(encoding="utf-8"))
     errors: list[str] = []
@@ -49,6 +53,12 @@ def check_contract_snapshot(snapshot_path: pathlib.Path, contract_path: pathlib.
         errors.append(
             f"Snapshot version '{snap.get('version')}' != cli_contract.json scion_version '{contract.get('scion_version')}'."
         )
+    if compat_path and compat_path.is_file():
+        m_pin = re.search(r"/releases/download/([^/]+)/", compat_path.read_text(encoding="utf-8"))
+        if m_pin and m_pin.group(1) != contract.get("scion_version"):
+            errors.append(
+                f"cli_contract.json scion_version '{contract.get('scion_version')}' != compat.yaml pin '{m_pin.group(1)}'."
+            )
 
     subcommands = snap.get("subcommands") or {}
     for cmd_key, req_flags in REQUIRED_FLAGS.items():
@@ -109,7 +119,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--live-scion", default="", help="Optional path to live scion binary.")
     args = parser.parse_args(argv)
 
-    errors = check_contract_snapshot(args.snapshot, args.contract)
+    compat_path = base_dir.parent.parent / "compat.yaml"
+    errors = check_contract_snapshot(args.snapshot, args.contract, compat_path=compat_path)
     if args.live_scion:
         errors.extend(check_live_cli(args.live_scion))
     if errors:

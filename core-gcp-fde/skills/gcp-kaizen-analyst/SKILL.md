@@ -31,3 +31,9 @@ description: Closed-loop Kaizen diagnostics using 0-token telemetry, 4-step inte
 - Never propose edits inside `vendor/agent-team/` or `vendor/agents-cli/`. Tag upstream root causes `[UPSTREAM-CANDIDATE]` and track urgent `delta.md` overrides in `WORKAROUNDS.yaml` (90-day TTL).
 - Output Contract Override (supersedes upstream `investigator` `research.md`): write `/scion-volumes/scratchpad/kaizen-reports/<YYYY-MM-DD>.md`, append structured JSON proposals validating against `schemas/kaizen-proposal.schema.json` to `/scion-volumes/scratchpad/kaizen-proposals.jsonl`, and publish as a Scion Artifact when enabled. All changes wait for human approval.
 - source: https://cloud.google.com/architecture/framework/operational-excellence
+
+## 5. Promote Recurring Field Learnings (Layer 3 -> Layer 1/2)
+- When a structural guardrail, runtime trap, or verification check recurs across two or more customer engagements, tag the proposal `[CATALOG-CANDIDATE]` instead of leaving the fix isolated in one customer overlay.
+- Strip all customer names, project IDs, internal URLs, and proprietary snippets before emitting a `[CATALOG-CANDIDATE]` brief (`ADR-011` clean-room rule).
+- Include a verifiable public `source:` URL or `canaries/` test path plus exact `budget_impact_lines` so maintainers can land the sanitized rule via a weekly `kaizen/field-digest-YYYY-WW` pull request (`docs/UPGRADE_AND_MAINTENANCE.md`).
+- source: https://cloud.google.com/architecture/framework/operational-excellence

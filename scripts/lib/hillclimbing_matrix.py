@@ -168,18 +168,13 @@ def compute_coverage_freshness(
     return matrix
 
 
-def validate_v2_run(
-    run: dict[str, Any],
-    schema_path: pathlib.Path | None = None,
-) -> list[str]:
+def validate_v2_run(run: dict[str, Any], schema_path: pathlib.Path | None = None) -> list[str]:
     """Validates a schema_version '2' ledger entry against schema, arithmetic invariants, and suite checks."""
-    target = schema_path or (_REPO_ROOT / "schemas" / "qualification-run.schema.json")
-    errors = validate_against_schema(run, target)
+    errors = validate_against_schema(run, schema_path or (_REPO_ROOT / "schemas" / "qualification-run.schema.json"))
     if errors:
         return errors
 
-    suites = run["suites"]
-    ev = run["evolution_metrics"]
+    suites, ev = run["suites"], run["evolution_metrics"]
     not_run_cnt = sum(1 for item in suites.values() if item["status"] == "NOT_RUN")
     exec_cnt = len(suites) - not_run_cnt
     if ev["not_run_suites_count"] != not_run_cnt or ev["executed_suites_count"] != exec_cnt:
@@ -187,16 +182,13 @@ def validate_v2_run(
     if ev["cold_start_first_pass_count"] > exec_cnt or ev["end_of_round_pass_count"] > exec_cnt:
         errors.append("evolution_metrics pass counts exceed executed_suites_count.")
     if exec_cnt > 0:
-        exp_fp = (ev["cold_start_first_pass_count"] * 100.0) / exec_cnt
-        exp_end = (ev["end_of_round_pass_count"] * 100.0) / exec_cnt
-        if abs(ev["cold_start_first_pass_rate_pct"] - exp_fp) > 0.2:
+        if abs(ev["cold_start_first_pass_rate_pct"] - (ev["cold_start_first_pass_count"] * 100.0) / exec_cnt) > 0.2:
             errors.append("cold_start_first_pass_rate_pct does not match count / executed_suites_count.")
-        if abs(ev["end_of_round_pass_rate_pct"] - exp_end) > 0.2:
+        if abs(ev["end_of_round_pass_rate_pct"] - (ev["end_of_round_pass_count"] * 100.0) / exec_cnt) > 0.2:
             errors.append("end_of_round_pass_rate_pct does not match count / executed_suites_count.")
-    fr = ev["manual_friction_count"]
+    fr, esc = ev["manual_friction_count"], ev["mock_to_reality_escape_rate"]
     if fr["total"] != fr["showstoppers"] + fr["minor"]:
         errors.append("manual_friction_count.total must equal showstoppers + minor.")
-    esc = ev["mock_to_reality_escape_rate"]
     if esc["count"] != len(esc["finding_ids"]):
         errors.append("mock_to_reality_escape_rate.count must equal len(finding_ids).")
 
@@ -206,6 +198,14 @@ def validate_v2_run(
             missing = [tok for tok in SUITE_REQUIRED_CHECK_TOKENS[sid] if tok not in checks_blob]
             if missing:
                 errors.append(f"Suite {sid} status {info['status']} requires check tokens: {missing}.")
+
+    qm = run.get("quality_metrics")
+    bench_path = _REPO_ROOT / "canaries" / "benchmarks" / "tasks.yaml"
+    if isinstance(qm, dict) and bench_path.is_file():
+        tasks = (yaml.safe_load(bench_path.read_text(encoding="utf-8")) or {}).get("tasks") or []
+        known_ids = {str(t.get("task_id") or "") for t in tasks if isinstance(t, dict)}
+        if str(qm.get("task_id") or "") not in known_ids:
+            errors.append(f"quality_metrics.task_id '{qm.get('task_id')}' is not registered in canaries/benchmarks/tasks.yaml.")
     return errors
 
 
