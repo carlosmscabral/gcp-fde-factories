@@ -171,7 +171,7 @@ Pick your pack during `/grill-me`. All packs build into **100% offline Release K
 
 - **Zero Static Keys:** agents authenticate to GCP through Scion Hub (`assign` + Policy Troubleshooter in `enforce` mode) with 1 h OAuth tokens; GitHub Actions uses keyless **WIF OIDC**.
 - **Split-SA Isolation:** code authors (`worker` — `vertexInferencePredict` only) cannot deploy; `deployer` cannot evaluate (`evaluator`); `janitor` never enters the Hub; **`DEV / HML / PRD` never enter the Hub**.
-- **Semantic Vertex AI Routing:** generic tiers (`small`, `medium`, `large`, `extra-large`) + `thinking_level (0–100)` with no hardcoded model versions. Day-1 default is **`cross-model`** (100% Vertex AI Gemini 1P); **`cross-vendor`** (Gemini writes, Claude Opus on Model Garden reviews) is *fail-closed* opt-in.
+- **Semantic Vertex AI Routing:** generic tiers (`small`, `medium`, `large`, `extra-large`) + `thinking_level (0–100)` with no hardcoded model versions for authors. Day-1 default is **`cross-model`** (100% Vertex AI Gemini 1P, with the reviewer on **another model family** pinned in `compat.yaml` behind a *fail-closed* gate — [ADR-025](docs/adr/ADR-025-cross-model-review-premise.md)); **`cross-vendor`** (Gemini writes, Claude Opus on Model Garden reviews) is *fail-closed* opt-in.
 
 <details>
 <summary><strong>See Split-SA Security diagram &amp; Vertex AI Model Matrix</strong></summary>
@@ -182,7 +182,7 @@ Pick your pack during `/grill-me`. All packs build into **100% offline Release K
 
 | Profile (`diversity_profile`) | Default? | Builder / Architect | Reviewer / Security | GCP Prerequisite |
 | :--- | :---: | :--- | :--- | :--- |
-| **`cross-model`** | **Yes (Day 1)** | `antigravity-vertex` · `extra-large` (`100`) | `antigravity-vertex` · `large` (`100`) | Gemini 1P only (`claude_model_garden_enabled: false`) |
+| **`cross-model`** | **Yes (Day 1)** | `antigravity-vertex` · `extra-large` (`100`) | `antigravity-vertex` · `models.antigravity_reviewer_alt` (`100`, another model family, `INV-24` gate) | Gemini 1P only (`claude_model_garden_enabled: false`) |
 | **`cross-vendor`** | Opt-In | `antigravity-vertex` · `extra-large` (`100`) | `claude-vertex` · `large` (`75`) | Manual Claude enablement in Vertex Model Garden (`fail-closed`) |
 | **`single-family`** | Lab | `antigravity-vertex` · `extra-large` (`100`) | Same family (human warning in PR) | Gemini 1P only |
 
@@ -235,8 +235,8 @@ Idle agents run with `auto_suspend_idle: true`, the **External Delta Watcher** p
 | Resource | Description |
 | :--- | :--- |
 | **[🔐 Landing Zone & Org Policies](docs/CUSTOMER_LANDING_ZONE_REQUIREMENTS.md)** | 3/2/1-project topologies, API matrix, Custom Roles, Split-SA, `fde-factory prereqs`, and [Enterprise Checklist](deploy/ENTERPRISE_PREREQUISITES.md). |
-| **[📐 24 Architecture Decision Records (`ADR-001`–`ADR-024`)](docs/adr/README.md)** | Traceable decisions across IAM, Vertex AI, native ADK, Wave-2 onboarding, Delta Watcher, container lockdown, upstream-first FinOps, the `L0`–`L3` pyramid (`ADR-022`), work-item anchoring & per-PR Tokenomics (`ADR-023`), and the opt-in BigQuery Analytical Plane (`ADR-024`). |
-| **[⚖️ 23 Architectural Invariants (`INV-01`–`INV-23`)](docs/INVARIANTS.md)** | Verifiable contracts linking ADRs, enforcing code paths, and automated domain test suites. |
+| **[📐 25 Architecture Decision Records (`ADR-001`–`ADR-025`)](docs/adr/README.md)** | Traceable decisions across IAM, Vertex AI, native ADK, Wave-2 onboarding, Delta Watcher, container lockdown, upstream-first FinOps, the `L0`–`L3` pyramid (`ADR-022`), work-item anchoring & per-PR Tokenomics (`ADR-023`), and the opt-in BigQuery Analytical Plane (`ADR-024`). |
+| **[⚖️ 24 Architectural Invariants (`INV-01`–`INV-24`)](docs/INVARIANTS.md)** | Verifiable contracts linking ADRs, enforcing code paths, and automated domain test suites. |
 | **[🏔️ Tiered Qualification & Hillclimbing (`HC-01`–`HC-16` & `Q-01`–`Q-04`)](docs/HILLCLIMBING_CHARTER.md)** | `L0`–`L3` pyramid, `$0` `L1` smoke (`scripts/ci-l1-smoke.sh`), `S1`–`S6` Freshness Matrix (`6/6 FRESH`), Phase 2 benchmarks (`canaries/benchmarks/tasks.yaml`: `BM-ADK-01` and `BM-GENERIC-01` Pass@1), and 20 live GCP campaigns with `$0` residual ([Interactive HTML Dashboard](https://carlosmscabral.github.io/gcp-fde-factories/interactive/hillclimbing-dashboard.html)). |
 | **[🧪 Contributing & Local Validation (`CONTRIBUTING.md`)](CONTRIBUTING.md)** | Local `uv` + `build.sh` setup, offline test suite execution, offline Release Kit packaging, and local Docs Site build. |
 | **Repository Layers** | [`core-gcp-fde/`](core-gcp-fde/README.md) · [`deploy/`](deploy/README.md) · [`schemas/`](schemas/README.md) · [`canaries/`](canaries/README.md) · [`docs/specs/`](docs/specs/SPEC_KAIZEN_AND_BROWNFIELD_ONBOARDING.md) |

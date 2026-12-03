@@ -26,6 +26,7 @@ harnesses:
   vertex_gemini_location: "global"
   vertex_claude_region: "global"
 
+# Reviewer roles use compat.yaml models.antigravity_reviewer_alt (cross-model premise, ADR-025).
 model_routing:
   default:
     harness: "antigravity-vertex"
@@ -41,11 +42,11 @@ model_routing:
     thinking_level: 100
   code-reviewer:
     harness: "antigravity-vertex"
-    model: "large"
+    model: "gemini-4-carbon-high"
     thinking_level: 100
   security-auditor:
     harness: "antigravity-vertex"
-    model: "large"
+    model: "gemini-4-carbon-high"
     thinking_level: 100
   kaizen-analyst:
     harness: "antigravity-vertex"

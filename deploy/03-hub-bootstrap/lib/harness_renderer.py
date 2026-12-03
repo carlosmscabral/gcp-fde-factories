@@ -31,6 +31,21 @@ def _assert_real_container_image(image_ref: str, src_path: pathlib.Path) -> None
         )
 
 
+def _alias_table_drift(harness: str, observed: Any) -> str | None:
+    """Returns a drift message when the upstream base model_aliases differ from compat.yaml (ADR-025).
+
+    If the base declares no model_aliases, the renderer has nothing to compare and returns None.
+    """
+    if not isinstance(observed, dict):
+        return None
+    for base in (SCRIPT_DIR.parent, REPO_ROOT, pathlib.Path("/opt/gcp-fde")):
+        if (base / "scripts" / "lib" / "model_family.py").is_file() and str(base) not in sys.path:
+            sys.path.insert(0, str(base))
+    from scripts.lib.model_family import check_alias_table_drift
+
+    return check_alias_table_drift(harness, observed)
+
+
 def render_harness_config(
     src_yaml: pathlib.Path,
     dst_yaml: pathlib.Path,
@@ -68,6 +83,11 @@ def render_harness_config(
     if isinstance(overlay.get("env"), dict):
         env.update(overlay["env"])
     harness = str(data.get("harness") or "")
+    # ADR-025: the cross-model gate resolves tiers through compat.yaml models.tier_aliases. Stage 03
+    # refuses an upstream base with other model_aliases, so the gated table is the table that runs.
+    drift = _alias_table_drift(harness, data.get("model_aliases"))
+    if drift:
+        raise ValueError(drift)
     if harness == "claude":
         env["CLAUDE_CODE_USE_VERTEX"] = "1"
         env["GOOGLE_CLOUD_LOCATION"] = claude_region

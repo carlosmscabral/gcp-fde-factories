@@ -120,6 +120,8 @@ verify_pack_container() {
     if command -v zsh >/dev/null 2>&1; then
       zsh -lc 'case \":\$PATH:\" in *:/opt/gcp-fde/.venv/bin:*) ;; *) exit 1 ;; esac && python3 -c \"import yaml, jsonschema\"'
     fi
+    # ADR-025: the in-image cross-model gate must resolve tier aliases from /opt/gcp-fde/compat.yaml.
+    (cd /opt/gcp-fde && python3 -c 'from scripts.lib.model_routing import build_default_harnesses_and_routing as b; b(\"cross-model\")')
     (cd /tmp && ${help_cmds})
   "
   echo "L1 CONTAINER PASS: ${img}"

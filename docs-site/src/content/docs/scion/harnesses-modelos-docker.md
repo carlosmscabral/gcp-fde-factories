@@ -34,9 +34,13 @@ Em vez de fixar versões de modelo no YAML que envelhecem rápido, usamos **tier
 
 | `diversity_profile` | Padrão? | Quem Codifica (`developer`) | Quem Revisa (`code-reviewer` / `security-auditor`) | Pré-Requisito GCP |
 | :--- | :--- | :--- | :--- | :--- |
-| **`cross-model`** | **Sim (Dia 1)** | `antigravity-vertex` · `extra-large` (`100`) | `antigravity-vertex` · `large` (`100`) | Apenas Vertex AI Gemini 1P (`claude_model_garden_enabled: false`) |
+| **`cross-model`** | **Sim (Dia 1)** | `antigravity-vertex` · `extra-large` (`100`) | `antigravity-vertex` · `models.antigravity_reviewer_alt` (`100`, outra família de modelo) | Apenas Vertex AI Gemini 1P (`claude_model_garden_enabled: false`) |
 | **`cross-vendor`** | Opt-In | `antigravity-vertex` · `extra-large` (`100`) | `claude-vertex` · `large` (`75`) | Habilitar Claude manualmente no Vertex Model Garden + `claude_model_garden_enabled: true` |
 | **`single-family`** | Lab | `antigravity-vertex` · `extra-large` (`100`) | Mesma família (exige aviso explícito no PR) | Apenas Vertex AI Gemini 1P |
+
+:::note[Importante]
+**Premissa cross-model (`ADR-025`, `INV-24`):** no `cross-model`, quem revisa usa **outra família de modelo**. Variantes de esforço do mesmo modelo (`-high`, `-medium`) contam como a mesma família. O Scion resolve `large` e `extra-large` para a mesma família, então o preset fixa o revisor no ID explícito `compat.yaml` → `models.antigravity_reviewer_alt`. O gate falha fechado no `emit`, no `validate`, no Stage 03 e no resolvedor `python3 /opt/gcp-fde/factory_onboard.py routing --repo . --role <papel>`, que o Coordinator chama antes de cada `scion start`. Exemplo: autor `extra-large` → `gemini-4-neon-high` (família `gemini-4-neon`), revisor → `gemini-4-carbon-high` (família `gemini-4-carbon`). Se você trocar o revisor para `large` (`gemini-4-neon-medium`), o `validate` reprova com a mensagem de colisão de família.
+:::
 
 Você pode ajustar **qualquer papel** livremente em `.factory/factory.yaml` (ou durante o `/grill-me`, como colocar `developer` em `medium` com `thinking_level: 30` para reduzir custo/latência). Por segurança (*fail-closed*, `INV-10`), tentar usar `cross-vendor` ou `claude-vertex` com `claude_model_garden_enabled: false` falha antes mesmo de tocar o Hub.
 

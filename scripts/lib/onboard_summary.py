@@ -190,6 +190,11 @@ def build_blueprint_summary(
     if isinstance(effective.get("harnesses"), dict) and isinstance(effective.get("model_routing"), dict) and merged_coord:
         harnesses = dict(effective["harnesses"])
         routing = dict(effective["model_routing"])
+        # Show the cross-model gate result to the PO before emit, even for preserved Day-2 routing (ADR-025).
+        try:
+            build_default_harnesses_and_routing(diversity, raw_harnesses=harnesses, raw_routing=routing)
+        except ValueError as exc:
+            validation_warnings.append(str(exc))
     else:
         try:
             harnesses, routing = build_default_harnesses_and_routing(

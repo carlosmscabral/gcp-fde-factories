@@ -14,7 +14,7 @@ from typing import Any
 import yaml
 
 from scripts.lib.io_utils import assert_no_symlink_escape
-from scripts.lib.model_routing import build_default_harnesses_and_routing
+from scripts.lib.model_routing import build_default_harnesses_and_routing, upgrade_legacy_reviewer_specs
 from scripts.lib.onboard_roles import PACK_PREFIXES
 from scripts.lib.onboard_tier_a import read_git_origin_url
 from scripts.lib.onboard_validator import (
@@ -196,6 +196,10 @@ def merge_factory_v2_config(
     )
     existing_r = existing.get("model_routing") if isinstance(existing.get("model_routing"), dict) else {}
     profile_r = profile.get("model_routing") if isinstance(profile.get("model_routing"), dict) else {}
+    # Re-emit upgrades untouched pre-ADR-025 same-family reviewer presets so the gate can pass.
+    existing_r, upgrade_notes = upgrade_legacy_reviewer_specs(diversity_profile, existing_r)
+    profile_r, _ = upgrade_legacy_reviewer_specs(diversity_profile, profile_r)
+    preserved_notes.extend(upgrade_notes)
     if diversity_profile == "cross-vendor" and profile_r == cross_model_defaults:
         profile_r = dict(target_defaults)
 

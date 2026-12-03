@@ -12,6 +12,7 @@ import yaml
 
 from scripts.lib.budget_engine import check_context_budget
 from scripts.lib.dockerfile_recipes import render_conditional_dockerfile
+from scripts.lib.model_family import default_reviewer_model
 from scripts.lib.onboard_emitter import END_MARKER, START_MARKER, check_readiness, emit_layer3_overlay
 from scripts.lib.onboard_kp import check_knowledge_plane, plan_knowledge_plane
 from scripts.lib.onboard_questions import _sanitize_slug, build_draft_profile
@@ -219,7 +220,8 @@ def test_emitter_preserves_crlf_parity_merges_non_destructively_and_tracks_day2_
     hp = yaml.safe_load(hub_proj.read_text(encoding="utf-8"))
     assert hp["harnesses"]["claude_model_garden_enabled"] is False
     assert hp["model_routing"]["developer"]["model"] == "extra-large"
-    assert hp["model_routing"]["code-reviewer"]["model"] == "large"
+    # ADR-025: the cross-model reviewer uses the compat.yaml reviewer pin, not the same-family `large` tier.
+    assert hp["model_routing"]["code-reviewer"]["model"] == default_reviewer_model()
 
     hp["exclude_skills"] = ["gecx-domain-guardrails"]
     hub_proj.write_text(yaml.safe_dump(hp, sort_keys=False), encoding="utf-8")

@@ -151,6 +151,14 @@ def test_ci_l1_smoke_script_live_scion_and_containers_contract(tmp_path: pathlib
         flag_str = " ".join(req_flags)
         cases.append(f'  "{arg_str}") echo "  {flag_str}" ;;')
     cases.append('  "server start --help") echo "  --hub string --format string --host string" ;;')
+    # ADR-025: the live canary seeds embedded harness-configs and compares model_aliases with compat.yaml.
+    tier_aliases = yaml.safe_load((REPO_ROOT / "compat.yaml").read_text(encoding="utf-8"))["models"]["tier_aliases"]
+    seed_cmds = []
+    for harness, table in tier_aliases.items():
+        cfg_dir = f'"$HOME/.scion/harness-configs/{harness}"'
+        body = yaml.safe_dump({"model_aliases": table}, sort_keys=False).replace("'", "")
+        seed_cmds.append(f"mkdir -p {cfg_dir} && printf '%s' '{body}' > {cfg_dir}/config.yaml")
+    cases.append('  "init --machine") ' + " && ".join(seed_cmds) + " ;;")
     cases.append('  *) ;;')
     cases.append("esac")
     bad_scion = bin_dir / "scion-bad"

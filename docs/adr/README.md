@@ -32,6 +32,7 @@ flowchart TB
   ADR022["ADR-022<br/>Tiered QA Matrix & Shift-Left CI"]
   ADR023["ADR-023<br/>Work-Item Anchor & PR Tokenomics"]
   ADR024["ADR-024<br/>Opt-In BigQuery Analytical Plane"]
+  ADR025["ADR-025<br/>Cross-Model Review Premise"]
 
   ADR001 --> ADR004
   ADR001 --> ADR008
@@ -72,6 +73,8 @@ flowchart TB
   ADR002 --> ADR024
   ADR003 --> ADR024
   ADR023 --> ADR024
+  ADR006 --> ADR025
+  ADR022 --> ADR025
 ```
 
 ## Decision Index
@@ -102,6 +105,7 @@ flowchart TB
 | [ADR-022](ADR-022-tiered-qualification-matrix-and-shift-left-ci.md) | Tiered Qualification Matrix (`L0`-`L3`) and Shift-Left CI | Accepted (amends ADR-012) | INV-16 | `scripts/ci-l1-smoke.sh`, `schemas/qualification-run.schema.json`, `scripts/lib/hillclimbing_matrix.py` |
 | [ADR-023](ADR-023-work-item-anchoring-and-pr-tokenomics.md) | Mandatory Work-Item Anchoring and Upstream-First Per-PR Tokenomics | Accepted (amends ADR-005, ADR-007, ADR-021) | INV-11, INV-19, INV-21, INV-22 | `core-gcp-fde/skills/gcp-fde-guardrails/SKILL.md`, `scripts/lib/kaizen_usage.py`, `scripts/lib/kaizen_unit_economics.py`, `schemas/kaizen-snapshot.schema.json` |
 | [ADR-024](ADR-024-bigquery-analytical-plane.md) | Opt-In BigQuery Analytical Plane for Longitudinal Tokenomics, Evals/Test Analytics, and Multi-Factory Governance | Accepted (amends ADR-002, ADR-003, ADR-005, ADR-007, ADR-023) | INV-02, INV-03, INV-04, INV-11, INV-15, INV-22, INV-23 | `deploy/01-landing-zone/bigquery_analytics.tf`, `scripts/lib/bq_sink.py`, `core-gcp-fde/scripts/bq_export.py` |
+| [ADR-025](ADR-025-cross-model-review-premise.md) | Cross-Model Review Premise and Fail-Closed Model-Family Gate | Accepted (amends ADR-006) | INV-09, INV-24 | `scripts/lib/model_family.py`, `scripts/lib/model_routing.py`, `core-gcp-fde/scripts/factory_onboard.py` |
 
 ## Canonical Terminology Glossary
 

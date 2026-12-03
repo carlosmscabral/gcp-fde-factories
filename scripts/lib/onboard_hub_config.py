@@ -13,7 +13,7 @@ from typing import Any
 import yaml
 
 from scripts.lib.io_utils import assert_no_symlink_escape
-from scripts.lib.model_routing import build_default_harnesses_and_routing
+from scripts.lib.model_routing import build_default_harnesses_and_routing, upgrade_legacy_reviewer_specs
 from scripts.lib.onboard_roles import PACK_PREFIXES
 from scripts.lib.schema_validator import validate_against_schema
 
@@ -46,10 +46,15 @@ def build_hub_project_overlay(
         "auto_suspend_idle": True,
     }
     merged_limits = {**default_limits, **(existing_hub.get("limits") or {}), **(profile.get("limits") or {})}
+    # Re-emit upgrades untouched pre-ADR-025 same-family reviewer presets before the gate runs.
+    legacy_routing, _ = upgrade_legacy_reviewer_specs(
+        str(profile["diversity_profile"]),
+        {**(existing_hub.get("model_routing") or {}), **(profile.get("model_routing") or {})},
+    )
     harnesses_cfg, model_routing_cfg = build_default_harnesses_and_routing(
         diversity_profile=str(profile["diversity_profile"]),
         raw_harnesses={**(existing_hub.get("harnesses") or {}), **(profile.get("harnesses") or {})} or None,
-        raw_routing={**(existing_hub.get("model_routing") or {}), **(profile.get("model_routing") or {})} or None,
+        raw_routing=legacy_routing or None,
     )
 
     pack = str(profile["pack"])

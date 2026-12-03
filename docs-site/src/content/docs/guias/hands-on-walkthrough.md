@@ -178,6 +178,11 @@ python3 core-gcp-fde/scripts/factory_onboard.py validate \
   --repo /caminho/do/repo-cliente
   # Para monorepos com multiplas fabricas: --config .factory/<prefix>/factory.yaml
 
+# Confira o modelo que o Coordinator vai usar para o revisor (premissa cross-model, ADR-025).
+# O campo "family" do code-reviewer precisa ser diferente do developer.
+python3 core-gcp-fde/scripts/factory_onboard.py routing \
+  --repo /caminho/do/repo-cliente --role code-reviewer
+
 # 2. Em um terminal separado, abra o tunel IAP SSH para a VM privada do Hub (zero IP publico)
 HUB_VM="$(terraform -chdir=deploy/02-factory-runtime/lite-vm output -raw hub_vm_name)"
 HUB_PROJECT="$(jq -r '.hub_project_id.value' /tmp/landing-zone-outputs.json)"

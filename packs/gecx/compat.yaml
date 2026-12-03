@@ -31,6 +31,20 @@ models:
   antigravity_fast: gemini-4-hydrogen-medium
   claude_default: claude-opus-5-5
   claude_fast: claude-sonnet-5-5
+  # Pinned copy of the upstream Scion harness-config model_aliases (identical in
+  # v0.4.0-preview.4 and v0.4.0-preview.5). The cross-model gate resolves tier aliases
+  # through this table, and the L1 canary compares it with the pinned binary (ADR-025).
+  tier_aliases:
+    antigravity:
+      small: gemini-4-hydrogen-low
+      medium: gemini-4-hydrogen-medium
+      large: gemini-4-neon-medium
+      extra-large: gemini-4-neon-high
+    claude:
+      small: claude-haiku-5-5
+      medium: claude-sonnet-5-5
+      large: claude-opus-5-5
+      extra-large: claude-fable-5-1
 canary:
   run_id: Q-2026-12-03-01
   date_brt: '2026-12-03'

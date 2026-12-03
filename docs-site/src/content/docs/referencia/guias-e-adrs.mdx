@@ -1,6 +1,6 @@
 ---
 title: ADRs, Invariantes & Dashboards Interativos
-description: Índice direto para os 24 Architecture Decision Records, 23 Invariantes, pirâmide L0-L3, guias operacionais de provisionamento GCP e páginas HTML interativas.
+description: Índice direto para os 25 Architecture Decision Records, 24 Invariantes, pirâmide L0-L3, guias operacionais de provisionamento GCP e páginas HTML interativas.
 ---
 
 import { CardGrid, LinkCard } from '@astrojs/starlight/components';
@@ -31,11 +31,11 @@ import { CardGrid, LinkCard } from '@astrojs/starlight/components';
 | [Enterprise GCP Prerequisites (`deploy/ENTERPRISE_PREREQUISITES.md`)](https://github.com/carlosmscabral/gcp-fde-factories/blob/main/deploy/ENTERPRISE_PREREQUISITES.md) | Checklist pré-voo de Org Policies (`DRS`, `requireShieldedVm`, `disableCrossProjectServiceAccountUsage`). |
 | [Guia Didático em Arquivo Único (`AGENT_AUTHORING_AND_OPERATIONS.md`)](https://github.com/carlosmscabral/gcp-fde-factories/blob/main/docs/AGENT_AUTHORING_AND_OPERATIONS.md) | Versão consolidada em um único Markdown (fonte sincronizada automaticamente com este site). |
 
-## Governança Formal (`INV-01`–`INV-23` & `ADR-001`–`ADR-024`)
+## Governança Formal (`INV-01`–`INV-24` & `ADR-001`–`ADR-025`)
 
-- **[23 Invariantes Arquiteturais (`docs/INVARIANTS.md`)](https://github.com/carlosmscabral/gcp-fde-factories/blob/main/docs/INVARIANTS.md):** contratos verificáveis ligando regras de segurança/isolamento aos caminhos de código e testes automatizados por domínio.
+- **[24 Invariantes Arquiteturais (`docs/INVARIANTS.md`)](https://github.com/carlosmscabral/gcp-fde-factories/blob/main/docs/INVARIANTS.md):** contratos verificáveis ligando regras de segurança/isolamento aos caminhos de código e testes automatizados por domínio.
 - **[Índice Completo de ADRs (`docs/adr/README.md`)](https://github.com/carlosmscabral/gcp-fde-factories/blob/main/docs/adr/README.md):**
   - `ADR-001`–`ADR-005`: 4 camadas & vendoring, deploy em 3 estágios, Split-SA Zero-PII, Release Kits offline e Verdict Gate anti-falsificação.
   - `ADR-006`–`ADR-010`: Roteamento Vertex AI semântico, Kaizen closed-loop, onboarding brownfield, ADK Dockerfile-first e hardening do Scion.
   - `ADR-011`–`ADR-015`: Clean-room público, Hillclimbing live, ADC quota cross-project (`GOOGLE_CLOUD_QUOTA_PROJECT`), `agents-cli` nativo e validadores de contrato.
-  - `ADR-016`–`ADR-024`: `packs/generic` & Knowledge Plane, delegação Coordinator SA + Sandbox Builder, External Delta Watcher (`M3.7`), Wave 2 `factory.yaml` / multi-fábrica, lockdown CVE de containers, Tokenomics + Scheduled Janitor, Pirâmide `L0`–`L3` + Matriz `S1`–`S6` (`ADR-022`), Ancoragem em Work-Item & Tokenomics por PR (`ADR-023`) e Plano Analítico BigQuery opt-in com SA escritora dedicada (`ADR-024`).
+  - `ADR-016`–`ADR-025`: `packs/generic` & Knowledge Plane, delegação Coordinator SA + Sandbox Builder, External Delta Watcher (`M3.7`), Wave 2 `factory.yaml` / multi-fábrica, lockdown CVE de containers, Tokenomics + Scheduled Janitor, Pirâmide `L0`–`L3` + Matriz `S1`–`S6` (`ADR-022`), Ancoragem em Work-Item & Tokenomics por PR (`ADR-023`) Plano Analítico BigQuery opt-in com SA escritora dedicada (`ADR-024`) e premissa cross-model com gate fail-closed de família de modelo (`ADR-025`).
