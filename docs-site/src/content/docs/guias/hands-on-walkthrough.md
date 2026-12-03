@@ -3,7 +3,7 @@ title: "Hands-On Walkthrough (Zero → Teardown $0)"
 description: "Roteiro prático fim a fim para packs generic, adk e gecx pareado com scripts/hands-on-walkthrough.sh."
 editUrl: "https://github.com/carlosmscabral/gcp-fde-factories/edit/main/docs/HANDS_ON_WALKTHROUGH.md"
 ---
-**Versão:** `v0.8.0+q02` (`cupim · HC-16 & Q-01–Q-02 · 6/6 FRESH`) · **Scion Pinado:** `v0.4.0-preview.5`
+**Versão:** `v0.8.0+q03` (`cupim · HC-16 & Q-01–Q-03 · 6/6 FRESH`) · **Scion Pinado:** `v0.4.0-preview.5`
 **Audiência:** FDEs e engenheiros Google Cloud executando o fluxo completo de `packs/gecx`, `packs/adk` ou `packs/generic` (`sw-*`) do zero até o teardown a `$0`, sem passos ocultos.
 
 ---
@@ -12,7 +12,7 @@ editUrl: "https://github.com/carlosmscabral/gcp-fde-factories/edit/main/docs/HAN
 
 ```mermaid
 flowchart LR
-    P0["0. Pré-requisitos + E1<br/>Binários pinados + scan<br/>+ /grill-me + prereqs"] -->|"Toggles tfvars"| B["1. Estágios 01 + 02<br/>Terraform GCP<br/>(VPC, AR, 5-15 SAs, Hub VM)"]
+    P0["0. Pré-requisitos + E1<br/>Binários pinados + scan<br/>+ /grill-me + prereqs"] -->|"Toggles tfvars"| B["1. Estágios 01 + 02<br/>Terraform GCP<br/>(VPC, AR, 5-16 SAs, Hub VM)"]
     B -->|"landing-zone-outputs.json<br/>+ Túnel IAP + Login"| C["2. Imagens + E2 + Stage 03<br/>stage-release-kit -> emit (@sha256)<br/>-> bootstrap apply"]
     C -->|"Standby <pfx>-coordinator<br/>+ PR + Veredito"| D["3. Ciclo PR & Teardown<br/>L1/L2 -> CI Verdict Gate<br/>-> always() Janitor -> Destroy"]
 ```
@@ -98,6 +98,8 @@ fde-factory prereqs --profile /tmp/factory-draft.yaml \
   --live-probe-json /tmp/doctor-prehub.json --out-dir /tmp/prereqs
 ```
 
+*(Plano Analítico BigQuery opt-in, `ADR-024`: acrescente `--enable-bigquery-analytics` ao `fde-factory prereqs` ou declare `analytics.enabled: true` no `factory.yaml`. O pacote passa a incluir a API `bigquery`, a SA `<prefix>-bq-writer@`, a Custom Role `factoryAnalyticsWriter`, Org Policies de CMEK quando aplicáveis, orientação de VPC-SC e as variáveis opcionais `FACTORY_BQ_PROJECT`, `FACTORY_BQ_DATASET` e `FACTORY_BQ_WRITER_SA_EMAIL`.)*
+
 ### Etapa B — Aplicar Stage 01 (`deploy/01-landing-zone`)
 
 Use `/tmp/prereqs/stage01.suggested.tfvars` (ou copie [deploy/01-landing-zone/example.tfvars](https://github.com/carlosmscabral/gcp-fde-factories/blob/main/deploy/01-landing-zone/example.tfvars) para `/tmp/stage01.tfvars`).
@@ -113,6 +115,7 @@ Use `/tmp/prereqs/stage01.suggested.tfvars` (ou copie [deploy/01-landing-zone/ex
 - **GitHub Actions WIF keyless:** `enable_github_wif = true` e `github_repository = "org/repo"` *(observação: no Stage 01 atual, o WIF só é provisionado quando `enable_sandbox_project = true`)*
 - **Scheduled Out-of-Band Janitor (`ADR-021`):** `enable_scheduled_janitor = true` no Stage 01 e Stage 02 `lite-vm` para varredura horária automática em Cloud Run v2 Job
 - **Org Policy Domain Restricted Sharing (DRS):** se `billing-budget-alert@system.gserviceaccount.com` for bloqueada, defina `enable_budget_pubsub_topic = false` (`HC-04 F2`)
+- **Plano Analítico BigQuery opt-in (`ADR-024`, `INV-23`):** `enable_bigquery_analytics = true` (padrão `false`) cria no `hub_project_id` o dataset `factory_analytics` (time travel de 7 dias), o dataset `factory_analytics_staging` (TTL de 1 h), 4 tabelas particionadas, 3 views e a SA escritora `<name_prefix>-bq-writer@`. Liste os POs em `analytics_viewer_members`. Em laboratório efêmero, defina também **`bigquery_force_destroy = true`** para o teardown a `$0` não travar em `deletion_protection`.
 
 ```bash
 export GOOGLE_OAUTH_ACCESS_TOKEN="$(gcloud --configuration=<CONFIG> auth print-access-token)"
@@ -263,6 +266,46 @@ sequenceDiagram
 
 *(Para repositórios `packs/generic` com `deploy_target: none` e `mode: ci-only`, `generic_sandbox_gate.py --base-ref origin/main` executa o Level 1 determinístico no CI sem criar recursos no Sandbox.)*
 
+### Etapa G2 — (Opcional) Exportação Analítica para BigQuery (`ADR-024`, `INV-23`)
+
+Com `enable_bigquery_analytics = true` no Stage 01, conecte o repositório ao Plano Analítico. Só a SA dedicada `<prefix>-bq-writer@` escreve. O Verdict Gate a impersona via WIF e exporta cada Veredito verificado sem bloquear o PR (`timeout-minutes: 5`, `continue-on-error: true`). Em falha, o job mostra `::warning title=BigQuery export::` e uma linha no `$GITHUB_STEP_SUMMARY`. O Git JSON continua como fonte de verdade.
+
+```bash
+# 1. Leia as coordenadas do Stage 01 e grave as 3 variaveis de repositorio lidas pelo Verdict Gate
+jq '.bigquery_analytics.value' /tmp/landing-zone-outputs.json
+gh variable set FACTORY_BQ_PROJECT --repo owner/repo --body "<HUB_PROJECT_ID>"
+gh variable set FACTORY_BQ_DATASET --repo owner/repo --body "factory_analytics"
+gh variable set FACTORY_BQ_WRITER_SA_EMAIL --repo owner/repo --body "<prefix>-bq-writer@<HUB_PROJECT_ID>.iam.gserviceaccount.com"
+
+# 2. Confira dataset, TTL do staging, CMEK, Split-SA (dataset + IAM do projeto) e a view de billing (read-only)
+fde-factory doctor --mode post-hub --landing-zone /tmp/landing-zone-outputs.json --repo /caminho/do/repo-cliente
+
+# 3. (Operador) Pre-visualize linhas sanitizadas e o MERGE sem rede, dentro da imagem runtime por digest
+RUNTIME_IMAGE="$(jq -r ".images[\"${PACK}-runtime\"]" "/tmp/${PACK}-kit/manifest.json")"
+docker run --rm --entrypoint "" --user "$(id -u):$(id -g)" \
+  -v "/caminho/do/repo-cliente:/work:ro" -w /work "$RUNTIME_IMAGE" \
+  python3 /opt/gcp-fde/bq_export.py \
+    --bq-project "<HUB_PROJECT_ID>" --bq-dataset factory_analytics \
+    --repo-slug owner/repo --pack "${PACK}" \
+    --snapshot .factory/kaizen/snapshots/2026-12-01.json \
+    --verdict .factory/verdicts/pr-17.json \
+    --junit-xml reports/junit.xml --eval-report reports/adk-eval.json \
+    --run-attempt 1 \
+    --impersonate-sa "<prefix>-bq-writer@<HUB_PROJECT_ID>.iam.gserviceaccount.com" \
+    --dry-run
+# Para gravar de verdade: exporte GCP_ACCESS_TOKEN com a sua identidade humana
+# (membro de analytics_writer_operator_members), passe -e GCP_ACCESS_TOKEN ao docker run e remova --dry-run.
+# O MERGE e idempotente: reexportar o mesmo artefato com o mesmo --run-attempt nao duplica linhas.
+
+# 4. (Operador) Exportacao do snapshot Kaizen pela estacao do operador, nunca dentro dos containers de agentes
+python3 core-gcp-fde/scripts/kaizen_collect.py \
+  --repo /caminho/do/repo-cliente --out /tmp/kaizen-snapshot.json \
+  --export-bq --stage01-outputs /tmp/landing-zone-outputs.json \
+  --impersonate-sa "<prefix>-bq-writer@<HUB_PROJECT_ID>.iam.gserviceaccount.com"
+```
+
+*(Sem `--strict-bq`, linhas inválidas vão para quarentena (`rows_rejected`) e a exportação segue com código `0`. Com `--strict-bq`, a primeira linha inválida ou falha do BigQuery retorna código diferente de `0`. As SAs autônomas dos agentes não têm permissão de escrita no BigQuery nem de impersonar a SA escritora.)*
+
 ### Etapa H — Teardown Completo Até `$0` (`INV-16`)
 
 Ao encerrar um piloto ou laboratório efêmero, destrua sempre **de baixo para cima** para não deixar recursos órfãos:
@@ -279,6 +322,10 @@ scion delete <worker-ou-coordinator> --non-interactive
 # 3. Destrua Stage 02 primeiro, depois Stage 01
 export GOOGLE_OAUTH_ACCESS_TOKEN="$(gcloud --configuration=<CONFIG> auth print-access-token)"
 terraform -chdir=deploy/02-factory-runtime/lite-vm destroy -var-file=/tmp/stage02.tfvars.json
+# Se enable_bigquery_analytics = true e bigquery_force_destroy = false, aplique antes o passo 1 do opt-out
+# (as 4 tabelas core tem deletion_protection e o dataset nao apaga conteudo sem force_destroy):
+#   terraform -chdir=deploy/01-landing-zone apply -var-file=/tmp/stage01.tfvars -var bigquery_force_destroy=true
+#   e repita -var bigquery_force_destroy=true no destroy abaixo.
 terraform -chdir=deploy/01-landing-zone destroy -var-file=/tmp/stage01.tfvars
 
 # 4. Confira zero recursos [CI] / factory_ci=true residuais no Sandbox (se ativo)

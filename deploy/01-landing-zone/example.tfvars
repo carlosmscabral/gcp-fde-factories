@@ -33,3 +33,20 @@ enable_github_wif          = false
 github_repository          = ""
 enable_kaizen_gcp_obs      = false
 enable_budget_pubsub_topic = true
+
+# Optional BigQuery Analytical Plane (ADR-024, opt-in by default; set true for longitudinal PO & FinOps analytics).
+enable_bigquery_analytics             = false
+bigquery_dataset_id                   = "factory_analytics"
+bigquery_location                     = ""
+bigquery_partition_expiration_days    = 365
+bigquery_kms_key_name                 = ""
+analytics_viewer_members              = []
+analytics_writer_operator_members     = []
+bigquery_wif_workflow_refs            = []
+billing_export_table_fqn              = ""
+billing_export_location               = ""
+enable_billing_export_authorized_view = false
+bigquery_force_destroy                = false
+# Optional server-side query caps in MiB (0 keeps Google defaults, ADR-024 H2). Example: 51200 = 50 GiB.
+bigquery_query_quota_mib_per_user_per_day    = 0
+bigquery_query_quota_mib_per_project_per_day = 0

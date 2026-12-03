@@ -77,3 +77,48 @@ If a structural guardrail, prompt fix, Dockerfile rule, or verification check re
    - **Public Provenance Gate:** Attach an explicit `source:` field (public documentation URL or reproducible `canaries/` test path) to every normative H2 skill section.
    - **Context Budget Gate:** Run `./build.sh --check` across all packs to verify `max_lines_per_pack_skill`, `max_delta_rules`, and `max_total_lines_per_role`.
 5. Add a deterministic regression test under `tests/<domain>/test_*.py` tagged with `@pytest.mark.regression("<ID>")` and open a review-gated pull request.
+
+---
+
+## 5. Opt-In BigQuery Analytical Plane Maintenance (`ADR-024`, `INV-23`)
+
+These steps apply only to Hubs with `enable_bigquery_analytics = true`. Git JSON artifacts stay the system of record, so a BigQuery problem never blocks a PR or a Kaizen cycle.
+
+### 5.1 Runtime Image Digest Bump
+
+1. Re-run `stage-release-kit.sh --mode rebuild` after the upgrade so every `<pack>-runtime` image contains `/opt/gcp-fde/bq_export.py`. The base image build runs `bq_export.py --help` as a smoke check.
+2. Update the digest repository variable of each factory (`GENERIC_RUNTIME_IMAGE_DIGEST`, `ADK_RUNTIME_IMAGE_DIGEST`, or `GECX_RUNTIME_IMAGE_DIGEST`) to the new `@sha256:` digest.
+3. If a Verdict Gate run still uses an older digest, the export step emits `::warning title=BigQuery export::` and the PR continues.
+
+### 5.2 Two-Step Opt-Out
+
+While `bigquery_force_destroy = false`, the 4 core tables keep `deletion_protection` and Terraform refuses to delete the non-empty core dataset. To delete the analytical plane:
+
+1. Set `bigquery_force_destroy = true` and run `terraform apply` on Stage 01.
+2. Set `enable_bigquery_analytics = false` and run `terraform apply` again.
+
+Ephemeral qualification tfvars set `bigquery_force_destroy = true` from the first apply so teardown reaches `$0` in one destroy.
+
+### 5.3 Data Recovery (7-Day Time Travel)
+
+The core dataset sets `max_time_travel_hours = "168"`. A dataset administrator (never `analytics_writer`, which has no `tables.create` or `tables.delete`) can read or preserve a table state from the last 7 days:
+
+```sql
+-- Inspect the table state from 24 hours ago
+SELECT COUNT(*) AS rows_before
+FROM `<HUB_PROJECT_ID>.factory_analytics.pr_verdicts`
+  FOR SYSTEM_TIME AS OF TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 24 HOUR);
+
+-- Preserve that state as a table snapshot before any repair
+CREATE SNAPSHOT TABLE `<HUB_PROJECT_ID>.factory_analytics.pr_verdicts_snap_20261202`
+CLONE `<HUB_PROJECT_ID>.factory_analytics.pr_verdicts`
+  FOR SYSTEM_TIME AS OF TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 24 HOUR);
+```
+
+For losses older than 7 days, re-export the JSON artifacts kept in the customer repository (`.factory/verdicts/`, `.factory/kaizen/snapshots/`) with `bq_export.py`. The idempotent `MERGE` never duplicates rows. JUnit and eval case rows come back only if the CI reports still exist.
+
+### 5.4 CMEK and Location Gotchas
+
+- If the operator sets `bigquery_kms_key_name`, Stage 01 grants `roles/cloudkms.cryptoKeyEncrypterDecrypter` to the BigQuery service agent. IAM propagation can take about 60 seconds. If the first `terraform apply` fails to create a dataset with a Cloud KMS permission error, wait and run `terraform apply` once more.
+- The KMS key location must equal the dataset location (`bigquery_location`, or `region` when empty). A Terraform precondition stops the plan when they differ.
+- If the operator sets `billing_export_table_fqn`, `billing_export_location` must equal the dataset location. A cross-location view fails at apply time.

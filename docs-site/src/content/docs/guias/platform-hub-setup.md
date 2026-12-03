@@ -22,6 +22,7 @@ NOTE: One Scion Hub safely hosts multiple factories across distinct repositories
    - Set `enable_gecx_sandbox_roles = false` unless onboarding `packs/gecx`.
    - Set `enable_delta_watcher = true` if you want zero-token GitHub Issue polling behind IAP (**Lite Single-VM runtime only**; unsupported on `ha-gke`).
    - Set `enable_scheduled_janitor = true` to run the out-of-band hourly Sandbox Janitor Cloud Run v2 Job (`ADR-021`).
+   - Set `enable_bigquery_analytics = true` (default `false`) to provision the opt-in BigQuery Analytical Plane in `hub_project_id` (`ADR-024`, `INV-23`). Stage 01 creates one Hub-wide dataset (`factory_analytics` by default), a `<dataset>_staging` dataset with a 1-hour table TTL, and the dedicated writer SA `<prefix>-bq-writer@`. Every factory on the Hub exports into the same dataset, keyed by `repo_slug`. Pass `--enable-bigquery-analytics` to `fde-factory prereqs` first so the SecOps request includes the BigQuery API, IAM, CMEK, and VPC-SC items.
 3. Apply Stage 02 Terraform (`deploy/02-factory-runtime/lite-vm` or `deploy/02-factory-runtime/ha-gke`) to boot Scion Hub `v0.4.0-preview.5`.
 4. Configure Hub-global Git authentication once in the Hub Admin UI (`/admin/server-config -> GitHub App`).
    - Recommended (enterprise): Scion GitHub App mints short-lived 1-hour repository-scoped tokens with zero PAT rotation.
@@ -79,11 +80,17 @@ NOTE: One Scion Hub safely hosts multiple factories across distinct repositories
    ```
    - Stage 03 lints `.factory/[<prefix>/]Dockerfile.customer` (and optional `Dockerfile.customer-tester`), archives only committed files from `origin/<base_branch>`, builds via the isolated Sandbox Cloud Build SA (`sandbox_builder` -> `sandbox_images` AR when `enable_sandbox_project = true`), verifies every `toolchain.verify_binaries` command as non-root `scion` inside `docker build --network=none`, and pins the resulting `@sha256` digest into a factory-isolated harness-config.
    - On 2-project Hubs (`enable_sandbox_project = false`), building a custom customer Dockerfile into Hub Artifact Registry fails closed unless the operator explicitly passes `--allow-hub-customer-image-build`.
+7. If the Hub enables the BigQuery Analytical Plane, connect the repository to it:
+   - Add the repository to `github_repository` / `github_repositories` in Stage 01 so GitHub Actions WIF can impersonate `<prefix>-bq-writer@` (WIF requires `enable_sandbox_project = true`).
+   - Set the GitHub repository variables `FACTORY_BQ_PROJECT`, `FACTORY_BQ_DATASET`, and `FACTORY_BQ_WRITER_SA_EMAIL` from the Stage 01 `bigquery_analytics` output. The pack Verdict Gate then exports each verified PR Verdict without blocking the PR.
+   - On `no-sandbox` Hubs, export from an operator workstation through `analytics_writer_operator_members` impersonation (or from a self-hosted CI runner).
+   - `fde-factory doctor --mode delta` warns when a factory requests `analytics.enabled: true` but the Landing Zone lacks the `bigquery_analytics` output, and it prints the Stage 01 tfvars delta.
 
 ## 4. Honest Boundaries (`best_effort` and Tier-C Escape Hatch)
 
 - **GitHub.com and GHES (`native_github`):** Full support for Scion GitHub App, `gh` PR creation, GitHub Actions WIF Verdict Gates, and External Delta Watcher.
 - **GitLab, Azure DevOps, Bitbucket (`best_effort`):** HTTPS clone/push works via Scion's project-scoped `GITHUB_TOKEN` secret. PR automation and Delta Watcher polling are not native; keep `intake.enabled: false` and trigger runs via Scion Web Chat or CLI.
 - **Tier-C Build Systems (Bazel, Nix flakes, Xcode, CUDA/GPU, external Jenkins `@Library`):** Detected early during Tier-A scan. Supply an explicit custom `.factory/Dockerfile.customer` or select `mode: ci-only` instead of relying on automatic container heuristics.
+- **Shared-Hub analytics read scope (`ADR-024`):** The analytical dataset is Hub-wide. `kaizen_viewer` (when `enable_kaizen_gcp_obs = true`) and every `analytics_viewer_members` principal read the Zero-PII metrics of all factories on the Hub. If a customer requires per-repository read isolation, replace dataset-wide `roles/bigquery.dataViewer` with per-repository Authorized Views filtered by `repo_slug`.
 
 For Day-2 upstream version upgrades (`fde-factory sync-upstreams`), two-stage qualification promotion (`L0`–`L3`), and `[CATALOG-CANDIDATE]` distillation from Kaizen, see [UPGRADE_AND_MAINTENANCE.md](https://github.com/carlosmscabral/gcp-fde-factories/blob/main/docs/UPGRADE_AND_MAINTENANCE.md).

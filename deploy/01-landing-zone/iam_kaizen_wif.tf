@@ -90,10 +90,11 @@ resource "google_iam_workload_identity_pool_provider" "github_oidc" {
   workload_identity_pool_provider_id = "github-oidc"
   display_name                       = "GitHub Actions OIDC Provider"
   attribute_mapping = {
-    "google.subject"       = "assertion.sub"
-    "attribute.repository" = "assertion.repository.lowerAscii()"
-    "attribute.actor"      = "assertion.actor"
-    "attribute.event_name" = "assertion.event_name"
+    "google.subject"             = "assertion.sub"
+    "attribute.repository"       = "assertion.repository.lowerAscii()"
+    "attribute.actor"            = "assertion.actor"
+    "attribute.event_name"       = "assertion.event_name"
+    "attribute.job_workflow_ref" = "assertion.job_workflow_ref"
   }
   attribute_condition = local.wif_attribute_condition
 

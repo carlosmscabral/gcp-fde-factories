@@ -113,6 +113,17 @@ def render_access_request_markdown(plan: dict[str, Any]) -> str:
     else:
         lines.append("- **Sandbox:** Disabled (`enable_sandbox_project = false`). Cloud Build staging bucket lives in Hub.")
 
+    bq_plan = plan.get("bigquery_analytics")
+    if isinstance(bq_plan, dict):
+        lines.extend([
+            "",
+            "### BigQuery Analytical Plane (Opt-In, ADR-024)",
+            f"- **Dataset & Location:** `{projects['hub']}.{bq_plan['dataset_id']}` in `{bq_plan['location']}` (honors `constraints/gcp.resourceLocations`).",
+            f"- **Additive Dataset IAM (`INV-02`, `INV-23`):** `{bq_plan['writer_sa_account_id']}@{projects['hub']}.iam.gserviceaccount.com` holds `roles/bigquery.dataEditor`, `roles/bigquery.jobUser`, and `roles/serviceusage.serviceUsageConsumer`. Agent SAs (`worker`, `coordinator`, `deployer`, `eval`, `janitor`) hold zero BigQuery write permissions.",
+            f"- **Cross-Project `kaizen_viewer` & PO Viewers:** `analytics_viewer_members` receive `roles/bigquery.dataViewer` and `roles/bigquery.jobUser`. When `enable_kaizen_gcp_obs = true`, `kaizen_viewer` receives `roles/bigquery.dataViewer`, `roles/bigquery.jobUser`, and `roles/serviceusage.serviceUsageConsumer` on `hub_project_id`.",
+            f"- **CMEK & VPC-SC:** Optional `bigquery_kms_key_name` grants `{bq_plan['cmek_service_agent_role']}` to the BigQuery service agent and requires `constraints/gcp.restrictCmekCryptoKeyProjects` alignment. {bq_plan['vpc_sc_guidance']}",
+        ])
+
     if any(finops.values()):
         lines.extend(["", "## 3. FinOps & Licensing"])
         if finops["tpm_quota_guidance"]:
@@ -146,7 +157,9 @@ def render_compact_prereqs_lines(plan: dict[str, Any]) -> list[str]:
         f"- **Topology & Toggles{default_note}:** `{ident['topology']}` (`enable_sandbox_project={str(flags['enable_sandbox_project']).lower()}`, `enable_gecx_sandbox_roles={str(flags['enable_gecx_sandbox_roles']).lower()}`, `enable_adk_sandbox_roles={str(flags['enable_adk_sandbox_roles']).lower()}`, `enable_generic_sandbox_roles={str(flags['enable_generic_sandbox_roles']).lower()}`)",
         f"- **Least-Privilege IAM Footprint:** `{len(plan['service_accounts'])}` SAs | `{len(plan['custom_roles'])}` Custom Roles ({roles}) | `{len(plan['org_policies'])}` Org Policies tracked",
         f"- **API Footprint:** hub `{len(apis['hub'])}` | inference `{len(apis['inference'])}` | sandbox `{len(apis['sandbox'])}`",
-        f"- **Conditional Opt-Ins:** `enable_github_wif={str(flags['enable_github_wif']).lower()}` | `enable_delta_watcher={str(flags['enable_delta_watcher']).lower()}` | `enable_scheduled_janitor={str(flags['enable_scheduled_janitor']).lower()}` | `enable_kaizen_gcp_obs={str(flags['enable_kaizen_gcp_obs']).lower()}`",
+        f"- **Conditional Opt-Ins:** `enable_github_wif={str(flags['enable_github_wif']).lower()}` | `enable_delta_watcher={str(flags['enable_delta_watcher']).lower()}` | `enable_scheduled_janitor={str(flags['enable_scheduled_janitor']).lower()}` | `enable_kaizen_gcp_obs={str(flags['enable_kaizen_gcp_obs']).lower()}`" + (
+            " | `enable_bigquery_analytics=true`" if flags.get("enable_bigquery_analytics") else ""
+        ),
     ]
     if ident["existing_hub"]:
         lines.append("- **Shared-Hub Delta:** Run `fde-factory doctor --mode delta --landing-zone <outputs.json> --profile <factory.yaml>` to check incremental Stage 01/02 requirements.")
@@ -181,6 +194,7 @@ def build_summary_gcp_prerequisites(
             "enable_github_wif": bool(flags["enable_github_wif"]),
             "enable_delta_watcher": bool(flags["enable_delta_watcher"]),
             "enable_kaizen_gcp_obs": bool(flags["enable_kaizen_gcp_obs"]),
+            "enable_bigquery_analytics": bool(flags.get("enable_bigquery_analytics", False)),
         },
         "org_policy_watch_count": len(prereq_plan["org_policies"]),
         "existing_hub": existing_hub,

@@ -27,6 +27,8 @@ This charter evolves qualification from monolithic full-stack runs into a **Four
 | **L2 — Targeted Live GCP Smoke** | Feature PR merge | Low ephemeral GCP | Run only the `S1`–`S6` suites touched by the PR and record partial coverage honestly with `NOT_RUN` |
 | **L3 — Release Matrix & Quality Benchmark** | Release cut or Scion upgrade | Ephemeral GCP matrix | Re-qualify every `STALE` or `REGRESSED` suite in `S1`–`S6` and run Phase 2 agent outcome benchmarks (`pass@1` and first-pass Verdict rate) |
 
+If a feature PR adds opt-in infrastructure, the operator also runs the matching feature-specific checks in [section 8](#8-feature-specific-l2-live-checks).
+
 ---
 
 ## 3. Permanent Capability Matrix (`S1`–`S6`) & Freshness Rule
@@ -73,9 +75,9 @@ With functional plumbing stabilized across `HC-01`–`HC-16` (`ADR-022` supersed
 
 ---
 
-## 7. Program Ledger (`HC-01`–`HC-16` & `Q-01`–`Q-02`)
+## 7. Program Ledger (`HC-01`–`HC-16` & `Q-01`–`Q-03`)
 
-All 18 qualification campaigns remain queryable in `docs/hillclimbing-runs.jsonl` and rendered in [`docs/hillclimbing-dashboard.html`](/gcp-fde-factories/interactive/hillclimbing-dashboard.html):
+All 19 qualification campaigns remain queryable in `docs/hillclimbing-runs.jsonl` and rendered in [`docs/hillclimbing-dashboard.html`](/gcp-fde-factories/interactive/hillclimbing-dashboard.html):
 
 | Round Group | Release | Primary Scope Verified | End-of-Round Teardown |
 | :--- | :--- | :--- | :--- |
@@ -88,3 +90,35 @@ All 18 qualification campaigns remain queryable in `docs/hillclimbing-runs.jsonl
 | `HC-16` | `cupim v0.8.0` | Scion `preview.5`, `fde-factory doctor`, scheduled Janitor (`ADR-021`), `INV-18` | `$0` residual |
 | `Q-2026-12-03-01` | `cupim v0.8.0+q01` | Ledger v2 debut (`S2` ADK + `BM-ADK-01` Pass@1, `S3` GECX/CES, `S4` HA GKE `1.36.4` WI, `S6` 403/PT/`INV-18`), `6/6` `FRESH`, `Q01-F1`/`Q01-F2` fixed | `$0` residual |
 | `Q-2026-12-03-02` | `cupim v0.8.0+q02` | Issue #22 Work-Item Anchoring & Per-PR Unit Economics (`S1` Generic + `BM-GENERIC-01` Pass@1 autonomous labeled pipeline, `S5` Delta Watcher `[work_item=issue-1]` + `INV-19` zero echo + live `usage`/`list --deleted` golden fixtures, `S6` baseline `403` + `10/10` PT + `/opt/*` RO + `INV-18` `0` denials), `6/6` `FRESH`, `Q02-F1`–`Q02-F4` fixed | `$0` residual |
+| `Q-2026-12-03-03` | `cupim v0.8.0+q03` | Issue #30 opt-in BigQuery Analytical Plane (`ADR-024`, `INV-23`): Stage 01 + 0 drift, double-ingestion idempotency (0 duplicate `MERGE` keys), `kaizen_viewer` views, `6/6` Split-SA `403` probes, `S6` + `INV-18` with `Q03-F1`..`Q03-F3` fixed (audit now counts status code `7`) | `$0` residual |
+
+---
+
+## 8. Feature-Specific `L2` Live Checks
+
+### 8.1 Opt-In BigQuery Analytical Plane (`ADR-024`, `INV-23`)
+
+If an `L2` campaign sets `enable_bigquery_analytics = true`, the operator runs these checks in the ephemeral Hub project.
+The operator records ingestion evidence under suite `S5` and negative IAM evidence under suite `S6`.
+
+| Check | Procedure | Pass Criterion |
+| :--- | :--- | :--- |
+| **Teardown setting** | Set `bigquery_force_destroy = true` in the ephemeral Stage 01 tfvars before the first apply. | One `terraform destroy` deletes both datasets, the core tables, and the views with `$0` residual cost (`INV-08`). |
+| **Doctor probes** | Run `fde-factory doctor --mode post-hub` with the Stage 01 outputs. | No `post_hub_bq_*` check reports `fail` or `warn`. The default `projectWriters` dataset ACL passes when project IAM proves zero factory Editors (`Q03-F2`). If project IAM is unreadable, the operator records the `warn`. |
+| **Double-ingestion idempotency** | Export the same Verdict, JUnit XML, and Kaizen snapshot twice with `core-gcp-fde/scripts/bq_export.py` and the same `--run-attempt` value. | Each core table holds zero duplicate `MERGE` keys after the second export. |
+| **Read-only view queries** | Query `v_po_weekly_summary` and `v_flaky_tests_30d` as `kaizen_viewer` (requires `enable_kaizen_gcp_obs = true`). | Both queries succeed. `kaizen_viewer` performs zero writes. |
+| **Negative Split-SA probes** | Attempt a table write as `worker` and as `kaizen_viewer`. Attempt a table delete and a schema update as `analytics_writer`. | Every attempt returns HTTP `403`. |
+| **Staging cleanup** | List the tables in `<dataset>_staging` after all exports. | The table count is `0`. |
+| **Silent denial audit** | Wait about 3 minutes after the last probe. Run `scripts/audit-silent-403.py` with one `--probe-principal` per probe service account (`INV-18`). | The audit reports zero unexpected denials. Probe denials appear under `probe_findings` because the audit counts status code `7` (`Q03-F3`). |
+
+The duplicate-key query below checks `pr_verdicts`.
+The operator applies the same pattern to the other core tables with their `MERGE` keys from `scripts/lib/bq_schema.py`.
+
+```sql
+SELECT repo_slug, pr_number, commit_sha, COUNT(*) AS copies
+FROM `<HUB_PROJECT_ID>.factory_analytics.pr_verdicts`
+GROUP BY repo_slug, pr_number, commit_sha
+HAVING COUNT(*) > 1
+```
+
+If the operator skips a check, the operator records the affected suite as `NOT_RUN` with an explicit `reason` (section 5).

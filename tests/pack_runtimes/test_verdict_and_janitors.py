@@ -412,6 +412,37 @@ def test_audit_silent_403_scanner_classification_pagination_and_exit_codes(
     assert json.loads(capsys.readouterr().out)["total_unexpected_denials"] == 0
 
 
+@pytest.mark.regression("Q03-F3")
+def test_audit_silent_403_catches_bigquery_status_code_7_and_reports_declared_probes(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Locks Q03-F3: BigQuery audit entries say 'Access Denied' with status code 7 and never the literal PERMISSION_DENIED."""
+    mod = _load_script("audit_silent_403_q03", "scripts/audit-silent-403.py")
+    bq_denial = {
+        "timestamp": "2026-12-03T17:55:30Z", "severity": "ERROR",
+        "logName": "projects/demo-hub/logs/cloudaudit.googleapis.com%2Factivity",
+        "protoPayload": {
+            "serviceName": "bigquery.googleapis.com", "methodName": "google.cloud.bigquery.v2.TableService.DeleteTable",
+            "authenticationInfo": {"principalEmail": "fac-bq-writer@demo-hub.iam.gserviceaccount.com"},
+            "status": {"code": 7, "message": "Access Denied: Table demo-hub:factory_analytics.pr_verdicts: Permission bigquery.tables.delete denied on table"},
+        },
+    }
+    worker_denial = {**bq_denial, "protoPayload": {**bq_denial["protoPayload"], "authenticationInfo": {"principalEmail": "fac-worker@demo-inf.iam.gserviceaccount.com"}, "status": {"code": 7, "message": "Request denied"}}}
+    findings = mod.classify_log_entries([bq_denial, worker_denial])
+    assert len(findings) == 2
+    assert "protoPayload.status.code=7" in findings[1]["matched_patterns"]
+
+    monkeypatch.setattr(mod, "_resolve_token", lambda _: "tok")
+    monkeypatch.setattr(mod, "fetch_project_denial_entries", lambda proj, since, tok: [bq_denial, worker_denial])
+    assert mod.main(["--projects", "demo-hub", "--probe-principal", "fac-bq-writer@"]) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report["total_intentional_probe_denials"] == 1 and report["total_unexpected_denials"] == 1
+    assert report["projects"]["demo-hub"]["findings"][0]["principal"].startswith("fac-worker@")
+    assert mod.main(["--projects", "demo-hub", "--probe-principal", "fac-bq-writer@", "--probe-principal", "fac-worker@"]) == 0
+    capsys.readouterr()
+    assert len((REPO_ROOT / "scripts" / "audit-silent-403.py").read_text(encoding="utf-8").splitlines()) <= 150
+
+
 def test_pack_janitors_reject_ssrf_cross_project_and_non_ci_resources() -> None:
     """Confirms ADK, GECX, and Generic janitors reject traversal, cross-project, and non-[CI] targets."""
     called: list[str] = []

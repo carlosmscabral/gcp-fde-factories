@@ -10,10 +10,11 @@ from typing import Any
 
 import yaml
 
-from scripts.lib.doctor_gcp import lz_bool, lz_val, make_check
+from scripts.lib.doctor_gcp import lz_bool, lz_obj, lz_val, make_check
 from scripts.lib.io_utils import load_yaml
 from scripts.lib.onboard_factory_v2 import compute_harness_config_prefix
 from scripts.lib.onboard_tier_a import read_git_origin_url
+from scripts.lib.prereqs_bq import render_bq_stage01_tfvars_lines
 from scripts.lib.prereqs_generator import generate_prereqs_plan, parse_github_slug
 
 
@@ -84,6 +85,7 @@ def compute_shared_hub_delta(
     profile_path: pathlib.Path | None = None,
     github_repo: str = "",
     enable_github_wif: bool | None = None,
+    enable_bigquery_analytics: bool | None = None,
 ) -> dict[str, Any]:
     """Computes incremental Terraform tfvars and SecOps deltas when onboarding onto an existing Hub."""
     hub_p = lz_val(landing_zone, "hub_project_id")
@@ -97,6 +99,7 @@ def compute_shared_hub_delta(
         sandbox_project_id=sbx_p,
         github_repo=github_repo,
         enable_github_wif=enable_github_wif,
+        enable_bigquery_analytics=enable_bigquery_analytics,
         strict_project_ids=False,
     )
     req = plan["stage01_toggles"]
@@ -112,6 +115,7 @@ def compute_shared_hub_delta(
     has_dw = bool(lz_val(landing_zone, "delta_watcher_sa_email"))
     has_kaizen = bool(lz_val(landing_zone, "kaizen_viewer_sa_email"))
     has_janitor = bool(lz_val(landing_zone, "sandbox_janitor_invoker_sa_email"))
+    has_bq = bool(lz_obj(landing_zone, "bigquery_analytics").get("enabled"))
 
     checks: list[dict[str, Any]] = []
     missing_caps: list[str] = []
@@ -178,6 +182,12 @@ def compute_shared_hub_delta(
         tfvars_lines.append("enable_scheduled_janitor = true")
         secops_items.append("Enable Scheduled Out-of-Band Sandbox Janitor Cloud Run Job + Scheduler (ADR-021).")
         checks.append(make_check("delta_scheduled_janitor", "warn", "Landing Zone lacks scheduled janitor invoker SA."))
+
+    if req.get("enable_bigquery_analytics") and not has_bq:
+        missing_caps.append("bigquery_analytics")
+        tfvars_lines.extend(render_bq_stage01_tfvars_lines(req, delta=True))
+        secops_items.append("Enable BigQuery Analytical Plane dataset, staging dataset, factoryAnalyticsWriter Custom Role, analytics_writer SA, tables, and views on Hub (ADR-024).")
+        checks.append(make_check("delta_bigquery_analytics", "warn", "Factory enables analytics, but Landing Zone lacks bigquery_analytics output."))
 
     if (plan.get("finops_and_licensing") or {}).get("model_garden_partner_opt_in"):
         secops_items.append(f"Verify partner models and constraints/vertexai.allowedModels on inference project `{inf_p}`.")

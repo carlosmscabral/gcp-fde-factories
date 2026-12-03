@@ -9,7 +9,7 @@ Layer 1 holds every reusable capability shared across all domain packs (`packs/g
 ```mermaid
 flowchart TB
     subgraph IMG["Base Container Image (images/base.Dockerfile)"]
-        OPT["/opt/gcp-fde/<br/>kaizen_collect.py • pr_unit_economics.py • factory_onboard.py<br/>verify-verdict.py • data/model-pricing.yaml • schemas/ • WORKAROUNDS.yaml"]
+        OPT["/opt/gcp-fde/<br/>kaizen_collect.py • pr_unit_economics.py • factory_onboard.py<br/>verify-verdict.py • bq_export.py (opt-in) • data/model-pricing.yaml • schemas/ • WORKAROUNDS.yaml"]
     end
 
     subgraph HC["Vertex AI Harness Configs (harness-configs/)"]
@@ -97,3 +97,34 @@ python3 core-gcp-fde/scripts/factory_onboard.py scan \
 # Interactive TUI wizard with unified diff preview before writing files
 python3 core-gcp-fde/scripts/factory_onboard.py wizard --repo /path/to/repo --pack generic
 ```
+
+---
+
+## 5. Optional BigQuery Analytical Export (`bq_export.py`, `ADR-024`, `INV-23`)
+
+`core-gcp-fde/scripts/bq_export.py` ships as `/opt/gcp-fde/bq_export.py` in every pack runtime image. It runs only when the Hub enables `enable_bigquery_analytics = true`. It normalizes Kaizen snapshots, Verdicts, Kaizen proposals, JUnit XML, and eval reports into the 4 core tables (`unit_economics_work_items`, `pr_verdicts`, `eval_and_test_cases`, `kaizen_proposals_lifecycle`).
+
+```bash
+# Preview sanitized rows and the partition-bounded MERGE SQL without network calls
+python3 core-gcp-fde/scripts/bq_export.py \
+  --stage01-outputs /tmp/landing-zone-outputs.json \
+  --repo-slug owner/repo --pack generic \
+  --snapshot .factory/kaizen/snapshots/2026-12-01.json \
+  --verdict .factory/verdicts/pr-17.json \
+  --junit-xml reports/junit.xml --gate-layer L1 --test-kind unit \
+  --eval-report reports/adk-eval.json \
+  --run-attempt 1 \
+  --impersonate-sa <prefix>-bq-writer@<HUB_PROJECT_ID>.iam.gserviceaccount.com \
+  --dry-run
+
+# Operator-only Kaizen export (never inside agent containers, where agent SAs cannot write)
+.venv/bin/python core-gcp-fde/scripts/kaizen_collect.py \
+  --repo /path/to/repo --out /tmp/kaizen-snapshot.json \
+  --export-bq --stage01-outputs /tmp/landing-zone-outputs.json \
+  --impersonate-sa <prefix>-bq-writer@<HUB_PROJECT_ID>.iam.gserviceaccount.com
+```
+
+- **Ingestion contract:** The sink runs free `NEWLINE_DELIMITED_JSON` batch load jobs into `<dataset>_staging` and then an idempotent `MERGE` capped by `maximumBytesBilled`. It never calls streaming inserts. It deletes the staging table in a `finally` block, and the 1-hour staging TTL deletes any leftover.
+- **Zero-PII filter:** Column allowlists, enums, CPF/CNPJ/phone and secret detection run before upload. Without `--strict-bq`, an invalid row goes to quarantine (`rows_rejected`) and the export continues. With `--strict-bq`, the first invalid row or BigQuery error returns a non-zero exit code.
+- **Non-blocking by default:** `kaizen_collect.py --export-bq` and `verify-verdict.py --export-bq` import the sink lazily, only when the caller passes the flag. A BigQuery failure never invalidates the local snapshot or the Verdict. Git JSON stays the system of record.
+- **Identity:** The script resolves a base token from `GCP_ACCESS_TOKEN`, the metadata server, or `gcloud auth print-access-token`. If `--impersonate-sa` (or `writer_sa_email` from `--stage01-outputs`) names the writer SA, the script mints a short-lived BigQuery token through the IAM Credentials API. The caller then needs `roles/iam.serviceAccountTokenCreator` on the writer SA (`analytics_writer_operator_members`).

@@ -224,3 +224,142 @@ variable "enable_scheduled_janitor" {
   type        = bool
   default     = false
 }
+
+variable "enable_bigquery_analytics" {
+  description = "If true, enables bigquery.googleapis.com in hub_project_id and provisions the opt-in BigQuery Analytical Plane dataset, analytics_writer SA, 4 core tables, and canonical SQL views (ADR-024)."
+  type        = bool
+  default     = false
+}
+
+variable "bigquery_dataset_id" {
+  description = "BigQuery dataset ID inside hub_project_id for the opt-in analytical plane (ADR-024)."
+  type        = string
+  default     = "factory_analytics"
+
+  validation {
+    condition     = length(var.bigquery_dataset_id) >= 1 && length(var.bigquery_dataset_id) <= 1024 && can(regex("^[A-Za-z0-9_]+$", var.bigquery_dataset_id))
+    error_message = "bigquery_dataset_id must contain 1-1024 alphanumeric or underscore characters."
+  }
+}
+
+variable "bigquery_location" {
+  description = "BigQuery dataset location. Leave empty to default to var.region and satisfy constraints/gcp.resourceLocations."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.bigquery_location == "" || can(regex("^[A-Za-z0-9-]+$", trimspace(var.bigquery_location)))
+    error_message = "bigquery_location must be empty or a valid BigQuery region or multi-region identifier."
+  }
+}
+
+variable "bigquery_partition_expiration_days" {
+  description = "Default partition TTL in days for BigQuery analytical tables (0 disables expiration)."
+  type        = number
+  default     = 365
+
+  validation {
+    condition     = var.bigquery_partition_expiration_days >= 0 && var.bigquery_partition_expiration_days <= 3650 && floor(var.bigquery_partition_expiration_days) == var.bigquery_partition_expiration_days
+    error_message = "bigquery_partition_expiration_days must be an integer between 0 and 3650."
+  }
+}
+
+variable "bigquery_kms_key_name" {
+  description = "Optional Cloud KMS key resource name for CMEK encryption on the BigQuery analytical dataset."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.bigquery_kms_key_name == "" || can(regex("^projects/[a-z0-9-]+/locations/[a-z0-9-]+/keyRings/[^/]+/cryptoKeys/[^/]+$", trimspace(var.bigquery_kms_key_name)))
+    error_message = "bigquery_kms_key_name must be empty or a valid Cloud KMS CryptoKey resource name."
+  }
+}
+
+variable "analytics_viewer_members" {
+  description = "IAM principals (user:, group:, serviceAccount:, or domain:) granted read-only BigQuery viewer access for PO dashboards (ADR-024)."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for m in var.analytics_viewer_members : can(regex("^(user|group|serviceAccount|domain):[^\\s<>]+$", m))])
+    error_message = "Every entry in analytics_viewer_members must start with user:, group:, serviceAccount:, or domain: and contain no placeholder brackets."
+  }
+}
+
+variable "analytics_writer_operator_members" {
+  description = "Optional human IAM principals (user: or group: only, never serviceAccount:) granted roles/iam.serviceAccountTokenCreator on analytics_writer for keyless CLI exports. When empty, human user:/group: entries from factory_operator_members are used."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for m in var.analytics_writer_operator_members : can(regex("^(user|group):[^\\s<>]+$", m))])
+    error_message = "Every entry in analytics_writer_operator_members must start with user: or group: and contain no placeholder brackets."
+  }
+}
+
+variable "bigquery_wif_workflow_refs" {
+  description = "Optional GitHub Actions job_workflow_ref allowlist (for example 'owner/repo/.github/workflows/verdict-gate.yml@refs/heads/main') restricting analytics_writer WIF impersonation strictly to default-branch workflows (ADR-024 H1). PR-time exports then stop because pull_request runs carry refs/pull/<N>/merge, so run exports from a default-branch push or workflow_run workflow."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for r in var.bigquery_wif_workflow_refs : can(regex("^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/\\.github/workflows/[A-Za-z0-9._-]+\\.ya?ml@refs/(heads|tags)/[A-Za-z0-9._/-]+$", r))])
+    error_message = "Every entry in bigquery_wif_workflow_refs must match 'owner/repo/.github/workflows/<file>.yml@refs/heads/<branch>'."
+  }
+}
+
+variable "billing_export_table_fqn" {
+  description = "Optional customer-owned Cloud Billing Export table FQN (project.dataset.table) enabling the v_billing_reconciled_pr_cost view."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.billing_export_table_fqn == "" || can(regex("^(?:[a-z0-9.-]+:)?[a-z0-9-]+\\.[A-Za-z0-9_]+\\.[A-Za-z0-9_]+$", trimspace(var.billing_export_table_fqn)))
+    error_message = "billing_export_table_fqn must be empty or match '[domain:]project_id.dataset_id.table_id'."
+  }
+}
+
+variable "billing_export_location" {
+  description = "Optional BigQuery location of billing_export_table_fqn (for example US or EU). Checked against bigquery_location at apply time so cross-location view creation fails fast (ADR-024 H3)."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.billing_export_location == "" || can(regex("^[A-Za-z0-9-]+$", trimspace(var.billing_export_location)))
+    error_message = "billing_export_location must be empty or a valid BigQuery location identifier."
+  }
+}
+
+variable "enable_billing_export_authorized_view" {
+  description = "If true (with billing_export_table_fqn set), authorizes v_billing_reconciled_pr_cost as an Authorized View on the billing export dataset so viewers query reconciled costs without raw billing table read access (ADR-024 H3)."
+  type        = bool
+  default     = false
+}
+
+variable "bigquery_force_destroy" {
+  description = "If true, disables table deletion_protection and enables delete_contents_on_destroy for ephemeral qualification teardown (keep false in production)."
+  type        = bool
+  default     = false
+}
+
+variable "bigquery_query_quota_mib_per_user_per_day" {
+  description = "Optional server-side BigQuery query usage cap in MiB per user per day on hub_project_id (0 keeps the Google default). The cap limits runaway scans by jobUser holders such as analytics_writer and kaizen_viewer (ADR-024 H2)."
+  type        = number
+  default     = 0
+
+  validation {
+    condition     = var.bigquery_query_quota_mib_per_user_per_day >= 0 && floor(var.bigquery_query_quota_mib_per_user_per_day) == var.bigquery_query_quota_mib_per_user_per_day
+    error_message = "bigquery_query_quota_mib_per_user_per_day must be a non-negative integer number of MiB."
+  }
+}
+
+variable "bigquery_query_quota_mib_per_project_per_day" {
+  description = "Optional server-side BigQuery query usage cap in MiB per day for all users on hub_project_id (0 keeps the Google default). Size this cap for every workload that shares the Hub project (ADR-024 H2)."
+  type        = number
+  default     = 0
+
+  validation {
+    condition     = var.bigquery_query_quota_mib_per_project_per_day >= 0 && floor(var.bigquery_query_quota_mib_per_project_per_day) == var.bigquery_query_quota_mib_per_project_per_day
+    error_message = "bigquery_query_quota_mib_per_project_per_day must be a non-negative integer number of MiB."
+  }
+}

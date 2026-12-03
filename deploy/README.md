@@ -13,8 +13,9 @@ flowchart LR
     subgraph S1["Stage 01: 01-landing-zone (Platform / SecOps)"]
         NET["Custom VPC + Cloud NAT<br/>or Shared VPC"]
         AR["Artifact Registry<br/>(factory-images)"]
-        IAM["5-15 Service Accounts<br/>+ Explicit Custom Roles<br/>+ Optional GitHub WIF"]
+        IAM["5-16 Service Accounts<br/>+ Explicit Custom Roles<br/>+ Optional GitHub WIF"]
         BUD["Inference Budget Alert (70/90%)<br/>+ Pub/Sub Topic (No Auto-Consumer)"]
+        BQA["Optional BigQuery Analytical Plane<br/>(dataset + 1h staging + bq-writer SA, ADR-024)"]
     end
 
     subgraph S2["Stage 02: 02-factory-runtime (Platform / FDE)"]
@@ -72,6 +73,12 @@ Stage 03 distinguishes clearly between two container classes so CI stays fast an
 | `enable_scheduled_janitor` | `false` | Enables `run.googleapis.com` + `cloudscheduler.googleapis.com` in `sandbox_project_id` and provisions `<prefix>-jan-invoker@` for the hourly out-of-band Cloud Run v2 Job Sandbox Janitor (`ADR-021`) |
 | `staging_bucket_kms_key_name` / `delta_watcher_bucket_kms_key_name` | `""` | Optional Cloud KMS CryptoKey resource names for CMEK encryption when `constraints/gcp.restrictNonCmekServices` is enforced |
 | `enable_vpc_flow_logs` / `enable_nat_logging` | `false` | Enables VPC Flow Logs on the custom Hub subnet and Cloud NAT error logging |
+| `enable_bigquery_analytics` | `false` | Enables `bigquery.googleapis.com` in `hub_project_id` and provisions the opt-in BigQuery Analytical Plane (`ADR-024`, `INV-23`): core dataset `bigquery_dataset_id` (default `factory_analytics`, 7-day time travel), staging dataset `<dataset>_staging` (1-hour table TTL), 4 partitioned tables, 3 views, the `<prefix>-bq-writer@` SA, and the 3-permission no-delete `factoryAnalyticsWriter` Custom Role |
+| `bigquery_location` / `bigquery_partition_expiration_days` / `bigquery_kms_key_name` | `""` / `365` / `""` | Empty location defaults to `region` (satisfies `constraints/gcp.resourceLocations`). `0` days disables partition expiration. The optional CMEK key must live in the same location as the dataset (Terraform precondition) |
+| `analytics_viewer_members` / `analytics_writer_operator_members` / `bigquery_wif_workflow_refs` | `[]` | Read-only BI principals (`roles/bigquery.jobUser` + dataset `roles/bigquery.dataViewer`). Human `user:`/`group:` principals that may impersonate the writer SA (empty list falls back to the human entries of `factory_operator_members`). Optional `job_workflow_ref` allowlist (`owner/repo/.github/workflows/<file>.yml@refs/heads/<branch>`) that replaces repository-wide WIF on the writer SA |
+| `billing_export_table_fqn` / `billing_export_location` / `enable_billing_export_authorized_view` | `""` / `""` / `false` | Optional invoice reconciliation view `v_billing_reconciled_pr_cost` over a customer Cloud Billing Export table. `billing_export_location` must equal the dataset location. The Authorized View toggle lets viewers query reconciled costs without raw billing table access |
+| `bigquery_force_destroy` | `false` | Disables table `deletion_protection` and enables `delete_contents_on_destroy`. Set `true` in ephemeral qualification tfvars. Production opt-out takes 2 applies: `bigquery_force_destroy = true`, then `enable_bigquery_analytics = false` |
+| `bigquery_query_quota_mib_per_user_per_day` / `bigquery_query_quota_mib_per_project_per_day` | `0` | Optional server-side BigQuery query caps in MiB on `hub_project_id` (`0` keeps Google defaults). The Terraform principal then needs `serviceusage.quotas.update` |
 
 ---
 
@@ -98,3 +105,21 @@ Stage 03 distinguishes clearly between two container classes so CI stays fast an
   --repo /path/to/customer-repo
   # Optional for monorepos with multiple factories: --config .factory/<prefix>/factory.yaml
 ```
+
+---
+
+## 5. Optional BigQuery Analytical Plane Wiring (`ADR-024`, `INV-23`)
+
+When `enable_bigquery_analytics = true`, Stage 01 exposes the `bigquery_analytics` output object (`enabled`, `project_id`, `dataset_id`, `staging_dataset_id`, `location`, `writer_sa_email`). Copy these values into the three GitHub repository variables that the pack Verdict Gate export step reads. The export authenticates through the existing `GCP_WIF_PROVIDER` variable.
+
+```bash
+terraform -chdir=deploy/01-landing-zone output -json bigquery_analytics
+gh variable set FACTORY_BQ_PROJECT --repo owner/repo --body "<HUB_PROJECT_ID>"
+gh variable set FACTORY_BQ_DATASET --repo owner/repo --body "factory_analytics"
+gh variable set FACTORY_BQ_WRITER_SA_EMAIL --repo owner/repo --body "<prefix>-bq-writer@<HUB_PROJECT_ID>.iam.gserviceaccount.com"
+```
+
+- **Who writes:** Only `<prefix>-bq-writer@` writes. GitHub Actions WIF impersonates it for repositories listed in `github_repository` / `github_repositories` (requires `enable_sandbox_project = true` and `enable_github_wif = true`). Human `analytics_writer_operator_members` impersonate it from the CLI. Agent SAs never write and never impersonate the writer SA.
+- **Non-blocking export:** The Verdict Gate runs the export with `timeout-minutes: 5` and `continue-on-error: true`. If the export fails, the step emits `::warning title=BigQuery export::` and a `$GITHUB_STEP_SUMMARY` line. Git JSON stays the system of record.
+- **`job_workflow_ref` pinning:** If `bigquery_wif_workflow_refs` lists `@refs/heads/<branch>` refs, only workflows that run from that branch can impersonate the writer SA. The shipped Verdict Gates run on `pull_request`, and their `job_workflow_ref` ends in `@refs/pull/<N>/merge`. PR-time exports then end with the non-blocking warning.
+- **Day-2 checks:** Run `fde-factory doctor --mode post-hub --landing-zone <lz-outputs.json>` to probe the dataset, the staging TTL, CMEK, and the Split-SA write boundaries. See [CUSTOMER_LANDING_ZONE_REQUIREMENTS.md](../docs/CUSTOMER_LANDING_ZONE_REQUIREMENTS.md) for the full IAM matrix.
