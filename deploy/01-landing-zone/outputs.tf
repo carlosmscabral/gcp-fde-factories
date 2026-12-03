@@ -130,3 +130,18 @@ output "delta_watcher_state_bucket" {
   description = "Hub-project GCS bucket storing External Delta Watcher optimistic-concurrency cursors."
   value       = var.enable_delta_watcher ? google_storage_bucket.delta_watcher_state[0].name : null
 }
+
+output "gecx_sandbox_roles_enabled" {
+  description = "True when Stage 01 provisioned GECX CES/TTS Sandbox custom roles and APIs."
+  value       = var.enable_sandbox_project && var.enable_gecx_sandbox_roles
+}
+
+output "adk_sandbox_roles_enabled" {
+  description = "True when Stage 01 provisioned ADK Agent Engine / Gemini Enterprise Sandbox roles and APIs."
+  value       = var.enable_sandbox_project && var.enable_adk_sandbox_roles
+}
+
+output "generic_sandbox_roles_enabled" {
+  description = "True when Stage 01 provisioned Generic Cloud Run Sandbox custom roles and APIs."
+  value       = var.enable_sandbox_project && var.enable_generic_sandbox_roles
+}

@@ -33,4 +33,4 @@ In the 3-project enterprise topology (`hub_project_id != inference_project_id !=
 - `deploy/01-landing-zone/iam.tf` and `deploy/01-landing-zone/outputs.tf` (`gke_node`, `adk_runtime`, `sandbox_project_number`, `vpc_name`)
 - `deploy/03-hub-bootstrap/parse_hub_project.py` and `deploy/03-hub-bootstrap/bootstrap-hub-project.sh`
 - `packs/adk/scripts/lib/ge_payload.py`, `packs/adk/scripts/ge_export.py`, and `packs/adk/scripts/adk_sandbox_gate.py`
-- `tests/test_adk_pack_and_ge_export.py`, `tests/test_hc02_cross_project.py`, and `tests/test_hc10_autonomous_cross_sa.py`
+- `tests/pack_runtimes/test_adk_pack_and_agent_engine.py`, `tests/stage03_bootstrap/test_bootstrap_and_reconcile.py`, and `tests/stage01_terraform/test_iam_and_boundaries.py`

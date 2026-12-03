@@ -31,4 +31,4 @@ Customers also vary in project availability: production deployments use three pr
 - `deploy/01-landing-zone/{apis,iam,network,finops,outputs}.tf`
 - `deploy/02-factory-runtime/{lite-vm,ha-gke}/`
 - `deploy/03-hub-bootstrap/{stage-release-kit.sh,bootstrap-hub-project.sh}`
-- `tests/test_terraform_and_scaffold_parity.py`
+- `tests/stage01_terraform/test_iam_and_boundaries.py`

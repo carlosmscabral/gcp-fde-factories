@@ -3,7 +3,7 @@ title: "Hands-On Walkthrough (Zero → Teardown $0)"
 description: "Roteiro prático fim a fim para packs generic, adk e gecx pareado com scripts/hands-on-walkthrough.sh."
 editUrl: "https://github.com/carlosmscabral/gcp-fde-factories/edit/main/docs/HANDS_ON_WALKTHROUGH.md"
 ---
-**Versão:** `v0.7.0+` (`costela · Wave 2 / HC-15`) · **Scion Pinado:** `v0.4.0-preview.4`
+**Versão:** `v0.8.0` (`cupim · HC-16`) · **Scion Pinado:** `v0.4.0-preview.5`
 **Audiência:** FDEs e engenheiros Google Cloud executando o fluxo completo de `packs/gecx`, `packs/adk` ou `packs/generic` (`sw-*`) do zero até o teardown a `$0`, sem passos ocultos.
 
 ---
@@ -12,7 +12,7 @@ editUrl: "https://github.com/carlosmscabral/gcp-fde-factories/edit/main/docs/HAN
 
 ```mermaid
 flowchart LR
-    P0["0. Pré-requisitos + E1<br/>Binários pinados + scan<br/>+ /grill-me (decide Stage 01)"] -->|"Toggles tfvars"| B["1. Estágios 01 + 02<br/>Terraform GCP<br/>(VPC, AR, 4-10 SAs, Hub VM)"]
+    P0["0. Pré-requisitos + E1<br/>Binários pinados + scan<br/>+ /grill-me + prereqs"] -->|"Toggles tfvars"| B["1. Estágios 01 + 02<br/>Terraform GCP<br/>(VPC, AR, 5-15 SAs, Hub VM)"]
     B -->|"landing-zone-outputs.json<br/>+ Túnel IAP + Login"| C["2. Imagens + E2 + Stage 03<br/>stage-release-kit -> emit (@sha256)<br/>-> bootstrap apply"]
     C -->|"Standby <pfx>-coordinator<br/>+ PR + Veredito"| D["3. Ciclo PR & Teardown<br/>L1/L2 -> CI Verdict Gate<br/>-> always() Janitor -> Destroy"]
 ```
@@ -48,12 +48,12 @@ Para inspecionar uma Hub VM já implantada via IAP SSH (**Step 6**):
 
 ### Etapa 0 — Pré-Requisitos Locais & Binário `scion` Pinado
 
-Garanta os binários locais antes de começar: `gcloud`, `terraform` (`>= 1.6`, conforme `deploy/01-landing-zone/versions.tf`), `jq`, `uv`, `python3` com `PyYAML` instalado (usado por `parse_hub_project.py` no Stage 03), `crane` (apenas se usar `--mode mirror`) e o **CLI `scion` exato listado em `compat.yaml`** (`v0.4.0-preview.4` — o `preflight` do Stage 03 aborta se a versão divergir):
+Garanta os binários locais antes de começar: `gcloud`, `terraform` (`>= 1.6`, conforme `deploy/01-landing-zone/versions.tf`), `jq`, `uv`, `python3` com `PyYAML` instalado (usado por `parse_hub_project.py` no Stage 03), `crane` (apenas se usar `--mode mirror`) e o **CLI `scion` exato listado em `compat.yaml`** (`v0.4.0-preview.5` — o `preflight` do Stage 03 aborta se a versão divergir):
 
 ```bash
-# Instale o scion v0.4.0-preview.4 verificando o SHA-256 exato de compat.yaml
-SCION_VER="v0.4.0-preview.4"
-SCION_SHA="0eaac10191dd948906c0957c78fdfd96eeef0a6e7cc56e3e30d2d728144ca5b9"
+# Instale o scion v0.4.0-preview.5 verificando o SHA-256 exato de compat.yaml
+SCION_VER="v0.4.0-preview.5"
+SCION_SHA="156b3fe2c4c60f7d8d9e0489c80e6ada441029d31e6566157611f7c04e0984a6"
 curl -fsSLO "https://github.com/GoogleCloudPlatform/scion/releases/download/${SCION_VER}/scion-linux-amd64.tar.gz"
 echo "${SCION_SHA}  scion-linux-amd64.tar.gz" | sha256sum -c -
 tar -xzf scion-linux-amd64.tar.gz -C ~/.local/bin scion && rm -f scion-linux-amd64.tar.gz
@@ -69,7 +69,8 @@ PACK=generic   # ou gecx / adk
 uv venv .venv --python 3.12
 uv pip install --python .venv/bin/python -e ".[dev]"
 ./build.sh --check "packs/${PACK}"
-./build.sh --test
+./build.sh --test --cov
+./scripts/ci-l1-smoke.sh --live-scion
 ./build.sh --release-kit "packs/${PACK}" --out "/tmp/${PACK}-kit"
 ```
 
@@ -88,14 +89,21 @@ python3 core-gcp-fde/scripts/factory_onboard.py scan \
 # Conduza o /grill-me enxuto de 2 blocos / 8 perguntas (4 de PO + 4 de Engenharia),
 # preenchendo confirmed_by, wave_1 / wave_0 e comandos em /tmp/factory-draft.yaml.
 # O preset padrao e lean (5 papeis); use --roster-preset full quando precisar de todos os especialistas.
+
+# Sondagem read-only de Org Policies e geracao do pacote de acesso + tfvars sugerido:
+fde-factory doctor --mode pre-hub \
+  --hub-project <HUB_PROJECT> --inference-project <INF_PROJECT> --sandbox-project <SBX_PROJECT> \
+  --profile /tmp/factory-draft.yaml --json > /tmp/doctor-prehub.json
+fde-factory prereqs --profile /tmp/factory-draft.yaml \
+  --live-probe-json /tmp/doctor-prehub.json --out-dir /tmp/prereqs
 ```
 
 ### Etapa B — Aplicar Stage 01 (`deploy/01-landing-zone`)
 
-Copie [deploy/01-landing-zone/example.tfvars](https://github.com/carlosmscabral/gcp-fde-factories/blob/main/deploy/01-landing-zone/example.tfvars) para `/tmp/stage01.tfvars`.
+Use `/tmp/prereqs/stage01.suggested.tfvars` (ou copie [deploy/01-landing-zone/example.tfvars](https://github.com/carlosmscabral/gcp-fde-factories/blob/main/deploy/01-landing-zone/example.tfvars) para `/tmp/stage01.tfvars`).
 
 :::caution
-**Pegadinha importante de IAM (`variables.tf`):** `enable_gecx_sandbox_roles` vem **`true` por padrão**. Ao implantar `packs/adk` ou `packs/generic`, defina explicitamente **`enable_gecx_sandbox_roles = false`** para evitar criar 65 permissões CES e habilitar `ces.googleapis.com` sem necessidade.
+**Pegadinha importante de IAM (`variables.tf`):** `enable_gecx_sandbox_roles` vem **`true` por padrão** para compatibilidade retroativa. Ao implantar `packs/adk` ou `packs/generic`, defina explicitamente **`enable_gecx_sandbox_roles = false`** (o comando `fde-factory prereqs` já gera isso automaticamente) para evitar criar 65 permissões CES e habilitar `ces.googleapis.com` sem necessidade.
 :::
 
 - **`packs/gecx`:** `enable_gecx_sandbox_roles = true`
@@ -103,6 +111,7 @@ Copie [deploy/01-landing-zone/example.tfvars](https://github.com/carlosmscabral/
 - **`packs/generic` com Cloud Run Sandbox:** `enable_gecx_sandbox_roles = false` e `enable_generic_sandbox_roles = true` (`iam_generic.tf`)
 - **Exceção CI-only / `deploy_target: none` sem Sandbox:** `enable_sandbox_project = false` e `enable_gecx_sandbox_roles = false` (omite SAs de Sandbox e move o staging bucket para `hub_project_id`)
 - **GitHub Actions WIF keyless:** `enable_github_wif = true` e `github_repository = "org/repo"` *(observação: no Stage 01 atual, o WIF só é provisionado quando `enable_sandbox_project = true`)*
+- **Scheduled Out-of-Band Janitor (`ADR-021`):** `enable_scheduled_janitor = true` no Stage 01 e Stage 02 `lite-vm` para varredura horária automática em Cloud Run v2 Job
 - **Org Policy Domain Restricted Sharing (DRS):** se `billing-budget-alert@system.gserviceaccount.com` for bloqueada, defina `enable_budget_pubsub_topic = false` (`HC-04 F2`)
 
 ```bash
@@ -141,10 +150,10 @@ Constrói **a imagem lean de CI (`<pack>-runtime`)** e **a imagem de agente Scio
   --gcloud-config <CONFIG> \
   --kit "/tmp/${PACK}-kit" \
   --landing-zone /tmp/landing-zone-outputs.json \
-  --antigravity-base-image ghcr.io/homebrew-scion/scion-antigravity:v0.4.0-preview.4
+  --antigravity-base-image ghcr.io/homebrew-scion/scion-antigravity:v0.4.0-preview.5
 ```
 
-*(Adicione `--claude-base-image ghcr.io/homebrew-scion/scion-claude:v0.4.0-preview.4` quando `harnesses.claude_model_garden_enabled: true`.)*
+*(Adicione `--claude-base-image ghcr.io/homebrew-scion/scion-claude:v0.4.0-preview.5` quando `harnesses.claude_model_garden_enabled: true`.)*
 
 ### Etapa E2 — Emitir `.factory/[<prefix>/]factory.yaml` & Abrir Acesso ao Hub
 
@@ -219,7 +228,7 @@ O Stage 03 segue a separação **1 Hub → N Factories** ([PLATFORM_HUB_SETUP.md
 ```
 
 :::tip
-Confira o nome exato do Coordinator com `scion list` (em repos `v0.7.0+`, o nome é `<prefix>-coordinator`, ex.: `sw-coordinator`, definido em `kaizen.coordinator_agent` de `.factory/[<prefix>/]factory.yaml` ou legado `.factory/hub-project.yaml`).
+Confira o nome exato do Coordinator com `scion list` (em repos `v0.7.0+` / `v0.8.0`, o nome é `<prefix>-coordinator`, ex.: `sw-coordinator`, definido em `kaizen.coordinator_agent` de `.factory/[<prefix>/]factory.yaml` ou legado `.factory/hub-project.yaml`). Antes do `apply`, valide Stage 01/02 com `fde-factory doctor --mode post-hub --landing-zone /tmp/landing-zone-outputs.json --repo /caminho/do/repo-cliente --hub http://127.0.0.1:8080`.
 :::
 
 ### Etapa G — Ciclo Split-SA de PR e Anti-Falsificação (CI Verdict Gate)

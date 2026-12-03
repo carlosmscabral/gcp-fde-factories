@@ -36,4 +36,4 @@ Some teams prefer UI ZIP uploads, while others automate via Discovery Engine RES
 - `packs/adk/scripts/adk_sandbox_gate.py`
 - `schemas/ge-export.schema.json`
 - `canaries/adk/check_ge_contract.py`
-- `tests/test_adk_pack_and_ge_export.py`
+- `tests/pack_runtimes/test_adk_pack_and_agent_engine.py`

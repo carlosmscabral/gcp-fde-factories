@@ -49,7 +49,7 @@ Antes de ver como nossa plataforma adiciona ferramentas específicas de um repos
 #### A. Como é a operação "normal" do Scion (zero build)
 No uso padrão do Scion open-source, você **não compila nenhuma imagem Docker**:
 1. Você instala o binário `scion` (ou sobe o Hub) e o Scion aponta para o registry oficial `ghcr.io/homebrew-scion/`.
-2. Ao rodar `scion start`, o Runtime Broker puxa a imagem pronta `scion-<harness>:<versão>` (ex.: `scion-claude:v0.4.0-preview.4`, `scion-gemini-cli:v0.4.0-preview.4`, `scion-opencode:...`).
+2. Ao rodar `scion start`, o Runtime Broker puxa a imagem pronta `scion-<harness>:<versão>` (ex.: `scion-claude:v0.4.0-preview.5`, `scion-gemini-cli:v0.4.0-preview.5`, `scion-opencode:...`).
 3. Essa imagem oficial já herda `core-base` (`node:24-trixie-slim`), que traz de fábrica Python, Node, Go, `git >= 2.48`, `gh`, `gcloud`, `gcsfuse`, `kubectl`, `golangci-lint`, `helm` (v3.17.3), Chromium, `ffmpeg`, `chrome-devtools-mcp` e `@playwright/cli`, mais `scion-base` (`sciontool`, `scion`, `tmux`, `USER scion`).
 4. Para muitos projetos simples, essa imagem padrão já basta — mas ela é **genérica**: não tem versões pinadas do seu linter (`ruff`, `mypy`, `eslint`), gerenciadores específicos (`poetry`, `pnpm`, `mvn`/`jdk`), ferramentas de domínio (`protoc`, `terraform`, SDKs internos) nem o hardening corporativo da sua organização.
 

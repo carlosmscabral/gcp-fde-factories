@@ -44,6 +44,11 @@ variable "name_prefix" {
   description = "Short prefix applied to network, registry, bucket, and service account names."
   type        = string
   default     = "gecx-factory"
+
+  validation {
+    condition     = can(regex("^[a-z][a-z0-9-]{2,12}[a-z0-9]$", var.name_prefix))
+    error_message = "name_prefix must be 4-14 lowercase alphanumeric or hyphen chars so Service Account IDs stay valid."
+  }
 }
 
 variable "create_custom_vpc" {
@@ -122,7 +127,7 @@ variable "factory_operator_members" {
 }
 
 variable "enable_gecx_sandbox_roles" {
-  description = "If true, enables CES and TTS APIs and provisions explicit non-wildcard GECX Sandbox custom roles."
+  description = "If true (backward-compatible default for packs/gecx), enables CES and TTS APIs and provisions explicit non-wildcard GECX Sandbox custom roles. Set false for packs/adk and packs/generic (automated by fde-factory prereqs)."
   type        = bool
   default     = true
 }

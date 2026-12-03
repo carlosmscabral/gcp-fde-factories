@@ -43,4 +43,4 @@ During live `HC-05` qualification, three onboarding gaps emerged:
 - `core-gcp-fde/scripts/factory_onboard.py` (`validate-dockerfile`)
 - `scripts/lib/onboard_scanner.py`, `scripts/lib/onboard_parsers.py`, `scripts/lib/onboard_emitter.py`, and `scripts/lib/dockerfile_recipes.py`
 - `schemas/factory-profile.schema.json`
-- `tests/test_hc05_brownfield_and_adr015.py`
+- `tests/onboarding/test_knowledge_plane_and_dockerfile_lint.py`

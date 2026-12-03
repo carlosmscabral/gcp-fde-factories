@@ -1,6 +1,6 @@
 # ADR-012: Functional-First Live Hillclimbing Qualification
 
-- **Status:** Accepted
+- **Status:** Accepted (amended by [ADR-022](ADR-022-tiered-qualification-matrix-and-shift-left-ci.md))
 - **Date:** 2026-11-24
 - **Invariants:** [INV-16](../INVARIANTS.md#inv-16-functional-e2e-qualification-and-clean-teardown)
 
@@ -15,7 +15,7 @@ Optimizing latency or token cost before proving that end-to-end provisioning, bo
 2. Prioritize **Qualification Phase 1: Functional** across two real runtime topologies in parallel ephemeral GCP projects:
    - **Track A:** Lite Single-VM Factory operating `packs/gecx` to create, push, evaluate, verify, and clean up a real CES agent.
    - **Track B:** GKE Factory operating `packs/adk` to create, build, publish, evaluate, verify, and clean up a real Dockerfile-first ADK agent.
-3. Defer **Qualification Phase 2: Efficiency** (latency, token-cost, and throughput optimizations) until every Level 0 through Level 5 functional gate reaches 100% pass rate.
+3. Defer **Qualification Phase 2: Efficiency** (latency, token-cost, and throughput optimizations) until core functional reliability stabilizes (subsequently authorized to run alongside `S1`–`S6` quality benchmarks by [ADR-022](ADR-022-tiered-qualification-matrix-and-shift-left-ci.md) after `HC-16`).
 4. Feed every real operational defect discovered in live runs back into `gcp-fde-factories` with regression tests and updated ADRs.
 5. Require verified 100% teardown of all ephemeral cloud projects and test repositories after every qualification run.
 

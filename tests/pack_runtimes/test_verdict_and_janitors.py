@@ -1,0 +1,558 @@
+"""Tests for Verdict anti-forgery, workflow provenance, cross-pack Janitor SSRF defenses, and Zero-Silent-403 audit."""
+from __future__ import annotations
+
+import datetime as dt
+import importlib.util
+import json
+import pathlib
+import re
+import sys
+from typing import Any
+
+import pytest
+
+from packs.adk.scripts import sandbox_janitor as adk_janitor
+from packs.adk.scripts.adk_sandbox_gate import _validate_reasoning_engine_project
+from packs.adk.scripts.lib.ge_payload import delete_ge_agent, patch_ge_agent
+from packs.gecx.scripts import sandbox_janitor as gecx_janitor
+from packs.gecx.scripts.gecx_sandbox_gate import evaluate_rest_runs
+from packs.gecx.scripts.sandbox_janitor import select_expired_ci_apps
+from packs.generic.scripts import sandbox_janitor as generic_janitor
+from scripts.lib.io_utils import sha256_tree
+from scripts.lib.verdict_checker import verify_verdict
+from scripts.lib.verdict_live import verify_ces_runs, verify_generic_live
+from scripts.lib.verdict_live_common import is_safe_resource_path, matches_pr_tag
+from tests.helpers.paths import REPO_ROOT
+
+VERDICT_SCHEMA = REPO_ROOT / "schemas/verdict.schema.json"
+
+
+def _load_script(name: str, rel_path: str) -> Any:
+    """Loads a standalone script module by repository-relative path for unit testing."""
+    spec = importlib.util.spec_from_file_location(name, REPO_ROOT / rel_path)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _make_verdict(tmp_path: pathlib.Path, evals_dir: pathlib.Path, overrides: dict, name: str = "verdict.json") -> pathlib.Path:
+    """Writes a baseline Verdict JSON for unit tests."""
+    base = {
+        "schema_version": "1",
+        "pack": "gecx",
+        "pr_number": 42,
+        "commit_sha": "a" * 40,
+        "diversity_profile": "cross-vendor",
+        "ephemeral_app_name": "projects/sbx/locations/us/apps/app-123",
+        "evaluation_run_ids": ["projects/sbx/locations/us/apps/app-123/evaluationRuns/run-1"],
+        "expected_evaluator_sa": "gecx-eval@sbx.iam.gserviceaccount.com",
+        "evals_tree_sha256": sha256_tree(evals_dir),
+        "gates_executed": ["l1:cxas-lint", "l2:evaluator-run"],
+        "gates_skipped": [],
+        "not_verifiable_surfaces": [],
+        "verdict": "live-gcp-verified",
+        "created_at_utc": "2026-11-22T20:00:00Z",
+    }
+    base.update(overrides)
+    out = tmp_path / name
+    out.write_text(json.dumps(base), encoding="utf-8")
+    return out
+
+
+def test_forged_verdict_rejected_when_ces_run_missing_or_failed(tmp_path: pathlib.Path) -> None:
+    """Negative test: forged live-gcp-verified Verdict fails when CES API reports missing or failed run."""
+    evals = tmp_path / "evals"
+    evals.mkdir()
+    (evals / "g.yaml").write_text("name: g1\n", encoding="utf-8")
+    verdict_path = _make_verdict(tmp_path, evals, {})
+
+    def fake_fetch_pass(url: str, token: str, proj: str) -> tuple[int, dict]:
+        if url.endswith("/evaluationRuns"):
+            return 200, {
+                "evaluationRuns": [{
+                    "name": "projects/sbx/locations/us/apps/app-123/evaluationRuns/run-1",
+                    "state": "SUCCEEDED", "progress": {"totalCount": 2, "failedCount": 0, "completedCount": 2},
+                    "initiatedBy": "gecx-eval@sbx.iam.gserviceaccount.com",
+                }]
+            }
+        return 200, {"name": "projects/sbx/locations/us/apps/app-123", "displayName": f"[CI] PR-42-{'a' * 7} DemoApp"}
+
+    def fake_fetch_cross_pr_reuse(url: str, token: str, proj: str) -> tuple[int, dict]:
+        if url.endswith("/evaluationRuns"):
+            return fake_fetch_pass(url, token, proj)
+        return 200, {"name": "projects/sbx/locations/us/apps/app-123", "displayName": "[CI] PR-99-fffffff OtherApp"}
+
+    def fake_fetch_forged(url: str, token: str, proj: str) -> tuple[int, dict]:
+        if url.endswith("/evaluationRuns"):
+            return 200, {"evaluationRuns": []}
+        return 200, {"name": "projects/sbx/locations/us/apps/app-123", "displayName": f"[CI] PR-42-{'a' * 7} DemoApp"}
+
+    assert verify_verdict(verdict_path, VERDICT_SCHEMA, "a" * 40, evals, "sbx", "gecx-eval@sbx.iam.gserviceaccount.com", "tok", fake_fetch_pass) == []
+    errs = verify_verdict(verdict_path, VERDICT_SCHEMA, "a" * 40, evals, "sbx", "gecx-eval@sbx.iam.gserviceaccount.com", "tok", fake_fetch_forged)
+    assert any("does not exist in CES Sandbox" in e for e in errs)
+    errs_reuse = verify_verdict(verdict_path, VERDICT_SCHEMA, "a" * 40, evals, "sbx", "gecx-eval@sbx.iam.gserviceaccount.com", "tok", fake_fetch_cross_pr_reuse)
+    assert any("not bound to PR-42" in e for e in errs_reuse)
+
+
+def test_gecx_cross_pack_downgrade_and_adk_forgery_vectors_blocked(tmp_path: pathlib.Path) -> None:
+    """Negative tests (ADK-04/ADK-06/ADK-07): blocks GECX run-less downgrade, ADK missing eval/SA/PR binding, and unauthorized surfaces."""
+    evals = tmp_path / "evals"
+    evals.mkdir()
+    (evals / "g.yaml").write_text("name: g1\n", encoding="utf-8")
+
+    gecx_downgrade = _make_verdict(tmp_path, evals, {"pack": "gecx", "evaluation_run_ids": []}, "gecx-down.json")
+    assert verify_verdict(gecx_downgrade, VERDICT_SCHEMA, "a" * 40, evals) != []
+
+    adk_no_eval = _make_verdict(
+        tmp_path, evals,
+        {"pack": "adk", "ephemeral_app_name": "projects/sbx/locations/us-central1/reasoningEngines/re-1", "evaluation_run_ids": [], "gates_executed": ["l1:ge-export-bundle"]},
+        "adk-noeval.json",
+    )
+    assert verify_verdict(adk_no_eval, VERDICT_SCHEMA, "a" * 40, evals) != []
+
+    adk_wrong_proj = _make_verdict(
+        tmp_path, evals,
+        {"pack": "adk", "ephemeral_app_name": "projects/other-proj/locations/us-central1/reasoningEngines/re-1", "evaluation_run_ids": [], "expected_evaluator_sa": "adk-eval@sbx.iam.gserviceaccount.com", "gates_executed": ["l1:ge-export-bundle", "l2:agent-engine-remote-smoke", "l2:adk-eval"]},
+        "adk-wrong-proj.json",
+    )
+    errs_proj = verify_verdict(
+        adk_wrong_proj, VERDICT_SCHEMA, "a" * 40, evals, sandbox_project="sbx",
+        expected_evaluator_sa="adk-eval@sbx.iam.gserviceaccount.com", access_token="tok",
+        fetch_fn=lambda url, t, p: (200, {"name": "projects/other-proj/locations/us-central1/reasoningEngines/re-1", "displayName": "unrelated"}),
+    )
+    assert any("sandbox_project" in e for e in errs_proj)
+
+    adk_unbound = _make_verdict(
+        tmp_path, evals,
+        {"pack": "adk", "ephemeral_app_name": "projects/sbx/locations/us-central1/reasoningEngines/re-1", "evaluation_run_ids": [], "expected_evaluator_sa": "adk-eval@sbx.iam.gserviceaccount.com", "gates_executed": ["l1:ge-export-bundle", "l2:agent-engine-remote-smoke", "l2:adk-eval"]},
+        "adk-unbound.json",
+    )
+    errs_unbound = verify_verdict(
+        adk_unbound, VERDICT_SCHEMA, "a" * 40, evals, sandbox_project="sbx",
+        expected_evaluator_sa="adk-eval@sbx.iam.gserviceaccount.com", access_token="tok",
+        fetch_fn=lambda url, t, p: (200, {"name": "projects/sbx/locations/us-central1/reasoningEngines/re-1", "displayName": "unrelated"}),
+    )
+    assert any("not bound to PR-42" in e for e in errs_unbound)
+
+    unauth = _make_verdict(
+        tmp_path, evals,
+        {"verdict": "not-verifiable-in-sandbox", "ephemeral_app_name": None, "evaluation_run_ids": [], "not_verifiable_surfaces": ["made-up-excuse"]},
+        "unauth.json",
+    )
+    errs_surf = verify_verdict(unauth, VERDICT_SCHEMA, "a" * 40, evals, allowed_surfaces={"sip-trunk-routing"}, require_live=False)
+    assert any("Unauthorized not_verifiable_surfaces" in e for e in errs_surf)
+    errs_req_live = verify_verdict(unauth, VERDICT_SCHEMA, "a" * 40, evals, allowed_surfaces={"sip-trunk-routing"}, require_live=True)
+    assert any("live-gcp-verified" in e for e in errs_req_live)
+
+
+def test_evals_tree_tampering_detected(tmp_path: pathlib.Path) -> None:
+    """Negative test: changing evals/ after Verdict generation breaks evals_tree_sha256 verification."""
+    evals = tmp_path / "evals"
+    evals.mkdir()
+    (evals / "g.yaml").write_text("name: original\n", encoding="utf-8")
+    verdict_path = _make_verdict(tmp_path, evals, {"verdict": "unit-test-verified", "ephemeral_app_name": None, "evaluation_run_ids": []})
+    (evals / "g.yaml").write_text("name: tampered\n", encoding="utf-8")
+
+    errs = verify_verdict(verdict_path, VERDICT_SCHEMA, "a" * 40, evals)
+    assert any("evals/ tree SHA-256 mismatch" in e for e in errs)
+
+
+def test_rest_gate_fails_closed_on_zero_runs_and_janitor_selects_only_expired_ci() -> None:
+    """Confirms REST gate rejects empty runs and Janitor deletes only [CI] apps older than 4h."""
+    ok, _, reasons = evaluate_rest_runs([])
+    assert not ok and any("0 runs" in r for r in reasons)
+
+    now = dt.datetime(2026, 11, 22, 20, 0, tzinfo=dt.timezone.utc)
+    apps = [
+        {"name": "apps/old-ci", "displayName": "[CI] PR-1", "createTime": "2026-11-22T15:00:00Z"},
+        {"name": "apps/fresh-ci", "displayName": "[CI] PR-2", "createTime": "2026-11-22T18:30:00Z"},
+        {"name": "apps/human-app", "displayName": "DevApp", "createTime": "2026-11-20T10:00:00Z"},
+    ]
+    expired = select_expired_ci_apps(apps, now, max_age_hours=4.0)
+    assert [a["name"] for a in expired] == ["apps/old-ci"]
+
+
+def test_adk_ge_only_cross_pr_reuse_is_blocked(tmp_path: pathlib.Path) -> None:
+    """Negative test (B-01): ADK GE-only Verdict cannot reuse another PR's [CI] Discovery Engine agent."""
+    evals = tmp_path / "evals"
+    evals.mkdir()
+    (evals / "c.json").write_text("{}\n", encoding="utf-8")
+    ge_res = "projects/sbx/locations/global/collections/default_collection/engines/e1/assistants/default_assistant/agents/a1"
+    vp = _make_verdict(
+        tmp_path, evals,
+        {"pack": "adk", "ephemeral_app_name": None, "ge_agent_resource": ge_res, "evaluation_run_ids": [], "expected_evaluator_sa": "adk-eval@sbx.iam.gserviceaccount.com", "gates_executed": ["l1:ge-export-bundle", "l2:adk-eval"]},
+        "ge-only.json",
+    )
+    errs = verify_verdict(
+        vp, VERDICT_SCHEMA, "a" * 40, evals, sandbox_project="sbx",
+        expected_evaluator_sa="adk-eval@sbx.iam.gserviceaccount.com", access_token="tok",
+        fetch_fn=lambda url, t, p: (200, {"name": ge_res, "displayName": "[CI] PR-99-bbbbbbb StaleAgent"}),
+    )
+    assert any("not bound to [CI], PR-42" in e for e in errs)
+
+
+@pytest.mark.regression("HC02-F13")
+def test_hc02_f13_numeric_project_number_validation_still_blocks_cross_project() -> None:
+    """Locks in HC02-F13: accepts real GCP numeric project numbers when matched, rejects mismatched projects."""
+    numeric_re = "projects/111111111111/locations/us-central1/reasoningEngines/1000000000000000002"
+    assert _validate_reasoning_engine_project(numeric_re, "demo-sbx", "111111111111") is None
+    assert _validate_reasoning_engine_project(numeric_re, "demo-sbx", "999999999999") is not None
+    assert _validate_reasoning_engine_project(numeric_re, "demo-sbx", "") is not None
+
+    numeric_ge = "projects/111111111111/locations/global/collections/default_collection/engines/sbx-ge-app/assistants/default_assistant/agents/12345"
+    spec = {
+        "schema_version": "1", "export_mode": "agent_engine", "display_name": "Smoke Agent", "description": "Smoke description",
+        "gemini_enterprise": {"project_id": "demo-sbx", "location": "global", "app_id": "sbx-ge-app"},
+        "agent_engine": {"reasoning_engine_resource": numeric_re},
+    }
+    calls: list[tuple[str, str]] = []
+
+    def fake_http(method: str, url: str, headers: dict[str, str], body: dict[str, Any] | None) -> tuple[int, dict[str, Any]]:
+        calls.append((method, url))
+        return 200, {"name": numeric_ge}
+
+    st_p, _ = patch_ge_agent(numeric_ge, spec, "tok", "demo-sbx", http_fn=fake_http, quota_project_number="111111111111")
+    assert st_p == 200
+    st_d, _ = delete_ge_agent(numeric_ge, "global", "tok", "demo-sbx", http_fn=fake_http, quota_project_number="111111111111")
+    assert st_d == 200
+    assert [m for m, _ in calls] == ["PATCH", "DELETE"]
+
+    with pytest.raises(ValueError, match="Refusing cross-project PATCH"):
+        patch_ge_agent(numeric_ge, spec, "tok", "demo-sbx", http_fn=fake_http, quota_project_number="999999999999")
+
+    with pytest.raises(ValueError, match="Refusing cross-project DELETE"):
+        delete_ge_agent(numeric_ge, "global", "tok", "demo-sbx", http_fn=fake_http, quota_project_number="999999999999")
+
+
+@pytest.mark.regression("HC03-F5")
+def test_verdict_checker_supports_live_cloud_run_a2a_service_provenance(tmp_path: pathlib.Path) -> None:
+    """Verifies HC03-F5: verdict.schema.json and verdict_checker verify Cloud Run /services/ with PR/commit labels."""
+    commit_sha = "2b451191b44e88d4466b1ba7190fafe27509308d"
+    svc_res = "projects/test-sbx/locations/us-central1/services/hc03-adk-pr-1"
+    evals_dir = tmp_path / "evals"
+    evals_dir.mkdir()
+    (evals_dir / "smoke.json").write_text("{}\n", encoding="utf-8")
+    verdict_path = tmp_path / "pr-1.json"
+    verdict_path.write_text(
+        json.dumps({
+            "schema_version": "1", "pack": "adk", "pr_number": 1, "commit_sha": commit_sha, "diversity_profile": "cross-model",
+            "ephemeral_app_name": svc_res, "expected_evaluator_sa": "eval@test-sbx.iam.gserviceaccount.com",
+            "evals_tree_sha256": sha256_tree(evals_dir), "gates_executed": ["l1:pytest", "l2:adk-eval"], "gates_skipped": [],
+            "verdict": "live-gcp-verified", "created_at_utc": "2026-11-24T21:00:00Z",
+        }),
+        encoding="utf-8",
+    )
+
+    def fake_ok_fetch(url: str, token: str, qp: str) -> tuple[int, dict]:
+        assert url == f"https://run.googleapis.com/v2/{svc_res}"
+        assert qp == "test-sbx"
+        return 200, {
+            "name": svc_res, "uri": "https://hc03-adk-pr-1-abc.a.run.app",
+            "terminalCondition": {"state": "CONDITION_SUCCEEDED"},
+            "latestReadyRevision": f"{svc_res}/revisions/hc03-adk-pr-1-00001",
+            "latestCreatedRevision": f"{svc_res}/revisions/hc03-adk-pr-1-00001",
+            "template": {"containers": [{"image": "us-central1-docker.pkg.dev/test-sbx/sandbox-images/adk@sha256:" + "a" * 64}]},
+            "labels": {"factory_ci": "true", "pr": "pr-1", "commit": commit_sha[:7]},
+        }
+
+    assert verify_verdict(
+        verdict_path=verdict_path, schema_path=VERDICT_SCHEMA, expected_commit=commit_sha, evals_dir=evals_dir,
+        sandbox_project="test-sbx", expected_evaluator_sa="eval@test-sbx.iam.gserviceaccount.com",
+        access_token="tok", fetch_fn=fake_ok_fetch, expected_pack="adk", expected_pr_number=1, require_live=True,
+    ) == []
+
+    bad_errors = verify_verdict(
+        verdict_path=verdict_path, schema_path=VERDICT_SCHEMA, expected_commit=commit_sha, evals_dir=evals_dir,
+        sandbox_project="test-sbx", expected_evaluator_sa="eval@test-sbx.iam.gserviceaccount.com",
+        access_token="tok", fetch_fn=lambda u, t, qp: (200, {"name": svc_res, "labels": {"pr": "pr-99", "commit": "0000000"}}),
+        expected_pack="adk", expected_pr_number=1, require_live=True,
+    )
+    assert any("Cloud Run service labels" in e for e in bad_errors)
+
+
+@pytest.mark.regression("HC03-F6")
+def test_verdict_gate_workflows_fix_commit_sha_entrypoint_janitor_and_evals_guard() -> None:
+    """Verifies HC03-F5/F6/F7/F8 across ADK and GECX GitHub Actions Verdict Gate workflows."""
+    adk_wf = (REPO_ROOT / "packs/adk/repo-scaffold/.github/workflows/adk-verdict-gate.yml").read_text(encoding="utf-8")
+    gecx_wf = (REPO_ROOT / "packs/gecx/repo-scaffold/.github/workflows/gecx-verdict-gate.yml").read_text(encoding="utf-8")
+
+    for wf in (adk_wf, gecx_wf):
+        assert "export EXPECTED_CODE_SHA=" in wf
+        assert ":(exclude).factory/verdicts/" in wf
+        assert '--expected-commit "$EXPECTED_CODE_SHA"' in wf
+        assert '--entrypoint ""' in wf
+
+    assert "sandbox_janitor.py" in adk_wf
+    assert "curl -fsS -X DELETE" not in adk_wf
+    janitor_py = (REPO_ROOT / "packs/adk/scripts/sandbox_janitor.py").read_text(encoding="utf-8")
+    assert "https://run.googleapis.com/v2/" in janitor_py
+    assert "grep -Eq '(^|.*/)evals/" in adk_wf
+    assert "grep -Eq '^(evals|tests)/'" not in adk_wf
+
+
+@pytest.mark.regression("HC10-F8")
+def test_hc10_f8_verdict_checker_supports_numeric_project_number_and_workflow_wires_it(tmp_path: pathlib.Path) -> None:
+    """Confirms Verdict verification accepts matching numeric GCP project numbers and rejects foreign ones."""
+    evals_dir = tmp_path / "evals"
+    evals_dir.mkdir()
+    (evals_dir / "smoke.json").write_text('{"id":"c1"}\n', encoding="utf-8")
+    commit = "a" * 40
+
+    def write_verdict(re_resource: str, ge_resource: str | None = None) -> pathlib.Path:
+        out = tmp_path / "verdict.json"
+        out.write_text(
+            json.dumps({
+                "schema_version": "1", "pack": "adk", "pr_number": 1, "commit_sha": commit, "diversity_profile": "cross-model",
+                "ephemeral_app_name": re_resource, "ge_agent_resource": ge_resource, "evaluation_run_ids": [],
+                "expected_evaluator_sa": "hc10-eval@sbx-proj.iam.gserviceaccount.com", "evals_tree_sha256": sha256_tree(evals_dir),
+                "gates_executed": ["l1:pytest", "l2:agent-engine-remote-smoke", "l2:adk-eval"], "gates_skipped": [],
+                "not_verifiable_surfaces": [], "verdict": "live-gcp-verified", "created_at_utc": "2026-11-26T21:15:00Z",
+            }),
+            encoding="utf-8",
+        )
+        return out
+
+    numeric_re = "projects/111111111111/locations/us-central1/reasoningEngines/1000000000000000003"
+    id_re = "projects/sbx-proj/locations/us-central1/reasoningEngines/1000000000000000003"
+    numeric_ge = "projects/111111111111/locations/global/collections/default_collection/engines/ge-app/assistants/default_assistant/agents/ag-1"
+
+    def fake_live_get(url: str, token: str, proj: str) -> tuple[int, dict[str, str]]:
+        if "reasoningEngines" in url:
+            return 200, {"name": numeric_re, "displayName": f"[CI] PR-1-{commit[:7]} Starter"}
+        return 200, {"name": numeric_ge, "displayName": f"[CI] PR-1-{commit[:7]} Starter"}
+
+    assert verify_verdict(write_verdict(numeric_re, numeric_ge), VERDICT_SCHEMA, commit, evals_dir, sandbox_project="sbx-proj", sandbox_project_number="111111111111", expected_evaluator_sa="hc10-eval@sbx-proj.iam.gserviceaccount.com", access_token="tok", fetch_fn=fake_live_get, require_live=True) == []
+    assert verify_verdict(write_verdict(id_re, numeric_ge), VERDICT_SCHEMA, commit, evals_dir, sandbox_project="sbx-proj", sandbox_project_number="111111111111", expected_evaluator_sa="hc10-eval@sbx-proj.iam.gserviceaccount.com", access_token="tok", fetch_fn=fake_live_get, require_live=True) == []
+    foreign_re = "projects/999999999999/locations/us-central1/reasoningEngines/1000000000000000003"
+    assert verify_verdict(write_verdict(foreign_re), VERDICT_SCHEMA, commit, evals_dir, sandbox_project="sbx-proj", sandbox_project_number="111111111111", expected_evaluator_sa="hc10-eval@sbx-proj.iam.gserviceaccount.com", access_token="tok", fetch_fn=fake_live_get, require_live=True) != []
+
+    wf = (REPO_ROOT / "packs/adk/repo-scaffold/.github/workflows/adk-verdict-gate.yml").read_text(encoding="utf-8")
+    assert "SANDBOX_PROJECT_NUMBER" in wf and "--sandbox-project-number" in wf
+
+
+def test_adk_verdict_gate_matches_both_root_and_monorepo_subagent_paths() -> None:
+    """Confirms adk-verdict-gate.yml protects evals/ and triggers REQUIRE_LIVE for both root and agents/<slug>/ layouts."""
+    wf = (REPO_ROOT / "packs/adk/repo-scaffold/.github/workflows/adk-verdict-gate.yml").read_text(encoding="utf-8")
+    assert "(^|.*/)evals/" in wf
+    assert "git diff --no-renames --name-only" in wf
+    assert "grep -Ev '^(README\\.md|CHANGELOG\\.md|docs/.*|\\.factory/verdicts/.*)$'" in wf
+
+    eval_pat = re.compile(r"(^|.*/)evals/")
+    live_pat = re.compile(r"(^|.*/)(app/|agent/|Dockerfile$)")
+    assert eval_pat.search("evals/synthetic/smoke.evalset.json")
+    assert eval_pat.search("agents/ciudadano-documentos/evals/synthetic/smoke.evalset.json")
+    assert live_pat.search("app/agent.py") and live_pat.search("Dockerfile")
+    assert live_pat.search("agents/ciudadano-documentos/app/agent.py") and live_pat.search("agents/ciudadano-documentos/Dockerfile")
+    assert not live_pat.search("README.md")
+
+
+@pytest.mark.regression("ADV-v0.7.0-H2")
+def test_h2_m5_l7_workflow_blocks_eval_rename_inverted_live_and_exact_labels() -> None:
+    """Confirms adk-verdict-gate.yml uses --no-renames, inverted docs-only live check, and exact labels (H2/M5/L7)."""
+    wf = (REPO_ROOT / "packs/adk/repo-scaffold/.github/workflows/adk-verdict-gate.yml").read_text(encoding="utf-8")
+    assert "git diff --no-renames --name-only" in wf
+    assert "grep -qx 'eval-change-approved'" in wf
+    assert "grep -qx 'no-verdict-approved'" in wf
+    assert "grep -qw 'eval-change-approved'" not in wf
+    assert "grep -Ev '^(README\\.md|CHANGELOG\\.md|docs/.*|\\.factory/verdicts/.*)$'" in wf
+    assert "=~ ^[0-9]+$" in wf
+
+
+@pytest.mark.regression("INV-18")
+def test_audit_silent_403_scanner_classification_pagination_and_exit_codes(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Confirms Zero-Silent-403 scanner catches background OTLP 403, follows pagination, and exits 0/1."""
+    mod = _load_script("audit_silent_403_v", "scripts/audit-silent-403.py")
+    entries = [
+        {"timestamp": "2026-11-27T00:01:00Z", "severity": "ERROR", "textPayload": "Failed to export spans: 403 Forbidden PERMISSION_DENIED telemetry.traces.write"},
+        {"timestamp": "2026-11-27T00:02:00Z", "severity": "WARNING", "textPayload": "Intentional negative-probe HTTP 403 on userStores/default_user_store/userLicenses"},
+        {"timestamp": "2026-11-27T00:03:00Z", "severity": "INFO", "textPayload": "Healthy request processed HTTP 200"},
+    ]
+    findings = mod.classify_log_entries(entries)
+    assert len(findings) == 1 and "telemetry.traces.write" in findings[0]["message"]
+
+    seen_tokens: list[str] = []
+
+    class FakeResp:
+        def __init__(self, payload: dict[str, Any]) -> None:
+            self._raw = json.dumps(payload).encode("utf-8")
+
+        def read(self) -> bytes:
+            return self._raw
+
+        def __enter__(self) -> FakeResp:
+            return self
+
+        def __exit__(self, *args: Any) -> None:
+            return None
+
+    def fake_urlopen(req: Any, timeout: float = 30) -> FakeResp:
+        tok = json.loads(req.data.decode("utf-8")).get("pageToken", "")
+        seen_tokens.append(tok)
+        if not tok:
+            return FakeResp({"entries": [{"timestamp": "2026-12-01T10:00:00Z", "textPayload": "negative-probe expected 403 Forbidden"}], "nextPageToken": "PAGE-2"})
+        return FakeResp({"entries": [{"timestamp": "2026-12-01T10:01:00Z", "severity": "ERROR", "textPayload": "Failed to export spans: PERMISSION_DENIED"}]})
+
+    raw = mod.fetch_project_denial_entries("demo-hub", "2026-12-01T09:00:00Z", "tok", opener=fake_urlopen)
+    assert len(raw) == 2 and seen_tokens == ["", "PAGE-2"]
+    findings = mod.classify_log_entries(raw)
+    assert len(findings) == 1
+    assert "Failed to export spans" in findings[0]["message"]
+
+    monkeypatch.setattr(mod, "_resolve_token", lambda _: "tok")
+    monkeypatch.setattr(mod, "fetch_project_denial_entries", lambda proj, since, tok: raw)
+    assert mod.main(["--projects", "demo-hub"]) == 1
+    assert json.loads(capsys.readouterr().out)["total_unexpected_denials"] == 1
+
+    monkeypatch.setattr(mod, "fetch_project_denial_entries", lambda proj, since, tok: [])
+    assert mod.main(["--projects", "demo-hub"]) == 0
+    assert json.loads(capsys.readouterr().out)["total_unexpected_denials"] == 0
+
+
+def test_pack_janitors_reject_ssrf_cross_project_and_non_ci_resources() -> None:
+    """Confirms ADK, GECX, and Generic janitors reject traversal, cross-project, and non-[CI] targets."""
+    called: list[str] = []
+
+    def fail_if_called(method: str, url: str, token: str, quota_project: str) -> tuple[int, dict[str, Any]]:
+        called.append(f"{method} {url}")
+        return 200, {}
+
+    bad_paths = [
+        "projects/sbx/locations/us-central1/services/foo?x=1",
+        "projects/sbx/locations/us-central1/services/../../other",
+        "projects/other-prod/locations/us-central1/services/prod-svc",
+        "projects/sbx/locations/us-central1/services/foo@evil.com",
+    ]
+    for bad in bad_paths:
+        assert generic_janitor.delete_verified_ci_service(bad, "sbx", "tok", apply=True, rest_fn=fail_if_called)["ok"] is False
+        rc_gecx, res_gecx = gecx_janitor.delete_verified_ci_app(bad, "sbx", "tok", apply=True, rest_fn=fail_if_called)
+        assert rc_gecx != 0 and res_gecx["ok"] is False
+        rc_adk, res_adk = adk_janitor.delete_verified_ci_resource(bad, "sbx", "tok", apply=True, rest_fn=fail_if_called)
+        assert rc_adk != 0 and res_adk["ok"] is False
+    assert called == [], f"SSRF or cross-project input triggered network call: {called}"
+
+    delete_calls: list[str] = []
+
+    def non_ci_http(method: str, url: str, token: str, quota_project: str) -> tuple[int, dict[str, Any]]:
+        if method == "DELETE":
+            delete_calls.append(url)
+            return 200, {}
+        return 200, {"name": url.split("/v2/")[-1], "displayName": "Customer Prod App", "labels": {"env": "prod"}}
+
+    assert generic_janitor.delete_verified_ci_service("projects/sbx/locations/us-central1/services/prod-api", "sbx", "tok", apply=True, rest_fn=non_ci_http)["ok"] is False
+    rc_gecx, res_gecx = gecx_janitor.delete_verified_ci_app("projects/sbx/locations/us-central1/apps/prod-app", "sbx", "tok", apply=True, rest_fn=non_ci_http)
+    assert rc_gecx != 0 and "[CI]" in res_gecx["error"]
+    rc_adk, res_adk = adk_janitor.delete_verified_ci_resource("projects/sbx/locations/us-central1/reasoningEngines/999", "sbx", "tok", apply=True, rest_fn=non_ci_http)
+    assert rc_adk != 0 and "[CI]" in res_adk["error"]
+    assert delete_calls == []
+
+    def ci_http(method: str, url: str, token: str, quota_project: str) -> tuple[int, dict[str, Any]]:
+        if method == "DELETE":
+            delete_calls.append(url)
+            return 200, {}
+        return 200, {"name": "projects/sbx/locations/us-central1/services/ci-pr-4", "displayName": "[CI] PR-4 deadbee", "labels": {"factory_ci": "true"}}
+
+    assert generic_janitor.delete_verified_ci_service("projects/sbx/locations/us-central1/services/ci-pr-4", "sbx", "tok", apply=True, rest_fn=ci_http)["ok"] is True
+    assert len(delete_calls) == 1
+    assert gecx_janitor.delete_verified_ci_app("projects/sbx/locations/us-central1/apps/ci-app-1", "sbx", "tok", apply=True, rest_fn=ci_http)[0] == 0
+    assert len(delete_calls) == 2
+    assert adk_janitor.delete_verified_ci_resource("projects/sbx/locations/us-central1/reasoningEngines/123", "sbx", "tok", apply=True, rest_fn=ci_http)[0] == 0
+    assert len(delete_calls) == 3
+
+
+@pytest.mark.regression("ADV-v0.8.0-H1")
+def test_adv_h1_m4_m5_workflows_enforce_label_provenance_docs_only_and_no_creds() -> None:
+    """Locks ADV-H1, ADV-M1, ADV-M2, ADV-M4, ADV-M5, and ADV-L14 across all 3 pack workflows."""
+    for rel in (
+        "packs/generic/repo-scaffold/.github/workflows/generic-verdict-gate.yml",
+        "packs/adk/repo-scaffold/.github/workflows/adk-verdict-gate.yml",
+        "packs/gecx/repo-scaffold/.github/workflows/gecx-verdict-gate.yml",
+    ):
+        txt = (REPO_ROOT / rel).read_text(encoding="utf-8")
+        non_comment = "\n".join(ln for ln in txt.splitlines() if not ln.lstrip().startswith("#"))
+        assert non_comment.count("actions/checkout@") == non_comment.count("persist-credentials: false"), rel
+        assert "collaborators/{login}/permission" in txt, rel
+        assert 'perm not in ("admin", "maintain")' in txt, rel
+        assert "login.lower() == author" in txt, rel
+        assert "permitted strictly for docs-only PRs" in txt, rel
+        assert r"^(README\.md|CHANGELOG\.md|docs/.*|\.factory/verdicts/.*)$" in txt, rel
+        assert "--expected-pr" in txt and "--expected-commit" in txt, rel
+
+    gen_wf = (REPO_ROOT / "packs/generic/repo-scaffold/.github/workflows/generic-verdict-gate.yml").read_text(encoding="utf-8")
+    assert 're.fullmatch(r"(none|cloud-run|custom|gke)", t)' in gen_wf
+    assert '[[ ! "$DEPLOY_TARGET" =~ ^(none|cloud-run|custom|gke)$ ]]' in gen_wf
+    assert "cp -a /workspace/. /tmp/work/" in gen_wf
+    assert "HOME=/tmp/home" in gen_wf
+
+
+@pytest.mark.regression("ADV-v0.8.0-H2")
+def test_adv_h2_m6_l1_l2_live_verdict_anti_forgery_hardening() -> None:
+    """Locks ADV-H2 (Cloud Run readiness/AR image), ADV-M6 (CES fail-closed), ADV-L1 (newline), and ADV-L2 (PR boundary)."""
+    assert not is_safe_resource_path("projects/sbx/locations/us-central1/services/ci-pr-1\n")
+    assert matches_pr_tag("[CI] PR-1-abcdef1", 1)
+    assert not matches_pr_tag("[CI] PR-12-abcdef1", 1)
+
+    verdict_gen = {
+        "pack": "generic", "pr_number": 57, "commit_sha": "a" * 40,
+        "ephemeral_app_name": "projects/sbx/locations/us-central1/services/ci-pr-57",
+        "expected_evaluator_sa": "eval@sbx.iam.gserviceaccount.com", "gates_executed": ["l2:live-smoke"],
+    }
+    forged_body = {
+        "name": "projects/sbx/locations/us-central1/services/ci-pr-57",
+        "labels": {"factory_ci": "true", "pr": "pr-57", "commit": "aaaaaaa"},
+        "uri": "https://ci-pr-57.run.app", "terminalCondition": {"state": "CONDITION_FAILED"},
+        "latestReadyRevision": "rev-1", "latestCreatedRevision": "rev-2",
+        "template": {"containers": [{"image": "gcr.io/cloudrun/hello"}]},
+    }
+    errs = verify_generic_live(verdict_gen, "sbx", "eval@sbx.iam.gserviceaccount.com", "tok", lambda u, t, p: (200, forged_body))
+    assert any("CONDITION_SUCCEEDED" in e for e in errs)
+    assert any("latestReadyRevision" in e for e in errs)
+    assert any("Artifact Registry" in e for e in errs)
+
+    verdict_ces = {
+        "pack": "gecx", "pr_number": 42, "commit_sha": "b" * 40,
+        "ephemeral_app_name": "projects/sbx/locations/us/apps/app-1",
+        "evaluation_run_ids": ["projects/sbx/locations/us/apps/app-1/evaluationRuns/r1"],
+        "expected_evaluator_sa": "ci-eval@sbx.iam.gserviceaccount.com",
+    }
+
+    def bad_ces(url: str, tok: str, proj: str) -> tuple[int, dict]:
+        if url.endswith("/evaluationRuns"):
+            return 200, {"evaluationRuns": [{"name": "projects/sbx/locations/us/apps/app-1/evaluationRuns/r1", "state": "STATE_UNSPECIFIED", "progress": {"totalCount": 1, "failedCount": 0}, "initiatedBy": "evil-ci-eval@sbx.iam.gserviceaccount.com"}]}
+        return 200, {"name": "projects/sbx/locations/us/apps/app-1"}
+
+    ces_errs = verify_ces_runs(verdict_ces, "sbx", "ci-eval@sbx.iam.gserviceaccount.com", "tok", bad_ces)
+    assert any("displayName" in e for e in ces_errs)
+    assert any("STATE_UNSPECIFIED" in e for e in ces_errs)
+    assert any("initiatedBy" in e for e in ces_errs)
+
+
+@pytest.mark.regression("ADV-v0.8.0-M1")
+def test_adv_m1_m13_l4_janitor_pr_binding_skip_alias_and_zero_ttl_guard() -> None:
+    """Locks ADV-M1 (PR binding & numeric GE skip alias), ADV-M13 (ttl<=0 guard), and ADV-L4 (factory_ci required)."""
+    rc_gen = generic_janitor.delete_verified_ci_service(
+        "projects/sbx/locations/us-central1/services/ci-pr-57", "sbx", "tok", apply=True, expected_pr=58,
+        rest_fn=lambda m, u, t, p: (200, {"name": "projects/sbx/locations/us-central1/services/ci-pr-57", "labels": {"factory_ci": "true", "pr": "pr-57"}}),
+    )
+    assert rc_gen["ok"] is False and "pr-58" in rc_gen["error"]
+
+    skip = {"projects/sbx/locations/global/collections/default_collection/engines/e1/assistants/a1/agents/shared-1"}
+    rc_adk, rep_adk = adk_janitor.delete_verified_ci_resource(
+        "projects/123456789/locations/global/collections/default_collection/engines/e1/assistants/a1/agents/shared-1",
+        "sbx", "tok", apply=True, project_number="123456789", skip_resources=skip,
+        rest_fn=lambda *a: (_ for _ in ()).throw(AssertionError("must skip before API call")),
+    )
+    assert rc_adk == 0 and rep_adk["note"] == "skipped_reused_resource"
+
+    rc_ttl, rep_ttl = gecx_janitor.run_janitor("sbx", "us", "tok", max_age_hours=0, apply=True)
+    assert rc_ttl == 2 and "allow-zero-ttl" in rep_ttl["failures"][0]
+
+    now = dt.datetime(2026, 12, 1, 12, 0, tzinfo=dt.timezone.utc)
+    selected = generic_janitor.select_expired_ci_services(
+        [{"name": "projects/sbx/locations/us-central1/services/ci-pr-1", "labels": {}, "createTime": "2026-12-01T00:00:00Z"}],
+        ttl_hours=4.0, now_utc=now,
+    )
+    assert selected == []

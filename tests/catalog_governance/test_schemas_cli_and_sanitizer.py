@@ -1,0 +1,332 @@
+"""Tests for schemas, skills.lock, context budgets, WORKAROUNDS TTL, clean-room sanitizer, and fde-factory CLI."""
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import json
+import pathlib
+import subprocess
+import sys
+from typing import Any
+
+import pytest
+import yaml
+
+from scripts.lib import cli
+from scripts.lib.budget_engine import check_context_budget, check_workarounds_ttl
+from scripts.lib.doctor import run_doctor
+from scripts.lib.lock_verifier import scan_for_floating_uris, verify_skills_lock
+from scripts.lib.sanitizer import check_skill_sources, scan_repository, scan_text_for_leaks
+from scripts.lib.schema_validator import validate_against_schema, validate_yaml_file
+from tests.helpers.fake_cli import create_fake_scion
+from tests.helpers.paths import REPO_ROOT
+
+
+def test_gecx_pack_and_compat_validate_cleanly() -> None:
+    """Confirms packs/gecx/pack.yaml, compat.yaml, and hub-project.yaml pass schema checks."""
+    assert validate_yaml_file(REPO_ROOT / "packs/gecx/pack.yaml", REPO_ROOT / "schemas/pack.schema.json") == []
+    assert validate_yaml_file(REPO_ROOT / "compat.yaml", REPO_ROOT / "schemas/compat.schema.json") == []
+    assert (
+        validate_yaml_file(
+            REPO_ROOT / "packs/gecx/repo-scaffold/.factory/hub-project.yaml",
+            REPO_ROOT / "schemas/hub-project.schema.json",
+        )
+        == []
+    )
+
+
+def test_compat_rejects_range_operator() -> None:
+    """Confirms compat.schema.json rejects '>=v0.4.0' version ranges (closed list only)."""
+    cfg = yaml.safe_load((REPO_ROOT / "compat.yaml").read_text(encoding="utf-8"))
+    cfg["scion"]["tested"] = [">=v0.4.0"]
+    errs = validate_against_schema(cfg, REPO_ROOT / "schemas/compat.schema.json")
+    assert errs
+
+
+def test_skills_lock_validates_all_pinned_shas() -> None:
+    """Confirms every entry in skills.lock holds a 40-char SHA, SHA-256 digest, and OSS license."""
+    assert verify_skills_lock(REPO_ROOT / "skills.lock") == []
+
+
+def test_floating_uri_scanner_blocks_unpinned_gh_and_tree_main(tmp_path: pathlib.Path) -> None:
+    """Confirms floating gh:// URIs and tree/main URLs are caught deterministically."""
+    bad = tmp_path / "bad.yaml"
+    bad.write_text("skills:\n  - gh://addyosmani/agent-skills/code-review\n  - https://github.com/org/repo/tree/main/x\n")
+    errs = scan_for_floating_uris(tmp_path)
+    assert len(errs) == 2
+
+
+def test_gecx_context_budget_and_workarounds_pass() -> None:
+    """Confirms packs/gecx fits inside total Layers 0+1+2 limits and all workarounds are fresh."""
+    errs, report = check_context_budget(
+        REPO_ROOT,
+        REPO_ROOT / "packs/gecx",
+        REPO_ROOT / "packs/gecx/repo-scaffold/.factory/hub-project.yaml",
+    )
+    assert errs == []
+    assert "gecx-deployer" in report["roles"]
+    assert "gecx-eval-tester" in report["roles"]
+    assert check_workarounds_ttl(REPO_ROOT / "WORKAROUNDS.yaml", today=dt.date(2026, 11, 22)) == []
+
+
+def test_overlay_skill_name_collision_fails_closed(tmp_path: pathlib.Path) -> None:
+    """Confirms customer overlay skills cannot collide with active pack skills unless excluded."""
+    overlay = tmp_path / "hub-project.yaml"
+    overlay.write_text(
+        yaml.safe_dump({
+            "schema_version": "1",
+            "pack": "gecx",
+            "pack_version": "0.1.0",
+            "mode": "sandbox-direct",
+            "diversity_profile": "cross-vendor",
+            "limits": {"default_max_duration": "2h", "default_max_turns": 60, "auto_suspend_idle": True},
+            "exclude_skills": [],
+            "overlay_skills": [{"dir": "skills/gecx-foundry-adapter", "version": "1.0.0"}],
+        })
+    )
+    errs, _ = check_context_budget(REPO_ROOT, REPO_ROOT / "packs/gecx", overlay)
+    assert any("collides with active pack skill" in e for e in errs)
+
+
+def test_expired_workaround_triggers_ttl_failure() -> None:
+    """Confirms WORKAROUNDS.yaml entries older than 90 days fail CI."""
+    errs = check_workarounds_ttl(REPO_ROOT / "WORKAROUNDS.yaml", today=dt.date(2027, 4, 1))
+    assert len(errs) >= 1
+    assert any("WK-001" in e for e in errs)
+
+
+def test_repository_passes_public_sanitization() -> None:
+    """Confirms the full repository including tests has zero internal links, secrets, PII, or uncited skills."""
+    assert scan_repository(REPO_ROOT, scan_tests=True) == []
+
+
+def test_sanitizer_blocks_internal_links_and_pii_but_allows_safe_prose(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verifies regexes and runtime denylist catch leaks without false positives on safe prose."""
+    denylist = tmp_path / "denylist.txt"
+    denylist.write_text("internal-lab-codename\nsynthetic-tenant-hub\n", encoding="utf-8")
+    monkeypatch.setenv("SANITIZER_DENYLIST_FILE", str(denylist))
+
+    leaks = scan_text_for_leaks(
+        "Check go/internal-doc, b/123456789, cl/6543210, user.c.googlers.com, alice@google.com.\n"  # sanitizer: allow-negative-test
+        "Also internal-lab-codename on line 2 and synthetic-tenant-hub with CPF 123.456.789-00.\n",  # sanitizer: allow-negative-test
+        "sample.md",
+    )
+    assert len(leaks) == 8
+
+    # False-positive corpus: adk-go/tree/main, Go/No-Go, django/utils, public URLs, and dates must pass.
+    clean = scan_text_for_leaks(
+        "See google/adk-go/tree/main, Go/No-Go checklist, django/utils, a/b/c paths, golang 1.23, "
+        "https://cloud.google.com/ces, and date 2026-11-24.",
+        "clean.md",
+    )
+    assert clean == []
+
+
+def test_sanitizer_blocks_extended_internal_and_secret_patterns() -> None:
+    """Verifies hardened internal patterns and secret-shape detectors catch leaks in non-test files."""
+    sample = "\n".join([
+        "See xid/987654 and alice@demo.altostrat.com and bob@gtempaccount.com",  # sanitizer: allow-negative-test
+        "Path /usr/local/google/home/devuser/repo inside Argolis with internal_gemini_ent_plus",  # sanitizer: allow-negative-test
+        f"API key {'AIza' + 'SyD1234567890abcdefghijkLMNOPQRS'} and {'ghp' + '_1234567890abcdef123456'}",
+        f"Token {'ya29' + '.a0AfH6SMC_fake_oauth_token_string'}",
+        f"{'-----BEGIN ' + 'RSA PRIVATE KEY-----'}",
+    ])
+    leaks = scan_text_for_leaks(sample, "docs/sample.md", extra_denylist=[])
+    matched_text = "\n".join(leaks)
+    for label in (
+        "xid_link",
+        "altostrat_email",
+        "gtemp_email",
+        "workstation_home_path",
+        "internal_sandbox_org",
+        "internal_ge_license",
+        "gcp_api_key",
+        "github_pat",
+        "oauth_access_token",
+        "private_key_block",
+    ):
+        assert label in matched_text, f"Expected sanitizer to detect '{label}'"
+
+
+def test_allow_marker_applies_only_inside_tests_directory() -> None:
+    """Confirms the inline negative-test escape marker never suppresses leaks in production or doc files."""
+    line = "Look at go/internal-secret # sanitizer: allow-negative-test\n"  # sanitizer: allow-negative-test
+    assert scan_text_for_leaks(line, "tests/test_example.py", extra_denylist=[]) == []
+    assert scan_text_for_leaks(line, "tests/catalog_governance/test_example.py", extra_denylist=[]) == []
+    assert len(scan_text_for_leaks(line, "docs/guide.md", extra_denylist=[])) == 1
+
+
+def test_sanitizer_scans_dockerfiles_and_tfvars(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Negative test (IB-26): planted internal leaks inside Dockerfile and .tfvars files are caught."""
+    denylist = tmp_path / "denylist.txt"
+    denylist.write_text("synthetic-private-hub\n", encoding="utf-8")
+    monkeypatch.setenv("SANITIZER_DENYLIST_FILE", str(denylist))
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "Dockerfile").write_text("FROM alpine\n# see go/secret-build-doc\n", encoding="utf-8")  # sanitizer: allow-negative-test
+    (repo / "demo.tfvars").write_text('project = "synthetic-private-hub"\n', encoding="utf-8")
+    hits = scan_repository(repo, scan_tests=True)
+    assert any("Dockerfile" in h for h in hits)
+    assert any("demo.tfvars" in h for h in hits)
+
+
+def test_sanitizer_salted_ngram_detection() -> None:
+    """Confirms salted 3-gram hash matching blocks forbidden internal phrases without exposing them."""
+    salt = "public-salt-v1"
+    target_hash = hashlib.sha256(f"{salt}:secret codename alpha".encode("utf-8")).hexdigest()
+    hits = scan_text_for_leaks("Architecture uses secret codename alpha today.", "doc.md", {target_hash}, salt)
+    assert len(hits) == 1
+
+
+def test_sanitizer_salted_codename_token_and_mdx_coverage(tmp_path: pathlib.Path) -> None:
+    """Confirms salted single-token codename blocking and Starlight .mdx scanning catch leaks."""
+    salt = "test-codename-salt"
+    blocked = frozenset({hashlib.sha256(f"{salt}:secretworkbench".encode("utf-8")).hexdigest()})
+    hits = scan_text_for_leaks(
+        "Run SecretWorkbench on the repo.",
+        "docs-site/src/content/docs/index.mdx",
+        extra_denylist=[],
+        blocked_token_hashes=blocked,
+        token_salt=salt,
+    )
+    assert len(hits) == 1
+    assert "internal codename hash" in hits[0]
+
+    # Verify scan_repository picks up .mdx files in docs-site/.
+    repo = tmp_path / "repo"
+    (repo / "docs-site").mkdir(parents=True)
+    (repo / "docs-site" / "page.mdx").write_text("Link: go/private-doc\n", encoding="utf-8")  # sanitizer: allow-negative-test
+    repo_hits = scan_repository(repo, scan_tests=True)
+    assert any("page.mdx" in h for h in repo_hits)
+
+
+def test_sanitizer_does_not_skip_arbitrary_files_named_sanitizer_py(tmp_path: pathlib.Path) -> None:
+    """Confirms sanitizer only skips scripts/lib/sanitizer.py, not decoy files named sanitizer.py."""
+    decoy = tmp_path / "packs" / "evil" / "sanitizer.py"
+    decoy.parent.mkdir(parents=True)
+    decoy.write_text('LEAK = "alice@google.com"\n', encoding="utf-8")  # sanitizer: allow-negative-test
+    findings = scan_repository(tmp_path)
+    assert any("google_email" in f for f in findings)
+
+
+def test_skill_section_without_source_fails(tmp_path: pathlib.Path) -> None:
+    """Confirms normative skill sections lacking a '- source:' citation are rejected."""
+    skill = tmp_path / "SKILL.md"
+    skill.write_text("# Skill\n\n## Rule Without Source\n- Do something important.\n", encoding="utf-8")
+    errs = check_skill_sources(skill, "packs/gecx/skills/x/SKILL.md")
+    assert len(errs) == 1
+
+
+def test_doctor_composes_native_scion_doctor_and_validates_catalog_and_repo(tmp_path: pathlib.Path) -> None:
+    """Confirms doctor checks compat parity, skills.lock, TTL, target repo, and native `scion doctor --format json`."""
+    fake_bin = tmp_path / "bin"
+    fake_scion = create_fake_scion(fake_bin, version="v0.4.0-preview.5")
+
+    report = run_doctor(
+        REPO_ROOT,
+        target_repo=REPO_ROOT / "packs" / "generic" / "repo-scaffold",
+        scion_bin=str(fake_scion),
+    )
+    assert report["ok"] is True
+    by_name = {c["name"]: c for c in report["checks"]}
+    assert by_name["compat_parity"]["status"] == "pass"
+    assert by_name["skills_lock"]["status"] == "pass"
+    assert by_name["workarounds_ttl"]["status"] == "pass"
+    assert by_name["scion_version"]["status"] == "pass"
+    assert by_name["scion_native_doctor"]["status"] == "pass"
+    assert by_name["target_repo_factory_config"]["status"] == "pass"
+    assert report["scion_doctor"]["formatVersion"] == 2
+
+
+def test_doctor_fails_closed_on_untested_scion_version_and_reports_gcp_org_policies(tmp_path: pathlib.Path) -> None:
+    """Confirms doctor fails when scion version is outside compat.yaml and surfaces GCP Org Policy warnings."""
+    def fake_run(cmd: list[str]) -> tuple[int, str, str]:
+        if cmd[-1] == "version":
+            return 0, "scion v0.1.0-unsupported", ""
+        if "doctor" in cmd:
+            return 0, json.dumps({"formatVersion": 2, "status": "warn"}), ""
+        if "auth" in cmd and "list" in cmd:
+            return 0, "operator@example.com\n", ""
+        if "iam.allowedPolicyMemberDomains" in cmd:
+            return 0, json.dumps({"listPolicy": {"allowedValues": ["C012345"]}}), ""
+        if "org-policies" in cmd:
+            return 0, json.dumps({}), ""
+        return 0, "", ""
+
+    report = run_doctor(
+        REPO_ROOT,
+        gcp_project="demo-hub-01",
+        scion_bin="/fake/scion",
+        run_fn=fake_run,
+    )
+    assert report["ok"] is False
+    by_name = {c["name"]: c for c in report["checks"]}
+    assert by_name["scion_version"]["status"] == "fail"
+    assert by_name["gcp_auth"]["status"] == "pass"
+    assert by_name["org_policy:iam.allowedPolicyMemberDomains"]["status"] == "warn"
+    assert "enable_budget_pubsub_topic = false" in by_name["org_policy:iam.allowedPolicyMemberDomains"]["detail"]
+
+
+def test_cli_doctor_json_and_check_entrypoint(capsys: Any, tmp_path: pathlib.Path) -> None:
+    """Confirms `fde-factory doctor --json` and `fde-factory check` execute cleanly via CLI."""
+    fake_bin = tmp_path / "bin"
+    fake_scion = create_fake_scion(fake_bin, version="v0.4.0-preview.5")
+
+    rc = cli.main(["doctor", "--scion-bin", str(fake_scion), "--json"])
+    assert rc == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["ok"] is True
+
+    # Verify installed console script works when editable package is installed in .venv.
+    venv_cli = REPO_ROOT / ".venv" / "bin" / "fde-factory"
+    if venv_cli.is_file():
+        proc = subprocess.run(
+            [str(venv_cli), "doctor", "--scion-bin", str(fake_scion), "--json"],
+            text=True,
+            capture_output=True,
+            timeout=30,
+        )
+        assert proc.returncode == 0, proc.stderr
+        assert json.loads(proc.stdout)["ok"] is True
+
+
+def test_utility_cli_scripts_execute_cleanly(tmp_path: pathlib.Path) -> None:
+    """Confirms budget-check.py, sanitize-public-check.py, and render-hillclimbing-report.py run cleanly."""
+    r1 = subprocess.run(
+        [sys.executable, str(REPO_ROOT / "scripts/budget-check.py"), "--pack", "packs/generic"],
+        text=True,
+        capture_output=True,
+        timeout=30,
+    )
+    assert r1.returncode == 0, r1.stderr
+    assert "roles" in json.loads(r1.stdout)
+
+    r2 = subprocess.run(
+        [sys.executable, str(REPO_ROOT / "scripts/sanitize-public-check.py")],
+        text=True,
+        capture_output=True,
+        timeout=30,
+    )
+    assert r2.returncode == 0, r2.stderr
+
+    out_html = tmp_path / "hc-dashboard.html"
+    r3 = subprocess.run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "scripts/render-hillclimbing-report.py"),
+            "--ledger",
+            str(REPO_ROOT / "docs/hillclimbing-runs.jsonl"),
+            "--out",
+            str(out_html),
+        ],
+        text=True,
+        capture_output=True,
+        timeout=30,
+    )
+    assert r3.returncode == 0, r3.stderr
+    assert out_html.is_file() and "HC-" in out_html.read_text(encoding="utf-8")

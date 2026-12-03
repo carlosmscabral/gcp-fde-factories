@@ -6,7 +6,6 @@ navigation, a compact sticky-column core_v1 heatmap, and JSON-hydrated run panel
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import pathlib
 from typing import Any
@@ -22,25 +21,14 @@ from scripts.lib.hillclimbing_charts import (
     render_trend_friction_svg,
     short_run_code,
 )
+from scripts.lib.hillclimbing_matrix import (
+    PERMANENT_SUITES,
+    compute_coverage_freshness,
+    extract_run_suites,
+    load_ledger,
+    read_current_scion_pin,
+)
 from scripts.lib.hillclimbing_template import load_dashboard_css, load_dashboard_js
-
-
-def load_ledger(jsonl_path: pathlib.Path) -> tuple[list[dict[str, Any]], str]:
-    """Loads all JSONL qualification runs and computes the source SHA-256 digest."""
-    raw = jsonl_path.read_text(encoding="utf-8")
-    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()
-    runs: list[dict[str, Any]] = []
-    for idx, line in enumerate(raw.splitlines(), 1):
-        stripped = line.strip()
-        if not stripped:
-            continue
-        obj = json.loads(stripped)
-        if "run_id" not in obj or "core_v1" not in obj:
-            raise ValueError(f"Line {idx} in {jsonl_path} lacks required run_id or core_v1 fields.")
-        runs.append(obj)
-    if not runs:
-        raise ValueError(f"Ledger {jsonl_path} contains zero qualification runs.")
-    return runs, digest
 
 
 def _render_release_chips(runs: list[dict[str, Any]]) -> str:
@@ -82,12 +70,19 @@ def render_dashboard_html(runs: list[dict[str, Any]], ledger_sha256: str) -> str
     fp_delta = prog["latest_fp_pct"] - prog["baseline_fp_pct"]
     fp_sign = "+" if fp_delta >= 0 else ""
     residual_txt = f"${prog['total_residual_usd']:.0f}"
+    current_scion = read_current_scion_pin()
+    freshness_matrix = compute_coverage_freshness(runs, current_scion)
+    run_suites = {r["run_id"]: extract_run_suites(r) for r in runs}
 
     embedded_payload = {
         "runs": runs,
         "core_gate_order": CORE_GATE_ORDER,
         "layer_labels": LAYER_LABELS,
         "release_labels": RELEASE_DISPLAY_LABELS,
+        "current_scion_version": current_scion,
+        "permanent_suites": PERMANENT_SUITES,
+        "freshness_matrix": freshness_matrix,
+        "run_suites": run_suites,
     }
 
     return f"""<!DOCTYPE html>
@@ -122,7 +117,7 @@ def render_dashboard_html(runs: list[dict[str, Any]], ledger_sha256: str) -> str
       <div class="stat-mini">
         <div class="lbl">Latest End-of-Round</div>
         <div class="val">{prog['latest_end_pass']}/{prog['latest_gate_count']} PASS</div>
-        <div class="hint">Immutable <span class="mono">core_v1</span> baseline</div>
+        <div class="hint">{"S1-S6 Tiered Matrix" if str(latest.get("schema_version") or "") == "2" else "Immutable core_v1 baseline"}</div>
       </div>
       <div class="stat-mini">
         <div class="lbl">Live Escapes Locked</div>
@@ -176,6 +171,12 @@ def render_dashboard_html(runs: list[dict[str, Any]], ledger_sha256: str) -> str
       <div class="svg-box">{render_trend_friction_svg(runs)}</div>
     </div>
   </div>
+
+  <section class="card" id="freshness-panel">
+    <h2>Capability Suite Freshness Matrix (S1&ndash;S6)</h2>
+    <p class="sub" style="margin-bottom:10px;">Live qualification currency against pinned Scion <span class="mono">{esc(current_scion)}</span> (stale when verified on an older pin or &gt; 3 rounds behind).</p>
+    <div id="freshness-mount"></div>
+  </section>
 
   <section id="run-detail-mount" aria-live="polite">
     <noscript><div class="card"><p class="sub">Enable JavaScript to inspect interactive per-run findings, proofs, and heatmap drill-downs for {esc(latest['run_id'])}.</p></div></noscript>

@@ -1,0 +1,534 @@
+"""Tests for Tier-A scan, 2-block /grill-me, Blueprint Summary sign-off, unified factory.yaml, and multi-factory coexistence."""
+from __future__ import annotations
+
+import json
+import pathlib
+import subprocess
+import sys
+
+import yaml
+
+from scripts.lib.onboard_emitter import emit_layer3_overlay
+from scripts.lib.onboard_factory_v2 import AGENTS_MD_MAX_BYTES, validate_factory_repo
+from scripts.lib.onboard_questions import build_draft_profile
+from scripts.lib.onboard_roles import LEAN_CORE_ROLES, propose_roles
+from scripts.lib.onboard_scanner import scan_repository_facts
+from scripts.lib.onboard_summary import (
+    build_blueprint_summary,
+    render_blueprint_markdown,
+    render_scan_sanity_check_markdown,
+)
+from scripts.lib.onboard_tier_a import scan_tier_a_signals
+from tests.helpers.paths import REPO_ROOT
+
+ONBOARD_CLI = REPO_ROOT / "core-gcp-fde" / "scripts" / "factory_onboard.py"
+PROFILE_SCHEMA = REPO_ROOT / "schemas" / "factory-profile.schema.json"
+PINNED_IMG = "us-central1-docker.pkg.dev/demo/repo/generic-runtime@" + "sha256:" + ("a" * 64)
+
+
+def _make_sample_brownfield_repo(root: pathlib.Path) -> pathlib.Path:
+    """Creates a minimal brownfield Python + Docker repo with CI workflow and AGENTS.md."""
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "pyproject.toml").write_text("[project]\nname = 'billing-api'\nrequires-python = '>=3.12'\n", encoding="utf-8")
+    (root / "Dockerfile").write_text("FROM python:3.12-slim\n", encoding="utf-8")
+    (root / "AGENTS.md").write_text("# Team Rules\nKeep commits small.\n", encoding="utf-8")
+    (root / ".github" / "workflows").mkdir(parents=True)
+    (root / ".github" / "workflows" / "ci.yml").write_text("name: ci\non: [push]\n", encoding="utf-8")
+    (root / ".git").mkdir()
+    (root / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    (root / ".git" / "config").write_text(
+        '[remote "origin"]\n\turl = https://github.com/example-org/billing-api.git\n',
+        encoding="utf-8",
+    )
+    return root
+
+
+def test_scan_prefills_harnesses_models_limits_skills_and_brownfield_sanity_check(tmp_path: pathlib.Path) -> None:
+    """Confirms scan exposes harnesses, model_routing, limits, pack skills, and Markdown sanity check."""
+    repo = _make_sample_brownfield_repo(tmp_path / "billing-api")
+    facts = scan_repository_facts(repo, pack="generic", roster_preset="lean")
+
+    q_by_id = {q["id"]: q for q in facts["grill_questions"]}
+    mode_prefill = q_by_id["cloud_and_models"]["prefilled_from_scan"]
+    assert "harnesses" in mode_prefill
+    assert "model_routing" in mode_prefill
+    assert "limits" in mode_prefill
+    assert "kaizen" in mode_prefill
+
+    conv_prefill = q_by_id["conventions_and_hazards"]["prefilled_from_scan"]
+    assert "gcp-fde-guardrails" in conv_prefill["pack_project_skills"]
+    assert "overlay_skills" in conv_prefill
+    assert "exclude_skills" in conv_prefill
+
+    md = render_scan_sanity_check_markdown(facts)
+    assert "Brownfield Discovery Sanity Check" in md
+    assert "github" in md
+    assert "AGENTS.md" in md
+    assert "PO / Tech Lead Sanity Check" in md
+
+    # Verify CLI `scan --summary` works on bare python without requiring jsonschema.
+    proc = subprocess.run(
+        [sys.executable, str(ONBOARD_CLI), "scan", "--repo", str(repo), "--pack", "generic", "--summary"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "# Brownfield Discovery Sanity Check" in proc.stdout
+    assert "Stacks & Runtime Pins" in proc.stdout
+
+
+def test_v2_draft_contains_explicit_cost_model_skill_fields_and_preserves_custom_overlays(tmp_path: pathlib.Path) -> None:
+    """Confirms v2 draft surfaces editable limits/models/skills and emit preserves PO overlay choices."""
+    repo = _make_sample_brownfield_repo(tmp_path / "billing-api")
+    facts = scan_repository_facts(repo, pack="generic", roster_preset="lean")
+    draft = build_draft_profile(facts, pack="generic", roster_preset="lean", schema_version="2")
+
+    for required_key in ("limits", "harnesses", "model_routing", "kaizen", "exclude_skills", "overlay_skills"):
+        assert required_key in draft, f"Expected explicit '{required_key}' in v2 draft."
+
+    draft.update({
+        "confirmed_by": "Ana Silva",
+        "mission": "Deliver deterministic billing API endpoints on Cloud Run.",
+        "non_goals": ["No direct ERP database writes."],
+        "commands": {"build": "", "lint": "ruff check .", "test": "pytest -q", "e2e": ""},
+        "overlay_skills": [{"dir": "skills/team-billing-rules", "version": "1.0.0"}],
+        "exclude_skills": ["gcp-kaizen-light"],
+        "missing_binaries": [],
+        "heavy_test_binaries": [],
+    })
+    emit_res = emit_layer3_overlay(repo, draft, PINNED_IMG, PROFILE_SCHEMA)
+    emitted_cfg = yaml.safe_load((repo / emit_res["config_path"]).read_text(encoding="utf-8"))
+    overlay_dirs = {ov["dir"] for ov in emitted_cfg["overlay_skills"]}
+    assert "skills/team-billing-rules" in overlay_dirs
+    assert "skills/billing-api-repo-conventions" in overlay_dirs
+    assert emitted_cfg["exclude_skills"] == ["gcp-kaizen-light"]
+
+
+def test_blueprint_summary_supports_iterative_po_adjustments_and_shared_hub_warning(tmp_path: pathlib.Path) -> None:
+    """Verifies `factory_onboard.py summary` reflects arbitrary post-summary PO edits and warns on existing_hub."""
+    repo = _make_sample_brownfield_repo(tmp_path / "billing-api")
+    facts = scan_repository_facts(repo, pack="generic", roster_preset="lean")
+    draft = build_draft_profile(facts, pack="generic", roster_preset="lean", schema_version="2")
+    draft.update({
+        "confirmed_by": "Ana Silva",
+        "existing_hub": True,
+        "mission": "Build a lightweight billing service on Cloud Run.",
+        "non_goals": ["No legacy SOAP endpoints."],
+        "commands": {"build": "", "lint": "ruff check .", "test": "pytest -q", "e2e": ""},
+    })
+
+    draft_path = tmp_path / "factory-draft.yaml"
+    draft_path.write_text(yaml.safe_dump(draft, sort_keys=False), encoding="utf-8")
+    summary_r1 = build_blueprint_summary(draft, repo_dir=repo)
+    assert summary_r1["cost_and_limits"]["shared_hub_limits_warning"] is not None
+    assert summary_r1["brownfield_inferred"]["git_host"] == "github"
+    assert "AGENTS.md" in summary_r1["brownfield_inferred"]["ai_files_detected"]
+
+    draft["model_routing"] = {
+        "default": {"harness": "antigravity-vertex", "model": "small", "thinking_level": 0},
+        "coordinator": {"harness": "antigravity-vertex", "model": "large", "thinking_level": 10},
+        "developer": {"harness": "antigravity-vertex", "model": "small", "thinking_level": 0},
+    }
+    draft["limits"] = {
+        "default_max_duration": "15m",
+        "default_max_turns": 12,
+        "default_max_model_calls": 20,
+        "auto_suspend_idle": True,
+    }
+    draft["exclude_skills"] = ["gcp-kaizen-light"]
+    draft["overlay_skills"] = [{"dir": "skills/custom-domain-rules", "version": "1.0.0"}]
+    draft_path.write_text(yaml.safe_dump(draft, sort_keys=False), encoding="utf-8")
+
+    proc_md = subprocess.run(
+        [sys.executable, str(ONBOARD_CLI), "summary", "--profile", str(draft_path), "--repo", str(repo)],
+        capture_output=True, text=True, check=True,
+    )
+    md = proc_md.stdout
+    assert "Brownfield Discovery Sanity Check" in md
+    assert "| `coordinator` | `sw-coordinator` | `antigravity-vertex` | `large` | `10` |" in md
+    assert "| `developer` | `sw-developer` | `antigravity-vertex` | `small` | `0` |" in md
+    assert "max_duration=15m" in md and "max_turns=12" in md and "max_model_calls=20" in md
+    assert "Shared-Hub Warning" in md
+    assert "`skills/custom-domain-rules`" in md
+    assert "`gcp-kaizen-light`" in md
+    assert "Scion Platform Defaults (Read-Only Transparency" in md
+    assert "inherited from Phase A platform-init" in md
+    assert "`web.decisions`" in md
+    assert "`hub.artifacts`" in md
+    assert "`lifecycle.never_suspend`" in md
+    assert "core.hooksPath=/dev/null" in md
+    assert "Adjust Anything Before Emit" in md
+
+    proc_json = subprocess.run(
+        [sys.executable, str(ONBOARD_CLI), "summary", "--profile", str(draft_path), "--repo", str(repo), "--json"],
+        capture_output=True, text=True, check=True,
+    )
+    parsed = json.loads(proc_json.stdout)
+    assert parsed["editable_before_signoff"] is True
+    assert "gcp-kaizen-light" not in parsed["skills"]["project_skills"]
+    assert parsed["skills"]["excluded_skills"] == ["gcp-kaizen-light"]
+    assert "web.decisions" in parsed["scion_platform_defaults"]["hub_experiments"]
+    assert "hub.artifacts" in parsed["scion_platform_defaults"]["hub_experiments"]
+    assert "lifecycle.idle_suspend" in parsed["scion_platform_defaults"]["hub_experiments"]
+    assert render_blueprint_markdown(parsed) == md
+
+    draft["existing_hub"] = False
+    draft["intake"]["enabled"] = True
+    dedicated = build_blueprint_summary(draft, repo_dir=repo)
+    assert dedicated["cost_and_limits"]["shared_hub_limits_warning"] is None
+    assert "dedicated Hub" in dedicated["scion_platform_defaults"]["hub_scope_note"]
+    assert "delta-watcher-messenger" in dedicated["scion_platform_defaults"]["project_and_container_defaults"]["delta_watcher_rbac"]
+
+
+def test_factory_onboard_skill_enforces_sanity_check_summary_and_po_adjustment_loop() -> None:
+    """Confirms core-gcp-fde/skills/factory-onboard/SKILL.md mandates sanity checks, sign-off, and mktemp draft hygiene."""
+    skill_path = REPO_ROOT / "core-gcp-fde" / "skills" / "factory-onboard" / "SKILL.md"
+    text = skill_path.read_text(encoding="utf-8")
+    assert "Upfront Brownfield Discovery Sanity Check" in text
+    assert "factory_onboard.py summary" in text
+    assert "Allow Arbitrary Post-Summary Adjustments" in text
+    assert "NEVER jump straight to `emit`" in text
+    assert "mktemp -d" in text
+    assert "sha256sum" in text
+    assert len(text.splitlines()) <= 120
+
+
+def test_summary_matches_emit_on_day2_overrides_and_supports_replace_existing(tmp_path: pathlib.Path) -> None:
+    """Locks H3 sign-off parity and M6 unified Day-2 preservation across limits, kaizen, model_routing, and overlays."""
+    repo = _make_sample_brownfield_repo(tmp_path / "billing-api")
+    facts = scan_repository_facts(repo, pack="generic", roster_preset="lean")
+    draft = build_draft_profile(facts, pack="generic", roster_preset="lean", schema_version="2")
+    draft.update({
+        "confirmed_by": "Ana Silva",
+        "mission": "Deliver deterministic billing API endpoints on Cloud Run.",
+        "non_goals": ["No legacy SOAP writes."],
+        "commands": {"build": "", "lint": "ruff check .", "test": "pytest -q", "e2e": ""},
+        "missing_binaries": [],
+        "heavy_test_binaries": [],
+    })
+    emit_layer3_overlay(repo, draft, PINNED_IMG, PROFILE_SCHEMA)
+
+    cfg_path = repo / ".factory" / "factory.yaml"
+    day2 = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+    day2["limits"] = {"default_max_duration": "12h", "default_max_turns": 200, "default_max_model_calls": 500, "auto_suspend_idle": False}
+    day2["kaizen"]["enable_gcp_obs"] = True
+    day2["model_routing"]["developer"] = {"harness": "antigravity-vertex", "model": "medium", "thinking_level": 30}
+    day2["overlay_skills"].append({"dir": "skills/legacy-extra", "version": "1.0.0"})
+    day2["exclude_skills"] = ["gcp-kaizen-light"]
+    cfg_path.write_text(yaml.safe_dump(day2, sort_keys=False), encoding="utf-8")
+
+    summary = build_blueprint_summary(draft, repo_dir=repo)
+    assert summary["cost_and_limits"]["limits"]["default_max_duration"] == "12h"
+    assert summary["cost_and_limits"]["limits"]["auto_suspend_idle"] is False
+    assert summary["cost_and_limits"]["kaizen"]["enable_gcp_obs"] is True
+    dev_row = next(r for r in summary["roles_and_models"]["enabled"] if r["role"] == "developer")
+    assert dev_row["model"] == "medium" and dev_row["thinking_level"] == 30
+    assert "skills/legacy-extra" in summary["skills"]["overlay_skills"]
+    assert summary["skills"]["excluded_skills"] == ["gcp-kaizen-light"]
+    assert summary["preserved_day2_overrides"]
+    md = render_blueprint_markdown(summary)
+    assert "Day-2 Values Preserved from Existing factory.yaml" in md
+
+    emit_layer3_overlay(repo, draft, PINNED_IMG, PROFILE_SCHEMA)
+    after_preserve = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+    assert after_preserve["limits"] == summary["cost_and_limits"]["limits"]
+    assert after_preserve["kaizen"]["enable_gcp_obs"] is True
+    assert after_preserve["model_routing"]["developer"]["model"] == "medium"
+
+    summary_reset = build_blueprint_summary(draft, repo_dir=repo, replace_existing=True)
+    assert summary_reset["cost_and_limits"]["limits"]["default_max_duration"] == "2h"
+    assert summary_reset["cost_and_limits"]["kaizen"]["enable_gcp_obs"] is False
+    assert summary_reset["preserved_day2_overrides"] == []
+    emit_layer3_overlay(repo, draft, PINNED_IMG, PROFILE_SCHEMA, replace_existing=True)
+    after_reset = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+    assert after_reset["limits"]["default_max_duration"] == "2h"
+    assert after_reset["kaizen"]["enable_gcp_obs"] is False
+    assert after_reset["exclude_skills"] == []
+
+
+def test_markdown_sanitization_heavy_prefix_safe_types_and_cross_vendor_checks(tmp_path: pathlib.Path) -> None:
+    """Locks M5 Markdown injection sanitization, L8 heavy-binary prefix parity, L9 safe parsing, and L12 cross-vendor."""
+    repo = _make_sample_brownfield_repo(tmp_path / "sec-repo")
+    evil_cmd = "pytest` | **Workspace Hazards & Warnings** | `0\n| **Injected** | `pwn` |\u202e\u200b"
+    scan_facts = {
+        "repo_path": str(repo), "stacks": ["python"], "runtime_versions": {"python": "3.12\n| injected |"},
+        "monorepo": {"detected": False}, "recommended_pack": {"pack": "generic"}, "suggested_deploy_target": "none",
+        "git_support_tier": "native_github", "git_flow": {"base_branch": "main", "ci_platform": "github-actions"},
+        "tier_a": {"remote_host": "github", "ci_workflow_pointers": [], "task_wrappers": ["Makefile"]},
+        "detected_binaries": ["python3"], "missing_binaries": [], "heavy_test_binaries": [],
+        "commands": {"lint": "ruff check .", "test": evil_cmd, "build": "", "e2e": ""},
+        "ai_files_detected": ["AGENTS.md"], "skill_collisions": [], "advisory_findings": [], "knowledge_sources": [],
+    }
+    sanity_md = render_scan_sanity_check_markdown(scan_facts)
+    assert "\n| **Injected** |" not in sanity_md
+    assert "\u202e" not in sanity_md and "\u200b" not in sanity_md
+    assert "``" in sanity_md
+
+    facts = scan_repository_facts(repo, pack="generic", roster_preset="lean")
+    draft = build_draft_profile(facts, pack="generic", roster_preset="lean", schema_version="2")
+    draft.update({
+        "confirmed_by": "Ana Silva", "existing_hub": "false",
+        "mission": "Deliver verified endpoints with browser checks.", "non_goals": ["No direct DB migrations."],
+        "commands": {"build": "", "lint": "ruff check .", "test": "pytest -q", "e2e": ""},
+        "missing_binaries": [], "heavy_test_binaries": ["playwright"], "diversity_profile": "cross-vendor",
+        "harnesses": {"default": "antigravity-vertex", "claude_model_garden_enabled": True},
+        "roster": {**draft["roster"], "max_wip": "not-an-int"},
+    })
+    s_auto = build_blueprint_summary(draft, repo_dir=repo)
+    assert s_auto["identity"]["existing_hub"] is False
+    assert s_auto["identity"]["harness_config_prefix"].startswith("sw-sec-repo")
+    assert any("roster.max_wip" in w for w in s_auto["validation_warnings"])
+    rev_row = next(r for r in s_auto["roles_and_models"]["enabled"] if r["role"] == "code-reviewer")
+    assert rev_row["harness"] == "claude-vertex"
+
+    draft["model_routing"] = {
+        "default": {"harness": "antigravity-vertex", "model": "medium", "thinking_level": 25},
+        "code-reviewer": {"harness": "antigravity-vertex", "model": "medium", "thinking_level": 25},
+        "security-auditor": {"harness": "antigravity-vertex", "model": "medium", "thinking_level": 25},
+    }
+    s_warn = build_blueprint_summary(draft, repo_dir=repo)
+    assert any("0 enabled roles route to 'claude-vertex'" in w for w in s_warn["validation_warnings"])
+    assert "Validation Warnings (Resolve Before Emit)" in render_blueprint_markdown(s_warn)
+
+
+def test_tier_a_five_monorepo_layouts_and_zero_secret_leaks(tmp_path: pathlib.Path) -> None:
+    """Proves Tier-A detects all 5 canonical monorepo layouts, best_effort GitLab, Tier-C, collisions, and zero .env values."""
+    repo = tmp_path / "polyglot-mono"
+    (repo / ".git" / "refs" / "heads").mkdir(parents=True)
+    (repo / ".git" / "config").write_text('[remote "origin"]\n\turl = https://gitlab.corp.example/org/platform.git\n', encoding="utf-8")
+    (repo / ".git" / "refs" / "heads" / "main").write_text("0" * 40 + "\n", encoding="utf-8")
+    (repo / ".git" / "refs" / "heads" / "develop").write_text("0" * 40 + "\n", encoding="utf-8")
+    (repo / ".gitmodules").write_text('[submodule "sub"]\n\tpath = sub\n', encoding="utf-8")
+    (repo / ".gitattributes").write_text("*.bin filter=lfs diff=lfs merge=lfs -text\n", encoding="utf-8")
+    (repo / "pnpm-workspace.yaml").write_text("packages:\n  - 'apps/*'\n", encoding="utf-8")
+    (repo / "settings.gradle.kts").write_text('include(":svc-a", ":svc-b")\n', encoding="utf-8")
+    (repo / "go.work").write_text("go 1.23\nuse ./services/api\n", encoding="utf-8")
+    (repo / "Cargo.toml").write_text('[workspace]\nmembers = ["crates/core"]\n', encoding="utf-8")
+    (repo / "pyproject.toml").write_text('[tool.uv.workspace]\nmembers = ["libs/*"]\n', encoding="utf-8")
+    (repo / ".nvmrc").write_text("22.11.0\n", encoding="utf-8")
+    (repo / ".npmrc").write_text("//registry.internal/:_authToken=SUPER_SECRET_NEVER_LEAK\n", encoding="utf-8")
+    (repo / ".env.example").write_text("DATABASE_URL=postgres://secret:pass@localhost/db\nAPI_KEY=dummy123\n", encoding="utf-8")
+    (repo / "docker-compose.yml").write_text("services:\n  db:\n    image: postgres:16\n", encoding="utf-8")
+    (repo / "WORKSPACE.bazel").write_text("# bazel\n", encoding="utf-8")
+    (repo / "Jenkinsfile").write_text('@Library("shared-ci") _\npipeline {}\n', encoding="utf-8")
+    (repo / ".cursor" / "rules").mkdir(parents=True)
+    (repo / ".github" / "instructions").mkdir(parents=True)
+    (repo / "apps" / "web").mkdir(parents=True)
+    (repo / "apps" / "web" / "AGENTS.md").write_text("# Nested web rules\n", encoding="utf-8")
+    (repo / ".claude" / "skills" / "gcp-fde-guardrails").mkdir(parents=True)
+    (repo / ".claude" / "skills" / "gcp-fde-guardrails" / "SKILL.md").write_text("# shadow\n", encoding="utf-8")
+
+    tier_a = scan_tier_a_signals(repo)
+    assert set(tier_a["monorepo"]["layouts"]) == {"js-ts", "jvm", "go", "rust", "python"}
+    assert tier_a["remote_host"] == "gitlab"
+    assert tier_a["git_support_tier"] == "best_effort"
+    assert tier_a["has_submodules"] is True
+    assert tier_a["has_git_lfs"] is True
+    assert tier_a["version_pins"]["node"] == "22.11.0"
+    assert ".npmrc" in tier_a["private_registries"]
+    assert tier_a["env_example_keys"] == ["API_KEY", "DATABASE_URL"]
+    assert "SUPER_SECRET_NEVER_LEAK" not in json.dumps(tier_a)
+    assert "postgres://secret" not in json.dumps(tier_a)
+    assert "docker-compose.yml" in tier_a["local_services"]
+    assert "apps/web/AGENTS.md" in tier_a["ai_files"]
+    assert ".cursor/rules/" in tier_a["ai_files"]
+    assert any("gcp-fde-guardrails" in c for c in tier_a["skill_collisions"])
+    codes = {w["code"] for w in tier_a["tier_c_warnings"]}
+    assert {"TIER_C_BAZEL", "TIER_C_JENKINS_SHARED_LIB"}.issubset(codes)
+
+
+def test_scan_runs_without_jsonschema_dependency(tmp_path: pathlib.Path) -> None:
+    """Proves factory_onboard.py scan runs cleanly even when jsonschema is absent from the Python environment."""
+    repo = tmp_path / "bare-py"
+    repo.mkdir()
+    (repo / "pyproject.toml").write_text("[project]\nname = 'bare'\n", encoding="utf-8")
+
+    runner = (
+        "import sys; sys.meta_path.insert(0, type('Block', (), {"
+        "'find_spec': lambda self, name, *a: (_ for _ in ()).throw(ImportError('blocked')) if name == 'jsonschema' else None"
+        "})()); "
+        f"sys.argv = ['factory_onboard.py', 'scan', '--repo', {str(repo)!r}, '--pack', 'generic']; "
+        f"import runpy; runpy.run_path({str(ONBOARD_CLI)!r}, run_name='__main__')"
+    )
+    proc = subprocess.run([sys.executable, "-c", runner], capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, proc.stderr
+    out = json.loads(proc.stdout)
+    assert out["selected_pack"] == "generic"
+    assert "tier_a" in out
+
+
+def test_lean_5_role_default_vs_full_roster_preset_and_two_block_grill(tmp_path: pathlib.Path) -> None:
+    """Confirms default lean preset yields 5 core roles, full yields complete SEP team, and /grill-me has 2 blocks."""
+    repo = tmp_path / "web-app"
+    repo.mkdir()
+    (repo / "package.json").write_text(
+        json.dumps({"dependencies": {"react": "^19.0.0"}, "scripts": {"test": "vitest", "lint": "eslint ."}}),
+        encoding="utf-8",
+    )
+    scan_lean = scan_repository_facts(repo, pack="generic", roster_preset="lean")
+    lean_enabled = {r["role"] for r in scan_lean["proposed_roles"]["enabled_roles"]}
+    assert scan_lean["proposed_roles"]["preset"] == "lean"
+    assert set(LEAN_CORE_ROLES).issubset(lean_enabled)
+    assert "eng-manager" not in lean_enabled
+    assert "architect" not in lean_enabled
+    assert "Day 2" in scan_lean["proposed_roles"]["preset_tradeoff"]
+
+    full_proposed = propose_roles(scan_lean, pack="generic", deploy_target="cloud-run", roster_preset="full")
+    full_enabled = {r["role"] for r in full_proposed["enabled_roles"]}
+    assert full_proposed["preset"] == "full"
+    assert {"coordinator", "eng-manager", "architect", "web-builder", "generic-deployer", "qa-tester"}.issubset(full_enabled)
+    assert "higher token cost" in full_proposed["preset_tradeoff"]
+
+    blocks = {q["block"] for q in scan_lean["grill_questions"]}
+    assert blocks == {"po", "engineering"}
+    assert len(scan_lean["grill_questions"]) == 8
+    q_ids = {q["id"] for q in scan_lean["grill_questions"]}
+    assert {"mission_and_scope", "roster_preset", "commands_and_pyramid", "toolchain_and_dockerfile"}.issubset(q_ids)
+
+
+def test_unified_factory_yaml_monorepo_coexistence_anti_bloat_and_validate(tmp_path: pathlib.Path) -> None:
+    """Proves 2 sibling factories coexist in one monorepo (.factory/<prefix>/factory.yaml), zero empty Day-0 stubs, <=6KB AGENTS.md, and validate()."""
+    repo = tmp_path / "mono-duo"
+    (repo / "services" / "api").mkdir(parents=True)
+    (repo / "apps" / "web").mkdir(parents=True)
+    (repo / "pnpm-workspace.yaml").write_text("packages:\n  - 'apps/*'\n", encoding="utf-8")
+    (repo / "services" / "api" / "go.mod").write_text("module example.com/api\ngo 1.23\n", encoding="utf-8")
+    (repo / "apps" / "web" / "package.json").write_text('{"name":"web","scripts":{"test":"vitest"}}\n', encoding="utf-8")
+
+    scan = scan_repository_facts(repo, pack="generic", roster_preset="lean")
+
+    draft_api = build_draft_profile(scan, pack="generic", roster_preset="lean", schema_version="2")
+    draft_api.update({
+        "slug": "mono-api", "confirmed_by": "Ana Silva", "deploy_target": "none",
+        "mission": "Serve deterministic billing HTTP APIs in Go.",
+        "non_goals": ["Never mutate legacy ERP tables directly."],
+        "commands": {"build": "go build ./...", "lint": "go vet ./...", "test": "go test ./...", "e2e": ""},
+        "invariants": ["Every HTTP handler must enforce caller auth before DB reads."],
+        "monorepo": {"enabled": True, "tool": "pnpm-workspace", "subdir": "services/api", "agent_prefix": "api"},
+        "missing_binaries": [], "heavy_test_binaries": [],
+    })
+    res_api = emit_layer3_overlay(repo, draft_api, PINNED_IMG, PROFILE_SCHEMA)
+    assert res_api["config_path"] == ".factory/api/factory.yaml"
+    assert (repo / ".factory" / "api" / "factory.yaml").is_file()
+    assert (repo / ".factory" / "api" / "coordinator-bootstrap-brief.md").is_file()
+    assert not (repo / ".factory" / "modernization-backlog.yaml").exists()
+    assert not (repo / ".factory" / "api" / "knowledge" / "glossary.md").exists()
+    assert not (repo / ".factory" / "hub-project.yaml").exists()
+
+    draft_web = build_draft_profile(scan, pack="generic", roster_preset="full", schema_version="2")
+    draft_web.update({
+        "slug": "mono-web", "confirmed_by": "Ana Silva", "deploy_target": "none",
+        "mission": "Render accessible React billing portal screens.",
+        "non_goals": ["No direct backend SQL calls from frontend."],
+        "commands": {"build": "", "lint": "echo ok", "test": "echo ok", "e2e": ""},
+        "monorepo": {"enabled": True, "tool": "pnpm-workspace", "subdir": "apps/web", "agent_prefix": "web"},
+        "missing_binaries": [], "heavy_test_binaries": [],
+    })
+    res_web = emit_layer3_overlay(repo, draft_web, PINNED_IMG, PROFILE_SCHEMA)
+    assert res_web["config_path"] == ".factory/web/factory.yaml"
+
+    agents_txt = (repo / "AGENTS.md").read_text(encoding="utf-8")
+    assert "<!-- gcp-fde-factory:api:start -->" in agents_txt
+    assert "<!-- gcp-fde-factory:web:start -->" in agents_txt
+    assert len(agents_txt.encode("utf-8")) < AGENTS_MD_MAX_BYTES
+
+    v_auto = validate_factory_repo(repo)
+    assert v_auto["ok"] is True, v_auto
+    assert isinstance(v_auto["config_path"], list) and len(v_auto["config_path"]) == 2
+    assert (repo / "skills" / "mono-api-api-repo-conventions" / "SKILL.md").is_file()
+    assert (repo / "skills" / "mono-web-web-repo-conventions" / "SKILL.md").is_file()
+
+    bad_cfg = yaml.safe_load((repo / ".factory" / "api" / "factory.yaml").read_text(encoding="utf-8"))
+    bad_cfg["confirmed_by"] = "Claude"
+    (repo / ".factory" / "api" / "factory.yaml").write_text(yaml.safe_dump(bad_cfg, sort_keys=False), encoding="utf-8")
+    (repo / "AGENTS.md").write_text("# Legacy customer rules\n" + ("x" * 7000) + "\n" + agents_txt, encoding="utf-8")
+    v_bad = validate_factory_repo(repo, config_path=pathlib.Path(".factory/api/factory.yaml"))
+    assert v_bad["ok"] is False
+    assert any("confirmed_by" in e for e in v_bad["errors"])
+    assert any("Pre-existing customer AGENTS.md" in w for w in v_bad["warnings"])
+
+    bloated_block = "<!-- gcp-fde-factory:api:start -->\n" + ("rule " * 500) + "\n<!-- gcp-fde-factory:api:end -->\n"
+    (repo / "AGENTS.md").write_text(bloated_block, encoding="utf-8")
+    v_bloat = validate_factory_repo(repo, config_path=pathlib.Path(".factory/api/factory.yaml"))
+    assert v_bloat["ok"] is False
+    assert any("Emitted factory overlay" in e for e in v_bloat["errors"])
+
+    v_esc = validate_factory_repo(repo, config_path=pathlib.Path("/etc/hostname"))
+    assert v_esc["ok"] is False
+
+
+def test_wave2_adversarial_hardening_regressions(tmp_path: pathlib.Path) -> None:
+    """Locks C1, C2, H2, H3, H4, M5, M6, M8, L3, and L4 adversarial review findings."""
+    bs_root = REPO_ROOT / "deploy/03-hub-bootstrap"
+    bootstrap_txt = "\n".join(p.read_text(encoding="utf-8") for p in [bs_root / "bootstrap-hub-project.sh", *sorted((bs_root / "lib").glob("*.sh"))])
+    assert '"--network=none"' in bootstrap_txt
+    assert "platform-init) do_platform_init" in bootstrap_txt
+    assert "--allow-hub-customer-image-build" in bootstrap_txt
+    assert "SKIP Hub-global settings, experiments, and telemetry updates (existing_hub=true" in bootstrap_txt
+    assert "daily-kaizen-${kz_coord}" in bootstrap_txt
+    assert 'git -C "$TARGET_REPO" archive' in bootstrap_txt
+
+    wf_txt = (REPO_ROOT / "packs" / "generic" / "repo-scaffold" / ".github" / "workflows" / "generic-verdict-gate.yml").read_text(encoding="utf-8")
+    assert "Dockerfile\\.customer" in wf_txt
+    assert 'CFG_ARGS=(--config "$CFG_PATH")' in wf_txt
+    assert "yaml.safe_load" in wf_txt
+
+    coord_delta = (REPO_ROOT / "packs" / "generic" / "templates" / "coordinator" / "delta.md").read_text(encoding="utf-8")
+    em_delta = (REPO_ROOT / "packs" / "generic" / "templates" / "eng-manager" / "delta.md").read_text(encoding="utf-8")
+    assert "harness_config_prefix" in coord_delta
+    assert "harness_config_prefix" in em_delta
+
+    repo = tmp_path / "hardening-repo"
+    (repo / ".git").mkdir(parents=True)
+    (repo / ".git" / "config").write_text('[remote "origin"]\n\turl = https://github-mirror.gitlab.corp/org/app.git\n', encoding="utf-8")
+    outside = tmp_path / "outside-secret.env"
+    outside.write_text("SECRET_OUTSIDE=do_not_read\n", encoding="utf-8")
+    (repo / ".env.example").symlink_to(outside)
+    tier_a = scan_tier_a_signals(repo)
+    assert tier_a["git_support_tier"] == "best_effort"
+    assert "SECRET_OUTSIDE" not in tier_a["env_example_keys"]
+
+    (repo / "go.mod").write_text("module example.com/app\ngo 1.23\n", encoding="utf-8")
+    (repo / "AGENTS.md").write_text("# Docs\n```markdown\n<!-- gcp-fde-factory:start -->\nexample only\n<!-- gcp-fde-factory:end -->\n```\n", encoding="utf-8")
+    scan = scan_repository_facts(repo, pack="generic", roster_preset="lean")
+    draft = build_draft_profile(scan, pack="generic", roster_preset="lean", schema_version="2")
+    assert draft["existing_hub"] is False
+    assert "go version" in draft["toolchain"]["verify_binaries"]
+
+    draft.update({
+        "slug": "hardening-app", "confirmed_by": "Ana Silva", "deploy_target": "none",
+        "mission": "Serve verified HTTP endpoints.", "non_goals": ["No direct DB migrations."],
+        "commands": {"build": "go build ./...", "lint": "go vet ./...", "test": "go test ./...", "e2e": ""},
+        "monorepo": {"enabled": False, "tool": "none", "subdir": "", "agent_prefix": ""},
+        "missing_binaries": [], "heavy_test_binaries": [],
+        "toolchain": {"dockerfile": None, "tester_dockerfile": None, "verify_binaries": [], "pinned_image": None},
+    })
+    emit_layer3_overlay(repo, draft, PINNED_IMG, PROFILE_SCHEMA)
+    agents_after = (repo / "AGENTS.md").read_text(encoding="utf-8")
+    assert agents_after.count("<!-- gcp-fde-factory:start -->") == 2
+
+    cfg_path = repo / ".factory" / "factory.yaml"
+    day2 = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+    day2["kaizen"]["enabled"] = False
+    cfg_path.write_text(yaml.safe_dump(day2, sort_keys=False), encoding="utf-8")
+    emit_layer3_overlay(repo, draft, PINNED_IMG, PROFILE_SCHEMA)
+    re_emitted = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+    assert re_emitted["kaizen"]["enabled"] is False
+
+    mono_dup = tmp_path / "mono-dup"
+    mono_dup.mkdir()
+    (mono_dup / "AGENTS.md").write_text("# Root\n", encoding="utf-8")
+    for sub in ("a", "b"):
+        (mono_dup / ".factory" / sub).mkdir(parents=True)
+        dup_cfg = {
+            **re_emitted,
+            "monorepo": {"enabled": True, "tool": "pnpm-workspace", "subdir": f"apps/{sub}", "agent_prefix": "same"},
+            "kaizen": {**re_emitted["kaizen"], "coordinator_agent": "same-coordinator"},
+            "overlay_skills": [{"dir": "skills/dup-repo-conventions", "version": "1.0.0"}],
+        }
+        (mono_dup / ".factory" / sub / "factory.yaml").write_text(yaml.safe_dump(dup_cfg, sort_keys=False), encoding="utf-8")
+    v_dup = validate_factory_repo(mono_dup)
+    assert v_dup["ok"] is False
+    assert any("Duplicate monorepo.agent_prefix" in e for e in v_dup["errors"])
+    assert any("Duplicate kaizen.coordinator_agent" in e for e in v_dup["errors"])
+    assert any("Duplicate overlay_skills dir" in e for e in v_dup["errors"])

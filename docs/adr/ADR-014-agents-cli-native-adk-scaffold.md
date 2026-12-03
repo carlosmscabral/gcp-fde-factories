@@ -50,4 +50,4 @@ During live `HC-03` and `HC-04` qualification, that divergence caused three conc
 - `packs/adk/repo-scaffold/app/` (`agent.py`, `config.py`, `prompts.py`, `tools.py`, `fast_api_app.py`, `app_utils/`)
 - `packs/adk/scripts/adk_sandbox_gate.py`
 - `scripts/lib/onboard_parsers.py`
-- `tests/test_adk_pack_and_ge_export.py` and `tests/test_hc03_factory_ops.py`
+- `tests/pack_runtimes/test_adk_pack_and_agent_engine.py` and `tests/pack_runtimes/test_adk_pack_and_agent_engine.py`

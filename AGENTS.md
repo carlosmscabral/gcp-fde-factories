@@ -11,7 +11,7 @@
 
 1. Before proposing or implementing any new runtime, FinOps, policy, or telemetry feature, inspect the pinned upstream `scion` binary (`--help` and `scion hub experiments list`), `vendor/agent-team/`, and `vendor/agents-cli/`.
 2. Reuse native upstream primitives first and document any unavoidable gap in an ADR before adding custom code.
-3. When bumping the pinned `scion` version in `compat.yaml`, verify both CLI contracts (`canaries/scion/check_cli_contract.py --live-scion`) and Hub server startup/API guards (such as `cloud-init.tftpl` base URL rules and cold-project schedule creation).
+3. When bumping the pinned `scion` version in `compat.yaml`, verify both CLI contracts (`canaries/scion/check_cli_contract.py --live-scion`) and Hub server startup/API guards (such as `cloud-init.tftpl` base URL rules and cold-project schedule creation), and regenerate `docs/hillclimbing-dashboard.html` via `scripts/render-hillclimbing-report.py`.
 
 ## Security and Clean-Room Boundaries
 
@@ -22,8 +22,10 @@
 
 ## Verification Gates
 
-1. Run `./build.sh --check packs/gecx` and `./build.sh --test` before opening any pull request.
-2. Run `terraform validate` across `deploy/01-landing-zone` and `deploy/02-factory-runtime/*` after any Terraform edit.
-3. Keep `AGENTS.md`, `CLAUDE.md`, and `GEMINI.md` byte-identical inside `packs/*/repo-scaffold/`.
-4. After editing `scripts/lib/hillclimbing_*` or `docs/*.html`, run `scripts/render-hillclimbing-report.py`, verify inline JS with `node --check`, inspect headless Chrome screenshots at `1440px` and `390px`, and rebuild `docs-site/`.
-5. Run `scripts/sanitize-public-check.py` before committing any edit to `docs/hillclimbing-runs.jsonl`, docs, or tests.
+1. Run `./build.sh --check` across `packs/gecx`, `packs/adk`, `packs/generic`, and `packs/_template-pack` plus `./build.sh --test --cov` before opening any pull request.
+2. Run `./scripts/ci-l1-smoke.sh --live-scion` (and `--containers` when Docker is available) to verify live `scion` CLI flags and non-root images before spending cloud quota.
+3. Organize new regression tests inside the matching domain package under `tests/<domain>/test_*.py` marked with `@pytest.mark.regression("<ID>")` instead of creating flat `tests/test_hc*.py` files.
+4. Run `terraform validate` across `deploy/01-landing-zone` and `deploy/02-factory-runtime/*` after any Terraform edit.
+5. Keep `AGENTS.md`, `CLAUDE.md`, and `GEMINI.md` byte-identical inside `packs/*/repo-scaffold/`.
+6. After editing `scripts/lib/hillclimbing_*` or `docs/*.html`, run `scripts/render-hillclimbing-report.py --check` (regenerate with `scripts/render-hillclimbing-report.py`), verify inline JS with `node --check`, inspect headless Chrome screenshots at `1440px` and `390px`, and rebuild `docs-site/`.
+7. Run `scripts/sanitize-public-check.py` before committing any edit to `docs/hillclimbing-runs.jsonl`, docs, or tests.

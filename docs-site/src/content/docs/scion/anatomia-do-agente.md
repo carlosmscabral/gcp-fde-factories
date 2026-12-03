@@ -13,10 +13,10 @@ O Scion não usa uma imagem Docker monolítica misteriosa: no repositório upstr
 
 1. **`core-base` (`image-build/core-base/Dockerfile`):** parte de `node:24-trixie-slim` (Debian 13), instala Node, Python e Go e copia o **`git >= 2.48` vendored de `chainguard/git`** (obrigatório porque o Scion exige `git worktree add --relative-paths`). *(Para ambientes Cloud Workstations existe a fundação alternativa `thick-prep` em Ubuntu 24.04.)*
 2. **`scion-base` (`image-build/scion-base/Dockerfile`):** herda `core-base` e acrescenta o binário **`/usr/local/bin/sciontool`**, o binário `scion` CLI, `tmux` e o usuário non-root **`scion` (`UID 1000`)**. Detalhe crucial: o Dockerfile termina intencionalmente em **`USER root` (`FINAL_USER=root`)** para que `sciontool init` possa inicializar rede/UID como PID 1 e então **dropar privilégios para `scion`** antes de rodar o agente!
-3. **Imagens de Harness (`harnesses/<nome>/Dockerfile` → `ghcr.io/homebrew-scion/scion-<harness>:v0.4.0-preview.4`):** herdam `scion-base` e instalam o CLI de cada agente + o provisioner (`provision.py`) + o mapa de hooks (`dialect.yaml`):
+3. **Imagens de Harness (`harnesses/<nome>/Dockerfile` → `ghcr.io/homebrew-scion/scion-<harness>:v0.4.0-preview.5`):** herdam `scion-base` e instalam o CLI de cada agente + o provisioner (`provision.py`) + o mapa de hooks (`dialect.yaml`):
    - **Default upstream:** `scion-claude` e `scion-gemini`.
    - **Bundles opt-in upstream:** `scion-antigravity`, `scion-codex`, `scion-opencode`, `scion-pi`, `scion-copilot` (além das imagens auxiliares `scion-hub` e `scion-omni`).
-4. **O que o `gcp-fde-factories` acrescenta em cima:** `stage-release-kit.sh` puxa a imagem oficial (`ghcr.io/homebrew-scion/scion-antigravity:v0.4.0-preview.4` e, quando habilitado, `scion-claude`), instala `uv`, `gh`, `git-lfs`, configura `core.hooksPath=/dev/null` e `HUSKY=0`, copia `/opt/gcp-fde/` + SDK do pack, preserva `FINAL_USER=root` para `sciontool init` e salva no Artifact Registry privado do Hub pinada por `@sha256:`.
+4. **O que o `gcp-fde-factories` acrescenta em cima:** `stage-release-kit.sh` puxa a imagem oficial (`ghcr.io/homebrew-scion/scion-antigravity:v0.4.0-preview.5` e, quando habilitado, `scion-claude`), instala `uv`, `gh`, `git-lfs`, configura `core.hooksPath=/dev/null` e `HUSKY=0`, copia `/opt/gcp-fde/` + SDK do pack, preserva `FINAL_USER=root` para `sciontool init` e salva no Artifact Registry privado do Hub pinada por `@sha256:`.
 
 ### 7.2 Como o Agente `dev-pix` É Criado e Hidratado (Do `scion start` ao Turno 1)
 

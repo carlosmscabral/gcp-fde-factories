@@ -1,4 +1,4 @@
-# Guia Didático & Visual — Scion `v0.4.0-preview.4` + Plataforma `gcp-fde-factories` (`v0.7.0+`)
+# Guia Didático & Visual — Scion `v0.4.0-preview.5` + Plataforma `gcp-fde-factories` (`v0.8.0`)
 
 **Para quem é este guia:** FDEs, Arquitetos Google Cloud, Tech Leads e Engenheiros — **mesmo quem nunca ouviu falar de Scion**. Você começa entendendo o conceito em 3 minutos e avança gradualmente até arquitetura interna, segurança Zero-Key no GCP, onboarding via AI Coding Agent (`/grill-me`) e operação no Dia 2.
 
@@ -9,7 +9,7 @@
 > - **Nunca usou Scion?** Leia em sequência a partir do **Capítulo 1** (Bloco I leva ~10 minutos).
 > - **Quer ir direto configurar uma fábrica com seu AI Coding Agent?** Pule para o **[Capítulo 11](#capítulo-11--como-um-usuário-configura-e-opera-uma-fábrica-usando-um-ai-coding-agent)**.
 > - **Quer comandos de provisionamento GCP do zero ao teardown?** Veja [HANDS_ON_WALKTHROUGH.md](HANDS_ON_WALKTHROUGH.md) e [PLATFORM_HUB_SETUP.md](PLATFORM_HUB_SETUP.md).
-> - **Quer contratos formais e decisões arquiteturais?** Veja [INVARIANTS.md](INVARIANTS.md) (`INV-01`–`INV-20`) e [docs/adr/](adr/README.md) (`ADR-001`–`ADR-020`).
+> - **Quer contratos formais e decisões arquiteturais?** Veja [INVARIANTS.md](INVARIANTS.md) (`INV-01`–`INV-21`) e [docs/adr/](adr/README.md) (`ADR-001`–`ADR-021`).
 
 ### Mapa do Guia (Progressão 0 → 100)
 
@@ -30,7 +30,7 @@
   11. [Capítulo 11 — Como Um Usuário Configura e Opera Uma Fábrica Usando Um AI Coding Agent](#capítulo-11--como-um-usuário-configura-e-opera-uma-fábrica-usando-um-ai-coding-agent)
   12. [Capítulo 12 — Conceitos do `gcp-fde-factories` (Alto Nível → Detalhes & Dia 2)](#capítulo-12--conceitos-do-gcp-fde-factories-alto-nível--detalhes--dia-2)
 - **Apêndice — Consulta Rápida**
-  - [Apêndice A — Convenção dos 3 Prefixos, Glossário, Ledger `HC-01`–`HC-15` e Referências](#apêndice-a--convenção-dos-3-prefixos-glossário-ledger-hc-01hc-15-e-referências)
+  - [Apêndice A — Convenção dos 3 Prefixos, Glossário, Ledger `HC-01`–`HC-16` e Referências](#apêndice-a--convenção-dos-3-prefixos-glossário-ledger-hc-01hc-16-e-referências)
 
 ---
 
@@ -117,7 +117,7 @@ No Scion `v0.4`, **todo comando passa por um Hub**. Você escolhe 1 entre 3 modo
 
 # Bloco II — Dominando o Scion na Prática
 
-Agora que o mapa geral está claro, vamos abrir o capô do **Scion `v0.4.0-preview.4`** peça por peça, sempre com exemplos da nossa API fictícia **`loja-pagamentos`**.
+Agora que o mapa geral está claro, vamos abrir o capô do **Scion `v0.4.0-preview.5`** peça por peça, sempre com exemplos da nossa API fictícia **`loja-pagamentos`**.
 
 ## Capítulo 4 — Arquitetura do Scion por Dentro
 
@@ -371,10 +371,10 @@ O Scion não usa uma imagem Docker monolítica misteriosa: no repositório upstr
 
 1. **`core-base` (`image-build/core-base/Dockerfile`):** parte de `node:24-trixie-slim` (Debian 13), instala Node, Python e Go e copia o **`git >= 2.48` vendored de `chainguard/git`** (obrigatório porque o Scion exige `git worktree add --relative-paths`). *(Para ambientes Cloud Workstations existe a fundação alternativa `thick-prep` em Ubuntu 24.04.)*
 2. **`scion-base` (`image-build/scion-base/Dockerfile`):** herda `core-base` e acrescenta o binário **`/usr/local/bin/sciontool`**, o binário `scion` CLI, `tmux` e o usuário non-root **`scion` (`UID 1000`)**. Detalhe crucial: o Dockerfile termina intencionalmente em **`USER root` (`FINAL_USER=root`)** para que `sciontool init` possa inicializar rede/UID como PID 1 e então **dropar privilégios para `scion`** antes de rodar o agente!
-3. **Imagens de Harness (`harnesses/<nome>/Dockerfile` → `ghcr.io/homebrew-scion/scion-<harness>:v0.4.0-preview.4`):** herdam `scion-base` e instalam o CLI de cada agente + o provisioner (`provision.py`) + o mapa de hooks (`dialect.yaml`):
+3. **Imagens de Harness (`harnesses/<nome>/Dockerfile` → `ghcr.io/homebrew-scion/scion-<harness>:v0.4.0-preview.5`):** herdam `scion-base` e instalam o CLI de cada agente + o provisioner (`provision.py`) + o mapa de hooks (`dialect.yaml`):
    - **Default upstream:** `scion-claude` e `scion-gemini`.
    - **Bundles opt-in upstream:** `scion-antigravity`, `scion-codex`, `scion-opencode`, `scion-pi`, `scion-copilot` (além das imagens auxiliares `scion-hub` e `scion-omni`).
-4. **O que o `gcp-fde-factories` acrescenta em cima:** `stage-release-kit.sh` puxa a imagem oficial (`ghcr.io/homebrew-scion/scion-antigravity:v0.4.0-preview.4` e, quando habilitado, `scion-claude`), instala `uv`, `gh`, `git-lfs`, configura `core.hooksPath=/dev/null` e `HUSKY=0`, copia `/opt/gcp-fde/` + SDK do pack, preserva `FINAL_USER=root` para `sciontool init` e salva no Artifact Registry privado do Hub pinada por `@sha256:`.
+4. **O que o `gcp-fde-factories` acrescenta em cima:** `stage-release-kit.sh` puxa a imagem oficial (`ghcr.io/homebrew-scion/scion-antigravity:v0.4.0-preview.5` e, quando habilitado, `scion-claude`), instala `uv`, `gh`, `git-lfs`, configura `core.hooksPath=/dev/null` e `HUSKY=0`, copia `/opt/gcp-fde/` + SDK do pack, preserva `FINAL_USER=root` para `sciontool init` e salva no Artifact Registry privado do Hub pinada por `@sha256:`.
 
 ### 7.2 Como o Agente `dev-pix` É Criado e Hidratado (Do `scion start` ao Turno 1)
 
@@ -583,7 +583,7 @@ Antes de ver como nossa plataforma adiciona ferramentas específicas de um repos
 #### A. Como é a operação "normal" do Scion (zero build)
 No uso padrão do Scion open-source, você **não compila nenhuma imagem Docker**:
 1. Você instala o binário `scion` (ou sobe o Hub) e o Scion aponta para o registry oficial `ghcr.io/homebrew-scion/`.
-2. Ao rodar `scion start`, o Runtime Broker puxa a imagem pronta `scion-<harness>:<versão>` (ex.: `scion-claude:v0.4.0-preview.4`, `scion-gemini-cli:v0.4.0-preview.4`, `scion-opencode:...`).
+2. Ao rodar `scion start`, o Runtime Broker puxa a imagem pronta `scion-<harness>:<versão>` (ex.: `scion-claude:v0.4.0-preview.5`, `scion-gemini-cli:v0.4.0-preview.5`, `scion-opencode:...`).
 3. Essa imagem oficial já herda `core-base` (`node:24-trixie-slim`), que traz de fábrica Python, Node, Go, `git >= 2.48`, `gh`, `gcloud`, `gcsfuse`, `kubectl`, `golangci-lint`, `helm` (v3.17.3), Chromium, `ffmpeg`, `chrome-devtools-mcp` e `@playwright/cli`, mais `scion-base` (`sciontool`, `scion`, `tmux`, `USER scion`).
 4. Para muitos projetos simples, essa imagem padrão já basta — mas ela é **genérica**: não tem versões pinadas do seu linter (`ruff`, `mypy`, `eslint`), gerenciadores específicos (`poetry`, `pnpm`, `mvn`/`jdk`), ferramentas de domínio (`protoc`, `terraform`, SDKs internos) nem o hardening corporativo da sua organização.
 
@@ -787,7 +787,7 @@ Antes de escrever **um único byte** no repositório cliente, o agente é obriga
 python3 core-gcp-fde/scripts/factory_onboard.py summary --profile "$DRAFT" --repo ~/loja-pagamentos
 ```
 
-Você recebe uma tela única consolidada com **todas as decisões** (fatos do repo, tabela de papéis × harness × modelo × thinking, limites de custo, skills ativas/excluídas, arquivos a emitir e **Seção 7 read-only** com os defaults de plataforma do Scion).
+Você recebe uma tela única consolidada com **todas as decisões** (fatos do repo, tabela de papéis × harness × modelo × thinking, limites de custo, skills ativas/excluídas, resumo de **GCP Landing Zone & Access Delta**, arquivos a emitir e **Seção 7 read-only** com os defaults de plataforma do Scion). Para gerar o pedido completo ao time de Plataforma/SecOps e validar os projetos alvo antes do `apply`, rode também `fde-factory doctor --mode pre-hub` (ou `--mode delta` em Hub compartilhado) e `fde-factory prereqs --profile "$DRAFT" --out-dir ./prereqs`.
 
 > **Exemplo do loop interativo na prática:**
 > - **Você:** *"Gostei, mas muda o `developer` para modelo `medium` com thinking `30`, baixa `max_turns` para `25` e exclui a skill `gcp-kaizen-light`."*
@@ -1023,7 +1023,7 @@ Em seguida, **`@sw-coordinator` encerra (`stop`) o `kaizen-2026-12-01`** e apres
 
 ---
 
-# Apêndice A — Convenção dos 3 Prefixos, Glossário, Ledger `HC-01`–`HC-15` e Referências
+# Apêndice A — Convenção dos 3 Prefixos, Glossário, Ledger `HC-01`–`HC-16` e Referências
 
 Esta seção fica no final de propósito: consulte apenas quando precisar decifrar uma sigla, conferir o nome exato de um recurso ou consultar o histórico de provas reais no GCP.
 
@@ -1054,9 +1054,9 @@ Esta seção fica no final de propósito: consulte apenas quando precisar decifr
 | **Tier A / Tier B (Kaizen)** | **Tier A:** coleta 0-token local (Hub, Git, verdicts). **Tier B:** leitura opcional de Cloud Monitoring/Logging via SA `kaizen-viewer`. |
 | **WIF & DRS** | **WIF:** *Workload Identity Federation* (OIDC keyless no GitHub Actions). **DRS:** *Domain Restricted Sharing* (`constraints/iam.allowedPolicyMemberDomains`). |
 
-### A.3 Ledger de Qualificação Live no GCP (`HC-01`–`HC-15`)
+### A.3 Ledger de Qualificação Live no GCP (`HC-01`–`HC-16`)
 
-Todas as decisões deste guia foram validadas em **15 campanhas reais** sobre projetos GCP efêmeros com teardown verificado a `$0` ([HILLCLIMBING_CHARTER.md](HILLCLIMBING_CHARTER.md), [hillclimbing-dashboard.html](hillclimbing-dashboard.html)):
+Todas as decisões deste guia foram validadas em **16 campanhas reais** sobre projetos GCP efêmeros com teardown verificado a `$0` ([HILLCLIMBING_CHARTER.md](HILLCLIMBING_CHARTER.md), [hillclimbing-dashboard.html](hillclimbing-dashboard.html)):
 
 | Campanha | Marco / Release | O Que Foi Provado ao Vivo |
 | :--- | :--- | :--- |
@@ -1066,11 +1066,14 @@ Todas as decisões deste guia foram validadas em **15 campanhas reais** sobre pr
 | **`HC-08`–`HC-09`** | **`contra-filé v0.6.0`** | 2 projetos **sem Sandbox** + `packs/generic` (`sw-*`); **5 repos públicos brownfield em paralelo no mesmo Hub VM**. |
 | **`HC-10`–`HC-12`** | **`costela v0.7.0`** | Delegação 4-SA 100% autônoma, multi-pack GKE/VM, isolamento `sandbox_builder`, `46/46` probes Policy Troubleshooter e `INV-18` Zero-Silent-403. |
 | **`HC-13`–`HC-15`** | **`costela` + Wave 1 & 2** | Scion `v0.4.0-preview.4`, External Delta Watcher (`M3.7`), `daily-kaizen`, hardening de containers, lean onboarding (`factory.yaml`, `lean` 5 papéis, 2-block `/grill-me`, Blueprint Summary sign-off) e `1 Hub → N Factories` (`platform-init` vs. `apply`). |
+| **`HC-16`** | **`cupim v0.8.0`** | Scion `v0.4.0-preview.5`, `fde-factory doctor` + CLI unificada, FinOps upstream-first (`tokenomics.usage_ledger` + `scion usage`, zero billing kill-switch) e Scheduled Out-of-Band Sandbox Janitor (`ADR-021`, `INV-21`). |
+
+A partir do **`ADR-022`**, o ledger evoluiu para o modelo **Schema v2** com pirâmide em 4 camadas (`L0` testes de domínio + cobertura, `L1` `scripts/ci-l1-smoke.sh` para containers e `scion` CLI a `$0`, `L2` smoke GCP direcionado, `L3` matriz completa + benchmarks Phase 2) e matriz de frescor sobre as 6 suítes permanentes **`S1`–`S6`** com estado explícito `NOT_RUN`.
 
 ### A.4 Referências Oficiais & Roadmap
 
-- **Scion `v0.4.0-preview.4` (Upstream):** [Overview](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.4/docs-site/src/content/docs/overview.md), [Choosing a Mode](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.4/docs-site/src/content/docs/choosing-a-mode.md), [Core Concepts](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.4/docs-site/src/content/docs/concepts.md), [Workspaces](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.4/docs-site/src/content/docs/local/workspace.md), [Artifacts](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.4/docs-site/src/content/docs/hosted/user/artifacts.md), [Messaging & Decisions](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.4/docs-site/src/content/docs/hosted/user/messaging.md), [Permissions & Roles](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.4/docs-site/src/content/docs/hosted/ha/permissions.md), [Custom Images](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.4/docs-site/src/content/docs/local/custom-images.md), [Lifecycle & Triage](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.4/docs-site/src/content/docs/local/agent-lifecycle.md) e [Coding Agent CLI](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.4/docs-site/src/content/docs/hosted/user/coding-agent-cli.md).
-- **SEP (`scion-frontiers/agent-team`):** [Repositório @ `08faf48`](https://github.com/scion-frontiers/agent-team/tree/08faf48269da7d8dd0a20c4e5ca5093afb37495d) e [SEP `SKILL.md`](https://github.com/scion-frontiers/agent-team/blob/08faf48269da7d8dd0a20c4e5ca5093afb37495d/skills/software-engineering-process/SKILL.md).
+- **Scion `v0.4.0-preview.5` (Upstream):** [Overview](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.5/docs-site/src/content/docs/overview.md), [Choosing a Mode](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.5/docs-site/src/content/docs/choosing-a-mode.md), [Core Concepts](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.5/docs-site/src/content/docs/concepts.md), [Workspaces](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.5/docs-site/src/content/docs/local/workspace.md), [Artifacts](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.5/docs-site/src/content/docs/hosted/user/artifacts.md), [Messaging & Decisions](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.5/docs-site/src/content/docs/hosted/user/messaging.md), [Permissions & Roles](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.5/docs-site/src/content/docs/hosted/ha/permissions.md), [Custom Images](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.5/docs-site/src/content/docs/local/custom-images.md), [Lifecycle & Triage](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.5/docs-site/src/content/docs/local/agent-lifecycle.md) e [Coding Agent CLI](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.5/docs-site/src/content/docs/hosted/user/coding-agent-cli.md).
+- **SEP (`scion-frontiers/agent-team`):** [Repositório @ `94e4161`](https://github.com/scion-frontiers/agent-team/tree/94e41614c8a679b4e59b1967f7a5c53229506556) e [SEP `SKILL.md`](https://github.com/scion-frontiers/agent-team/blob/94e41614c8a679b4e59b1967f7a5c53229506556/skills/software-engineering-process/SKILL.md).
 - **ADK & `google/agents-cli`:** [google/agents-cli](https://github.com/google/agents-cli) e [ADK Docs](https://google.github.io/adk-docs/).
 - **Guias Irmãos deste Repositório:** [HANDS_ON_WALKTHROUGH.md](HANDS_ON_WALKTHROUGH.md), [PLATFORM_HUB_SETUP.md](PLATFORM_HUB_SETUP.md), [CUSTOMER_LANDING_ZONE_REQUIREMENTS.md](CUSTOMER_LANDING_ZONE_REQUIREMENTS.md), [INVARIANTS.md](INVARIANTS.md), [docs/adr/README.md](adr/README.md), [deploy/ENTERPRISE_PREREQUISITES.md](../deploy/ENTERPRISE_PREREQUISITES.md) e [gcp-factory-architectures.html](gcp-factory-architectures.html).
-- **Roadmap Público:** Issue `#1` (sync automatizado de upstream + canaries live), Issue `#2` (External Delta Watcher — implementada e qualificada em `HC-13 M3.7`) e Issue `#3` (integração opt-in do CodeMender na camada de segurança).
+- **Roadmap Público:** Issue `#1` (sync automatizado de upstream + canaries live), Issue `#3` (integração opt-in do CodeMender na camada de segurança), Issue `#5` (harnesses plugáveis OpenCode/Grok) e Issue `#6` (`fde-factory prereqs`, `doctor` multi-modo e auditoria documental).

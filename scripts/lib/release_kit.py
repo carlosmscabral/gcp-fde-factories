@@ -256,6 +256,7 @@ def _copy_build_and_deploy_assets(
         "lock_verifier.py",
         "cli.py",
         "doctor.py",
+        "doctor_*.py",
         "compat_checks.py",
         "assets",
         "hillclimbing_*.py",

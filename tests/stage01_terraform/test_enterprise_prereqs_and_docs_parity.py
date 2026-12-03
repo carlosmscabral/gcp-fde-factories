@@ -1,0 +1,378 @@
+"""Parity, prerequisite generator, and multi-mode doctor regression tests for Issue #6."""
+from __future__ import annotations
+
+import http.client
+import json
+import pathlib
+import re
+import subprocess
+import sys
+import urllib.error
+from typing import Any
+
+import pytest
+
+from scripts.lib.doctor import run_doctor
+from scripts.lib.doctor_probes import default_http_post
+from scripts.lib.gcp_org_policies import ENTERPRISE_ORG_POLICIES
+from scripts.lib.onboard_summary import build_blueprint_summary, render_blueprint_markdown
+from scripts.lib.prereqs_generator import (
+    generate_prereqs_plan,
+    parse_github_slug,
+    render_stage01_tfvars,
+    render_stage02_tfvars,
+)
+from scripts.lib.prereqs_renderer import build_summary_gcp_prerequisites, render_access_request_markdown, write_prereqs_bundle
+from scripts.lib.prereqs_tfvars import default_prefix
+from scripts.lib.sanitizer import scan_text_for_leaks
+from scripts.lib.tf_prereqs_parser import evaluate_tf_condition, parse_terraform_catalog, safe_evaluate_tf_condition
+from tests.helpers.fake_cli import create_fake_scion
+from tests.helpers.paths import REPO_ROOT
+
+
+def _assert_readonly_gcloud_commands(commands: list[list[str]]) -> None:
+    """Asserts every invoked external CLI command is strictly read-only."""
+    allowed_gcloud = (
+        ("auth", "list"),
+        ("auth", "print-access-token"),
+        ("services", "list"),
+        ("resource-manager", "org-policies", "describe"),
+        ("iam", "service-accounts", "list"),
+        ("iam", "roles", "list"),
+    )
+    for cmd in commands:
+        exe = pathlib.Path(cmd[0]).name
+        if "scion" in exe:
+            assert cmd[1] in ("version", "doctor")
+            continue
+        assert exe == "gcloud"
+        sub = [arg for arg in cmd[1:] if not arg.startswith("-")]
+        assert any(tuple(sub[: len(pfx)]) == pfx for pfx in allowed_gcloud), f"Non-read-only gcloud cmd: {cmd}"
+
+
+@pytest.mark.regression("ISSUE-6")
+def test_terraform_catalog_prereqs_and_docs_parity() -> None:
+    """Verifies every Stage 01 API, SA, Custom Role table count, and Stage 02 var parity against docs."""
+    cat = parse_terraform_catalog(REPO_ROOT)
+    assert len(cat["service_accounts"]) == 15
+    assert len(cat["custom_roles"]) == 12
+
+    req_doc = (REPO_ROOT / "docs" / "CUSTOMER_LANDING_ZONE_REQUIREMENTS.md").read_text(encoding="utf-8")
+    sec3 = req_doc.split("\n## 3.")[1].split("\n## 4.")[0]
+    documented_apis = set(re.findall(r"`([a-z0-9-]+)`", sec3))
+    all_tf_apis: set[str] = set()
+    for sec in cat["apis"].values():
+        all_tf_apis.update(sec.get("base") or [])
+        for br in sec.get("conditional") or []:
+            all_tf_apis.update(br.get("apis") or [])
+    all_tf_short = {api.removesuffix(".googleapis.com") for api in all_tf_apis}
+    assert all_tf_short.issubset(documented_apis), f"Missing APIs in Section 3: {sorted(all_tf_short - documented_apis)}"
+
+    emitted_apis: set[str] = set()
+    for pack, deploy_target in (("gecx", "ces"), ("adk", "agent-engine"), ("generic", "cloud-run")):
+        plan = generate_prereqs_plan(
+            REPO_ROOT,
+            {"pack": pack, "mode": "sandbox-direct", "deploy_target": deploy_target, "kaizen": {"enable_gcp_obs": True}, "intake": {"enabled": True, "provider": "github"}},
+            runtime="ha-gke",
+            enable_scheduled_janitor=True,
+        )
+        for lst in plan["apis_by_project"].values():
+            emitted_apis.update(lst)
+        assert set(cat["stage01_variables"]).issubset(set(plan["all_stage01_variables"]))
+    assert all_tf_apis.issubset(emitted_apis)
+
+    for sa in cat["service_accounts"]:
+        acc_token = sa["account_id"].replace("${var.name_prefix}", "<prefix>")
+        assert f"`{acc_token}@`" in req_doc or f"`{acc_token}`" in req_doc, f"SA {acc_token} missing"
+
+    sec4 = req_doc.split("\n## 4.")[1].split("\n## 5.")[0]
+    role_row_counts = {
+        m.group(1): int(m.group(2))
+        for m in re.finditer(r"^\|\s*\*\*`([a-zA-Z0-9_]+)`\*\*\s*\|[^|]*\|[^|]*\*\*(\d+)\*\*", sec4, re.M)
+    }
+    for role in cat["custom_roles"]:
+        assert role["role_id"] in role_row_counts, f"Role {role['role_id']} missing in Section 4.1 table"
+        assert role_row_counts[role["role_id"]] == role["permission_count"], f"Count mismatch for {role['role_id']}"
+
+    assert f"até {len(ENTERPRISE_ORG_POLICIES)}" in req_doc
+    for pol in ENTERPRISE_ORG_POLICIES:
+        if not pol.compatible_by_design:
+            assert pol.constraint in req_doc
+
+    for md_path in [*sorted((REPO_ROOT / "docs").glob("*.md")), *sorted((REPO_ROOT / "deploy").glob("*.md"))]:
+        assert not re.search(r"iam\.tf:\d+", md_path.read_text(encoding="utf-8"))
+    for doc_rel in ("docs/HANDS_ON_WALKTHROUGH.md", "docs/PLATFORM_HUB_SETUP.md", "deploy/README.md", "docs/gcp-factory-architectures.html"):
+        assert "v0.4.0-preview.4" not in (REPO_ROOT / doc_rel).read_text(encoding="utf-8")
+
+
+@pytest.mark.regression("ISSUE-6")
+def test_contrasting_prereqs_and_existing_hub_protection(tmp_path: pathlib.Path) -> None:
+    """Tests greenfield vs lean generic vs shared-hub non-destructive bundles and Stage 02 completeness."""
+    lean_plan = generate_prereqs_plan(REPO_ROOT, {"slug": "lean-cli", "pack": "generic", "mode": "ci-only", "deploy_target": "none", "git_support_tier": "best_effort"})
+    assert lean_plan["stage01_toggles"]["enable_sandbox_project"] is False
+    assert lean_plan["github_ci"] is None
+    lean_md = render_access_request_markdown(lean_plan)
+    assert ";" not in lean_md
+    assert "Model Garden Partner Opt-In" not in lean_md
+
+    full_profile = {
+        "schema_version": "2", "slug": "adk-ent", "pack": "adk", "mode": "sandbox-direct",
+        "deploy_target": "agent-engine", "diversity_profile": "cross-vendor", "existing_hub": False,
+        "harnesses": {"claude_model_garden_enabled": True}, "intake": {"enabled": True, "provider": "github"},
+        "kaizen": {"enable_gcp_obs": True},
+    }
+    drs_probe = {"checks": [{"name": "org_policy:hub-proj-1:iam.allowedPolicyMemberDomains", "status": "warn", "detail": "Enforced on hub-proj-1. enable_budget_pubsub_topic = false"}]}
+    full_plan = generate_prereqs_plan(REPO_ROOT, full_profile, enable_scheduled_janitor=True, github_repo="acme/agent-repo", live_probe=drs_probe)
+    ff = full_plan["stage01_toggles"]
+    assert ff["enable_gecx_sandbox_roles"] is False
+    assert ff["enable_adk_sandbox_roles"] is True
+    assert ff["enable_budget_pubsub_topic"] is False
+    assert {p["constraint"] for p in full_plan["org_policies"]} >= {"vertexai.allowedModels", "vertexai.allowedPartnerModelFeatures"}
+
+    written = write_prereqs_bundle(full_plan, tmp_path / "fresh")
+    assert len(written) == 3
+    s01 = (tmp_path / "fresh" / "stage01.suggested.tfvars").read_text(encoding="utf-8")
+    assert "enable_gecx_sandbox_roles    = false" in s01
+    s02_lite = (tmp_path / "fresh" / "stage02.suggested.tfvars").read_text(encoding="utf-8")
+    for key in (*full_plan["stage02_required_variables"], "name_prefix", "region", "zone", "delta_watcher_image", "scheduled_janitor_image"):
+        assert f"{key} " in s02_lite or f"{key}=" in s02_lite
+
+    ha_plan = generate_prereqs_plan(REPO_ROOT, full_profile, runtime="ha-gke", github_repo="acme/agent-repo")
+    s02_gke = render_stage02_tfvars(ha_plan)
+    for key in (*ha_plan["stage02_required_variables"], "iap_proxy_sa_email", "iap_domain", "name_prefix", "region"):
+        assert key in s02_gke
+
+    full_md = render_access_request_markdown(full_plan)
+    assert ";" not in full_md
+    assert "vertexai.allowedModels" in full_md
+    assert scan_text_for_leaks(full_md, "gcp-access-request.md") == []
+
+    # H2: existing_hub must never emit name_prefix, github_repository =, = false toggles, or stage02.suggested.tfvars.
+    shared_profile = {**full_profile, "existing_hub": True, "slug": "svc-b"}
+    shared_plan = generate_prereqs_plan(REPO_ROOT, shared_profile, github_repo="acme/svc-b")
+    shared_dir = tmp_path / "shared"
+    write_prereqs_bundle(shared_plan, shared_dir)
+    assert (shared_dir / "stage01.delta.tfvars").is_file()
+    assert not (shared_dir / "stage02.suggested.tfvars").exists()
+    for tf_file in shared_dir.glob("*.tfvars"):
+        txt = tf_file.read_text(encoding="utf-8")
+        assert "= false" not in txt
+        assert "name_prefix =" not in txt
+        assert "github_repository =" not in txt
+        assert "enable_adk_sandbox_roles = true" in txt
+
+    summary = build_blueprint_summary(full_profile)
+    assert "(defaults: runtime=lite-vm, janitor=off)" in "\n".join(summary["gcp_prerequisites"]["compact_lines"])
+    assert "GCP Landing Zone & Access Delta" in render_blueprint_markdown(summary)
+
+
+@pytest.mark.regression("ISSUE-6")
+def test_doctor_modes_a_b_c_read_only_h3_h6_m5_m9(tmp_path: pathlib.Path) -> None:
+    """Verifies Mode A/B/C read-only command safety, REST IAM, value-aware Org Policies, H3, and H6."""
+    fake_scion = create_fake_scion(tmp_path / "bin", version="v0.4.0-preview.5")
+    recorded_cmds: list[list[str]] = []
+
+    def fake_mode_a(cmd: list[str]) -> tuple[int, str, str]:
+        recorded_cmds.append(cmd)
+        if cmd[-1] == "version":
+            return 0, "scion v0.4.0-preview.5", ""
+        if "doctor" in cmd:
+            return 0, json.dumps({"formatVersion": 2, "status": "pass"}), ""
+        if "auth" in cmd and "list" in cmd:
+            return 0, "secops@example.com\n", ""
+        if "auth" in cmd and "print-access-token" in cmd:
+            return 0, "dummy-access-token\n", ""
+        if "services" in cmd and "list" in cmd:
+            return 0, "serviceusage.googleapis.com\ncloudresourcemanager.googleapis.com\niam.googleapis.com\n", ""
+        if "iam.allowedPolicyMemberDomains" in cmd:
+            return 0, json.dumps({"listPolicy": {"allowedValues": ["C0123"]}}), ""
+        if "gcp.resourceLocations" in cmd:
+            return 0, json.dumps({"listPolicy": {"allowedValues": ["in:us-locations"]}}), ""
+        if "compute.trustedImageProjects" in cmd:
+            return 0, json.dumps({"listPolicy": {"allowedValues": ["projects/ubuntu-os-cloud"]}}), ""
+        if "vertexai.allowedModels" in cmd:
+            return 1, "", "PERMISSION_DENIED"
+        if "org-policies" in cmd:
+            return 0, json.dumps({}), ""
+        return 0, "", ""
+
+    def fake_http_post(url: str, headers: dict[str, str], payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        assert headers["Authorization"] == "Bearer dummy-access-token"
+        if "/projects/hub-proj-01:testIamPermissions" in url:
+            assert "compute.networks.create" in payload["permissions"]
+            return 200, {"permissions": ["resourcemanager.projects.setIamPolicy"]}
+        if "/projects/inf-proj-01:testIamPermissions" in url:
+            return 200, {"permissions": list(payload["permissions"])}
+        return 403, {"status": "PERMISSION_DENIED", "error": "denied"}
+
+    prof_a = tmp_path / "prof-a.yaml"
+    prof_a.write_text("schema_version: '2'\nslug: demo-a\npack: adk\nmode: sandbox-direct\ndeploy_target: agent-engine\ndiversity_profile: cross-vendor\n", encoding="utf-8")
+    rep_a = run_doctor(REPO_ROOT, mode="pre-hub", hub_project="hub-proj-01", inference_project="inf-proj-01", sandbox_project="sbx-proj-01", profile_path=prof_a, scion_bin=str(fake_scion), run_fn=fake_mode_a, http_post_fn=fake_http_post)
+    _assert_readonly_gcloud_commands(recorded_cmds)
+    by_a = {c["name"]: c for c in rep_a["checks"]}
+    assert by_a["caller_bootstrap_iam:hub-proj-01"]["status"] == "warn"
+    assert by_a["caller_bootstrap_iam:inf-proj-01"]["status"] == "pass"
+    assert "PERMISSION_DENIED" in by_a["caller_bootstrap_iam:sbx-proj-01"]["detail"]
+    assert by_a["caller_billing_budget_iam"]["status"] == "warn"
+    # M9: allowlists already permitting US/ubuntu must pass and NOT appear in tfvars_adjustments.
+    assert by_a["org_policy:hub-proj-01:gcp.resourceLocations"]["status"] == "pass"
+    assert by_a["org_policy:hub-proj-01:compute.trustedImageProjects"]["status"] == "pass"
+    assert by_a["org_policy:inf-proj-01:vertexai.allowedModels"]["status"] == "warn"
+    assert "enable_budget_pubsub_topic = false" in rep_a["tfvars_adjustments"]
+
+    # L5 & M3: 1-project via --gcp-project without profile omits cross_project and skips profile-dependent policies.
+    rep_1p = run_doctor(REPO_ROOT, mode="pre-hub", gcp_project="solo-proj-01", scion_bin=str(fake_scion), run_fn=fake_mode_a, http_post_fn=lambda *_: (200, {"permissions": list(["resourcemanager.projects.setIamPolicy", "iam.serviceAccounts.create", "iam.roles.create", "serviceusage.services.enable", "compute.networks.create", "compute.firewalls.create", "artifactregistry.repositories.create", "storage.buckets.create", "pubsub.topics.create", "secretmanager.secrets.setIamPolicy"])}))
+    by_1p = {c["name"]: c for c in rep_1p["checks"]}
+    assert by_1p["org_policy_profile_dependent"]["status"] == "skip"
+    assert not any("disableCrossProjectServiceAccountUsage" in k for k in by_1p)
+
+    # Mode B (M2 null JSON + M6 HA-GKE inference + H6 self-hosted CI skipping post_hub_wif).
+    lz_path = tmp_path / "lz.json"
+    lz_path.write_text(json.dumps({
+        "hub_project_id": {"value": "hub-proj-01"}, "inference_project_id": {"value": "inf-proj-01"},
+        "sandbox_project_id": {"value": "sbx-proj-01"}, "name_prefix": {"value": "fac-01"},
+        "github_wif_provider_name": {"value": None}, "gke_node_sa_email": {"value": "fac-01-gke-node@hub-proj-01.iam.gserviceaccount.com"},
+    }), encoding="utf-8")
+    prof_b = tmp_path / "b.yaml"
+    prof_b.write_text("schema_version: '2'\nslug: b-gke\npack: generic\nmode: sandbox-direct\ndeploy_target: cloud-run\nci:\n  provider: self-hosted\n", encoding="utf-8")
+
+    def fake_mode_b(cmd: list[str]) -> tuple[int, str, str]:
+        recorded_cmds.append(cmd)
+        if cmd[-1] == "version":
+            return 0, "scion v0.4.0-preview.5", ""
+        if "doctor" in cmd:
+            return 0, json.dumps({"formatVersion": 2, "status": "pass"}), ""
+        if "auth" in cmd and "list" in cmd:
+            return 0, "ops@example.com\n", ""
+        if "services" in cmd:
+            return 0, "\n".join([
+                "compute.googleapis.com", "oslogin.googleapis.com", "run.googleapis.com", "iap.googleapis.com",
+                "artifactregistry.googleapis.com", "secretmanager.googleapis.com", "cloudbuild.googleapis.com",
+                "storage.googleapis.com", "pubsub.googleapis.com", "billingbudgets.googleapis.com", "iam.googleapis.com",
+                "policytroubleshooter.googleapis.com", "cloudresourcemanager.googleapis.com", "iamcredentials.googleapis.com",
+                "logging.googleapis.com", "monitoring.googleapis.com", "cloudtrace.googleapis.com", "telemetry.googleapis.com",
+                "apphub.googleapis.com", "aiplatform.googleapis.com", "serviceusage.googleapis.com", "container.googleapis.com", "agentregistry.googleapis.com",
+            ]), ""
+        if "service-accounts" in cmd:
+            return 0, "\n".join([
+                "fac-01-hub@hub-proj-01.iam.gserviceaccount.com", "fac-01-iap@hub-proj-01.iam.gserviceaccount.com",
+                "fac-01-builder@hub-proj-01.iam.gserviceaccount.com", "fac-01-gke-node@hub-proj-01.iam.gserviceaccount.com",
+                "fac-01-coordinator@inf-proj-01.iam.gserviceaccount.com", "fac-01-worker@inf-proj-01.iam.gserviceaccount.com",
+                "fac-01-deployer@sbx-proj-01.iam.gserviceaccount.com", "fac-01-eval@sbx-proj-01.iam.gserviceaccount.com",
+                "fac-01-janitor@sbx-proj-01.iam.gserviceaccount.com", "fac-01-sbx-builder@sbx-proj-01.iam.gserviceaccount.com",
+            ]), ""
+        if "roles" in cmd:
+            return 0, "\n".join([
+                "projects/inf-proj-01/roles/vertexInferencePredict", "projects/sbx-proj-01/roles/sandboxEvaluatorPredict",
+                "projects/sbx-proj-01/roles/genericSandboxDeployer", "projects/sbx-proj-01/roles/genericSandboxEvaluator", "projects/sbx-proj-01/roles/genericSandboxJanitor",
+            ]), ""
+        return 0, "", ""
+
+    recorded_cmds.clear()
+    rep_b = run_doctor(REPO_ROOT, mode="post-hub", landing_zone_path=lz_path, profile_path=prof_b, scion_bin=str(fake_scion), run_fn=fake_mode_b)
+    _assert_readonly_gcloud_commands(recorded_cmds)
+    by_b = {c["name"]: c for c in rep_b["checks"]}
+    assert by_b["post_hub_apis:hub"]["status"] == "pass"
+    assert by_b["post_hub_apis:sandbox"]["status"] == "pass"
+    assert by_b["post_hub_sas:hub-proj-01"]["status"] == "pass"
+    assert by_b["post_hub_sas:sbx-proj-01"]["status"] == "pass"
+    assert "post_hub_wif" not in by_b  # H6: self-hosted skips post_hub_wif!
+
+    # Mode C: H3 GECX on explicit generic-only Hub + M7 duplicate slug & harness collision + broken sibling warn.
+    lz_path.write_text(json.dumps({"hub_project_id": {"value": "hub-proj-01"}, "inference_project_id": {"value": "inf-proj-01"}, "sandbox_project_id": {"value": "sbx-proj-01"}, "gecx_sandbox_roles_enabled": {"value": False}, "sandbox_artifact_registry_url": {"value": "us-central1-docker.pkg.dev/sbx-proj-01/sbx"}}), encoding="utf-8")
+    mono = tmp_path / "mono"
+    (mono / ".factory" / "svc-a").mkdir(parents=True)
+    (mono / ".factory" / "svc-a" / "factory.yaml").write_text("schema_version: '2'\nslug: dup-slug\npack: generic\nmissing_binaries: [rg]\nmonorepo:\n  enabled: true\n  subdir: svc-a\n  agent_prefix: a\n", encoding="utf-8")
+    (mono / ".factory" / "broken").mkdir(parents=True)
+    (mono / ".factory" / "broken" / "factory.yaml").write_text("", encoding="utf-8")
+    gecx_prof = mono / ".factory" / "svc-b" / "factory.yaml"
+    gecx_prof.parent.mkdir(parents=True)
+    gecx_prof.write_text("schema_version: '2'\nslug: dup-slug\npack: gecx\nmode: sandbox-direct\ndeploy_target: ces\nexisting_hub: true\nmissing_binaries: [jq]\nci:\n  enable_github_wif: false\n", encoding="utf-8")
+
+    rep_c = run_doctor(REPO_ROOT, mode="delta", target_repo=mono, landing_zone_path=lz_path, profile_path=gecx_prof, scion_bin=str(fake_scion), run_fn=fake_mode_b)
+    delta = rep_c["shared_hub_delta"]
+    assert "gecx_sandbox_roles" in delta["missing_capabilities"]
+    assert "github_wif" not in delta["missing_capabilities"]
+    assert any("duplicates sibling" in col for col in delta["collisions"])
+    by_c = {c["name"]: c for c in rep_c["checks"]}
+    assert by_c["delta_sibling_config"]["status"] == "warn"
+    assert "delta_shared_hub_limits_policy" not in by_c
+
+
+@pytest.mark.regression("ISSUE-6")
+def test_error_paths_cli_h1_m1_m8_m10_m11_m12_l2_l4_l6(tmp_path: pathlib.Path) -> None:
+    """Locks H1, M1, M8, M10, M11, M12, and L1-L7 adversarial edge cases including CLI subprocess checks."""
+    fake_scion = create_fake_scion(tmp_path / "bin", version="v0.4.0-preview.5")
+
+    # H1 & M1: missing inputs in explicit modes must fail, never pass silently.
+    assert run_doctor(REPO_ROOT, mode="post-hub", landing_zone_path=tmp_path / "missing.json", scion_bin=str(fake_scion))["ok"] is False
+    assert run_doctor(REPO_ROOT, mode="delta", landing_zone_path=tmp_path / "missing.json", scion_bin=str(fake_scion))["ok"] is False
+    assert run_doctor(REPO_ROOT, mode="pre-hub", scion_bin=str(fake_scion))["ok"] is False
+    assert run_doctor(REPO_ROOT, mode="catalog", profile_path=tmp_path / "typo.yaml", scion_bin=str(fake_scion))["ok"] is False
+
+    # M12: monorepo ambiguity fail without --config and disambiguated selection with --config.
+    mono = tmp_path / "mono2"
+    for name, pack in (("alpha", "generic"), ("beta", "adk")):
+        (mono / ".factory" / name).mkdir(parents=True)
+        (mono / ".factory" / name / "factory.yaml").write_text(f"schema_version: '2'\nslug: {name}\npack: {pack}\n", encoding="utf-8")
+    ambig_rep = run_doctor(REPO_ROOT, mode="catalog", target_repo=mono, scion_bin=str(fake_scion))
+    assert ambig_rep["ok"] is False
+    assert "target_repo_ambiguous_config" in {c["name"] for c in ambig_rep["checks"]}
+    disambig_rep = run_doctor(REPO_ROOT, mode="catalog", target_repo=mono, config_name="beta", scion_bin=str(fake_scion))
+    disambig_by = {c["name"]: c for c in disambig_rep["checks"]}
+    assert "target_repo_ambiguous_config" not in disambig_by and "target_repo_config" not in disambig_by
+
+    # M1 & M10 CLI subprocess checks (exit code 2 on malformed/missing inputs or injection).
+    bad_prof = tmp_path / "inject.yaml"
+    bad_prof.write_text('schema_version: "2"\nslug: "evil\\nbilling_account_id = 666"\npack: generic\n', encoding="utf-8")
+    p_inj = subprocess.run([sys.executable, "-m", "scripts.lib.cli", "prereqs", "--profile", str(bad_prof)], capture_output=True, text=True, cwd=str(REPO_ROOT), check=False)
+    assert p_inj.returncode == 2
+    p_miss = subprocess.run([sys.executable, "-m", "scripts.lib.cli", "prereqs", "--profile", str(tmp_path / "none.yaml")], capture_output=True, text=True, cwd=str(REPO_ROOT), check=False)
+    assert p_miss.returncode == 2
+    good_prof = tmp_path / "ok.yaml"
+    good_prof.write_text("schema_version: '2'\nslug: good-svc\npack: generic\nmode: sandbox-direct\ndeploy_target: cloud-run\n", encoding="utf-8")
+    p_miss_probe = subprocess.run([sys.executable, "-m", "scripts.lib.cli", "prereqs", "--profile", str(good_prof), "--live-probe-json", str(tmp_path / "no-probe.json")], capture_output=True, text=True, cwd=str(REPO_ROOT), check=False)
+    assert p_miss_probe.returncode == 2
+
+    # L4: --fail-on-delta returns exit code 3.
+    lz_delta = tmp_path / "lz-delta.json"
+    lz_delta.write_text(json.dumps({"hub_project_id": {"value": "hub-proj-01"}, "inference_project_id": {"value": "inf-proj-01"}, "sandbox_project_id": {"value": ""}}), encoding="utf-8")
+    p_delta = subprocess.run([sys.executable, "-m", "scripts.lib.cli", "doctor", "--mode", "delta", "--landing-zone", str(lz_delta), "--profile", str(good_prof), "--scion-bin", str(fake_scion), "--fail-on-delta"], capture_output=True, text=True, cwd=str(REPO_ROOT), check=False)
+    assert p_delta.returncode == 3
+
+    # M8: HCL block comments + unsupported condition safety + onboard_summary degradation.
+    with pytest.raises(ValueError):
+        evaluate_tf_condition("length(var.x) > 0 ? 1 : 0", {})
+    assert safe_evaluate_tf_condition("length(var.x) > 0 ? 1 : 0", {}) == (True, False)
+    summary_bad, warn_bad = build_summary_gcp_prerequisites(REPO_ROOT, {"slug": "bad\nslug", "pack": "generic"}, False)
+    assert summary_bad is None and warn_bad is not None
+
+    # M11, L1, L2, L3, L7, M3: zone mapping, short prefix padding, spoofed GitHub URL rejection, ignored_flags, GENERIC_SANDBOX_REGION.
+    assert default_prefix("a", "adk") == "adk-fac"
+    assert parse_github_slug("ssh://git@github.com:22/acme/repo.GIT") == "acme/repo"
+    assert parse_github_slug("https://notgithub.com/a/b") == ""
+    assert parse_github_slug("https://github.com.evil.com/a/b") == ""
+    p_east = generate_prereqs_plan(REPO_ROOT, {"slug": "svc-east", "pack": "generic", "mode": "sandbox-direct", "deploy_target": "cloud-run"}, region="us-east1")
+    assert p_east["identity"]["zone"] == "us-east1-b"
+    assert "GENERIC_SANDBOX_REGION" in p_east["github_ci"]["required_variables"]
+    p_nosbx = generate_prereqs_plan(REPO_ROOT, {"slug": "nosbx", "pack": "generic"}, topology="no-sandbox", enable_github_wif=True, enable_scheduled_janitor=True)
+    assert len(p_nosbx["ignored_flags"]) == 2
+    with pytest.raises(ValueError):
+        generate_prereqs_plan(REPO_ROOT, {"slug": "bad1p", "pack": "adk"}, topology="1-project", hub_project_id="hub-proj-01", inference_project_id="inf-proj-02")
+
+    # L6: default_http_post retries on 429 and catches HTTPException cleanly.
+    attempts = {"n": 0}
+    orig_urlopen = urllib.request.urlopen
+
+    def fake_urlopen(req: Any, timeout: int = 15) -> Any:
+        attempts["n"] += 1
+        if attempts["n"] == 1:
+            raise urllib.error.HTTPError(req.full_url, 429, "Too Many Requests", {}, None)  # type: ignore[arg-type]
+        raise http.client.IncompleteRead(b"partial")
+
+    urllib.request.urlopen = fake_urlopen  # type: ignore[assignment]
+    try:
+        status, body = default_http_post("https://example.invalid", {}, {}, sleep_fn=lambda _: None)
+        assert status == 0 and attempts["n"] == 2 and "error" in body
+    finally:
+        urllib.request.urlopen = orig_urlopen  # type: ignore[assignment]

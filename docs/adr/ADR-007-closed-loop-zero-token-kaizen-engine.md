@@ -33,4 +33,4 @@ Unmeasured factory changes can also introduce regressions without traceability.
 - `schemas/kaizen-snapshot.schema.json`
 - `schemas/kaizen-proposal.schema.json`
 - `core-gcp-fde/templates/kaizen-analyst/delta.md`
-- `tests/test_kaizen_v030.py`
+- `tests/kaizen/test_kaizen_collector_and_verifier.py`

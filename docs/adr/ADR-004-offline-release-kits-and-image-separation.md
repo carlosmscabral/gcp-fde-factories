@@ -33,4 +33,4 @@ CI verification jobs only need Python, `uv`, `cxas`, or `adk` without harness bi
 - `deploy/03-hub-bootstrap/stage-release-kit.sh`
 - `deploy/03-hub-bootstrap/cloudbuild.yaml`
 - `deploy/03-hub-bootstrap/bootstrap-hub-project.sh`
-- `tests/test_release_kit_build.py`
+- `tests/catalog_governance/test_release_kit_and_packs.py`

@@ -234,8 +234,8 @@ Em repouso, agentes operam com `auto_suspend_idle: true`, o **External Delta Wat
 | Recurso | Descrição |
 | :--- | :--- |
 | **[🔐 Landing Zone & Org Policies](docs/CUSTOMER_LANDING_ZONE_REQUIREMENTS.md)** | Topologias 3/2/1 projetos, matriz de APIs, Custom Roles, Split-SA e [Checklist Enterprise](deploy/ENTERPRISE_PREREQUISITES.md). |
-| **[📐 21 Architecture Decision Records (`ADR-001`–`ADR-021`)](docs/adr/README.md)** | Todas as decisões rastreáveis de IAM, Vertex AI, ADK nativo, onboarding Wave 2, Delta Watcher, lockdown de containers e FinOps upstream-first. |
-| **[⚖️ 21 Invariantes Arquiteturais (`INV-01`–`INV-21`)](docs/INVARIANTS.md)** | Contratos verificáveis ligando ADRs, caminhos de código e testes automatizados. |
-| **[🏔️ Hillclimbing Qualification (`HC-01`–`HC-16`)](docs/HILLCLIMBING_CHARTER.md)** | 16 campanhas live em GCP com `$0` residual ([Dashboard HTML Interativo](https://carlosmscabral.github.io/gcp-fde-factories/interactive/hillclimbing-dashboard.html)). |
+| **[📐 22 Architecture Decision Records (`ADR-001`–`ADR-022`)](docs/adr/README.md)** | Todas as decisões rastreáveis de IAM, Vertex AI, ADK nativo, onboarding Wave 2, Delta Watcher, lockdown de containers, FinOps upstream-first e pirâmide `L0`–`L3` (`ADR-022`). |
+| **[⚖️ 21 Invariantes Arquiteturais (`INV-01`–`INV-21`)](docs/INVARIANTS.md)** | Contratos verificáveis ligando ADRs, caminhos de código e pacotes de teste por domínio. |
+| **[🏔️ Tiered Qualification & Hillclimbing (`HC-01`–`HC-16`)](docs/HILLCLIMBING_CHARTER.md)** | Pirâmide `L0`–`L3`, smoke `L1` `$0` (`scripts/ci-l1-smoke.sh`), matriz de frescor `S1`–`S6` e 16 campanhas live em GCP com `$0` residual ([Dashboard HTML Interativo](https://carlosmscabral.github.io/gcp-fde-factories/interactive/hillclimbing-dashboard.html)). |
 | **[🧪 Contribuição & Validação Local (`CONTRIBUTING.md`)](CONTRIBUTING.md)** | Setup local (`uv` + `build.sh`), execução da suíte de testes offline, empacotamento de Release Kits e build local do Docs Site. |
 | **Camadas do Repositório** | [`core-gcp-fde/`](core-gcp-fde/README.md) · [`deploy/`](deploy/README.md) · [`schemas/`](schemas/README.md) · [`canaries/`](canaries/README.md) · [`docs/specs/`](docs/specs/SPEC_KAIZEN_AND_BROWNFIELD_ONBOARDING.md) |

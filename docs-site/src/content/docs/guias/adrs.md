@@ -32,6 +32,7 @@ flowchart TB
   ADR019["ADR-019<br/>Wave 2 factory.yaml & 1->N Hub"]
   ADR020["ADR-020<br/>Wave 1 CVE & Strict Dockerfile"]
   ADR021["ADR-021<br/>Upstream Tokenomics & Janitor"]
+  ADR022["ADR-022<br/>Tiered QA Matrix & Shift-Left CI"]
 
   ADR001 --> ADR004
   ADR001 --> ADR008
@@ -64,6 +65,8 @@ flowchart TB
   ADR001 --> ADR021
   ADR005 --> ADR021
   ADR007 --> ADR021
+  ADR012 --> ADR022
+  ADR010 --> ADR022
 ```
 
 ## Decision Index
@@ -81,7 +84,7 @@ flowchart TB
 | [ADR-009](https://github.com/carlosmscabral/gcp-fde-factories/blob/main/docs/adr/ADR-009-dockerfile-first-adk-and-dual-ge-export.md) | Dockerfile-First ADK and Dual Gemini Enterprise Export | Accepted (amended by ADR-014) | INV-13 | `packs/adk/repo-scaffold/Dockerfile`, `packs/adk/scripts/ge_export.py` |
 | [ADR-010](https://github.com/carlosmscabral/gcp-fde-factories/blob/main/docs/adr/ADR-010-scion-hardening-and-pinned-supply-chain.md) | Scion Hub Hardening and Pinned Supply Chain | Accepted | INV-06, INV-14 | `compat.yaml`, `deploy/02-factory-runtime/lite-vm/cloud-init.tftpl` |
 | [ADR-011](https://github.com/carlosmscabral/gcp-fde-factories/blob/main/docs/adr/ADR-011-public-clean-room-and-runtime-denylist.md) | Public Clean-Room Gate and Runtime Denylist | Accepted | INV-15 | `scripts/sanitize-public-check.py`, `scripts/lib/sanitizer.py` |
-| [ADR-012](https://github.com/carlosmscabral/gcp-fde-factories/blob/main/docs/adr/ADR-012-functional-hillclimbing-e2e-qualification.md) | Functional-First Live Hillclimbing Qualification | Accepted | INV-16 | [HILLCLIMBING_CHARTER.md](https://github.com/carlosmscabral/gcp-fde-factories/blob/main/docs/HILLCLIMBING_CHARTER.md) |
+| [ADR-012](https://github.com/carlosmscabral/gcp-fde-factories/blob/main/docs/adr/ADR-012-functional-hillclimbing-e2e-qualification.md) | Functional-First Live Hillclimbing Qualification | Accepted (amended by ADR-022) | INV-16 | [HILLCLIMBING_CHARTER.md](https://github.com/carlosmscabral/gcp-fde-factories/blob/main/docs/HILLCLIMBING_CHARTER.md) |
 | [ADR-013](https://github.com/carlosmscabral/gcp-fde-factories/blob/main/docs/adr/ADR-013-cross-project-adc-quota-and-sandbox-runtime-sa.md) | Cross-Project ADC Quota Routing and Same-Project ADK Runtime SA | Accepted (amends ADR-003; amended by ADR-017) | INV-02, INV-03, INV-09, INV-13 | `deploy/01-landing-zone/iam.tf`, `deploy/03-hub-bootstrap/parse_hub_project.py`, `packs/adk/scripts/lib/ge_payload.py` |
 | [ADR-014](https://github.com/carlosmscabral/gcp-fde-factories/blob/main/docs/adr/ADR-014-agents-cli-native-adk-scaffold.md) | Native `google-agents-cli` (`adk_python`) Layout for `packs/adk` | Accepted (amends ADR-009) | INV-12, INV-13 | `packs/adk/repo-scaffold/app/`, `packs/adk/repo-scaffold/agents-cli-manifest.yaml`, `packs/adk/repo-scaffold/Dockerfile` |
 | [ADR-015](https://github.com/carlosmscabral/gcp-fde-factories/blob/main/docs/adr/ADR-015-cognitive-brownfield-adaptation-and-contract-validators.md) | Cognitive Brownfield Adaptation and Advisory Day-0 Contract Validators | Accepted (amends ADR-008; amended by ADR-016, ADR-020) | INV-12 | `core-gcp-fde/skills/factory-onboard/SKILL.md`, `core-gcp-fde/scripts/factory_onboard.py`, `scripts/lib/dockerfile_recipes.py` |
@@ -91,6 +94,7 @@ flowchart TB
 | [ADR-019](https://github.com/carlosmscabral/gcp-fde-factories/blob/main/docs/adr/ADR-019-wave2-unified-factory-yaml-and-multifactory-hub.md) | Wave 2 Unified `factory.yaml`, Lean Onboarding, and `1 Hub -> N Factories` | Accepted (amends ADR-008, ADR-016) | INV-12, INV-17 | `schemas/factory.schema.json`, `scripts/lib/onboard_factory_v2.py`, `scripts/lib/onboard_validator.py` |
 | [ADR-020](https://github.com/carlosmscabral/gcp-fde-factories/blob/main/docs/adr/ADR-020-wave1-container-cve-lockdown-and-strict-dockerfile-gate.md) | Wave 1 Container CVE Lockdown and Strict Dockerfile Gate | Accepted (amends ADR-015) | INV-06, INV-12 | `core-gcp-fde/images/base.Dockerfile`, `scripts/lib/onboard_security.py`, `scripts/lib/dockerfile_recipes.py` |
 | [ADR-021](https://github.com/carlosmscabral/gcp-fde-factories/blob/main/docs/adr/ADR-021-upstream-first-tokenomics-and-scheduled-janitor.md) | Upstream-First Tokenomics and Scheduled Out-of-Band Sandbox Janitor | Accepted (amends ADR-001, ADR-005, ADR-007) | INV-04, INV-06, INV-08, INV-21 | `scripts/lib/kaizen_usage.py`, `deploy/01-landing-zone/scheduled_janitor.tf`, `deploy/02-factory-runtime/lite-vm/scheduled_janitor.tf` |
+| [ADR-022](https://github.com/carlosmscabral/gcp-fde-factories/blob/main/docs/adr/ADR-022-tiered-qualification-matrix-and-shift-left-ci.md) | Tiered Qualification Matrix (`L0`-`L3`) and Shift-Left CI | Accepted (amends ADR-012) | INV-16 | `scripts/ci-l1-smoke.sh`, `schemas/qualification-run.schema.json`, `scripts/lib/hillclimbing_matrix.py` |
 
 ## Canonical Terminology Glossary
 

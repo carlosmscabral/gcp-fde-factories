@@ -34,4 +34,4 @@ Ephemeral Sandbox apps and ReasoningEngines also leak quota and cost if failed r
 - `packs/gecx/scripts/sandbox_janitor.py`
 - `packs/adk/scripts/adk_sandbox_gate.py`
 - `packs/adk/scripts/sandbox_janitor.py`
-- `tests/test_verdict_and_gate.py`
+- `tests/pack_runtimes/test_verdict_and_janitors.py`

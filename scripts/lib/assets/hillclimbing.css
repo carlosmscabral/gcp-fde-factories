@@ -81,6 +81,23 @@ h3 { margin: 0 0 8px; font-size: 0.92rem; font-weight: 700; color: var(--text-pr
 .pill.fail { background: var(--fail-bg); color: var(--fail); border-color: transparent; }
 .pill.info { background: var(--info-bg); color: var(--info); border-color: transparent; }
 .pill.purple { background: var(--purple-bg); color: var(--purple); border-color: transparent; }
+.pill.notrun { background: var(--surface-alt); color: var(--text-muted); border-color: var(--border); }
+
+.freshness-grid {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px;
+}
+.fresh-card {
+  background: var(--surface-alt); border: 1px solid var(--border-subtle);
+  border-radius: 8px; padding: 12px 14px; min-width: 0;
+  display: flex; flex-direction: column; gap: 5px;
+}
+.fresh-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+.fresh-title { font-size: 0.86rem; font-weight: 700; color: var(--text-primary); }
+.fresh-meta { font-size: 0.77rem; color: var(--text-muted); }
+.badge-fresh { background: var(--pass-bg); color: var(--pass); border-color: transparent; }
+.badge-stale { background: var(--warn-bg); color: var(--warn); border-color: transparent; }
+.badge-regressed { background: var(--fail-bg); color: var(--fail); border-color: transparent; }
+.badge-never { background: var(--surface); color: var(--text-muted); border-color: var(--border); }
 
 .summary-strip {
   display: grid; grid-template-columns: repeat(auto-fit, minmax(165px, 1fr));
@@ -195,10 +212,12 @@ table.heatmap td.hc-cell.hc-active { background: var(--info-bg); }
 .hm-fric { background: var(--warn-bg); color: var(--warn); }
 .hm-part { background: var(--purple-bg); color: var(--purple); }
 .hm-fail { background: var(--fail-bg); color: var(--fail); }
+.hm-notrun { background: var(--surface-alt); color: var(--text-muted); border: 1px solid var(--border-subtle); }
 
 @media (max-width: 640px) {
   body { padding: 12px 10px 36px; }
   .card, header.hero { padding: 14px 14px; }
+  .freshness-grid { grid-template-columns: 1fr; }
   .run-controls { width: 100%; }
   .run-select { max-width: none; }
   table.heatmap th.col-req, table.heatmap td.col-req { position: static; box-shadow: none; min-width: 190px; }

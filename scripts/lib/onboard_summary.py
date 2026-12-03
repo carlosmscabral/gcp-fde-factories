@@ -27,6 +27,7 @@ from scripts.lib.onboard_summary_md import (
     render_scan_sanity_check_markdown,
 )
 from scripts.lib.onboard_tier_a import read_git_origin_url, scan_tier_a_signals
+from scripts.lib.prereqs_renderer import build_summary_gcp_prerequisites
 
 DEFAULT_LIMITS: dict[str, Any] = dict(DEFAULT_FACTORY_LIMITS)
 DEFAULT_KAIZEN: dict[str, Any] = dict(DEFAULT_FACTORY_KAIZEN)
@@ -320,6 +321,11 @@ def build_blueprint_summary(
     max_wip = _safe_int(roster.get("max_wip"), 3, "roster.max_wip", validation_warnings)
     reviewer_replicas = _safe_int(roster.get("reviewer_replicas"), 1, "roster.reviewer_replicas", validation_warnings)
 
+    catalog_root = pathlib.Path(__file__).resolve().parent.parent.parent
+    gcp_prerequisites, prereq_warn = build_summary_gcp_prerequisites(catalog_root, effective, existing_hub)
+    if prereq_warn:
+        validation_warnings.append(prereq_warn)
+
     return {
         "identity": {
             "slug": slug,
@@ -365,6 +371,7 @@ def build_blueprint_summary(
             "not_verifiable_in_sandbox": list(effective.get("not_verifiable_in_sandbox") or []),
         },
         "scion_platform_defaults": scion_platform_defaults,
+        "gcp_prerequisites": gcp_prerequisites,
         "backlog": {
             "wave_0_open": len([g for g in (effective.get("wave_0") or []) if isinstance(g, dict) and g.get("status", "open") != "done"]),
             "wave_1_tasks": len(effective.get("waves") or []),

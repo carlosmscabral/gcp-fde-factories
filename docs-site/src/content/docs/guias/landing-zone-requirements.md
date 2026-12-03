@@ -8,6 +8,8 @@ editUrl: "https://github.com/carlosmscabral/gcp-fde-factories/edit/main/docs/CUS
 **Escopo:** Piloto e operação controlada de fábricas autônomas **GECX (`packs/gecx`)**, **ADK + Gemini Enterprise (`packs/adk`)** e **Software Genérico (`packs/generic`, `sw-*`)** dentro do Google Cloud do cliente
 
 :::tip
+**Separação de Documentos e Ferramentas:** Este guia é a **especificação canônica** de APIs, Service Accounts, Custom Roles, Org Policies e FinOps. Para o catálogo empírico de sintomas e troubleshooting (`HC-01` a `HC-16`), consulte [deploy/ENTERPRISE_PREREQUISITES.md](https://github.com/carlosmscabral/gcp-fde-factories/blob/main/deploy/ENTERPRISE_PREREQUISITES.md). Para gerar um pedido de acesso mínimo sob medida e `stage01.suggested.tfvars` a partir do seu perfil `/grill-me`, execute `fde-factory prereqs --profile <draft.yaml> --out-dir ./prereqs` e audite os projetos com `fde-factory doctor`.
+
 **Walkthrough Interativo de Arquitetura GCP:** Abra [gcp-factory-architectures.html](/gcp-fde-factories/interactive/gcp-factory-architectures.html) no navegador para inspecionar passo a passo cada serviço GCP, fronteira de projeto/IAM, VPC/IAP e fluxo de rede nos 3 setups suportados (**2-Project Generic No-Sandbox**, **3-Project Lite VM + Sandbox ADK/GECX** e **3-Project HA GKE**).
 :::
 
@@ -19,14 +21,14 @@ A fábrica roda integralmente dentro da organização Google Cloud do cliente. N
 
 ```mermaid
 flowchart LR
-    P1["Estágio 01: Landing Zone<br/>(Plataforma / SecOps)<br/>VPC, AR, 4-10 SAs, Custom Roles, WIF"] -->|"landing-zone-outputs.json"| P2["Estágio 02: Factory Runtime<br/>(lite-vm Shielded ou ha-gke Bridge)"]
+    P1["Estágio 01: Landing Zone<br/>(Plataforma / SecOps)<br/>VPC, AR, 5-15 SAs, Custom Roles, WIF"] -->|"landing-zone-outputs.json"| P2["Estágio 02: Factory Runtime<br/>(lite-vm Shielded ou ha-gke Bridge)"]
     P2 -->|"Hub saudável via IAP"| P3["Estágio 03: Hub Bootstrap<br/>(Principal do Cliente + FDE)<br/>stage-release-kit -> apply"]
     P3 -->|"PR + Veredito verificado"| CI["GitHub Actions do Cliente<br/>(WIF -> Verdict Gate -> DEV/HML/PRD)"]
 ```
 
 | Estágio | Executor Recomendado | O que Provisiona | Privilégio Necessário |
 | :--- | :--- | :--- | :--- |
-| **01 — `01-landing-zone`** | Plataforma / SecOps do Cliente | Rede (VPC nova ou Shared VPC), Artifact Registry, **4 a 10 SAs** (7 base com Sandbox + até 3 opcionais: `gke-node`, `adk-runtime`, `kaizen`; 4 quando `enable_sandbox_project=false`), **Custom Roles explícitas sem curingas**, opcional GitHub WIF (requer Sandbox ativo), bucket efêmero e Budget Alert + tópico Pub/Sub. | `Owner` temporário nos projetos alvo (ou `Project IAM Admin` + `Service Account Admin` + `Role Administrator` + `Service Usage Admin` + `Compute Network Admin` + `Artifact Registry Admin` + `Storage Admin` + `Pub/Sub Admin` + `Workload Identity Pool Admin`) + `Billing Budgets Admin` na conta de faturamento |
+| **01 — `01-landing-zone`** | Plataforma / SecOps do Cliente | Rede (VPC nova ou Shared VPC), Artifact Registry, **5 a 15 SAs** (5 base sem Sandbox, 8 base com Sandbox, até 15 com `gke-node`, `adk-runtime`, `sbx-builder`, `kaizen`, `delta-watcher`, `dw-invoker` e `jan-invoker`), **Custom Roles explícitas sem curingas**, opcional GitHub WIF (requer Sandbox ativo), bucket efêmero e Budget Alert + tópico Pub/Sub. | `Owner` temporário nos projetos alvo (ou `Project IAM Admin` + `Service Account Admin` + `Role Administrator` + `Service Usage Admin` + `Compute Network Admin` + `Artifact Registry Admin` + `Storage Admin` + `Pub/Sub Admin` + `Workload Identity Pool Admin`) + `Billing Budgets Admin` na conta de faturamento |
 | **02 — `02-factory-runtime`** | Plataforma ou FDE | Perfil **`lite-vm`** (Shielded VM sem IP público, SHA-256 pinado do binário Scion) **ou** **`ha-gke`** *(Validated Contract Bridge com 0 recursos TF — valida inputs e emite parâmetros para o módulo Terraform/Helm upstream do Scion)*. | Compute Admin (sem IAM Admin) |
 | **03 — `03-hub-bootstrap`** | **Principal do Cliente** (+ FDE) | Rebuild/espelhamento de imagens por `@sha256:`, Phase A `platform-init` (1× por Hub: governança global, `web.decisions`, `hub.artifacts`, `lifecycle.never_suspend`) + Phase B `apply` (N× por fábrica: registro de SAs, skills, harness-configs Vertex AI globais, templates filtrados por `roster`, agenda `daily-kaizen` às `00:00 BRT` e start do `<prefix>-coordinator` sob posse do cliente). | Hub Admin + `roles/iam.serviceAccountUser` nas SAs atribuíveis + `cloudbuild.builds.editor` (modo `rebuild`) |
 
@@ -47,7 +49,7 @@ flowchart TB
     end
 
     subgraph INF["Inference Project (inference_project_id)"]
-        VTX["Vertex AI Models<br/>(SA: prefix-worker)<br/>TPM Quotas + Budget Kill-Switch"]
+        VTX["Vertex AI Models<br/>(SA: prefix-worker)<br/>TPM Quotas + Budget Alert 70/90%"]
         KZ["Opcional: prefix-kaizen<br/>(Monitoring/Logging Viewer)"]
     end
 
@@ -83,9 +85,9 @@ Ambientes superiores (**DEV / HML / PRD**) **nunca** recebem Service Accounts re
 
 | Projeto Alvo | APIs Obrigatórias | Motivo Técnico |
 | :--- | :--- | :--- |
-| **Hub (`hub_project_id`)** | `compute`, `oslogin`, `run`, `iap`, `artifactregistry`, `secretmanager`, `cloudbuild`, `storage`, `pubsub`, `billingbudgets`, `iam`, `policytroubleshooter`, `cloudresourcemanager`, `iamcredentials`, `logging`, `monitoring` *(+ `container` se `enable_gke_api=true`)* — fonte única: `deploy/01-landing-zone/apis.tf` | VM/GKE, IAP SSH (`oslogin` é obrigatório com `enable-oslogin=TRUE`), `policytroubleshooter` (obrigatório em `gcp_iam_check_mode=enforce`), Artifact Registry, Cloud Build + staging bucket fallback e alertas FinOps. |
+| **Hub (`hub_project_id`)** | `compute`, `oslogin`, `run`, `iap`, `artifactregistry`, `secretmanager`, `cloudbuild`, `storage`, `pubsub`, `billingbudgets`, `iam`, `policytroubleshooter`, `cloudresourcemanager`, `iamcredentials`, `logging`, `monitoring`, `cloudtrace`, `telemetry`, `apphub` *(+ `container` se `enable_gke_api=true`, + `cloudscheduler` se `enable_delta_watcher=true`)* — fonte única: `deploy/01-landing-zone/apis.tf` | VM/GKE, IAP SSH (`oslogin` é obrigatório com `enable-oslogin=TRUE`), `policytroubleshooter` (obrigatório em `gcp_iam_check_mode=enforce`), Artifact Registry, Cloud Build + staging bucket fallback, telemetria nativa GCP, App Hub e alertas FinOps. |
 | **Inferência (`inference_project_id`)** | `aiplatform`, `serviceusage`, `logging`, `monitoring`, `billingbudgets` | Chamadas Vertex AI (Gemini 1P e Claude opt-in no Model Garden), cotas TPM e orçamento dedicado. |
-| **Sandbox (`sandbox_project_id`, se `enable_sandbox_project=true`)** | **Base:** `aiplatform`, `storage`, `serviceusage`, `iamcredentials`, `logging` • **Se `enable_gecx_sandbox_roles=true`:** `ces`, `texttospeech` • **Se `enable_adk_sandbox_roles=true`:** `discoveryengine`, `run`, `cloudbuild` • **Se `enable_generic_sandbox_roles=true`:** `run`, `cloudbuild` | Apps efêmeros CES (`[CI]`), áudio sintético (`BidiRunSession`), Vertex AI Agent Engine (`reasoningEngines`), registro Gemini Enterprise (`discoveryengine`), serviços efêmeros Cloud Run (`[CI]`) e bucket efêmero (TTL 1 dia). |
+| **Sandbox (`sandbox_project_id`, se `enable_sandbox_project=true`)** | **Base:** `aiplatform`, `storage`, `serviceusage`, `iamcredentials`, `logging`, `apphub`, `agentregistry` • **Se `enable_gecx_sandbox_roles=true`:** `ces`, `texttospeech` • **Se `enable_adk_sandbox_roles=true`:** `discoveryengine`, `run`, `cloudbuild`, `artifactregistry`, `telemetry`, `cloudtrace`, `monitoring` • **Se `enable_generic_sandbox_roles=true`:** `run`, `cloudbuild`, `artifactregistry` • **Se `enable_scheduled_janitor=true`:** `run`, `cloudscheduler` | Apps efêmeros CES (`[CI]`), áudio sintético (`BidiRunSession`), Vertex AI Agent Engine (`reasoningEngines`), registro Gemini Enterprise (`discoveryengine`), Agent Registry / App Hub, serviços e builds efêmeros (`[CI]`), telemetria OTLP e Janitor agendado. |
 
 ---
 
@@ -97,41 +99,47 @@ A arquitetura proíbe chaves estáticas JSON de Service Account. O Scion Hub emi
 
 1. **Por que os 11 papéis pré-definidos `roles/ces.*` são proibidos:** todos herdam **79 permissões de `contactcenterinsights.*` e `ces.conversations.*`** (violando zero-PII), enquanto `roles/ces.appEditor` omite `ces.agents.*`, `ces.tools.*`, `ces.toolsets.*` e `ces.guardrails.*`.
 2. **Por que `roles/aiplatform.user` é proibido em `worker` e `evaluator` (`INV-03`):** ele permite criar/mutar `reasoningEngines`. Substituímos pelas Custom Roles explícitas **`vertexInferencePredict`** (no `inference_project_id`) e **`sandboxEvaluatorPredict`** (no `sandbox_project_id`), contendo exclusivamente `aiplatform.endpoints.predict`.
-3. **Atenção ao default de `enable_gecx_sandbox_roles`:** em `variables.tf`, `enable_gecx_sandbox_roles` vem `true` por padrão. Para `packs/adk` ou `packs/generic`, passe explicitamente **`enable_gecx_sandbox_roles = false`** para não conceder 65 permissões CES desnecessárias.
+3. **Atenção ao default de `enable_gecx_sandbox_roles`:** em `variables.tf`, `enable_gecx_sandbox_roles` vem `true` por padrão para manter compatibilidade retroativa com `packs/gecx`. Para `packs/adk` ou `packs/generic`, passe explicitamente **`enable_gecx_sandbox_roles = false`** (gerado automaticamente por `fde-factory prereqs`) para não conceder 65 permissões CES desnecessárias.
 
 | Custom Role | Projeto & Gatilho | Permissões Explícitas | Finalidade |
 | :--- | :--- | :--- | :--- |
-| **`vertexInferencePredict`** | `inference_project_id` (sempre) | `aiplatform.endpoints.predict` (1 perm) | Permite inferência Vertex AI para `worker`, `deployer`, `eval`, `kaizen` e `adk-runtime` sem poder criar `reasoningEngines` (`INV-03`). |
-| **`sandboxEvaluatorPredict`** | `sandbox_project_id` (`enable_sandbox_project=true`) | `aiplatform.endpoints.predict` (1 perm) | Permite predição de modelos na avaliação no Sandbox sem poder criar ou alterar `reasoningEngines`. |
-| **`gecxSandboxDeployer`** | Sandbox (`enable_gecx_sandbox_roles=true`) | **65** perms explícitas de metadados + escrita CES (`iam.tf:124`) | Cria, importa, atualiza e remove apps `[CI]` no Sandbox (zero conversas/Insights). |
-| **`gecxSandboxEvaluator`** | Sandbox (`enable_gecx_sandbox_roles=true`) | **38** perms explícitas de leitura + `runEvaluation` + `bidiRunSession` (`iam.tf:136`) | Roda avaliações e áudio sintético; retorna HTTP 403 em escrita de app e `ces.conversations.list`. |
-| **`gecxSandboxJanitor`** | Sandbox (`enable_gecx_sandbox_roles=true`) | **7** perms explícitas (`apps.list/get/delete`, `locations`, `operations`) | Limpa apps `[CI]` expirados (`> 4h`). |
-| **`adkSandboxDeployer`** | Sandbox (`enable_adk_sandbox_roles=true`) | **23** perms explícitas (`aiplatform.reasoningEngines.*`, `discoveryengine.agents.*`, Cloud Run/Build — `iam.tf:548-572`) | Implanta `reasoningEngines` / Cloud Run e registra agentes `[CI]` no Gemini Enterprise Sandbox. |
-| **`adkSandboxEvaluator`** | Sandbox (`enable_adk_sandbox_roles=true`) | **5** perms somente leitura/execução (`reasoningEngines.get/list/query`, `discoveryengine.agents.get/list`, `run.routes.invoke`) | Executa `adk eval`, smoke A2A e leitura independente de proveniência no CI sem mutar recursos. |
-| **`adkSandboxJanitor`** | Sandbox (`enable_adk_sandbox_roles=true`) | **6** perms explícitas de listagem e deleção (`reasoningEngines`, `discoveryengine.agents`, `run.services`) | Varre e remove `reasoningEngines`, agentes GE `[CI]` e serviços Cloud Run órfãos (`factory_ci=true`, `HC-06`). |
-| **`genericSandboxDeployer`** | Sandbox (`enable_generic_sandbox_roles=true`) | **11** perms (`cloudbuild.builds.*`, `run.services.*`, `run.revisions.*`, `run.operations.get`) | Compila e implanta serviços Cloud Run `[CI]` para `packs/generic` sem permissões ADK/CES (`ADR-016`). |
-| **`genericSandboxEvaluator`** | Sandbox (`enable_generic_sandbox_roles=true`) | **3** perms (`run.routes.invoke`, `run.services.get/list`) | Invoca e valida serviços efêmeros Cloud Run sem escrita. |
-| **`genericSandboxJanitor`** | Sandbox (`enable_generic_sandbox_roles=true`) | **3** perms (`run.services.list/get/delete`) | Remove serviços Cloud Run `[CI]` expirados. |
+| **`vertexInferencePredict`** | `inference_project_id` (`iam_inference.tf`) | `aiplatform.endpoints.predict` (**1** perm) | Permite inferência Vertex AI para `coordinator`, `worker`, `deployer`, `eval`, `kaizen` e `adk-runtime` sem poder criar `reasoningEngines` (`INV-03`). |
+| **`sandboxEvaluatorPredict`** | `sandbox_project_id` (`enable_sandbox_project=true`, `iam_inference.tf`) | `aiplatform.endpoints.predict` (**1** perm) | Permite predição de modelos na avaliação no Sandbox sem poder criar ou alterar `reasoningEngines`. |
+| **`gecxSandboxDeployer`** | Sandbox (`enable_gecx_sandbox_roles=true`, `iam_gecx.tf`) | **65** perms explícitas de metadados + escrita CES | Cria, importa, atualiza e remove apps `[CI]` no Sandbox (zero conversas/Insights). |
+| **`gecxSandboxEvaluator`** | Sandbox (`enable_gecx_sandbox_roles=true`, `iam_gecx.tf`) | **38** perms explícitas de leitura + `runEvaluation` + `bidiRunSession` | Roda avaliações e áudio sintético; retorna HTTP 403 em escrita de app e `ces.conversations.list`. |
+| **`gecxSandboxJanitor`** | Sandbox (`enable_gecx_sandbox_roles=true`, `iam_gecx.tf`) | **7** perms explícitas (`apps.list/get/delete`, `locations`, `operations`) | Limpa apps `[CI]` expirados (`> 4h`). |
+| **`adkSandboxDeployer`** | Sandbox (`enable_adk_sandbox_roles=true`, `iam_adk_roles.tf`) | **26** perms explícitas (`aiplatform.reasoningEngines.*`, `discoveryengine.agents.*`, `licenseConfigs.list`, `userStores.get`, Cloud Run/Build) | Implanta `reasoningEngines` / Cloud Run e registra agentes `[CI]` no Gemini Enterprise Sandbox. |
+| **`adkSandboxEvaluator`** | Sandbox (`enable_adk_sandbox_roles=true`, `iam_adk_roles.tf`) | **8** perms somente leitura/execução (`reasoningEngines.get/list/query`, `discoveryengine.agents.get/list`, `run.routes.invoke`, `run.services.get/list`) | Executa `adk eval`, smoke A2A e leitura independente de proveniência no CI sem mutar recursos. |
+| **`adkSandboxJanitor`** | Sandbox (`enable_adk_sandbox_roles=true`, `iam_adk_roles.tf`) | **10** perms explícitas de listagem e deleção (`reasoningEngines`, `discoveryengine.agents`, `run.services`) | Varre e remove `reasoningEngines`, agentes GE `[CI]` e serviços Cloud Run órfãos (`factory_ci=true`, `HC-06`). |
+| **`adkSandboxRuntime`** | Sandbox (`enable_adk_sandbox_roles=true`, `iam_adk_roles.tf`) | **17** perms explícitas (`aiplatform.sessions.*`, `sessionEvents.*`, `memories.*`, telemetria OTLP) | Permite ao container ADK persistir sessões, Memory Bank e traces OTLP sem poder mutar `reasoningEngines` ou IAM. |
+| **`genericSandboxDeployer`** | Sandbox (`enable_generic_sandbox_roles=true`, `iam_generic.tf`) | **11** perms (`cloudbuild.builds.*`, `run.services.*`, `run.revisions.*`, `run.operations.get`) | Compila e implanta serviços Cloud Run `[CI]` para `packs/generic` sem permissões ADK/CES (`ADR-016`). |
+| **`genericSandboxEvaluator`** | Sandbox (`enable_generic_sandbox_roles=true`, `iam_generic.tf`) | **3** perms (`run.routes.invoke`, `run.services.get/list`) | Invoca e valida serviços efêmeros Cloud Run sem escrita. |
+| **`genericSandboxJanitor`** | Sandbox (`enable_generic_sandbox_roles=true`, `iam_generic.tf`) | **3** perms (`run.services.list/get/delete`) | Remove serviços Cloud Run `[CI]` expirados. |
 
-### 4.2 Matriz Completa de Service Accounts (4 a 10 SAs conforme Toggles)
+### 4.2 Matriz Completa de Service Accounts (5 a 15 SAs conforme Toggles)
 
 | Service Account | Projeto | Registrada no Hub? | Permissões Mínimas |
 | :--- | :--- | :--- | :--- |
-| `<prefix>-hub@` | Hub | Runtime do Hub | `roles/iam.securityReviewer` nos projetos alvo + `roles/iam.serviceAccountTokenCreator` apenas nas SAs atribuíveis (`worker`, e se ativos: `deployer`, `eval`, `kaizen`) + `artifactregistry.reader` + `logging.logWriter`. |
-| `<prefix>-iap@` | Hub | Não (Proxy IAP) | Zero roles de projeto (invocação interna do backend apenas). |
-| `<prefix>-builder@` | Hub | Não (Cloud Build) | `artifactregistry.writer`, `logging.logWriter`, `storage.objectViewer` (usada no `--mode rebuild`). |
-| `<prefix>-gke-node@` *(se `enable_gke_api=true`)* | Hub | Não (Nós GKE) | Identidade dedicada de nós GKE (`ADR-013`). |
-| `<prefix>-worker@` | Inferência | **Sim (Label: `factory-worker`)** | **`vertexInferencePredict`** (nunca `roles/aiplatform.user`), `serviceusage.serviceUsageConsumer`, `logging.logWriter`, `monitoring.metricWriter`. |
-| `<prefix>-deployer@` *(se Sandbox ativo)* | Sandbox | **Sim** (`sandbox-direct`) | Custom Role Deployer do pack + `vertexInferencePredict` na Inferência + `serviceusage.serviceUsageConsumer` + `storage.objectAdmin` / `storage.bucketViewer` no bucket de staging + `artifactregistry.reader` no Hub; em ADK/Generic também recebe `cloudbuild.builds.editor` + `serviceUsageConsumer` no Hub, e `iam.serviceAccountUser` em `builder`, `adk-runtime` e `worker` (em ADK). |
-| `<prefix>-eval@` *(se Sandbox ativo)* | Sandbox | **Sim** (`sandbox-direct`) | Custom Role Evaluator do pack + **`sandboxEvaluatorPredict`** + `vertexInferencePredict` na Inferência + `serviceusage.serviceUsageConsumer` + `storage.objectViewer` + **`artifactregistry.reader` no Hub**. |
-| `<prefix>-adk-runtime@` *(se `enable_adk_sandbox_roles=true`)* | Sandbox | Não (Runtime ADK) | Same-project SA (`ADR-013`): `vertexInferencePredict` + `serviceUsageConsumer` na Inferência e `artifactregistry.reader` no Hub; **zero escrita** no Sandbox. |
-| `<prefix>-janitor@` *(se Sandbox ativo)* | Sandbox | **NUNCA** | Custom Role Janitor do pack + `serviceusage.serviceUsageConsumer` (usada apenas via WIF no CI `if: always()` e por Cloud Scheduler). |
-| `<prefix>-kaizen@` *(se `enable_kaizen_gcp_obs=true`)* | Inferência | **Sim** *(se `kaizen.enable_gcp_obs: true`)* | `roles/monitoring.viewer` (Inferência) + `roles/logging.viewer` (Sandbox se ativo) + `vertexInferencePredict` + `serviceUsageConsumer` (`HC-04 F5`). |
-| `service-<SBX_NUM>@gcp-sa-ces...` | Sandbox | Nativa GCP (`enable_gecx_sandbox_roles=true`) | `roles/storage.objectUser` no bucket efêmero de staging (evita falha no `cxas push`). |
+| `<prefix>-hub@` | Hub (`iam.tf`) | Runtime do Hub | `roles/iam.securityReviewer` nos projetos alvo + `roles/iam.serviceAccountTokenCreator` apenas nas SAs atribuíveis (`coordinator`, `worker`, e se ativos: `deployer`, `eval`, `kaizen`) + `artifactregistry.reader` + `logging.logWriter` + `monitoring.viewer`/`metricWriter` + `cloudtrace.agent`. |
+| `<prefix>-iap@` | Hub (`iam.tf`) | Não (Proxy IAP) | Zero roles de projeto (invocação interna do backend apenas). |
+| `<prefix>-builder@` | Hub (`iam.tf`) | Não (Cloud Build) | `artifactregistry.writer`, `logging.logWriter`, `storage.objectViewer` (usada no `--mode rebuild`). |
+| `<prefix>-coordinator@` | Inferência (`iam.tf`, `iam_inference.tf`) | **Sim (Label: `factory-coordinator`)** | `vertexInferencePredict`, `serviceusage.serviceUsageConsumer`, `logging.logWriter`, `monitoring.metricWriter` + `roles/iam.serviceAccountUser` (`actAs` apenas, nunca `TokenCreator`) em `worker`, `deployer`, `eval` e `kaizen` (`ADR-017`). |
+| `<prefix>-worker@` | Inferência (`iam.tf`, `iam_inference.tf`) | **Sim (Label: `factory-worker`)** | **`vertexInferencePredict`** (nunca `roles/aiplatform.user`, zero `actAs`), `serviceusage.serviceUsageConsumer`, `logging.logWriter`, `monitoring.metricWriter`. |
+| `<prefix>-gke-node@` *(se `enable_gke_api=true`)* | Hub (`iam_hub.tf`) | Não (Nós GKE) | `roles/container.defaultNodeServiceAccount` + `artifactregistry.reader` (`ADR-013`). |
+| `<prefix>-delta-watcher@` *(se `enable_delta_watcher=true`)* | Hub (`delta_watcher.tf`) | Usuário RBAC 2 perms | `roles/storage.objectUser` restrita ao bucket/prefixo `delta-watcher/`, `logging.logWriter`, `secretmanager.secretAccessor` no secret do token + role `delta-watcher-messenger` no Hub (`agent.message`, `agent.read`). |
+| `<prefix>-dw-invoker@` *(se `enable_delta_watcher=true`)* | Hub (`delta_watcher.tf`) | Não (OIDC Scheduler) | `roles/run.invoker` estrita no serviço Cloud Run do Delta Watcher. |
+| `<prefix>-deployer@` *(se Sandbox ativo)* | Sandbox (`iam.tf`) | **Sim** (`sandbox-direct`) | Custom Role Deployer do pack + `vertexInferencePredict` na Inferência + `serviceusage.serviceUsageConsumer` + `storage.objectAdmin` / `storage.bucketViewer` no bucket de staging + `artifactregistry.reader` no Hub; em ADK/Generic também recebe `cloudbuild.builds.editor` no Sandbox, `roles/logging.viewer` e `iam.serviceAccountUser` em `sbx-builder`, `adk-runtime` e `worker` (em ADK). |
+| `<prefix>-eval@` *(se Sandbox ativo)* | Sandbox (`iam.tf`) | **Sim** (`sandbox-direct`) | Custom Role Evaluator do pack + **`sandboxEvaluatorPredict`** + `vertexInferencePredict` na Inferência + `serviceusage.serviceUsageConsumer` + `storage.objectViewer` + **`artifactregistry.reader` no Hub**. |
+| `<prefix>-janitor@` *(se Sandbox ativo)* | Sandbox (`iam.tf`) | **NUNCA** (`INV-04`) | Custom Role Janitor do pack + `serviceusage.serviceUsageConsumer` (usada apenas via WIF no CI `if: always()` e pelo Job agendado `enable_scheduled_janitor`). |
+| `<prefix>-jan-invoker@` *(se `enable_scheduled_janitor=true`)* | Sandbox (`scheduled_janitor.tf`) | Não (OAuth Scheduler) | `roles/run.jobsExecutor` no Job Cloud Run v2 do Scheduled Sandbox Janitor (`ADR-021`). |
+| `<prefix>-sbx-builder@` *(se `enable_adk_sandbox_roles` ou `enable_generic_sandbox_roles`)* | Sandbox (`iam_hub.tf`) | Não (Cloud Build PR) | `artifactregistry.writer` no repositório `sandbox_images`, `artifactregistry.reader` no Hub, `logging.logWriter`, `serviceUsageConsumer` (`ADR-017`). |
+| `<prefix>-adk-runtime@` *(se `enable_adk_sandbox_roles=true`)* | Sandbox (`iam_adk_bindings.tf`) | Não (Runtime ADK) | Same-project SA (`ADR-013`): `adkSandboxRuntime` + `vertexInferencePredict` + `sandboxEvaluatorPredict` + `serviceUsageConsumer` + observabilidade + `artifactregistry.reader`; **zero escrita** de `reasoningEngines` ou IAM. |
+| `<prefix>-kaizen@` *(se `enable_kaizen_gcp_obs=true`)* | Inferência (`iam_kaizen_wif.tf`) | **Sim** *(se `kaizen.enable_gcp_obs: true`)* | `roles/monitoring.viewer` (Inferência) + `roles/logging.viewer` (Sandbox se ativo) + `vertexInferencePredict` + `serviceUsageConsumer` (`HC-04 F5`). |
+| `service-<SBX_NUM>@gcp-sa-ces...` | Sandbox (`enable_gecx_sandbox_roles=true`) | Nativa GCP | `roles/storage.objectUser` no bucket efêmero de staging (evita falha no `cxas push`). |
 
 - **Operadores Humanos (`var.factory_operator_members`):** recebem `roles/iam.serviceAccountUser` nas SAs atribuíveis e na `<prefix>-builder@`, além de `roles/cloudbuild.builds.editor` no Hub para rodar `stage-release-kit.sh --mode rebuild` sem precisar de Editor/Owner.
-- **GitHub Actions WIF (`var.enable_github_wif = true` + `var.github_repository = "org/repo"`):** provisiona pool + provider OIDC restrito por `assertion.repository == var.github_repository` com `roles/iam.workloadIdentityUser` apenas em `<prefix>-eval@` e `<prefix>-janitor@`. **Requer `enable_sandbox_project = true`** (`iam.tf:801` omite o pool quando o Sandbox está desligado).
-- **Jobs agendados fora do Hub:** o Stage 01 provisiona as SAs e permissões, enquanto o agendamento horário do Janitor (`packs/gecx/scripts/sandbox_janitor.py`, `packs/adk/scripts/sandbox_janitor.py`, `packs/generic/scripts/sandbox_janitor.py`) fica sob Cloud Scheduler / CI do operador. O External Delta Watcher (`scripts/delta-watcher/`) é implantado opcionalmente via `enable_delta_watcher = true` em Cloud Run privado + Cloud Scheduler + Direct VPC Egress (qualificado em `HC-13 M3.7`).
+- **GitHub Actions WIF (`var.enable_github_wif = true` + `var.github_repository` / `var.github_repositories`):** provisiona pool + provider OIDC restrito por `assertion.repository.lowerAscii()` (`iam_kaizen_wif.tf`) com `roles/iam.workloadIdentityUser` apenas em `<prefix>-eval@` e `<prefix>-janitor@`. **Requer `enable_sandbox_project = true`** (`iam_kaizen_wif.tf` omite o pool quando o Sandbox está desligado).
+- **Jobs agendados fora do Hub:** o Scheduled Out-of-Band Sandbox Janitor (`enable_scheduled_janitor = true`, detalhado na Seção 7 e `ADR-021`) provisiona Cloud Run v2 Job + Cloud Scheduler horário rodando `sandbox_janitor.py` sob `<prefix>-janitor@` (ou roda no CI via `if: always()`). O External Delta Watcher (`scripts/delta-watcher/`) é implantado opcionalmente via `enable_delta_watcher = true` em Cloud Run privado + Cloud Scheduler + Direct VPC Egress (`ADR-018`).
 
 ---
 
@@ -174,17 +182,31 @@ Esta matriz cobre os principais bloqueios Enterprise observados em Landing Zones
 | :--- | :--- | :--- | :--- |
 | `constraints/gcp.restrictServiceUsage` | Bloqueia APIs da Seção 3 (`ces`, `discoveryengine`, `aiplatform`, `texttospeech`, `oslogin`, `iap`, `iamcredentials`). | Liberar apenas as APIs da Seção 3 nos projetos da fábrica. | Não aplicável (APIs obrigatórias). |
 | `constraints/gcp.resourceLocations` | Bloqueia CES multi-region `us`, bucket `US` ou endpoints Vertex AI `global`. | Permitir `in:us-locations` e `global` nos projetos de Inferência e Sandbox. | Ajustar `harnesses.vertex_gemini_location` / `vertex_claude_region` para região aprovada (`us`/`eu`/`us-east5`). |
-| `constraints/iam.disableCrossProjectServiceAccountUsage` | Impede `<prefix>-hub@` de impersonar SAs em Inferência/Sandbox. | Isentar apenas o Folder da fábrica. | Adotar a **topologia de 1 projeto** (`hub == inference == sandbox`). |
+| `constraints/iam.disableCrossProjectServiceAccountUsage` | Bloqueia acoplar SA de outro projeto em Cloud Run ou Vertex AI Agent Engine. | Isentar apenas o Folder da fábrica para vínculos customizados entre projetos. | Compatível desde a `ADR-013` no ADK (`adk-runtime@` no Sandbox). Manter **topologia de 3 projetos** ou usar **1 projeto** se necessário. |
 | `constraints/iam.allowedPolicyMemberDomains` | Bloqueia contas externas no IAM/Hub e `billing-budget-alert@system.gserviceaccount.com` no Pub/Sub do Budget (`HC-04 F2`). | **Evite relaxar.** Conceda identidades do domínio do cliente aos FDEs ou defina `enable_budget_pubsub_topic = false`. | Operação 100% por principal do cliente + alertas de e-mail e cotas TPM. |
 | `constraints/iam.workloadIdentityPoolProviders` | Bloqueia provedor OIDC `https://token.actions.githubusercontent.com`. | Liberar o issuer GitHub do cliente no Sandbox com `attribute_condition` travada em `owner/repo`. | Runner CI self-hosted dentro do GCP do cliente. |
 | `constraints/compute.trustedImageProjects` | Bloqueia `ubuntu-os-cloud/ubuntu-2204-lts` na `lite-vm`. | Liberar `projects/ubuntu-os-cloud` no projeto do Hub. | Passar a Golden Image corporativa em `var.boot_image`. |
 | `constraints/cloudbuild.allowedWorkerPools` | Bloqueia `gcloud builds submit` no pool padrão. | Autorizar pool privado corporativo no Hub. | Usar `--mode mirror` ou definir `options.pool.name`. |
-| `constraints/gcp.restrictNonCmekServices` | Bloqueia disco/storage sem Cloud KMS. | Configurar chave CMEK em `var.boot_disk_kms_key_self_link` (suportado em `lite-vm/variables.tf`). | Stage 01 não possui variável KMS dedicada; aplicar CMEK no bucket/AR via módulo organizacional do cliente se obrigatório. |
+| `constraints/gcp.restrictNonCmekServices` | Bloqueia disco/storage sem Cloud KMS. | Configurar `var.staging_bucket_kms_key_name`, `var.delta_watcher_bucket_kms_key_name` (Stage 01) e `var.boot_disk_kms_key_self_link` (`lite-vm/variables.tf`). | Aplicar CMEK no bucket de staging, bucket do Delta Watcher, disco da VM e Artifact Registry corporativo conforme exigência da org. |
+| `constraints/vertexai.allowedModels` | Bloqueia modelos de parceiros (Anthropic Claude) na Vertex AI (`cross-vendor`). | Liberar `publishers/anthropic/models/<modelo>` em `inference_project_id`. | Manter `diversity_profile: cross-model` usando apenas Gemini 1P na Vertex AI. |
+| `constraints/vertexai.allowedPartnerModelFeatures` | Bloqueia recursos de modelos parceiros (`structured_outputs`, `web_search`) usados pelo harness Claude. | Liberar os recursos de parceiros necessários em `inference_project_id`. | Manter `diversity_profile: cross-model` usando apenas Gemini 1P na Vertex AI. |
 | **VPC Service Controls (VPC-SC)** | Bloqueia egress para GitHub/PyPI ou chamadas cross-project. | Regras explícitas de ingress/egress entre Hub, Inferência e Sandbox. | Release Kit 100% offline (`--mode mirror` + binário Scion em mirror interno). |
 
 ### 6.3 Auditoria Obrigatória de Org Policies no Dia 0 (Read-Only)
 
 ```bash
+# Modo recomendado (inspeciona as constraints aplicáveis ao perfil (até 13), APIs cold-start e IAM nos projetos):
+fde-factory doctor --mode pre-hub \
+  --hub-project "$HUB_PROJECT_ID" \
+  --inference-project "$INFERENCE_PROJECT_ID" \
+  --sandbox-project "$SANDBOX_PROJECT_ID" \
+  --profile /tmp/factory-draft.yaml --json > /tmp/doctor-prehub.json
+
+# Gera pedido mínimo para SecOps/Plataforma e tfvars ajustados ao probe:
+fde-factory prereqs --profile /tmp/factory-draft.yaml \
+  --live-probe-json /tmp/doctor-prehub.json --out-dir /tmp/prereqs
+
+# Equivalente bruto em gcloud:
 for P in "$HUB_PROJECT_ID" "$INFERENCE_PROJECT_ID" "$SANDBOX_PROJECT_ID"; do
   echo "=== Effective Org Policies: $P ==="
   gcloud org-policies list --project="$P" --show-unset=false

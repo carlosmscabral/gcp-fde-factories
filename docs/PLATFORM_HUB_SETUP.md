@@ -13,24 +13,27 @@ NOTE: One Scion Hub safely hosts multiple factories across distinct repositories
 
 ## 2. Phase A — Platform / Hub Setup (Run Once)
 
-1. Apply Stage 01 Terraform (`deploy/01-landing-zone`) to create the Hub VPC, Artifact Registry, Staging bucket, and least-privilege Service Accounts.
+1. Run read-only preflight diagnostics (`fde-factory doctor --mode pre-hub --hub-project <HUB> --inference-project <INF> [--sandbox-project <SBX>]`) to check cold-start APIs, caller IAM, and Org Policies before Terraform.
+2. Apply Stage 01 Terraform (`deploy/01-landing-zone`) to create the Hub VPC, Artifact Registry, Staging bucket, and least-privilege Service Accounts.
    - Set `enable_sandbox_project = false` when onboarded repositories use `ci-only` or `deploy_target: none`.
+   - Set `enable_gecx_sandbox_roles = false` unless onboarding `packs/gecx`.
    - Set `enable_delta_watcher = true` if you want zero-token GitHub Issue polling behind IAP (**Lite Single-VM runtime only**; unsupported on `ha-gke`).
-2. Apply Stage 02 Terraform (`deploy/02-factory-runtime/lite-vm` or `deploy/02-factory-runtime/ha-gke`) to boot Scion Hub `v0.4.0-preview.4`.
-3. Configure Hub-global Git authentication once in the Hub Admin UI (`/admin/server-config -> GitHub App`).
+   - Set `enable_scheduled_janitor = true` to run the out-of-band hourly Sandbox Janitor Cloud Run v2 Job (`ADR-021`).
+3. Apply Stage 02 Terraform (`deploy/02-factory-runtime/lite-vm` or `deploy/02-factory-runtime/ha-gke`) to boot Scion Hub `v0.4.0-preview.5`.
+4. Configure Hub-global Git authentication once in the Hub Admin UI (`/admin/server-config -> GitHub App`).
    - Recommended (enterprise): Scion GitHub App mints short-lived 1-hour repository-scoped tokens with zero PAT rotation.
    - Fallback (PAT or non-GitHub HTTPS host such as GitLab/ADO): store a project-scoped `GITHUB_TOKEN` secret with `injectionMode=always`.
-4. Lock Hub-wide governance, lifecycle, and telemetry defaults **once** using Phase A `platform-init`:
+5. Lock Hub-wide governance, lifecycle, Tokenomics, and telemetry defaults **once** using Phase A `platform-init`:
    ```bash
    <kit>/bootstrap/bootstrap-hub-project.sh platform-init \
      --kit <kit> \
      --hub <HUB_URL> \
      --landing-zone <lz-outputs.json>
    ```
-   - Sets `gcp_iam_check_mode=enforce`, `default_gcp_identity_mode=block`, Hub-global limits, `lifecycle.idle_suspend`, `lifecycle.never_suspend`, Decisions/Artifacts experiments, `hub.admin_managed_brokers`, and GCP telemetry once.
+   - Sets `gcp_iam_check_mode=enforce`, `default_gcp_identity_mode=block`, Hub-global limits, `lifecycle.idle_suspend`, `lifecycle.never_suspend`, Decisions/Artifacts experiments, `tokenomics.usage_ledger`, `agent_policy.limit_ceilings`, `hub.admin_managed_brokers`, and GCP telemetry once.
    - Set `ENFORCE_ADMIN_MANAGED_BROKERS=true` on dedicated Hubs to block unmanaged developer laptops from registering as brokers.
    - Subsequent factories attaching with `existing_hub: true` never overwrite these Hub-global settings.
-5. Stage the desired Factory Pack Release Kit (`stage-release-kit.sh --mode rebuild`) into your Hub Artifact Registry so `@sha256` digests are immutable.
+6. Stage the desired Factory Pack Release Kit (`stage-release-kit.sh --mode rebuild`) into your Hub Artifact Registry so `@sha256` digests are immutable.
 
 ## 3. Phase B — Per-Factory Onboarding (Repeat N× on the Same Hub)
 
@@ -45,7 +48,14 @@ NOTE: One Scion Hub safely hosts multiple factories across distinct repositories
 2. Complete the 2-block `/grill-me` interview (4 PO questions + 4 Engineering questions pre-filled from real CI workflows).
    - Set `confirmed_by` to the human approver's name.
    - Choose `roster.preset: lean` (default 5 roles: fastest setup, lowest token cost) or `roster.preset: full` (full `agent-team` hierarchy for complex multi-stream repositories; can be upgraded on Day 2).
-   - If you are attaching a second or subsequent factory to a shared Hub initialized in Phase A, set `existing_hub: true` in `.factory/[<prefix>/]factory.yaml` so Stage 03 `apply` never overwrites Hub-global limits or experiments.
+   - If you are attaching a second or subsequent factory to a shared Hub initialized in Phase A, set `existing_hub: true` in `.factory/[<prefix>/]factory.yaml` so Stage 03 `apply` never overwrites Hub-global limits or experiments, then run:
+     ```bash
+     fde-factory doctor --mode delta \
+       --landing-zone <lz-outputs.json> \
+       --profile /tmp/factory-draft.yaml \
+       --repo /path/to/repo
+     ```
+     to inspect incremental Stage 01/02 permissions, WIF repo additions, or prefix collisions (and run `fde-factory prereqs --profile /tmp/factory-draft.yaml --out-dir /tmp/prereqs` for any new SecOps request).
    - In monorepos with multiple factories, set `monorepo.enabled: true`, `monorepo.subdir`, and a unique `monorepo.agent_prefix`. Config emits to `.factory/<prefix>/factory.yaml` without colliding with sibling factories.
 3. If the repository requires runtimes outside the pack base image, author `.factory/[<prefix>/]Dockerfile.customer` inheriting `ARG BASE_IMAGE` and list every required command in `toolchain.verify_binaries`.
 4. Preview diffs (`emit --dry-run`), open the onboarding PR (`emit --pr`), and verify with one fail-closed command:

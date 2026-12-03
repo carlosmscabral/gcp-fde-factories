@@ -22,8 +22,13 @@
   }
 
   function shortCode(rid) {
-    var m = /-(\d{2,3})$/.exec(rid || '');
-    return m ? 'HC-' + m[1] : rid;
+    var m = /^(HC|Q)-.*-(\d{2,3})$/.exec(rid || '');
+    return m ? m[1] + '-' + m[2] : rid;
+  }
+
+  function axisCode(rid) {
+    var c = shortCode(rid);
+    return c.indexOf('HC-') === 0 ? c.slice(3) : c;
   }
 
   function relKey(r) {
@@ -33,10 +38,44 @@
   function statusPill(st) {
     var low = String(st || '').toLowerCase();
     var cls = 'fail';
-    if (low === 'pass' || low === 'fixed' || low === 'live-gcp-verified' || low === 'completed') cls = 'pass';
-    else if (low === 'partial' || low === 'workaround' || low === 'minor' || low === 'verifier-blocked') cls = 'warn';
-    else if (low.indexOf('planned') === 0) cls = 'purple';
-    return '<span class="pill ' + cls + '">' + esc(st) + '</span>';
+    var label = st;
+    if (low === 'pass' || low === 'fixed' || low === 'live-gcp-verified' || low === 'completed' || low === 'pass_with_friction') {
+      cls = low === 'pass_with_friction' ? 'warn' : 'pass';
+    } else if (low === 'partial' || low === 'workaround' || low === 'minor' || low === 'verifier-blocked' || low === 'stale') {
+      cls = 'warn';
+    } else if (low === 'not_run' || low === 'not run' || low === 'never_run') {
+      cls = 'notrun';
+      if (low === 'not_run') label = 'NOT RUN';
+    } else if (low.indexOf('planned') === 0) {
+      cls = 'purple';
+    }
+    return '<span class="pill ' + cls + '">' + esc(label) + '</span>';
+  }
+
+  function renderFreshness() {
+    var mount = document.getElementById('freshness-mount');
+    if (!mount) return;
+    var items = DATA.freshness_matrix || [];
+    if (!items.length) {
+      mount.innerHTML = '<p class="kpi-note">No suite freshness entries available.</p>';
+      return;
+    }
+    mount.innerHTML = '<div class="freshness-grid">' + items.map(function(item) {
+      var fr = String(item.freshness || 'NEVER_RUN').toUpperCase();
+      var bCls = fr === 'FRESH' ? 'badge-fresh' : (fr === 'REGRESSED' ? 'badge-regressed' : (fr === 'STALE' ? 'badge-stale' : 'badge-never'));
+      var lastRun = item.last_run_id ? ('<button class="rail-pill" data-run="' + esc(item.last_run_id) + '">' + esc(shortCode(item.last_run_id)) + '</button>') : '<span class="mono">none</span>';
+      var stLbl = item.last_status && item.last_status !== 'PASS' ? ('Last (' + esc(item.last_status) + ')') : 'Last PASS';
+      var pinMeta = item.last_scion_version ? ('Scion <span class="mono">' + esc(item.last_scion_version) + '</span> &middot; ' + esc(item.rounds_since_run) + ' round(s) ago') : 'Never qualified live';
+      return '<div class="fresh-card">' +
+        '<div class="fresh-head">' +
+          '<div class="fresh-title"><span class="mono">' + esc(item.id) + '</span> &middot; ' + esc(item.short_label || item.name) + '</div>' +
+          '<span class="pill ' + bCls + '">' + esc(fr) + '</span>' +
+        '</div>' +
+        '<div class="fresh-meta">' + esc(item.topology || '') + '</div>' +
+        '<div class="fresh-meta">' + stLbl + ': ' + lastRun + ' &middot; ' + pinMeta + '</div>' +
+        '<div class="fresh-meta">' + esc(item.reason || '') + '</div>' +
+      '</div>';
+    }).join('') + '</div>';
   }
 
   function filteredRuns() {
@@ -141,18 +180,45 @@
   }
 
   function renderRunDetail(run) {
-    var ev = run.core_v1.evolution_metrics;
+    var isV2 = String(run.schema_version || '') === '2';
+    var ev = isV2 ? (run.evolution_metrics || {}) : (run.core_v1.evolution_metrics || {});
     var fpPct = Number(ev.cold_start_first_pass_rate_pct || 0);
     var fpCnt = Number(ev.cold_start_first_pass_count || 0);
-    var totalG = Number(run.core_v1.gate_count || 18);
-    var fric = ev.manual_friction_count;
-    var escInfo = ev.mock_to_reality_escape_rate;
+    var totalG = isV2 ? Number(ev.executed_suites_count || ev.executed_gates_count || Object.keys(run.suites || {}).length || 6) : Number(run.core_v1.gate_count || 18);
+    var fric = ev.manual_friction_count || {total: 0, showstoppers: 0, minor: 0};
+    var escInfo = ev.mock_to_reality_escape_rate || {count: 0, pct_of_friction: 0};
     var findings = run.findings || [];
     var wkCount = findings.filter(function(x) { return x.status === 'workaround'; }).length;
     var showPct = (fric.showstoppers / Math.max(1, fric.total)) * 100;
     var minorPct = 100 - showPct;
     var td = run.teardown || {};
-    var resCost = td.residual_cost_usd != null ? '$' + td.residual_cost_usd : '$0';
+    var resVal = td.residual_usd != null ? td.residual_usd : td.residual_cost_usd;
+    var resCost = resVal != null ? '$' + resVal : '$0';
+
+    var suiteMeta = DATA.permanent_suites || {};
+    var suiteMap = (DATA.run_suites && DATA.run_suites[run.run_id]) || run.suites || {};
+    var suiteRows = Object.keys(suiteMeta).map(function(sid) {
+      var meta = suiteMeta[sid] || {};
+      var sEntry = suiteMap[sid] || {status: 'NOT_RUN', reason: 'Not recorded.'};
+      var detail = sEntry.reason || (Array.isArray(sEntry.checks) ? sEntry.checks.join(', ') : meta.surface || '');
+      return '<tr><td class="mono nowrap"><strong>' + esc(sid) + '</strong></td>' +
+        '<td><strong>' + esc(meta.short_label || sid) + '</strong><br/><span class="kpi-note">' + esc(meta.topology || '') + '</span></td>' +
+        '<td>' + esc(detail) + '</td>' +
+        '<td class="nowrap">' + statusPill(sEntry.status || 'NOT_RUN') + '</td></tr>';
+    }).join('');
+    var suitePanelHtml = '<div class="card"><h2>Capability Matrix Coverage (S1&ndash;S6)</h2>' +
+      '<p class="sub" style="margin-bottom:10px;">Executed capability suites vs. explicit <span class="mono">NOT RUN</span> scope in this round.</p>' +
+      '<div class="table-scroll"><table><thead><tr><th>Suite</th><th>Capability Target</th><th>Scope / Reason</th><th>Status</th></tr></thead><tbody>' + suiteRows + '</tbody></table></div></div>';
+
+    var qualityHtml = '';
+    if (run.quality_metrics && typeof run.quality_metrics === 'object') {
+      var qm = run.quality_metrics;
+      qualityHtml = '<div class="card"><h2>Phase 2 Agent Quality Benchmark</h2>' +
+        '<p class="sub">Task <span class="mono">' + esc(qm.task_id) + '</span> &middot; Verdict: ' + statusPill(qm.verdict_level) +
+        ' &middot; Pass@1: <strong>' + (qm.pass_at_1 ? 'YES' : 'NO') + '</strong>' +
+        ' &middot; First-Pass Verdict: <strong>' + esc(qm.first_pass_verdict_rate_pct) + '%</strong>' +
+        ' &middot; Review Rounds: <strong>' + esc(qm.review_rounds) + '</strong></p></div>';
+    }
 
     var additiveHtml = Object.keys(run.additive_gates || {}).map(function(bKey) {
       var blk = run.additive_gates[bKey];
@@ -190,7 +256,7 @@
       '</div>' +
       '<div class="grid grid-3">' +
         '<div class="card"><div class="kpi-label">1. Cold-Start First-Pass Rate</div><div class="kpi-val">' + fpPct.toFixed(1) + '%</div>' +
-        '<p class="kpi-note">' + fpCnt + '/' + totalG + ' core_v1 passed Attempt 1. Final: ' + ev.end_of_round_pass_count + '/' + totalG + ' PASS' + (ev.end_of_round_partial_count ? ', ' + ev.end_of_round_partial_count + ' PARTIAL' : '') + '.</p>' +
+        '<p class="kpi-note">' + fpCnt + '/' + totalG + (isV2 ? ' suites' : ' core_v1') + ' passed Attempt 1. Final: ' + ev.end_of_round_pass_count + '/' + totalG + ' PASS' + (ev.end_of_round_partial_count ? ', ' + ev.end_of_round_partial_count + ' PARTIAL' : '') + '.</p>' +
         '<div class="bar-track"><div class="bar-fill bar-info" style="width:' + fpPct.toFixed(1) + '%"></div></div>' +
         '<div class="bar-caption"><span>Measured: ' + fpPct.toFixed(1) + '%</span><span>Target: &gt;=90%</span></div></div>' +
         '<div class="card"><div class="kpi-label">2. Manual Friction Count</div><div class="kpi-val">' + fric.total + ' <span style="font-size:0.95rem;font-weight:600;color:var(--text-muted)">(' + fric.showstoppers + 'S / ' + fric.minor + 'M)</span></div>' +
@@ -202,6 +268,8 @@
         '<div class="bar-track"><div class="bar-fill bar-warn" style="width:' + Number(escInfo.pct_of_friction || 0).toFixed(1) + '%"></div></div>' +
         '<div class="bar-caption"><span>Escapes: ' + escInfo.count + '</span><span>Target: 0</span></div></div>' +
       '</div>' +
+      qualityHtml +
+      suitePanelHtml +
       '<div class="grid grid-2">' +
         '<div class="card"><h2>Findings Distribution by Layer</h2><p class="sub" style="margin-bottom:8px;">Where live GCP qualification exposed real gaps in ' + esc(shortCode(run.run_id)) + '.</p><div class="svg-box">' + renderLayerSvg(findings) + '</div></div>' +
         '<div class="card"><h2>Live Verification Proofs</h2>' + renderProofs(run) + '</div>' +
@@ -226,13 +294,18 @@
     }
     var headCols = visibleRuns.map(function(r) {
       var active = r.run_id === selectedRun.run_id ? ' hc-active' : '';
-      var num = shortCode(r.run_id).replace('HC-', '');
-      return '<th class="hc-col' + active + '" title="' + esc(r.run_id + ' (' + r.release_display + ' ' + r.release_version + ')') + '" onclick="selectRun(\'' + esc(r.run_id) + '\')">' + esc(num) + '</th>';
+      var num = axisCode(r.run_id);
+      return '<th class="hc-col' + active + '" data-run="' + esc(r.run_id) + '" title="' + esc(r.run_id + ' (' + r.release_display + ' ' + r.release_version + ')') + '">' + esc(num) + '</th>';
     }).join('');
-    var selGates = selectedRun.core_v1.gates || {};
+    var gateMetaSrc = selectedRun.core_v1 ? selectedRun : (RUNS.slice().reverse().find(function(r) { return r.core_v1; }) || selectedRun);
+    var selGates = (gateMetaSrc.core_v1 && gateMetaSrc.core_v1.gates) || {};
     var bodyRows = GATES.map(function(gid) {
       var gmeta = selGates[gid] || {};
       var cells = visibleRuns.map(function(r) {
+        var act = r.run_id === selectedRun.run_id ? ' hc-active' : '';
+        if (!r.core_v1 || !r.core_v1.gates) {
+          return '<td class="hc-cell' + act + '" data-run="' + esc(r.run_id) + '" title="' + esc(shortCode(r.run_id) + ' ' + gid + ': Schema v2 matrix run') + '"><span class="hm-dot hm-notrun">&middot;</span></td>';
+        }
         var g = (r.core_v1.gates || {})[gid] || {};
         var fp = Boolean(g.first_pass);
         var fin = String(g.final_status || 'FAIL').toUpperCase();
@@ -240,10 +313,10 @@
         if (fp && fin === 'PASS') { cls = 'hm-pass'; sym = '&#10003;'; }
         else if (fin === 'PASS') { cls = 'hm-fric'; sym = '&#9680;'; }
         else if (fin === 'PARTIAL') { cls = 'hm-part'; sym = '&#9651;'; }
+        else if (fin === 'NOT_RUN') { cls = 'hm-notrun'; sym = '&middot;'; }
         var fids = (g.friction_ids || []).join(', ');
         var tip = shortCode(r.run_id) + ' ' + gid + ': Cold ' + (fp ? 'PASS' : 'FRICTION') + ' / Final ' + fin + (fids ? ' (' + fids + ')' : '');
-        var act = r.run_id === selectedRun.run_id ? ' hc-active' : '';
-        return '<td class="hc-cell' + act + '" title="' + esc(tip) + '" onclick="selectRun(\'' + esc(r.run_id) + '\')"><span class="hm-dot ' + cls + '">' + sym + '</span></td>';
+        return '<td class="hc-cell' + act + '" data-run="' + esc(r.run_id) + '" title="' + esc(tip) + '"><span class="hm-dot ' + cls + '">' + sym + '</span></td>';
       }).join('');
       return '<tr><td class="col-gate mono"><strong>' + esc(gid) + '</strong><br/><span class="kpi-note">L' + esc(gmeta.level) + '</span></td>' +
         '<td class="col-req"><strong>' + esc(gmeta.name || gid) + '</strong><br/><span class="kpi-note">' + esc(gmeta.evidence || '') + '</span></td>' + cells + '</tr>';
@@ -269,7 +342,7 @@
     var rail = document.getElementById('run-rail');
     rail.innerHTML = list.map(function(r) {
       var act = r.run_id === state.selectedId ? ' active' : '';
-      return '<button class="rail-pill' + act + '" data-run="' + esc(r.run_id) + '" title="' + esc(r.run_id + ' (' + r.release_display + ')') + '" onclick="selectRun(\'' + esc(r.run_id) + '\')">' + esc(shortCode(r.run_id)) + '</button>';
+      return '<button class="rail-pill' + act + '" data-run="' + esc(r.run_id) + '" title="' + esc(r.run_id + ' (' + r.release_display + ')') + '">' + esc(shortCode(r.run_id)) + '</button>';
     }).join('');
     document.querySelectorAll('.rel-chip').forEach(function(b) {
       b.classList.toggle('active', b.dataset.rel === state.releaseFilter);
@@ -293,6 +366,7 @@
   function renderAll() {
     var run = RUNS.find(function(r) { return r.run_id === state.selectedId; }) || RUNS[RUNS.length - 1];
     state.selectedId = run.run_id;
+    renderFreshness();
     syncNav();
     syncCharts();
     renderRunDetail(run);
@@ -345,6 +419,14 @@
     var tbody = document.getElementById('findings-tbody');
     if (run && tbody) tbody.innerHTML = renderFindingsRows(run.findings || []);
   };
+
+  document.addEventListener('click', function(e) {
+    var target = e.target && e.target.closest ? e.target.closest('[data-run]') : null;
+    if (target) {
+      var rid = target.getAttribute('data-run');
+      if (rid) window.selectRun(rid);
+    }
+  });
 
   document.addEventListener('keydown', function(e) {
     var tag = (e.target && e.target.tagName || '').toLowerCase();

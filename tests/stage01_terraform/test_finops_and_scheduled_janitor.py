@@ -1,0 +1,132 @@
+"""Stage 01 FinOps, DRS Budget Pub/Sub, WIF service dependencies, and Scheduled Sandbox Janitor tests."""
+from __future__ import annotations
+
+import importlib.util
+import io
+import json
+from unittest import mock
+
+import pytest
+
+from tests.helpers.hcl import iter_blocks, load_tf_tree
+from tests.helpers.paths import REPO_ROOT
+
+LZ_DIR = REPO_ROOT / "deploy" / "01-landing-zone"
+
+
+def _load_script_module(rel_path: str, name: str):
+    """Loads a standalone pack script module by relative path for deterministic unit testing."""
+    spec = importlib.util.spec_from_file_location(name, REPO_ROOT / rel_path)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+@pytest.mark.regression("HC04-F2")
+def test_finops_budget_supports_drs_pubsub_toggle() -> None:
+    """Verifies HC04-F2 and HC05-F1: Stage 01 exposes enable_budget_pubsub_topic for DRS-enforced GCP organizations."""
+    vars_tf = (LZ_DIR / "variables.tf").read_text(encoding="utf-8")
+    finops_tf = (LZ_DIR / "finops.tf").read_text(encoding="utf-8")
+    assert 'variable "enable_budget_pubsub_topic"' in vars_tf
+    assert 'dynamic "all_updates_rule"' in finops_tf
+    assert "for_each = var.enable_budget_pubsub_topic ? [1] : []" in finops_tf
+
+
+@pytest.mark.regression("HC07-F1")
+def test_hc07_f1_github_wif_pool_depends_on_project_services() -> None:
+    """Locks in HC07-F1 (WIF pool service dependency) and HC07-F2 (adkSandboxDeployer revision read permissions)."""
+    iam_tf = load_tf_tree(LZ_DIR, "iam*.tf")
+    wif_blocks = [
+        body for _, name, body in iter_blocks(iam_tf, "resource", "google_iam_workload_identity_pool")
+        if name == "github_actions"
+    ]
+    assert len(wif_blocks) == 1
+    assert "depends_on = [google_project_service.enabled]" in wif_blocks[0]
+
+    dep_blocks = [
+        body for _, name, body in iter_blocks(iam_tf, "resource", "google_project_iam_custom_role")
+        if name == "adk_sandbox_deployer"
+    ]
+    assert len(dep_blocks) == 1
+    assert '"run.revisions.get"' in dep_blocks[0]
+    assert '"run.revisions.list"' in dep_blocks[0]
+
+
+@pytest.mark.parametrize(
+    ("script_rel", "env_key"),
+    [
+        ("packs/gecx/scripts/sandbox_janitor.py", "GECX_JANITOR_OAUTH_TOKEN"),
+        ("packs/adk/scripts/sandbox_janitor.py", "ADK_JANITOR_OAUTH_TOKEN"),
+        ("packs/generic/scripts/sandbox_janitor.py", "GENERIC_JANITOR_OAUTH_TOKEN"),
+    ],
+)
+def test_sandbox_janitors_fail_closed_without_token_and_support_cloud_run_metadata(
+    monkeypatch: pytest.MonkeyPatch,
+    script_rel: str,
+    env_key: str,
+) -> None:
+    """Confirms Janitor scripts never touch metadata locally unless --use-metadata-token or CLOUD_RUN_JOB is set."""
+    mod = _load_script_module(script_rel, f"janitor_{env_key.lower()}")
+    monkeypatch.delenv(env_key, raising=False)
+    monkeypatch.delenv("JANITOR_TOKEN", raising=False)
+    monkeypatch.delenv("CLOUD_RUN_JOB", raising=False)
+
+    with mock.patch.object(mod, "fetch_metadata_token", side_effect=AssertionError("must not call metadata locally")):
+        assert mod._resolve_token(use_metadata=False) == ""
+
+    def fake_urlopen(req, timeout=5):
+        assert req.get_header("Metadata-flavor") == "Google"
+        resp = mock.MagicMock()
+        resp.__enter__.return_value = io.BytesIO(json.dumps({"access_token": "meta-adc-token"}).encode("utf-8"))
+        resp.__exit__.return_value = False
+        return resp
+
+    with mock.patch.object(mod._jc.urllib.request, "urlopen", side_effect=fake_urlopen):
+        assert mod._resolve_token(use_metadata=True) == "meta-adc-token"
+        monkeypatch.setenv("CLOUD_RUN_JOB", "hc16-generic-janitor")
+        assert mod._resolve_token(use_metadata=False) == "meta-adc-token"
+
+
+def test_scheduled_janitor_terraform_and_adr021_invariants() -> None:
+    """Verifies INV-04, INV-06, and INV-21 across Stage 01/02 Terraform and ADR-021."""
+    s1_vars = (LZ_DIR / "variables.tf").read_text(encoding="utf-8")
+    s1_jan = (LZ_DIR / "scheduled_janitor.tf").read_text(encoding="utf-8")
+    s1_finops = (LZ_DIR / "finops.tf").read_text(encoding="utf-8")
+    s1_iam_hub = (LZ_DIR / "iam_hub.tf").read_text(encoding="utf-8")
+    s1_iam_inf = (LZ_DIR / "iam_inference.tf").read_text(encoding="utf-8")
+    s2_vars = (REPO_ROOT / "deploy/02-factory-runtime/lite-vm/variables.tf").read_text(encoding="utf-8")
+    s2_jan = (REPO_ROOT / "deploy/02-factory-runtime/lite-vm/scheduled_janitor.tf").read_text(encoding="utf-8")
+
+    assert 'variable "enable_scheduled_janitor"' in s1_vars
+    assert 'variable "enable_scheduled_janitor"' in s2_vars
+
+    assert "google_cloudfunctions" not in s1_finops
+    assert "google_cloud_run" not in s1_finops
+    assert "ADR-021" in s1_finops
+
+    assert "google_service_account.sandbox_janitor" not in s1_iam_hub
+    assert "google_service_account.sandbox_janitor" not in s1_iam_inf
+    assert "scion_hub" not in s1_jan
+    assert "coordinator" not in s1_jan
+    assert "roles/iam.serviceAccountTokenCreator" in s1_jan
+    assert "sandbox_janitor_invoker" in s1_jan
+
+    assert 'variable "scheduled_janitor_image"' in s2_vars
+    assert "@sha256:[0-9a-f]{64}$" in s2_vars
+    assert 'resource "google_cloud_run_v2_job" "sandbox_janitor"' in s2_jan
+    assert 'resource "google_cloud_run_v2_job_iam_member" "sandbox_janitor_invoker"' in s2_jan
+    assert 'role     = "roles/run.invoker"' in s2_jan
+    assert 'resource "google_cloud_scheduler_job" "sandbox_janitor_hourly"' in s2_jan
+    assert "https://run.googleapis.com/v2/projects/${var.sandbox_project_id}/locations/${var.region}/jobs/" in s2_jan
+    assert ":run" in s2_jan
+    assert "oauth_token {" in s2_jan
+
+    assert "/opt/gecx-factory/scripts/sandbox_janitor.py" in s2_jan
+    assert "/opt/adk-factory/sandbox_janitor.py" in s2_jan
+    assert "/opt/generic-factory/sandbox_janitor.py" in s2_jan
+
+    adr_text = (REPO_ROOT / "docs/adr/ADR-021-upstream-first-tokenomics-and-scheduled-janitor.md").read_text(
+        encoding="utf-8"
+    )
+    assert ";" not in adr_text

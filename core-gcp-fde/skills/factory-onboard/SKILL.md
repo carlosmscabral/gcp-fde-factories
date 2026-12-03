@@ -7,9 +7,11 @@ description: Wave 2 lean 80/20 onboarding skill (1 Hub -> N Factories) with univ
 
 ## 0. Separate Phase A (Platform / Hub Setup, 1×) from Phase B (Factory Onboarding, N×)
 - **Phase A (Platform / Hub Setup — run ONCE per organization or environment):**
+  - Run `fde-factory doctor --mode pre-hub --hub-project <HUB> --inference-project <INF> [--sandbox-project <SBX>] --json` to probe Org Policies, cold-start APIs, and caller IAM before Terraform.
   - Provision Stage 01 GCP Landing Zone (`deploy/01-landing-zone`), Stage 02 Scion Hub (`lite-vm` or `ha-gke`), and Hub-global settings (GitHub App in Hub Admin UI `/admin/server-config`, `hub.admin_managed_brokers`, and optional External Delta Watcher). See `docs/PLATFORM_HUB_SETUP.md`.
 - **Phase B (Per-Factory Onboarding — run N× on the SAME Hub):**
   - Onboard each repository (or each monorepo subproject under `.factory/<prefix>/factory.yaml`) using this skill and Stage 03 `bootstrap-hub-project.sh apply`.
+  - When `existing_hub: true`, run `fde-factory doctor --mode delta --landing-zone <outputs.json> --profile "$DRAFT" --repo <TARGET_REPO>` to inspect incremental Stage 01/02 permissions or prefix collisions before `apply`.
 - source: https://github.com/GoogleCloudPlatform/scion
 
 ## 1. Run Universal `<2s` Tier-A Scan & Upfront Brownfield Sanity Check (Zero `jsonschema` Required)
@@ -48,7 +50,7 @@ description: Wave 2 lean 80/20 onboarding skill (1 Hub -> N Factories) with univ
   4. **Cost Controls & Schedules:** agent `limits` (with Shared-Hub note on fail-closed per-project `default_max_*` and Hub-inherited `auto_suspend_idle` when `existing_hub: true`), Kaizen schedule, and External Delta Watcher intake settings.
   5. **Effective Skills:** pack project-wide skills, role-scoped skills, auto/custom `overlay_skills`, and `exclude_skills`.
   6. **Commands, Toolchain & Outputs:** canonical commands, custom Dockerfile / `verify_binaries`, Wave-0/Wave-1 counts, and exact files to be emitted.
-  7. **Scion Platform Defaults (Read-Only Transparency):** Hub experiments (`web.decisions`, `hub.artifacts`, `web.artifact_review_editor`, `hub.artifact_archive`, `lifecycle.*`, `hub.admin_managed_brokers`), IAM/identity/telemetry governance, Coordinator `--never-suspend` standby, Vertex `--always` env vars, container hook lockdown, and Delta Watcher RBAC (clarifying inherited vs. newly applied on `existing_hub: true`).
+  7. **Scion Platform Defaults & GCP Access Delta (Read-Only Transparency):** Hub experiments (`web.decisions`, `hub.artifacts`, `web.artifact_review_editor`, `hub.artifact_archive`, `lifecycle.*`, `hub.admin_managed_brokers`), IAM/identity/telemetry governance, Coordinator `--never-suspend` standby, Vertex `--always` env vars, container hook lockdown, Delta Watcher RBAC, and tailored Stage 01/02 GCP footprint (generate full SecOps ticket + suggested tfvars via `fde-factory prereqs --profile "$DRAFT" --out-dir ./prereqs`, and verify Stage 01/02 readiness via `fde-factory doctor --mode post-hub --landing-zone <outputs.json> --profile "$DRAFT"`).
 - **Allow Arbitrary Post-Summary Adjustments (Iterative Loop):**
   - Explicitly invite the PO to change **anything** in the summary (roles, models, harnesses, thinking levels, cost caps, skills, intake, commands, autonomy, or mission).
   - Whenever the PO requests edits, update `"$DRAFT"`, re-run `factory_onboard.py summary`, and present the updated Blueprint Summary again.

@@ -42,6 +42,6 @@ Exposing an ingress path from untrusted GitHub issue text to an autonomous Coord
 - `scripts/delta-watcher/intake_filter.py`
 - `scripts/delta-watcher/state_store.py`
 - `scripts/delta-watcher/hub_notifier.py`
-- `tests/test_delta_watcher.py`
-- `tests/test_hc13_delta_watcher_and_preview4.py`
-- `tests/test_hc14_wave1_live_escapes.py`
+- `tests/delta_watcher/test_delta_watcher_core.py`
+- `tests/stage03_bootstrap/test_bootstrap_and_reconcile.py`
+- `tests/delta_watcher/test_delta_watcher_hardening.py`
