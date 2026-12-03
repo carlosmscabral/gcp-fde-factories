@@ -11,6 +11,7 @@ from typing import Any
 
 from scripts.lib.verdict_live_common import (
     FetchFn,
+    ces_progress_errors,
     default_sandbox_get,
     extract_location,
     extract_project,
@@ -117,8 +118,7 @@ def verify_ces_runs(
         prog = run.get("progress") or {}
         if int(prog.get("totalCount", 0) or 0) <= 0:
             errors.append(f"evaluationRun '{run_id}' executed 0 test cases.")
-        if int(prog.get("failedCount", 0) or 0) > 0:
-            errors.append(f"evaluationRun '{run_id}' recorded {prog['failedCount']} failed case(s).")
+        errors.extend(ces_progress_errors(str(run_id), prog))
         initiated = str(run.get("initiatedBy") or "").strip()
         if target_sa:
             if not initiated or _normalize_principal(initiated) != _normalize_principal(target_sa):

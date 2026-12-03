@@ -91,6 +91,29 @@ resource "google_project_iam_member" "sandbox_aiplatform_ar_reader" {
   depends_on = [google_project_service_identity.sandbox_aiplatform_agent]
 }
 
+# Pre-grants the Vertex AI service agent roles before the first CreateReasoningEngine call (Q04-A-F3).
+# Without these bindings, the first call makes service-agent-manager add both roles mid-request.
+# Q-01 and Q-04 saw that race fail the first Agent Engine deploy with code 13 on a new Sandbox.
+resource "google_project_iam_member" "sandbox_aiplatform_service_agent_role" {
+  count = var.enable_sandbox_project && var.enable_adk_sandbox_roles ? 1 : 0
+
+  project = var.sandbox_project_id
+  role    = "roles/aiplatform.serviceAgent"
+  member  = "serviceAccount:${google_project_service_identity.sandbox_aiplatform_agent[0].email}"
+
+  depends_on = [google_project_service_identity.sandbox_aiplatform_agent]
+}
+
+resource "google_project_iam_member" "sandbox_reasoning_engine_service_agent_role" {
+  count = var.enable_sandbox_project && var.enable_adk_sandbox_roles ? 1 : 0
+
+  project = var.sandbox_project_id
+  role    = "roles/aiplatform.reasoningEngineServiceAgent"
+  member  = "serviceAccount:service-${data.google_project.sandbox[0].number}@gcp-sa-aiplatform-re.iam.gserviceaccount.com"
+
+  depends_on = [google_project_service_identity.sandbox_aiplatform_agent]
+}
+
 # Materialize the Discovery Engine service identity so immediate GE App creation succeeds on new projects (HC-10 F6, L10).
 resource "google_project_service_identity" "sandbox_discoveryengine_agent" {
   provider = google-beta

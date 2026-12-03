@@ -61,6 +61,27 @@ def matches_pr_tag(display_name: str, pr_number: int) -> bool:
     return bool(re.search(rf"\bPR-{int(pr_number)}(?!\d)", display_name or ""))
 
 
+def ces_progress_errors(run_id: str, progress: dict[str, Any]) -> list[str]:
+    """Returns fail-closed errors for one CES evaluationRun progress block (Q04-A-F1).
+
+    Why: the live CES v1beta API reports a case that crashed as errorCount and omits zero-valued
+    counters. A COMPLETED run with {"totalCount": 1, "errorCount": 1} has no failedCount, so a check
+    on failedCount alone accepts a run that passed 0 cases.
+    """
+    total = int(progress.get("totalCount", 0) or 0)
+    failed = int(progress.get("failedCount", 0) or 0)
+    errored = int(progress.get("errorCount", 0) or 0)
+    errors: list[str] = []
+    if failed > 0:
+        errors.append(f"evaluationRun '{run_id}' recorded {failed} failed case(s).")
+    if errored > 0:
+        errors.append(f"evaluationRun '{run_id}' recorded {errored} errored case(s).")
+    # If the API reports passedCount, every executed case must have passed.
+    if "passedCount" in progress and int(progress.get("passedCount") or 0) < total:
+        errors.append(f"evaluationRun '{run_id}' passed {int(progress.get('passedCount') or 0)} of {total} case(s).")
+    return errors
+
+
 def project_matches(actual_project: str, sandbox_project: str, sandbox_project_number: str = "") -> bool:
     """Checks whether actual_project matches sandbox_project ID or explicit numeric project number."""
     num = sandbox_project_number.strip()

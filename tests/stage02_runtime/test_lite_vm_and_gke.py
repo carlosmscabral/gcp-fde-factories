@@ -214,3 +214,14 @@ def test_docs_workflow_concurrency_and_dependabot_guardrails() -> None:
         "/packs/adk/repo-scaffold",
         "/packs/generic/repo-scaffold",
     }
+
+
+@pytest.mark.regression("Q04-A-F2")
+def test_q04_a_f2_iam_propagation_budgets_cover_live_latency() -> None:
+    """Locks Q04-A-F2: documented IAM propagation waits cover the live TokenCreator (150 s) and WI (3 min) delays."""
+    skill = (REPO_ROOT / ".agents/skills/gcp-fde-hillclimbing/SKILL.md").read_text(encoding="utf-8")
+    assert "up to `30 x 10s`" in skill
+    assert "up to `10 x 6s` before" not in skill
+    gke_readme = (REPO_ROOT / "deploy/02-factory-runtime/ha-gke/README.md").read_text(encoding="utf-8")
+    assert "Workload Identity bindings propagate in 1-5 min" in gke_readme
+    assert "retry for up to 5 min" in gke_readme
