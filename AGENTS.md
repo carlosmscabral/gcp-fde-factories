@@ -20,6 +20,15 @@
 3. Never commit floating `@main`, `@HEAD`, or unpinned skill URIs. Update `skills.lock` and `compat.yaml` together in planned upgrade windows.
 4. Any Python script copied into `/opt/*` in a pack `Dockerfile` must guard `Path(__file__).resolve().parents` depth, pass a `--help` smoke check during `docker build`, and pass a shallow-directory subprocess unit test.
 
+## Documentation, Dry-Run, and README Sync Gate
+
+For every major feature, ADR, schema update, CLI flag, or Terraform/IAM/SA change, complete a full documentation and dry-run audit before opening or merging the pull request. Do not wait for the user to request a documentation pass.
+
+1. Audit and update affected READMEs and examples: root `README.md`, `deploy/README.md`, `core-gcp-fde/README.md`, `packs/*/README.md`, `schemas/README.md`, and `deploy/01-landing-zone/example.tfvars`.
+2. Audit and update affected guides under `docs/`: `docs/adr/` + `docs/adr/README.md`, `docs/INVARIANTS.md`, `docs/CUSTOMER_LANDING_ZONE_REQUIREMENTS.md`, `docs/PLATFORM_HUB_SETUP.md`, `docs/AGENT_AUTHORING_AND_OPERATIONS.md`, `docs/HANDS_ON_WALKTHROUGH.md`, `docs/UPGRADE_AND_MAINTENANCE.md`, `docs/HILLCLIMBING_CHARTER.md`, and `docs/gcp-factory-architectures.html`.
+3. When APIs, IAM roles, Service Accounts, Org Policies, or optional Terraform toggles change, verify dry-run, prerequisite, and diagnostic parity across `fde-factory prereqs` (`scripts/lib/tf_prereqs_parser.py`, `prereqs_generator.py`, `prereqs_tfvars.py`, `gcp_org_policies.py`), `fde-factory doctor` (`scripts/lib/doctor_gcp.py`), and `factory-onboard` previews for both disabled and enabled configurations.
+4. Sync every affected page under `docs-site/src/content/docs/`, verify the site with `astro check` and `astro build`, and run `scripts/sanitize-public-check.py`.
+
 ## Verification Gates
 
 1. Run `./build.sh --check` across `packs/gecx`, `packs/adk`, `packs/generic`, and `packs/_template-pack` plus `./build.sh --test --cov` before opening any pull request.
