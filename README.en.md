@@ -36,7 +36,7 @@
 - **Private GCP infrastructure:** Terraform without public IPs (IAP + Cloud NAT) under a `1 Hub → N Factories` topology.
 - **Guided onboarding without hand-written YAML:** `/grill-me` interview via AI Coding Agent backed by 3 fully offline packs (`generic`, `adk`, `gecx`).
 - **Zero-Key Split-SA security:** no static keys, strict separation between roles, and `DEV / HML / PRD` excluded from the Hub.
-- **Quality and continuous improvement:** anti-forgery `Verdict Gate` in CI, `External Delta Watcher` (`0` tokens while polling), and daily `Kaizen` at `00:00 BRT`.
+- **Quality, per-PR FinOps, and continuous improvement:** anti-forgery `Verdict Gate` in CI, mandatory work-item anchoring (`INV-22`) with upstream-first per-PR Tokenomics attribution (`pr_unit_economics.py`, 0 tokens), `External Delta Watcher` (`0` tokens while polling), and daily `Kaizen` at `00:00 BRT`.
 
 <p align="center">
   <a href="docs/AGENT_AUTHORING_AND_OPERATIONS.md#capítulo-1--o-que-é-o-scion-em-3-minutos-sem-jargão">
@@ -235,8 +235,8 @@ Idle agents run with `auto_suspend_idle: true`, the **External Delta Watcher** p
 | Resource | Description |
 | :--- | :--- |
 | **[🔐 Landing Zone & Org Policies](docs/CUSTOMER_LANDING_ZONE_REQUIREMENTS.md)** | 3/2/1-project topologies, API matrix, Custom Roles, Split-SA, `fde-factory prereqs`, and [Enterprise Checklist](deploy/ENTERPRISE_PREREQUISITES.md). |
-| **[📐 22 Architecture Decision Records (`ADR-001`–`ADR-022`)](docs/adr/README.md)** | Traceable decisions across IAM, Vertex AI, native ADK, Wave-2 onboarding, Delta Watcher, container lockdown, upstream-first FinOps, and the `L0`–`L3` pyramid (`ADR-022`). |
-| **[⚖️ 21 Architectural Invariants (`INV-01`–`INV-21`)](docs/INVARIANTS.md)** | Verifiable contracts linking ADRs, enforcing code paths, and automated domain test suites. |
-| **[🏔️ Tiered Qualification & Hillclimbing (`HC-01`–`HC-16` & `Q-01`)](docs/HILLCLIMBING_CHARTER.md)** | `L0`–`L3` pyramid, `$0` `L1` smoke (`scripts/ci-l1-smoke.sh`), `S1`–`S6` Freshness Matrix (`6/6 FRESH`), Phase 2 benchmarks (`canaries/benchmarks/tasks.yaml`, `BM-ADK-01` Pass@1), and 17 live GCP campaigns with `$0` residual ([Interactive HTML Dashboard](https://carlosmscabral.github.io/gcp-fde-factories/interactive/hillclimbing-dashboard.html)). |
+| **[📐 23 Architecture Decision Records (`ADR-001`–`ADR-023`)](docs/adr/README.md)** | Traceable decisions across IAM, Vertex AI, native ADK, Wave-2 onboarding, Delta Watcher, container lockdown, upstream-first FinOps, the `L0`–`L3` pyramid (`ADR-022`), and work-item anchoring & per-PR Tokenomics (`ADR-023`). |
+| **[⚖️ 22 Architectural Invariants (`INV-01`–`INV-22`)](docs/INVARIANTS.md)** | Verifiable contracts linking ADRs, enforcing code paths, and automated domain test suites. |
+| **[🏔️ Tiered Qualification & Hillclimbing (`HC-01`–`HC-16` & `Q-01`–`Q-02`)](docs/HILLCLIMBING_CHARTER.md)** | `L0`–`L3` pyramid, `$0` `L1` smoke (`scripts/ci-l1-smoke.sh`), `S1`–`S6` Freshness Matrix (`6/6 FRESH`), Phase 2 benchmarks (`canaries/benchmarks/tasks.yaml`: `BM-ADK-01` and `BM-GENERIC-01` Pass@1), and 18 live GCP campaigns with `$0` residual ([Interactive HTML Dashboard](https://carlosmscabral.github.io/gcp-fde-factories/interactive/hillclimbing-dashboard.html)). |
 | **[🧪 Contributing & Local Validation (`CONTRIBUTING.md`)](CONTRIBUTING.md)** | Local `uv` + `build.sh` setup, offline test suite execution, offline Release Kit packaging, and local Docs Site build. |
 | **Repository Layers** | [`core-gcp-fde/`](core-gcp-fde/README.md) · [`deploy/`](deploy/README.md) · [`schemas/`](schemas/README.md) · [`canaries/`](canaries/README.md) · [`docs/specs/`](docs/specs/SPEC_KAIZEN_AND_BROWNFIELD_ONBOARDING.md) |

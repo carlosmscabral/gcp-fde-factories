@@ -22,7 +22,13 @@ from scripts.lib.kaizen_sources import (
     default_http_get,
     default_run_cmd,
 )
-from scripts.lib.kaizen_usage import collect_tokenomics_usage
+from scripts.lib.kaizen_unit_economics import build_unit_economics
+from scripts.lib.kaizen_usage import (
+    collect_agent_model_usage,
+    collect_agents_with_deleted,
+    collect_github_prs_for_attribution,
+    collect_tokenomics_usage,
+)
 from scripts.lib.kaizen_verifier import (
     load_latest_prior_snapshot,
     load_proposals,
@@ -85,6 +91,8 @@ def build_kaizen_snapshot(
     gcp_obs_window_hours: int = 24,
     today: dt.date | None = None,
     time_zone: str = "America/Sao_Paulo",
+    usage_since: str = "7d",
+    pricing_path: pathlib.Path | None = None,
     http_get: HttpGetFn = default_http_get,
     run_cmd: RunCmdFn = default_run_cmd,
     gcp_http_fn: GcpHttpFn = default_gcp_http,
@@ -95,7 +103,9 @@ def build_kaizen_snapshot(
         resolved_auth = {"X-Scion-Agent-Token": agent_token}
 
     all_errors: list[str] = []
-    cp_status, cp_data, agent_ids, cp_errs = collect_control_plane(hub_url, run_cmd=run_cmd)
+    cp_status, cp_data, agent_ids, cp_errs = collect_control_plane(
+        hub_url, run_cmd=run_cmd, project_id=project_id
+    )
     all_errors.extend(cp_errs)
 
     hm_status, hm_data, hm_errs = collect_hub_metrics(
@@ -103,12 +113,31 @@ def build_kaizen_snapshot(
     )
     all_errors.extend(hm_errs)
 
-    _, usage_data, usage_errs = collect_tokenomics_usage(hub_url, project_id, run_cmd=run_cmd)
+    _, usage_data, usage_errs = collect_tokenomics_usage(hub_url, project_id, since=usage_since, run_cmd=run_cmd)
     hm_data["tokenomics_usage"] = usage_data
     all_errors.extend(usage_errs)
 
     gh_status, gh_data, merged_prs, gh_errs = collect_github_ci(repo_dir, run_cmd=run_cmd)
     all_errors.extend(gh_errs)
+
+    ue_status, ue_usage, ue_errs = collect_agent_model_usage(hub_url, project_id, since=usage_since, run_cmd=run_cmd)
+    all_errors.extend(ue_errs)
+    unit_economics: dict[str, Any] | None = None
+    if ue_status == "ok" and ue_usage is not None:
+        del_status, deleted_agents, del_errs = collect_agents_with_deleted(hub_url, project_id, run_cmd=run_cmd)
+        all_errors.extend(del_errs)
+        attr_prs = collect_github_prs_for_attribution(repo_dir, merged_prs=merged_prs, run_cmd=run_cmd)
+        try:
+            unit_economics = build_unit_economics(
+                ue_usage,
+                deleted_agents,
+                attr_prs,
+                since=usage_since,
+                pricing_path=pricing_path,
+                agents_status=del_status,
+            )
+        except (OSError, ValueError) as exc:
+            all_errors.append(f"unit_economics: failed to build rollup: {exc}")
 
     resolved_verdicts = verdicts_dir or (repo_dir / ".factory" / "verdicts" if repo_dir else None)
     backlog_path = (repo_dir / ".factory" / "modernization-backlog.yaml") if repo_dir else None
@@ -174,6 +203,7 @@ def build_kaizen_snapshot(
         "scratchpad": sp_data,
         "repo_drift": dr_data,
         "gcp_observability": obs_data,
+        "unit_economics": unit_economics,
         "proposal_verifications": verifications,
         "source_errors": [e[:240] for e in all_errors],
     }

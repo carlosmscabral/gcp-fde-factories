@@ -94,8 +94,8 @@ const PAGE_SPEC = [
   },
   {
     slug: 'plataforma/kaizen-na-pratica',
-    title: 'Motor Kaizen Closed-Loop na Prática',
-    description: 'Walkthrough completo de uma noite do kaizen-analyst na loja-pagamentos: coleta 0-token, verificação de rollback/anti-reward-hacking, Escada de 4 Degraus, delegação Option A e gate humano.',
+    title: 'Motor Kaizen & Unit Economics por PR',
+    description: 'Walkthrough completo na loja-pagamentos: coleta 0-token, atribuição de Tokenomics por PR (pr_unit_economics.py), verificação anti-reward-hacking, Escada de 4 Degraus e gate humano.',
     startHeading: '### 12.3 Motor Kaizen',
     endHeading: '### 12.4 Painel de Bolso',
     promoteH4: true,
@@ -103,14 +103,14 @@ const PAGE_SPEC = [
   {
     slug: 'plataforma/operacao-e-triage',
     title: 'Operação & Triage Dia 2',
-    description: 'Painel de bolso do Dia 2, tabela empírica de troubleshooting (HC-01 a Q-01) e checklist de teardown bottom-up até $0.',
+    description: 'Painel de bolso do Dia 2, tabela empírica de troubleshooting (HC-01 a Q-02) e checklist de teardown bottom-up até $0.',
     startHeading: '### 12.4 Painel de Bolso',
     endHeading: '# Apêndice A —',
   },
   {
     slug: 'referencia/glossario-e-prefixos',
-    title: 'Glossário, Prefixos & Ledger HC-01–16 & Q-01',
-    description: 'Convenção dos 3 prefixos (GCP, Hub e Templates), glossário alfabético, histórico das 17 campanhas live (6/6 S1–S6 FRESH) e referências oficiais do Scion.',
+    title: 'Glossário, Prefixos & Ledger HC-01–16 & Q-01–02',
+    description: 'Convenção dos 3 prefixos (GCP, Hub e Templates), glossário alfabético, histórico das 18 campanhas live (6/6 S1–S6 FRESH) e referências oficiais do Scion.',
     startHeading: '# Apêndice A —',
     endHeading: null,
   },

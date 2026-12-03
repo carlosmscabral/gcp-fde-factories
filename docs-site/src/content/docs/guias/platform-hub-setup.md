@@ -33,7 +33,7 @@ NOTE: One Scion Hub safely hosts multiple factories across distinct repositories
      --hub <HUB_URL> \
      --landing-zone <lz-outputs.json>
    ```
-   - Sets `gcp_iam_check_mode=enforce`, `default_gcp_identity_mode=block`, Hub-global limits, `lifecycle.idle_suspend`, `lifecycle.never_suspend`, Decisions/Artifacts experiments, `tokenomics.usage_ledger`, `agent_policy.limit_ceilings`, `hub.admin_managed_brokers`, and GCP telemetry once.
+   - Sets `gcp_iam_check_mode=enforce`, `default_gcp_identity_mode=block`, Hub-global limits, `server.hub.soft_delete_retention=168h` (retaining deleted worker `work_item`/`work_phase` labels for `ADR-023` per-PR Tokenomics), `lifecycle.idle_suspend`, `lifecycle.never_suspend`, Decisions/Artifacts experiments, `tokenomics.usage_ledger`, `agent_policy.limit_ceilings`, `hub.admin_managed_brokers`, and GCP telemetry once.
    - Set `ENFORCE_ADMIN_MANAGED_BROKERS=true` on dedicated Hubs to block unmanaged developer laptops from registering as brokers.
    - Subsequent factories attaching with `existing_hub: true` never overwrite these Hub-global settings.
 6. Stage the desired Factory Pack Release Kit (`stage-release-kit.sh --mode rebuild`) into your Hub Artifact Registry so `@sha256` digests are immutable.

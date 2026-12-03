@@ -3,7 +3,7 @@ title: "Hands-On Walkthrough (Zero → Teardown $0)"
 description: "Roteiro prático fim a fim para packs generic, adk e gecx pareado com scripts/hands-on-walkthrough.sh."
 editUrl: "https://github.com/carlosmscabral/gcp-fde-factories/edit/main/docs/HANDS_ON_WALKTHROUGH.md"
 ---
-**Versão:** `v0.8.0+q01` (`cupim · HC-16 & Q-01 · 6/6 FRESH`) · **Scion Pinado:** `v0.4.0-preview.5`
+**Versão:** `v0.8.0+q02` (`cupim · HC-16 & Q-01–Q-02 · 6/6 FRESH`) · **Scion Pinado:** `v0.4.0-preview.5`
 **Audiência:** FDEs e engenheiros Google Cloud executando o fluxo completo de `packs/gecx`, `packs/adk` ou `packs/generic` (`sw-*`) do zero até o teardown a `$0`, sem passos ocultos.
 
 ---
@@ -207,7 +207,7 @@ set -o history
 
 ### Etapa F — Reconciliar o Scion Hub no Stage 03 (`bootstrap-hub-project.sh`)
 
-O Stage 03 segue a separação **1 Hub → N Factories** ([PLATFORM_HUB_SETUP.md](https://github.com/carlosmscabral/gcp-fde-factories/blob/main/docs/PLATFORM_HUB_SETUP.md)): rode **`platform-init` uma única vez por Hub** (Phase A — trava governança global, `web.decisions`, `hub.artifacts`, `lifecycle.never_suspend` e telemetria) e depois **`apply` uma vez por fábrica** (Phase B — valida `compat.yaml`, publica skills, sincroniza harness-configs com `GOOGLE_CLOUD_QUOTA_PROJECT`, filtra templates por `roster.preset` / `roster.disabled_roles`, registra as SAs aplicáveis, agenda `daily-kaizen` às `00:00 BRT` e **inicia o `<prefix>-coordinator` em standby PO-gated**; passe `--no-start-coordinator` em CI headless):
+O Stage 03 segue a separação **1 Hub → N Factories** ([PLATFORM_HUB_SETUP.md](https://github.com/carlosmscabral/gcp-fde-factories/blob/main/docs/PLATFORM_HUB_SETUP.md)): rode **`platform-init` uma única vez por Hub** (Phase A — trava governança global, `server.hub.soft_delete_retention=168h` para preservar labels de Unit Economics após `scion delete`, `web.decisions`, `hub.artifacts`, `lifecycle.never_suspend`, `tokenomics.usage_ledger` e telemetria) e depois **`apply` uma vez por fábrica** (Phase B — valida `compat.yaml`, publica skills, sincroniza harness-configs com `GOOGLE_CLOUD_QUOTA_PROJECT`, filtra templates por `roster.preset` / `roster.disabled_roles`, registra as SAs aplicáveis, agenda `daily-kaizen` às `00:00 BRT` e **inicia o `<prefix>-coordinator` em standby PO-gated**; passe `--no-start-coordinator` em CI headless):
 
 ```bash
 # Se quiser fail-closed (apenas com roles/iam.denyReviewer na org), exporte tambem:

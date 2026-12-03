@@ -36,7 +36,7 @@ O **`gcp-fde-factories`** adiciona a linha de montagem corporativa pronta no Goo
 - **Infraestrutura privada no GCP:** Terraform sem IP público (IAP + Cloud NAT) no modelo `1 Hub → N Fábricas`.
 - **Onboarding guiado sem YAML manual:** entrevista `/grill-me` via AI Coding Agent com 3 packs 100% offline (`generic`, `adk`, `gecx`).
 - **Segurança Zero-Key Split-SA:** sem chaves estáticas, separação estrita entre papéis e `DEV / HML / PRD` fora do Hub.
-- **Qualidade e melhoria contínua:** `Verdict Gate` anti-falsificação no CI, `External Delta Watcher` (`0` tokens no polling) e `Kaizen` diário às `00:00 BRT`.
+- **Qualidade, FinOps por PR e melhoria contínua:** `Verdict Gate` anti-falsificação no CI, ancoragem obrigatória de work-item (`INV-22`) com atribuição upstream-first de Tokenomics por PR (`pr_unit_economics.py`, 0 tokens), `External Delta Watcher` (`0` tokens no polling) e `Kaizen` diário às `00:00 BRT`.
 
 <p align="center">
   <a href="docs/AGENT_AUTHORING_AND_OPERATIONS.md#capítulo-1--o-que-é-o-scion-em-3-minutos-sem-jargão">
@@ -235,8 +235,8 @@ Em repouso, agentes operam com `auto_suspend_idle: true`, o **External Delta Wat
 | Recurso | Descrição |
 | :--- | :--- |
 | **[🔐 Landing Zone & Org Policies](docs/CUSTOMER_LANDING_ZONE_REQUIREMENTS.md)** | Topologias 3/2/1 projetos, matriz de APIs, Custom Roles, Split-SA, `fde-factory prereqs` e [Checklist Enterprise](deploy/ENTERPRISE_PREREQUISITES.md). |
-| **[📐 22 Architecture Decision Records (`ADR-001`–`ADR-022`)](docs/adr/README.md)** | Todas as decisões rastreáveis de IAM, Vertex AI, ADK nativo, onboarding Wave 2, Delta Watcher, lockdown de containers, FinOps upstream-first e pirâmide `L0`–`L3` (`ADR-022`). |
-| **[⚖️ 21 Invariantes Arquiteturais (`INV-01`–`INV-21`)](docs/INVARIANTS.md)** | Contratos verificáveis ligando ADRs, caminhos de código e pacotes de teste por domínio. |
-| **[🏔️ Tiered Qualification & Hillclimbing (`HC-01`–`HC-16` & `Q-01`)](docs/HILLCLIMBING_CHARTER.md)** | Pirâmide `L0`–`L3`, smoke `L1` `$0` (`scripts/ci-l1-smoke.sh`), matriz de frescor `S1`–`S6` (`6/6 FRESH`), benchmarks Fase 2 (`canaries/benchmarks/tasks.yaml`, `BM-ADK-01` Pass@1) e 17 campanhas live em GCP com `$0` residual ([Dashboard HTML Interativo](https://carlosmscabral.github.io/gcp-fde-factories/interactive/hillclimbing-dashboard.html)). |
+| **[📐 23 Architecture Decision Records (`ADR-001`–`ADR-023`)](docs/adr/README.md)** | Todas as decisões rastreáveis de IAM, Vertex AI, ADK nativo, onboarding Wave 2, Delta Watcher, lockdown de containers, FinOps upstream-first, pirâmide `L0`–`L3` (`ADR-022`) e ancoragem/Tokenomics por PR (`ADR-023`). |
+| **[⚖️ 22 Invariantes Arquiteturais (`INV-01`–`INV-22`)](docs/INVARIANTS.md)** | Contratos verificáveis ligando ADRs, caminhos de código e pacotes de teste por domínio. |
+| **[🏔️ Tiered Qualification & Hillclimbing (`HC-01`–`HC-16` & `Q-01`–`Q-02`)](docs/HILLCLIMBING_CHARTER.md)** | Pirâmide `L0`–`L3`, smoke `L1` `$0` (`scripts/ci-l1-smoke.sh`), matriz de frescor `S1`–`S6` (`6/6 FRESH`), benchmarks Fase 2 (`canaries/benchmarks/tasks.yaml`: `BM-ADK-01` e `BM-GENERIC-01` Pass@1) e 18 campanhas live em GCP com `$0` residual ([Dashboard HTML Interativo](https://carlosmscabral.github.io/gcp-fde-factories/interactive/hillclimbing-dashboard.html)). |
 | **[🧪 Contribuição & Validação Local (`CONTRIBUTING.md`)](CONTRIBUTING.md)** | Setup local (`uv` + `build.sh`), execução da suíte de testes offline, empacotamento de Release Kits e build local do Docs Site. |
 | **Camadas do Repositório** | [`core-gcp-fde/`](core-gcp-fde/README.md) · [`deploy/`](deploy/README.md) · [`schemas/`](schemas/README.md) · [`canaries/`](canaries/README.md) · [`docs/specs/`](docs/specs/SPEC_KAIZEN_AND_BROWNFIELD_ONBOARDING.md) |

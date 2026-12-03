@@ -361,6 +361,9 @@ apply_hub_global_governance() {
   scion hub settings set default_max_turns "$max_turns" --hub "$HUB_URL"
   scion hub settings set default_max_model_calls "$max_calls" --hub "$HUB_URL"
   scion hub settings set server.hub.auto_suspend_idle "$auto_susp" --hub "$HUB_URL"
+  # Retain soft-deleted agent metadata for 7d so `scion list --deleted` preserves work_item labels (ADR-023, Q02-F2).
+  scion hub settings set server.hub.soft_delete_retention "${SOFT_DELETE_RETENTION:-168h}" --hub "$HUB_URL" \
+    || echo "WARNING: Could not set server.hub.soft_delete_retention on ${HUB_URL}." >&2
   if [[ "$auto_susp" == "true" ]]; then
     scion hub experiments enable lifecycle.idle_suspend --hub "$HUB_URL"
   fi

@@ -556,3 +556,101 @@ def test_adv_m1_m13_l4_janitor_pr_binding_skip_alias_and_zero_ttl_guard() -> Non
         ttl_hours=4.0, now_utc=now,
     )
     assert selected == []
+
+
+@pytest.mark.regression("ISSUE-22")
+def test_verdict_optional_issue_number_and_tokenomics_summary_non_blocking(tmp_path: pathlib.Path) -> None:
+    """Confirms Verdict schema accepts optional issue_number and tokenomics_summary (measured or calls_only) and rejects forged pricing_basis."""
+    evals = tmp_path / "evals"
+    evals.mkdir()
+    (evals / "g.yaml").write_text("name: g1\n", encoding="utf-8")
+
+    measured = _make_verdict(
+        tmp_path,
+        evals,
+        {
+            "pack": "generic",
+            "verdict": "unit-test-verified",
+            "ephemeral_app_name": None,
+            "evaluation_run_ids": [],
+            "expected_evaluator_sa": None,
+            "gates_executed": ["l1:pytest"],
+            "issue_number": 42,
+            "tokenomics_summary": {
+                "work_item": "issue-42",
+                "measurement_status": "calls_only",
+                "pricing_basis": "public_list_estimate_not_invoice",
+                "total_tokens": None,
+                "build_tokens": None,
+                "review_tokens": 0,
+                "rework_tokens": 0,
+                "eval_deploy_tokens": 0,
+                "model_calls": 11,
+                "error_calls": 0,
+                "review_rounds": 1,
+                "estimated_cost_usd": None,
+            },
+        },
+        name="verdict-issue22.json",
+    )
+    assert verify_verdict(measured, VERDICT_SCHEMA, "a" * 40, evals, expected_pack="generic", expected_pr_number=42) == []
+
+    bad_basis = _make_verdict(
+        tmp_path,
+        evals,
+        {
+            "pack": "generic",
+            "verdict": "unit-test-verified",
+            "ephemeral_app_name": None,
+            "evaluation_run_ids": [],
+            "expected_evaluator_sa": None,
+            "gates_executed": ["l1:pytest"],
+            "tokenomics_summary": {
+                "work_item": "issue-42",
+                "measurement_status": "measured",
+                "pricing_basis": "official_cloud_billing_invoice",
+                "total_tokens": 1000,
+                "build_tokens": 1000,
+                "review_tokens": 0,
+                "rework_tokens": 0,
+                "eval_deploy_tokens": 0,
+                "model_calls": 2,
+                "error_calls": 0,
+                "review_rounds": 0,
+                "estimated_cost_usd": 0.01,
+            },
+        },
+        name="verdict-bad-basis.json",
+    )
+    assert verify_verdict(bad_basis, VERDICT_SCHEMA, "a" * 40, evals, expected_pack="generic", expected_pr_number=42) != []
+
+    # C1 + M5: generic_sandbox_gate.py accepts --issue-number and --tokenomics-summary-json without failing on bad telemetry.
+    import subprocess
+    repo = tmp_path / "gen-repo"
+    (repo / ".factory").mkdir(parents=True)
+    (repo / ".factory/factory-profile.yaml").write_text(
+        'schema_version: "1"\npack: generic\ndeploy_target: none\ncommands:\n  lint: "true"\n  test: "true"\n',
+        encoding="utf-8",
+    )
+    bad_tok = tmp_path / "bad-summary.json"
+    bad_tok.write_text('{"work_item": "NOT_VALID"}', encoding="utf-8")
+    out_json = tmp_path / "gen-out.json"
+    res = subprocess.run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "packs/generic/scripts/generic_sandbox_gate.py"),
+            "--repo", str(repo),
+            "--level", "1",
+            "--pr-number", "12",
+            "--issue-number", "0",
+            "--tokenomics-summary-json", str(bad_tok),
+            "--out", str(out_json),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, res.stderr
+    gen_data = json.loads(out_json.read_text(encoding="utf-8"))
+    assert gen_data["ok"] is True and "issue_number" not in gen_data and "tokenomics_summary" not in gen_data
+    assert "WARNING:" in res.stderr

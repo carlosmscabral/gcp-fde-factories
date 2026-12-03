@@ -936,3 +936,36 @@ def test_h4_read_scion_project_id_ignores_nested_keys_and_blocks_path_traversal(
     traversal.write_text('hub:\n  project_id: "../../projects/other-uuid"\n', encoding="utf-8")
     with pytest.raises(ValueError, match="Invalid hub.project_id UUID"):
         mod.read_scion_project_id(traversal)
+
+
+@pytest.mark.regression("Q-02")
+def test_q02_overlay_skill_re_import_soft_delete_retention_and_baseline_role(tmp_path: pathlib.Path) -> None:
+    """Locks Q02-F1 (harness_renderer import re), Q02-F2 (soft_delete_retention 168h), and Q02-F3 (--role baseline)."""
+    import importlib.util
+
+    hr_path = REPO_ROOT / "deploy" / "03-hub-bootstrap" / "lib" / "harness_renderer.py"
+    spec = importlib.util.spec_from_file_location("harness_renderer_q02", hr_path)
+    assert spec and spec.loader
+    hr_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(hr_mod)
+
+    good_dir = tmp_path / "good-conventions"
+    good_dir.mkdir()
+    (good_dir / "SKILL.md").write_text("# Clean conventions\nUse pytest -q.\n", encoding="utf-8")
+    hr_mod.check_overlay_skill(good_dir, {"gcp-fde-guardrails"})
+
+    bad_dir = tmp_path / "bad-conventions"
+    bad_dir.mkdir()
+    (bad_dir / "SKILL.md").write_text("# Bad\nLoad gh://org/repo@main\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="floating gh://"):
+        hr_mod.check_overlay_skill(bad_dir, set())
+
+    reconcile_sh = (REPO_ROOT / "deploy" / "03-hub-bootstrap" / "lib" / "hub_reconcile.sh").read_text(encoding="utf-8")
+    assert "server.hub.soft_delete_retention" in reconcile_sh
+    assert "168h" in reconcile_sh
+
+    guardrails = (REPO_ROOT / "core-gcp-fde" / "skills" / "gcp-fde-guardrails" / "SKILL.md").read_text(encoding="utf-8")
+    assert "--role baseline --label work_item=" in guardrails
+    for pack in ("generic", "adk", "gecx"):
+        delta = (REPO_ROOT / "packs" / pack / "templates" / "coordinator" / "delta.md").read_text(encoding="utf-8")
+        assert "--role baseline" in delta and "--label work_item=" in delta

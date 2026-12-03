@@ -1,0 +1,389 @@
+[
+  {
+    "id": "a1b2c3d4-e5f6-4a7b-8c9d-a0b1c2d3e101",
+    "slug": "sw-coordinator",
+    "name": "sw-coordinator",
+    "template": "sw-coordinator",
+    "harnessConfig": "sw-antigravity-vertex",
+    "harnessAuth": "vertex-ai",
+    "harness": "antigravity",
+    "project": "example-service",
+    "projectId": "a1b2c3d4-e5f6-4a7b-8c9d-a0b1c2d3e401",
+    "containerStatus": "Up 20 minutes",
+    "phase": "running",
+    "activity": "idle",
+    "suspendPolicy": "never",
+    "detail": {
+      "message": "Issue #1 PR #2 approved and awaiting human merge approval; i1-dev and i1-rev-1 cleanly suspended"
+    },
+    "launch": {
+      "id": "a1b2c3d4-e5f6-4a7b-8c9d-a0b1c2d3e501",
+      "state": "ended",
+      "active": false,
+      "kind": "create",
+      "step": "launching",
+      "endReason": "succeeded"
+    },
+    "image": "us-central1-docker.pkg.dev/example-factory-hub/example-fac-images/generic-antigravity-runtime@sha256:dcf613dada64c4d167ce64440b7c561834b84d09023bcc9366362788ad1536c7",
+    "generation": 1,
+    "detached": true,
+    "runtime": "docker",
+    "gcpIdentity": {
+      "mode": "assign",
+      "serviceAccountId": "a1b2c3d4-e5f6-4a7b-8c9d-a0b1c2d3e301",
+      "serviceAccountEmail": "example-fac-coordinator@example-factory-inf.iam.gserviceaccount.com",
+      "displayName": "factory-coordinator"
+    },
+    "authority": {
+      "state": "live"
+    },
+    "resolvedHarness": "antigravity",
+    "harnessCapabilities": {
+      "harness": "antigravity",
+      "limits": {
+        "max_turns": {
+          "support": "yes"
+        },
+        "max_model_calls": {
+          "support": "yes"
+        },
+        "max_duration": {
+          "support": "yes"
+        }
+      },
+      "telemetry": {
+        "enabled": {
+          "support": "no",
+          "reason": "AGY has no native OTEL integration"
+        },
+        "native_emitter": {
+          "support": "no"
+        }
+      },
+      "prompts": {
+        "system_prompt": {
+          "support": "partial",
+          "reason": "System prompt is downgraded to GEMINI.md preamble"
+        },
+        "agent_instructions": {
+          "support": "yes"
+        }
+      },
+      "auth": {
+        "api_key": {
+          "support": "yes",
+          "reason": "Via GEMINI_API_KEY with modelProvider=gemini in settings.json"
+        },
+        "auth_file": {
+          "support": "yes",
+          "reason": "Via AGY_TOKEN file secret at ~/.gemini/antigravity-cli/antigravity-oauth-token"
+        },
+        "oauth_token": {
+          "support": "no",
+          "reason": "AGY uses file-based OAuth token, not raw token injection"
+        },
+        "vertex_ai": {
+          "support": "yes",
+          "reason": "GCP mode via ADC (GOOGLE_APPLICATION_CREDENTIALS) + GOOGLE_CLOUD_PROJECT, requires AGY CLI >= 1.1.10"
+        }
+      },
+      "mcp": {
+        "stdio": {
+          "support": ""
+        },
+        "sse": {
+          "support": ""
+        },
+        "streamable_http": {
+          "support": ""
+        },
+        "project_scope": {
+          "support": ""
+        }
+      },
+      "resume": {
+        "support": ""
+      },
+      "agent_plugins": {
+        "support": "no",
+        "reason": "Antigravity plugins need a generated manifest and mcp_config.json shim; not yet supported"
+      }
+    },
+    "created": "2026-12-03T12:20:15.074058765Z",
+    "updated": "2026-12-03T12:42:25.081679713Z",
+    "lastSeen": "2026-12-03T12:42:25.081679713Z",
+    "lastActivityEvent": "2026-12-03T12:39:17.717016379Z",
+    "deletedAt": "0001-01-01T00:00:00Z",
+    "createdBy": "a1b2c3d4-e5f6-4a7b-8c9d-a0b1c2d3e402",
+    "ownerId": "a1b2c3d4-e5f6-4a7b-8c9d-a0b1c2d3e402",
+    "runtimeBrokerId": "a1b2c3d4-e5f6-4a7b-8c9d-a0b1c2d3e201",
+    "runtimeBrokerName": "Hosted Broker",
+    "provisionedOnly": false,
+    "stateVersion": 3
+  },
+  {
+    "id": "a1b2c3d4-e5f6-4a7b-8c9d-a0b1c2d3e103",
+    "slug": "i1-rev-1",
+    "name": "i1-rev-1",
+    "template": "sw-code-reviewer",
+    "harnessConfig": "sw-antigravity-vertex",
+    "harnessAuth": "vertex-ai",
+    "harness": "antigravity",
+    "model": "gemini-4-neon-medium",
+    "project": "example-service",
+    "projectId": "a1b2c3d4-e5f6-4a7b-8c9d-a0b1c2d3e401",
+    "labels": {
+      "pr_number": "2",
+      "work_item": "issue-1",
+      "work_phase": "review"
+    },
+    "containerStatus": "Exited (0) 2 minutes ago",
+    "phase": "stopped",
+    "activity": "completed",
+    "exitReason": "signaled",
+    "suspendPolicy": "auto",
+    "detail": {
+      "message": "Agent stopped"
+    },
+    "launch": {
+      "id": "a1b2c3d4-e5f6-4a7b-8c9d-a0b1c2d30259",
+      "state": "ended",
+      "active": false,
+      "kind": "create",
+      "step": "launching",
+      "endReason": "succeeded"
+    },
+    "image": "us-central1-docker.pkg.dev/example-factory-hub/example-fac-images/generic-antigravity-runtime@sha256:dcf613dada64c4d167ce64440b7c561834b84d09023bcc9366362788ad1536c7",
+    "generation": 1,
+    "detached": true,
+    "runtime": "docker",
+    "gcpIdentity": {
+      "mode": "assign",
+      "serviceAccountId": "a1b2c3d4-e5f6-4a7b-8c9d-a0b1c2d3025a",
+      "serviceAccountEmail": "example-fac-worker@example-factory-inf.iam.gserviceaccount.com",
+      "displayName": "factory-worker"
+    },
+    "authority": {
+      "state": "revoked",
+      "cause": "agent_soft_delete",
+      "principal": {
+        "kind": "agent",
+        "id": "a1b2c3d4-e5f6-4a7b-8c9d-a0b1c2d3e101",
+        "deleted": false
+      },
+      "since": "2026-12-03T12:41:28.676808443Z"
+    },
+    "resolvedHarness": "antigravity",
+    "harnessCapabilities": {
+      "harness": "antigravity",
+      "limits": {
+        "max_turns": {
+          "support": "yes"
+        },
+        "max_model_calls": {
+          "support": "yes"
+        },
+        "max_duration": {
+          "support": "yes"
+        }
+      },
+      "telemetry": {
+        "enabled": {
+          "support": "no",
+          "reason": "AGY has no native OTEL integration"
+        },
+        "native_emitter": {
+          "support": "no"
+        }
+      },
+      "prompts": {
+        "system_prompt": {
+          "support": "partial",
+          "reason": "System prompt is downgraded to GEMINI.md preamble"
+        },
+        "agent_instructions": {
+          "support": "yes"
+        }
+      },
+      "auth": {
+        "api_key": {
+          "support": "yes",
+          "reason": "Via GEMINI_API_KEY with modelProvider=gemini in settings.json"
+        },
+        "auth_file": {
+          "support": "yes",
+          "reason": "Via AGY_TOKEN file secret at ~/.gemini/antigravity-cli/antigravity-oauth-token"
+        },
+        "oauth_token": {
+          "support": "no",
+          "reason": "AGY uses file-based OAuth token, not raw token injection"
+        },
+        "vertex_ai": {
+          "support": "yes",
+          "reason": "GCP mode via ADC (GOOGLE_APPLICATION_CREDENTIALS) + GOOGLE_CLOUD_PROJECT, requires AGY CLI >= 1.1.10"
+        }
+      },
+      "mcp": {
+        "stdio": {
+          "support": ""
+        },
+        "sse": {
+          "support": ""
+        },
+        "streamable_http": {
+          "support": ""
+        },
+        "project_scope": {
+          "support": ""
+        }
+      },
+      "resume": {
+        "support": ""
+      },
+      "agent_plugins": {
+        "support": "no",
+        "reason": "Antigravity plugins need a generated manifest and mcp_config.json shim; not yet supported"
+      }
+    },
+    "created": "2026-12-03T12:31:25.258614349Z",
+    "updated": "2026-12-03T12:41:28.676812273Z",
+    "lastSeen": "2026-12-03T12:41:25.077680732Z",
+    "lastActivityEvent": "2026-12-03T12:37:26.960969761Z",
+    "deletedAt": "2026-12-03T12:41:28.675092383Z",
+    "createdBy": "a1b2c3d4-e5f6-4a7b-8c9d-a0b1c2d3e101",
+    "ownerId": "a1b2c3d4-e5f6-4a7b-8c9d-a0b1c2d3e101",
+    "runtimeBrokerId": "a1b2c3d4-e5f6-4a7b-8c9d-a0b1c2d3e201",
+    "runtimeBrokerName": "Hosted Broker",
+    "taskSummary": "Blind independent code review complete for Issue #1 PR #2",
+    "provisionedOnly": false,
+    "stateVersion": 6
+  },
+  {
+    "id": "a1b2c3d4-e5f6-4a7b-8c9d-a0b1c2d3e104",
+    "slug": "i1-sec-probe",
+    "name": "i1-sec-probe",
+    "template": "sw-security-auditor",
+    "harnessConfig": "sw-antigravity-vertex",
+    "harnessAuth": "vertex-ai",
+    "harness": "antigravity",
+    "project": "example-service",
+    "projectId": "a1b2c3d4-e5f6-4a7b-8c9d-a0b1c2d3e401",
+    "labels": {
+      "pr_number": "2",
+      "work_item": "issue-1",
+      "work_phase": "security"
+    },
+    "containerStatus": "Up 51 seconds",
+    "phase": "running",
+    "activity": "completed",
+    "suspendPolicy": "auto",
+    "detail": {
+      "message": "Executing: run_command"
+    },
+    "launch": {
+      "id": "a1b2c3d4-e5f6-4a7b-8c9d-a0b1c2d3025b",
+      "state": "ended",
+      "active": false,
+      "kind": "create",
+      "step": "launching",
+      "endReason": "succeeded"
+    },
+    "image": "us-central1-docker.pkg.dev/example-factory-hub/example-fac-images/generic-antigravity-runtime@sha256:dcf613dada64c4d167ce64440b7c561834b84d09023bcc9366362788ad1536c7",
+    "generation": 1,
+    "detached": true,
+    "runtime": "docker",
+    "gcpIdentity": {
+      "mode": "assign",
+      "serviceAccountId": "a1b2c3d4-e5f6-4a7b-8c9d-a0b1c2d3025a",
+      "serviceAccountEmail": "example-fac-worker@example-factory-inf.iam.gserviceaccount.com",
+      "displayName": "factory-worker"
+    },
+    "authority": {
+      "state": "live"
+    },
+    "resolvedHarness": "antigravity",
+    "harnessCapabilities": {
+      "harness": "antigravity",
+      "limits": {
+        "max_turns": {
+          "support": "yes"
+        },
+        "max_model_calls": {
+          "support": "yes"
+        },
+        "max_duration": {
+          "support": "yes"
+        }
+      },
+      "telemetry": {
+        "enabled": {
+          "support": "no",
+          "reason": "AGY has no native OTEL integration"
+        },
+        "native_emitter": {
+          "support": "no"
+        }
+      },
+      "prompts": {
+        "system_prompt": {
+          "support": "partial",
+          "reason": "System prompt is downgraded to GEMINI.md preamble"
+        },
+        "agent_instructions": {
+          "support": "yes"
+        }
+      },
+      "auth": {
+        "api_key": {
+          "support": "yes",
+          "reason": "Via GEMINI_API_KEY with modelProvider=gemini in settings.json"
+        },
+        "auth_file": {
+          "support": "yes",
+          "reason": "Via AGY_TOKEN file secret at ~/.gemini/antigravity-cli/antigravity-oauth-token"
+        },
+        "oauth_token": {
+          "support": "no",
+          "reason": "AGY uses file-based OAuth token, not raw token injection"
+        },
+        "vertex_ai": {
+          "support": "yes",
+          "reason": "GCP mode via ADC (GOOGLE_APPLICATION_CREDENTIALS) + GOOGLE_CLOUD_PROJECT, requires AGY CLI >= 1.1.10"
+        }
+      },
+      "mcp": {
+        "stdio": {
+          "support": ""
+        },
+        "sse": {
+          "support": ""
+        },
+        "streamable_http": {
+          "support": ""
+        },
+        "project_scope": {
+          "support": ""
+        }
+      },
+      "resume": {
+        "support": ""
+      },
+      "agent_plugins": {
+        "support": "no",
+        "reason": "Antigravity plugins need a generated manifest and mcp_config.json shim; not yet supported"
+      }
+    },
+    "created": "2026-12-03T12:41:32.850496664Z",
+    "updated": "2026-12-03T12:42:25.646536442Z",
+    "lastSeen": "2026-12-03T12:42:25.646536442Z",
+    "lastActivityEvent": "2026-12-03T12:42:22.108018Z",
+    "deletedAt": "0001-01-01T00:00:00Z",
+    "createdBy": "a1b2c3d4-e5f6-4a7b-8c9d-a0b1c2d3e402",
+    "ownerId": "a1b2c3d4-e5f6-4a7b-8c9d-a0b1c2d3e402",
+    "runtimeBrokerId": "a1b2c3d4-e5f6-4a7b-8c9d-a0b1c2d3e201",
+    "runtimeBrokerName": "Hosted Broker",
+    "taskSummary": "Security audit of src/healthcheck/core.py: SECURITY_OK",
+    "provisionedOnly": false,
+    "stateVersion": 3
+  }
+]

@@ -95,4 +95,4 @@ scion artifact publish .design/adr-001.md --version-of scion://artifact/5f1c2d3e
 
 **3. Schedules & External Delta Watcher (acordar a fábrica sem gastar tokens):**
 - **Schedules no Hub:** o Stage 03 agenda `daily-kaizen` (`0 0 * * * America/Sao_Paulo`, `00:00 BRT`, com `--wake`) para acordar o Coordinator uma vez por dia.
-- **External Delta Watcher (opt-in):** um serviço Cloud Run privado + Cloud Scheduler consulta issues do GitHub marcadas com `factory:ready` (pulando issues com `factory:hold` ou comentários do próprio bot) e acorda o Coordinator via OIDC apenas quando há trabalho real (**0 tokens** enquanto a fila está vazia).
+- **External Delta Watcher (opt-in):** um serviço Cloud Run privado + Cloud Scheduler consulta issues do GitHub marcadas com `factory:ready` (pulando issues com `factory:hold` ou comentários do próprio bot contendo `<!-- scion-factory -->`, garantindo `INV-19` sem loop de eco) e acorda o Coordinator via OIDC apenas quando há trabalho real (**0 tokens** enquanto a fila está vazia), já anexando o identificador canônico **`[work_item=issue-<N>]`** (`INV-22`) na linha de disparo.

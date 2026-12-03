@@ -1,6 +1,6 @@
 ---
 title: "Operação & Triage Dia 2"
-description: "Painel de bolso do Dia 2, tabela empírica de troubleshooting (HC-01 a Q-01) e checklist de teardown bottom-up até $0."
+description: "Painel de bolso do Dia 2, tabela empírica de troubleshooting (HC-01 a Q-02) e checklist de teardown bottom-up até $0."
 editUrl: "https://github.com/carlosmscabral/gcp-fde-factories/edit/main/docs/AGENT_AUTHORING_AND_OPERATIONS.md"
 ---
 :::note[Importante]
@@ -18,5 +18,7 @@ editUrl: "https://github.com/carlosmscabral/gcp-fde-factories/edit/main/docs/AGE
 | **`error (crashed)` / exit `137`** | OOM ou falha de processo pesado. | Tente `scion resume --force <agente>` ou isole builds pesados em `Dockerfile.customer-tester`. |
 | **`no_runtime_broker` (422)** | Reconexão temporária após restart da VM. | Aguarde 30–60 s e confira `scion runtime-broker status`. |
 | **`skill_resolution_failed`** | Skill ausente no Skill Bank ou symlink proibido. | Confira `scion skills list` e re-execute `bootstrap-hub-project.sh apply`. |
+| **Workers deletados caem em `unattributed_overhead`** | `server.hub.soft_delete_retention` não configurado no Hub (`Q02-F2`). | Rode `scion hub settings set server.hub.soft_delete_retention 168h` (ou Phase A `platform-init`). |
+| **`unit_economics` exibe `calls_only` e tokens `null`** | Harness degradou para contagem de chamadas (ex.: `agy 1.5.20`) ou modelo sem preço público GA. | Comportamento esperado e honesto (`INV-22`): use `model_calls` / `phase_calls` e nunca trate `null` como `0`. |
 
 **Teardown *bottom-up* (até `$0`, `INV-16`):** confirme `git push` de todas as branches → encerre workers → `eng-manager` → `<prefix>-coordinator` → faça backup opcional (`bootstrap-hub-project.sh backup`) → destrua Stage 02 primeiro, depois Stage 01.

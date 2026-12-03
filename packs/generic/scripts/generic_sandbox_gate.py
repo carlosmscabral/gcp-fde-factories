@@ -16,9 +16,12 @@ from typing import Any
 
 import yaml
 
-_THIS_DIR = str(pathlib.Path(__file__).resolve().parent)
-if _THIS_DIR not in sys.path:
-    sys.path.insert(0, _THIS_DIR)
+_THIS_PATH = pathlib.Path(__file__).resolve()
+_THIS_DIR = str(_THIS_PATH.parent)
+_CAND_ROOT = _THIS_PATH.parents[2] if len(_THIS_PATH.parents) > 2 else _THIS_PATH.parent
+for _cand in (_THIS_DIR, str(_CAND_ROOT), "/opt/gcp-fde"):
+    if pathlib.Path(_cand).exists() and _cand not in sys.path:
+        sys.path.insert(0, _cand)
 
 from generic_gate_runner import (  # noqa: E402
     ALLOWED_DEPLOY_TARGETS,
@@ -32,6 +35,7 @@ from generic_gate_runner import (  # noqa: E402
     run_step,
     validate_deploy_target,
 )
+from scripts.lib.kaizen_unit_economics_format import sanitize_verdict_optional_fields  # noqa: E402
 
 __all__ = [
     "ALLOWED_DEPLOY_TARGETS",
@@ -199,6 +203,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--repo", type=pathlib.Path, default=pathlib.Path("."))
     parser.add_argument("--level", type=int, choices=(1, 2), default=1)
     parser.add_argument("--pr-number", type=int, default=None, help="Optional PR number forwarded by generic-eval-runner.sh (ADV-M7).")
+    parser.add_argument("--issue-number", type=int, default=None, help="Optional tracking GitHub Issue number (ADR-023).")
+    parser.add_argument("--tokenomics-summary-json", type=pathlib.Path, default=None, help="Optional Verdict tokenomics_summary JSON (ADR-023).")
     parser.add_argument("--teardown", action="store_true", help="Run commands.teardown from --base-ref (custom/gke deploy_target).")
     parser.add_argument("--base-ref", default="", help="Read commands from git ref (e.g. origin/main) to prevent PR self-certification.")
     parser.add_argument("--config", default="", help="Optional relative or absolute path to .factory/[<prefix>/]factory.yaml.")
@@ -219,6 +225,14 @@ def main(argv: list[str] | None = None) -> int:
             config_rel=args.config,
             pr_number=args.pr_number,
         )
+        opt_fields, opt_warnings = sanitize_verdict_optional_fields(
+            args.issue_number,
+            args.tokenomics_summary_json,
+            pr_number=args.pr_number,
+        )
+        for warn in opt_warnings:
+            print(f"WARNING: {warn}", file=sys.stderr)
+        result.update(opt_fields)
     encoded = json.dumps(result, indent=2) + "\n"
     if args.out:
         args.out.parent.mkdir(parents=True, exist_ok=True)

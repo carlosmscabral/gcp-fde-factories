@@ -32,10 +32,12 @@ models:
   claude_default: claude-opus-5-5
   claude_fast: claude-sonnet-5-5
 canary:
-  run_id: HC-2026-12-01-16
-  date_brt: '2026-12-01'
-  notes: 'Live GCP qualification HC-16 (cupim, scion v0.4.0-preview.5) verified S1 +
-    S5 + S6: 3-project Landing Zone + Lite VM, real Vertex AI turn (HC16_VERTEX_OK)
-    with Track 1 scion usage in Kaizen, live Cloud Run v2 verdict PASS + forged PR-1/non-CI
-    rejection, F2-B Scheduled Out-of-Band Janitor (Cloud Scheduler OAuth2 -> Cloud Run
-    v2 Job), /opt/* immutability, fde-factory doctor live, INV-18 0 denials, $0 teardown.'
+  run_id: Q-2026-12-03-02
+  date_brt: '2026-12-03'
+  notes: 'Live GCP qualification Q-02 (cupim, scion v0.4.0-preview.5) verified S1 +
+    BM-GENERIC-01 (Pass@1 autonomous labeled pipeline: i1-dev + cross-model i1-rev-1
+    4/4 mutation probes killed + Verdict PASS with issue_number & tokenomics_summary),
+    S5 (private Delta Watcher [work_item=issue-1] + INV-19 zero echo + live scion
+    usage/list --deleted join on host & baseline container + golden fixtures C2),
+    S6 (baseline HTTP 403 + 10/10 PT + /opt/* RO + INV-18 0 denials), Q02-F1..F4
+    locked, and $0 teardown (6/6 suites FRESH).'

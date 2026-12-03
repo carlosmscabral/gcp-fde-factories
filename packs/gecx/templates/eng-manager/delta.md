@@ -8,3 +8,4 @@
 6. Suspend idle developers while blind reviews run (`scion suspend`) and delete completed reviewers after durable handoff.
 7. Never assign `gecx-deployer` or `gecx-eval-tester` SAs to coders or reviewers. Route Sandbox deploys only to `gecx-deployer` and live evals only to `gecx-eval-tester`.
 8. Merge reviewed feature branches into the feature integration branch only. Never auto-merge into `main` (human approval and `GECX Verdict Gate` remain mandatory).
+9. Propagate the parent work-item anchor on every child `scion start` by passing `--label work_item=<id> --label work_phase=<build|review|rework|security|qa|eval|deploy>` (plus `--label pr_number=<M>` when a PR exists) and naming child workers with task-scoped slugs (`[<agent_prefix>-]i<N>-dev`, `i<N>-rev-1`, `i<N>-dep`, `i<N>-eval`).

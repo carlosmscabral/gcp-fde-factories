@@ -1,6 +1,6 @@
 ---
-title: "Motor Kaizen Closed-Loop na Prática"
-description: "Walkthrough completo de uma noite do kaizen-analyst na loja-pagamentos: coleta 0-token, verificação de rollback/anti-reward-hacking, Escada de 4 Degraus, delegação Option A e gate humano."
+title: "Motor Kaizen & Unit Economics por PR"
+description: "Walkthrough completo na loja-pagamentos: coleta 0-token, atribuição de Tokenomics por PR (pr_unit_economics.py), verificação anti-reward-hacking, Escada de 4 Degraus e gate humano."
 editUrl: "https://github.com/carlosmscabral/gcp-fde-factories/edit/main/docs/AGENT_AUTHORING_AND_OPERATIONS.md"
 ---
 Fábricas de software degradam se falhas repetidas de CI, retrabalho de revisão e erros de ferramenta não forem eliminados na raiz — mas deixar um LLM lendo logs o dia inteiro queima cota e gera PRs barulhentos. Por isso nosso motor **Kaizen Closed-Loop** (`ADR-007`, `INV-11`) separa **coleta determinística (0 tokens)**, **diagnóstico governado em `--role baseline`** e **verificação automática com critério de rollback no ciclo seguinte**.
@@ -47,9 +47,42 @@ Abaixo está uma **noite completa de operação real** do `kaizen-analyst` no no
   "control_plane": { "stalled_agents": [], "limits_exceeded_agents": ["dev-pix-pr44"] },
   "github_ci": { "merged_prs": 6, "avg_review_rounds": 2.9, "failed_ci_runs": 4, "hygiene_issues_open": 1 },
   "scratchpad": { "workarounds_expiring_soon": [{ "id": "WRK-003", "component": "sw-developer", "days_remaining": 7 }] },
-  "repo_drift": { "drift_detected": true, "missing_binaries": ["mypy"] }
+  "repo_drift": { "drift_detected": true, "missing_binaries": ["mypy"] },
+  "unit_economics": {
+    "window": "7d",
+    "pricing_basis": "public_list_estimate_not_invoice",
+    "measurement_status": "measured",
+    "unattributed_overhead": { "model_calls": 34, "agent_slugs": ["sw-coordinator"] },
+    "by_work_item": [
+      {
+        "work_item": "issue-42", "issue_number": 42, "pr_numbers": [17],
+        "build_tokens": 95000, "review_tokens": 25000, "rework_tokens": 0,
+        "total_tokens": 120000, "model_calls": 28, "review_rounds": 1,
+        "rework_ratio": 0.0, "estimated_cost_usd": 0.4125
+      }
+    ]
+  }
 }
 ```
+
+## Passo 1B — Atribuição de Tokenomics por PR (`pr_unit_economics.py`, 0 Tokens)
+Tanto o `kaizen_collect.py` quanto o CLI enxuto `/opt/gcp-fde/pr_unit_economics.py` (ambos executáveis mesmo em `--role baseline` como `USER scion`!) fazem o *join* 100% determinístico de três fontes nativas:
+1. **`scion usage --since <janela> --by agent,model --limit 500 --json`** (ledger nativo do Hub quando `tokenomics.usage_ledger` está ativo; degrada sem erro para `skipped` se desligado).
+2. **`scion --format json list --deleted --count 500 --sort created --reverse`** (mapeia `agent_id` → `work_item`, `work_phase`, `pr_number`, preservando agentes encerrados durante a janela `server.hub.soft_delete_retention=168h`).
+3. **GitHub PRs (abertos e mergeados)** via `closingIssuesReferences` (de `Closes #42`), contando `review_rounds = max(reviews_github, agentes_de_review)` para refletir corretamente revisões cegas via comentário PAT.
+
+```bash
+# Gera resumo por PR em Markdown (<!-- scion-factory -->), payload opcional do Verdict e quality_metrics:
+python3 /opt/gcp-fde/pr_unit_economics.py \
+  --repo . --since auto --pr-number 17 \
+  --out-md /tmp/pr-17-economics.md \
+  --out-verdict-summary /tmp/pr-17-verdict-summary.json \
+  --out-quality-metrics /tmp/pr-17-quality.json --task-id BM-GENERIC-01 --pass-at-1
+```
+
+- **Honestidade de Medição (`null` preservado):** se o harness operar em modo `calls_only` (como observado ao vivo em `agy 1.5.20` no `Q-02`, quando o tailer SQLite detecta drift de schema) ou usar um modelo fora da tabela pública GA (`core-gcp-fde/data/model-pricing.yaml`), o coletor **nunca inventa `0` tokens nem `$0.00`** — preserva `null` em tokens/USD enquanto continua reportando `model_calls`, `phase_calls` e `rework_call_ratio`.
+- **Aviso Obrigatório de Preço:** todo valor em USD calculado por `core-gcp-fde/data/model-pricing.yaml` carrega `pricing_basis: "public_list_estimate_not_invoice"` — trata-se exclusivamente de estimativa baseada em **preço público de lista do Vertex AI**, nunca da fatura real ou de acordos comerciais do cliente no Cloud Billing.
+- **Não-Bloqueante no Verdict Gate (`INV-22`) & Zero Loop de Eco (`INV-19`):** `issue_number` e `tokenomics_summary` em `schemas/verdict.schema.json` são opcionais e informativos (telemetria malformada emite aviso e é descartada sem jamais quebrar a verificação de integridade do PR), e o comentário Markdown sempre abre com `<!-- scion-factory -->` para que o Delta Watcher ignore o próprio comentário.
 
 ## Passo 2 — Checagem Closed-Loop Primeiro (`kaizen_verifier.py` + Anti-Reward-Hacking)
 A **primeira obrigação** do `kaizen-analyst` é ler `proposal_verifications` antes de propor qualquer novidade:

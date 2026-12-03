@@ -113,7 +113,7 @@ export default defineConfig({
           items: [
             { label: 'Setup via AI Coding Agent (/grill-me)', slug: 'plataforma/onboarding-ai-agent' },
             { label: 'Conceitos, Packs & Fluxo SEP', slug: 'plataforma/conceitos-e-packs' },
-            { label: 'Motor Kaizen na Prática', slug: 'plataforma/kaizen-na-pratica' },
+            { label: 'Motor Kaizen & Unit Economics por PR', slug: 'plataforma/kaizen-na-pratica' },
             { label: 'Operação & Triage Dia 2', slug: 'plataforma/operacao-e-triage' },
           ],
         },
@@ -133,7 +133,7 @@ export default defineConfig({
         {
           label: 'Referência & Dashboards',
           items: [
-            { label: 'Glossário, Prefixos & Ledger HC-01–16 & Q-01', slug: 'referencia/glossario-e-prefixos' },
+            { label: 'Glossário, Prefixos & Ledger HC-01–16 & Q-01–02', slug: 'referencia/glossario-e-prefixos' },
             { label: 'ADRs, Invariantes & Dashboards', slug: 'referencia/guias-e-adrs' },
           ],
         },

@@ -7,7 +7,8 @@ description: Closed-loop Kaizen diagnostics using 0-token telemetry, 4-step inte
 
 ## 1. Run 0-Token Telemetry Collection and Verify Prior Proposals First
 - Verify `/opt/gcp-fde/kaizen_collect.py` exists. If it is absent, report `blocked` and stop immediately.
-- Run `python3 /opt/gcp-fde/kaizen_collect.py --repo . --history-dir .factory/kaizen/snapshots --out /scion-volumes/scratchpad/kaizen-snapshot.json` (automatically collects native `scion usage --since 7d --json` Track 1 token telemetry when `tokenomics.usage_ledger` is active).
+- Run `python3 /opt/gcp-fde/kaizen_collect.py --repo . --history-dir .factory/kaizen/snapshots --out /scion-volumes/scratchpad/kaizen-snapshot.json` (automatically collects native `scion usage --since 7d --json` Track 1 token telemetry and per-PR `unit_economics.by_work_item` rollups when `tokenomics.usage_ledger` is active).
+- Inspect `unit_economics.by_work_item` and `unit_economics.unattributed_overhead` alongside `hub_metrics` to spot high-rework PRs, unlabeled child spawns, and cost trends (always preserving `null` for unmeasured token buckets and labeling USD values as public list estimates).
 - Inspect `proposal_verifications` FIRST before proposing new changes. Surface every `rollback_triggered` or `invalidated_regression` item at the top of the report with its exact `revert_command`.
 - Tag every PR implementing a Kaizen proposal with `Kaizen-Ref: <proposal_id>` in the PR body or commit trailer so the next cycle measures it automatically.
 - source: https://github.com/GoogleCloudPlatform/scion

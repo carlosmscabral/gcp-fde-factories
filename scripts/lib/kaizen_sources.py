@@ -176,21 +176,15 @@ def _count_json_items(cmd: list[str], run_cmd: RunCmdFn) -> int | None:
 
 
 def collect_control_plane(
-    hub_url: str,
-    run_cmd: RunCmdFn = default_run_cmd,
+    hub_url: str, run_cmd: RunCmdFn = default_run_cmd, project_id: str = "",
 ) -> tuple[str, dict[str, Any], list[str], list[str]]:
     """Inspects live Scion agents, stalls, limits_exceeded flags, artifacts, and decisions."""
-    empty = {
-        "agent_count": 0,
-        "stalled_agents": [],
-        "limits_exceeded_agents": [],
-        "artifacts_count": None,
-        "decisions_count": None,
-    }
+    empty = {"agent_count": 0, "stalled_agents": [], "limits_exceeded_agents": [], "artifacts_count": None, "decisions_count": None}
     if not hub_url:
         return "skipped", empty, [], []
 
-    rc, out, err = run_cmd(["scion", "--format", "json", "list", "--hub", hub_url], None)
+    list_cmd = ["scion", "--format", "json", "list", "--hub", hub_url] + (["--project", project_id] if project_id else [])
+    rc, out, err = run_cmd(list_cmd, None)
     if rc == 127:
         return "skipped", empty, [], []
     if rc != 0:
