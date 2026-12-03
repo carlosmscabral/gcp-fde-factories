@@ -29,7 +29,7 @@ Run shift-left CI (`L0`–`L1`) and live GCP qualification campaigns (`L2`–`L3
 3. **Cloud Build least-privilege flags:** Always submit builds with `options.logging: CLOUD_LOGGING_ONLY`, explicit `--gcs-source-staging-dir`, and the dedicated builder SA (`release_builder` in hub, `sandbox_builder` in sandbox — never `sandbox_deployer` and never the default Compute SA). Do not use BuildKit heredocs (`RUN cat <<'PY'`) inside `gcr.io/cloud-builders/docker` Dockerfiles.
 4. **IAP SSH tunnel port:** Forward local `127.0.0.1:18080:127.0.0.1:8080` to avoid colliding with any local workstation Hub on port `8080`.
 5. **Scion Hub OIDC auth:** Export **only** `SCION_HUB_TOKEN="$(gcloud auth print-identity-token)"` and explicitly run `unset SCION_AUTH_TOKEN` (setting `SCION_AUTH_TOKEN` forces Agent-JWT mode and fails with `401 invalid_token`).
-6. **IAM impersonation propagation:** After granting temporary `roles/iam.serviceAccountTokenCreator` in an ephemeral sandbox project, poll `gcloud auth print-access-token --impersonate-service-account=...` up to `10 x 6s` before running `scripts/verify-verdict.py --require-live`.
+6. **IAM impersonation propagation:** After granting temporary `roles/iam.serviceAccountTokenCreator` in an ephemeral sandbox project, poll `gcloud auth print-access-token --impersonate-service-account=...` up to `30 x 10s` before running `scripts/verify-verdict.py --require-live`. A new TokenCreator grant took about 150 s to propagate in `Q04-A-F2`, so a `10 x 6s` poll is too short.
 
 ## 3. Tiered Qualification Gates (`L0`–`L3` & `S1`–`S6`)
 
