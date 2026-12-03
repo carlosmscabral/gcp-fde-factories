@@ -7,7 +7,7 @@
 > [!TIP]
 > **Separação de Documentos e Ferramentas:** Este guia é a **especificação canônica** de APIs, Service Accounts, Custom Roles, Org Policies e FinOps. Para o catálogo empírico de sintomas e troubleshooting (`HC-01` a `HC-16`), consulte [deploy/ENTERPRISE_PREREQUISITES.md](../deploy/ENTERPRISE_PREREQUISITES.md). Para gerar um pedido de acesso mínimo sob medida e `stage01.suggested.tfvars` a partir do seu perfil `/grill-me`, execute `fde-factory prereqs --profile <draft.yaml> --out-dir ./prereqs` e audite os projetos com `fde-factory doctor`.
 >
-> **Walkthrough Interativo de Arquitetura GCP:** Abra [gcp-factory-architectures.html](gcp-factory-architectures.html) no navegador para inspecionar passo a passo cada serviço GCP, fronteira de projeto/IAM, VPC/IAP e fluxo de rede nos 3 setups suportados (**2-Project Generic No-Sandbox**, **3-Project Lite VM + Sandbox ADK/GECX** e **3-Project HA GKE**).
+> **Walkthrough Interativo de Arquitetura GCP:** Abra [gcp-factory-architectures.html](gcp-factory-architectures.html) no navegador para inspecionar passo a passo **onde roda o Scion Hub, o Runtime Broker e os containers/pods de harness**, filtrar **Scion Core vs. Inovações FDE vs. GCP** e comparar as 4 visões (**0 · Scion Core + FDE X-Ray**, **1 · 2-Project Lite VM (CI-Only)**, **2 · 3-Project Lite VM + Sandbox** e **3 · 3-Project Enterprise HA GKE**).
 
 ---
 
