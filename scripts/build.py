@@ -11,7 +11,11 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
 from scripts.lib.budget_engine import check_context_budget, check_workarounds_ttl
-from scripts.lib.compat_checks import check_all_schemas_valid, check_cross_pack_compat_parity
+from scripts.lib.compat_checks import (
+    check_all_schemas_valid,
+    check_cross_pack_compat_parity,
+    check_upstream_pin_consistency,
+)
 from scripts.lib.io_utils import load_json, load_yaml
 from scripts.lib.lock_verifier import scan_for_floating_uris, verify_skills_lock
 from scripts.lib.release_kit import build_release_kit
@@ -92,6 +96,7 @@ def run_check(pack_rel: str) -> int:
         )
     )
     errors.extend(check_cross_pack_compat_parity(REPO_ROOT))
+    errors.extend(check_upstream_pin_consistency(REPO_ROOT))
 
     toolchain_path = pack_dir / "toolchain-manifest.json"
     if toolchain_path.exists():

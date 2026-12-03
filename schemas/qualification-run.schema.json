@@ -187,14 +187,14 @@
       "required": ["task_id", "pass_at_1", "first_pass_verdict_rate_pct", "review_rounds", "verdict_level"],
       "additionalProperties": false,
       "properties": {
-        "task_id": { "type": "string", "minLength": 1 },
+        "task_id": { "type": "string", "pattern": "^BM-(GENERIC|ADK|GECX)-\\d{2}$" },
         "pass_at_1": { "type": "boolean" },
         "first_pass_verdict_rate_pct": { "type": "number", "minimum": 0, "maximum": 100 },
         "review_rounds": { "type": "integer", "minimum": 0 },
         "wall_clock_min": { "type": "number", "minimum": 0 },
         "tokens_total": { "type": "integer", "minimum": 0 },
         "cost_usd": { "type": "number", "minimum": 0 },
-        "verdict_level": { "type": "string", "minLength": 1 }
+        "verdict_level": { "type": "string", "enum": ["offline-verified", "live-gcp-verified"] }
       }
     }
   }

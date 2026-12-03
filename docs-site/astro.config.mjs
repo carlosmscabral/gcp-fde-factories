@@ -126,6 +126,7 @@ export default defineConfig({
             { label: 'Enterprise Prerequisites', slug: 'guias/enterprise-prerequisites' },
             { label: 'Invariantes Arquiteturais', slug: 'guias/invariantes' },
             { label: 'Hillclimbing Charter', slug: 'guias/hillclimbing-charter' },
+            { label: 'Upgrades & Destilação', slug: 'guias/upgrade-and-maintenance' },
             { label: 'Índice de ADRs', slug: 'guias/adrs' },
           ],
         },

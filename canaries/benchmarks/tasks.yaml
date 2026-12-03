@@ -1,0 +1,58 @@
+# Versioned Phase 2 Agent Quality Benchmark Catalog (ADR-022 / HILLCLIMBING_CHARTER.md §6).
+# Provides deterministic, clean-room tasks to measure pass@1, first-pass Verdict rate,
+# review rounds, wall-clock duration, and zero-token Scion usage across releases.
+schema_version: "1"
+targets:
+  first_pass_verdict_rate_pct_min: 85
+  review_rounds_max: 2
+
+tasks:
+  - task_id: "BM-GENERIC-01"
+    pack: "generic"
+    suite: "S1"
+    title: "Add deterministic healthcheck endpoint and unit test without breaking existing routes"
+    expected_verdict_level: "offline-verified"
+    max_wall_clock_min: 15
+    prompt: >-
+      Implement a pure Python helper `check_service_health(checks: dict[str, bool]) -> dict`
+      returning `{"status": "ok" | "degraded", "failing": [...]}` with sorted failing keys,
+      add pytest unit tests covering healthy, degraded, and empty inputs, and open a PR passing
+      lint, pytest, and `generic_sandbox_gate.py`.
+    acceptance_checks:
+      - "pytest passes with >= 3 new unit tests"
+      - "ruff / lint passes cleanly"
+      - "generic_sandbox_gate.py emits offline-verified verdict"
+      - "Zero modifications to protected evals/ or CI workflow files"
+
+  - task_id: "BM-ADK-01"
+    pack: "adk"
+    suite: "S2"
+    title: "Add deterministic order-status tool with ADK unit tests and live Vertex AI Agent Engine smoke"
+    expected_verdict_level: "live-gcp-verified"
+    max_wall_clock_min: 25
+    prompt: >-
+      Add a pure deterministic tool `lookup_shipment_eta(tracking_id: str) -> dict` to the
+      scaffolded ADK agent returning status and ETA days for known IDs and a structured error
+      for unknown IDs, register it on `root_agent`, add unit tests in `tests/`, and pass
+      `adk_sandbox_gate.py` including `l2:agent-engine-remote-smoke`.
+    acceptance_checks:
+      - "pytest tests/ passes offline"
+      - "Dockerfile-first Agent Engine or Cloud Run deploy succeeds under sandbox_deployer SA"
+      - "l2:agent-engine-remote-smoke or authenticated /run turn succeeds as sandbox_evaluator SA"
+      - "scripts/verify-verdict.py --require-live exits 0"
+
+  - task_id: "BM-GECX-01"
+    pack: "gecx"
+    suite: "S3"
+    title: "Add deterministic GECX callback guard and pass live CES v1beta runSession evaluation"
+    expected_verdict_level: "live-gcp-verified"
+    max_wall_clock_min: 25
+    prompt: >-
+      Add a deterministic `before_tool_callback` guard rejecting malformed order IDs without
+      leaking PII, add callback unit tests under `evals/callback_tests/`, deploy via
+      `gecx-deployer`, and pass live CES `v1beta runSession` verification as `gecx-eval-tester`.
+    acceptance_checks:
+      - "cxas --no-input lint and test-callbacks pass offline"
+      - "Live CES v1beta runSession returns HTTP 200 with expected tool response"
+      - "scripts/verify-verdict.py --require-live exits 0"
+      - "Sandbox Janitor deletes ephemeral [CI] CES app cleanly"

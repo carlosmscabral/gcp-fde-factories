@@ -33,6 +33,13 @@ from scripts.lib.onboard_summary import (
     render_blueprint_markdown,
     render_scan_sanity_check_markdown,
 )
+from scripts.lib.onboard_tui import (
+    bind_reviewed_hazard_digests,
+    confirm_interactive_emit,
+    render_diff_preview,
+    run_onboarding_wizard,
+    supports_ansi_color,
+)
 
 
 def _resolve_toolchain_manifest(explicit: pathlib.Path | None, pack: str | None) -> pathlib.Path | None:
@@ -98,10 +105,28 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p_emit.add_argument("--force-knowledge", action="store_true", help="Overwrite existing .factory/knowledge/* files.")
     p_emit.add_argument("--replace-existing", action="store_true", help="Overwrite Day-2 values in existing factory.yaml with explicit draft values.")
     p_emit.add_argument("--dry-run", action="store_true", help="Preview unified diffs without writing any files.")
+    p_emit.add_argument("--preview", action="store_true", help="Render human-readable brownfield diff previews (with ANSI colors on TTY).")
+    p_emit.add_argument("--interactive", action="store_true", help="Show rendered diff preview and prompt before writing files.")
+    p_emit.add_argument("--no-color", action="store_true", help="Disable ANSI color codes in rendered diff previews.")
     p_emit.add_argument("--pr", action="store_true", help="Commit emitted files on a branch, push origin, and open a PR via gh.")
     p_emit.add_argument("--acknowledge-workspace-hazards", action="store_true", help="Confirm untrusted workspace hooks/MCP were reviewed and neutralized.")
     p_emit.add_argument("--json", action="store_true", help="Emit JSON output (default behavior).")
     p_emit.add_argument("--schema", type=pathlib.Path, default=REPO_ROOT / "schemas" / "factory-profile.schema.json")
+
+    p_wiz = sub.add_parser("wizard", help="Interactive TUI wizard composing scan, Blueprint Summary, diff preview, and emit.")
+    p_wiz.add_argument("--repo", type=pathlib.Path, required=True)
+    p_wiz.add_argument("--pack", choices=("adk", "gecx", "generic"), default=None)
+    p_wiz.add_argument("--roster-preset", choices=("lean", "full"), default="lean")
+    p_wiz.add_argument("--toolchain-manifest", type=pathlib.Path, default=None)
+    p_wiz.add_argument("--pack-image", default="")
+    p_wiz.add_argument("--confirmed-by", default="", help="Human PO or engineer provenance for confirmed_by.")
+    p_wiz.add_argument("--mission", default="", help="Optional factory mission string.")
+    p_wiz.add_argument("--force-knowledge", action="store_true")
+    p_wiz.add_argument("--replace-existing", action="store_true")
+    p_wiz.add_argument("--pr", action="store_true", help="Open onboarding PR when used with --yes.")
+    p_wiz.add_argument("--yes", action="store_true", help="Accept inferred defaults without interactive prompts (aborts on blocking hazards).")
+    p_wiz.add_argument("--no-color", action="store_true")
+    p_wiz.add_argument("--schema", type=pathlib.Path, default=REPO_ROOT / "schemas" / "factory-profile.schema.json")
 
     p_kp = sub.add_parser("kp-check")
     p_kp.add_argument("--repo", type=pathlib.Path, required=True)
@@ -185,6 +210,31 @@ def main(argv: list[str] | None = None) -> int:
                 print(encoded, end="")
             return 0
 
+        if args.cmd == "wizard":
+            if not args.repo.is_dir():
+                raise ValueError(f"Repository directory does not exist: {args.repo}")
+            tc_manifest = _resolve_toolchain_manifest(args.toolchain_manifest, args.pack)
+            use_color = supports_ansi_color(sys.stderr, force=False if args.no_color else None)
+            outcome = run_onboarding_wizard(
+                args.repo,
+                pack=args.pack,
+                roster_preset=args.roster_preset,
+                toolchain_manifest=tc_manifest,
+                pack_image=args.pack_image,
+                schema_path=args.schema,
+                force_knowledge=args.force_knowledge,
+                replace_existing=args.replace_existing,
+                color=use_color,
+                auto_yes=args.yes,
+                open_pr=args.pr,
+                confirmed_by=args.confirmed_by,
+                mission=args.mission,
+            )
+            print(json.dumps(outcome, indent=2))
+            if outcome["status"] == "applied":
+                return 0
+            return 1 if outcome["status"] == "pr_failed" else 2
+
         profile = load_yaml(args.profile)
         if not isinstance(profile, dict):
             raise ValueError(f"Profile must be a YAML mapping: {args.profile}")
@@ -210,24 +260,56 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(report, indent=2))
             return 0 if report["ready"] else 1
 
+        preview_stream = sys.stderr if args.interactive else sys.stdout
+        use_color = supports_ansi_color(preview_stream, force=False if args.no_color else None)
+        ack_hazards = args.acknowledge_workspace_hazards
+        open_pr = args.pr
+        emit_profile = profile
+        if args.interactive and not args.dry_run:
+            preview_report = emit_layer3_overlay(
+                args.repo,
+                profile,
+                args.pack_image,
+                args.schema,
+                force_knowledge=args.force_knowledge,
+                dry_run=True,
+                acknowledge_hazards=ack_hazards,
+                replace_existing=args.replace_existing,
+            )
+            decision, reviewed_digests = confirm_interactive_emit(
+                preview_report, color=use_color, allow_pr=True, default_pr=args.pr
+            )
+            if decision == "abort":
+                print(json.dumps({"ok": False, "aborted": True, "reason": "operator_declined"}, indent=2))
+                return 2
+            if reviewed_digests:
+                emit_profile = bind_reviewed_hazard_digests(profile, reviewed_digests)
+            # Interactive operator consent strictly governs local vs PR write (M7).
+            open_pr = decision == "pr"
+
         result = emit_layer3_overlay(
             args.repo,
-            profile,
+            emit_profile,
             args.pack_image,
             args.schema,
             force_knowledge=args.force_knowledge,
             dry_run=args.dry_run,
-            acknowledge_hazards=args.acknowledge_workspace_hazards,
+            acknowledge_hazards=ack_hazards,
             replace_existing=args.replace_existing,
         )
-        if args.pr and args.dry_run:
+        if open_pr and args.dry_run:
             result["pr_landing"] = {"status": "skipped", "reason": "dry_run"}
-        elif args.pr:
-            base_branch = str((profile.get("git_flow") or {}).get("base_branch") or "main")
-            result["pr_landing"] = open_onboarding_pr(args.repo.resolve(), str(profile["slug"]), base_branch, result["emitted_files"])
-        print(json.dumps(result, indent=2))
-        if args.dry_run and result.get("blocking_hazards") and not args.acknowledge_workspace_hazards:
+        elif open_pr:
+            base_branch = str((emit_profile.get("git_flow") or {}).get("base_branch") or "main")
+            result["pr_landing"] = open_onboarding_pr(args.repo.resolve(), str(emit_profile["slug"]), base_branch, result["emitted_files"])
+        if args.dry_run and args.preview and not args.json:
+            print(render_diff_preview(result, color=use_color), end="")
+        else:
+            print(json.dumps(result, indent=2))
+        if args.dry_run and result.get("blocking_hazards") and not ack_hazards:
             return 2
+        if open_pr and (result.get("pr_landing") or {}).get("status") in ("failed", "committed_push_failed", "pushed_pr_failed"):
+            return 1
         return 0
     except (OSError, ValueError, yaml.YAMLError) as exc:
         print(json.dumps({"ok": False, "error": str(exc)}, indent=2))

@@ -158,7 +158,7 @@ def test_coverage_freshness_matrix_and_ledger_schema_v2(tmp_path) -> None:
         },
         "teardown": {"residual_usd": 0.0, "verified": True},
         "quality_metrics": {
-            "task_id": "canary-adk-retry",
+            "task_id": "BM-ADK-01",
             "pass_at_1": True,
             "first_pass_verdict_rate_pct": 100.0,
             "review_rounds": 1,
