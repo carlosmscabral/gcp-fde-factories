@@ -206,3 +206,21 @@ exit 0
     assert probe_res.returncode == 1
     smoke_text = smoke_sh.read_text(encoding="utf-8")
     assert "if touch" in smoke_text and "Writable protected directory" in smoke_text
+
+
+@pytest.mark.regression("Q04-B-F2")
+def test_q04_b_f2_coordinators_spawn_children_outside_git_checkout() -> None:
+    """Coordinators must run child scion start outside the Git checkout (WK-007).
+
+    Scion v0.4.0-preview.5 runs a git >= 2.48.0 worktree preflight when scion start runs inside
+    /workspace. The Debian trixie runtime image ships git 2.47.3, so the first spawn failed live.
+    """
+    for pack in ("generic", "adk", "gecx", "_template-pack"):
+        delta = (REPO_ROOT / f"packs/{pack}/templates/coordinator/delta.md").read_text(encoding="utf-8")
+        assert "(cd /tmp && scion start ...)" in delta, pack
+        assert "git >= 2.48.0" in delta, pack
+        assert "WK-007" in delta, pack
+    wk = yaml.safe_load((REPO_ROOT / "WORKAROUNDS.yaml").read_text(encoding="utf-8"))
+    entry = next(item for item in wk["workarounds"] if item["id"] == "WK-007")
+    assert entry["component"].startswith("scion==")
+    assert "2.48.0" in entry["reason"] and "/tmp" in entry["mitigation"]

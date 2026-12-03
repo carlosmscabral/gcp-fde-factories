@@ -168,7 +168,7 @@ def test_upstream_sync_guards_partial_artifacts_downgrades_baselines_and_redirec
 
     # L7: Workaround match must use exact package prefix, never substring.
     assert find_impacted_workarounds(repo, ["agent-team"]) == []
-    assert {w["id"] for w in find_impacted_workarounds(repo, ["scion"])} == {"WK-003", "WK-004", "WK-006"}
+    assert {w["id"] for w in find_impacted_workarounds(repo, ["scion"])} == {"WK-003", "WK-004", "WK-006", "WK-007"}
 
     # L12: Cross-host redirect must strip Authorization header.
     import urllib.request
