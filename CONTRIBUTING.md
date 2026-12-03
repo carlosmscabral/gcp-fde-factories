@@ -31,6 +31,8 @@ done
 .venv/bin/python canaries/scion/check_cli_contract.py
 .venv/bin/python canaries/gecx/check_cli_contract.py
 .venv/bin/python canaries/adk/check_ge_contract.py
+.venv/bin/python canaries/benchmarks/check_benchmark_catalog.py
+.venv/bin/python scripts/sync-upstreams.py --check
 .venv/bin/python scripts/render-hillclimbing-report.py --check
 terraform fmt -check -recursive deploy/
 for d in deploy/01-landing-zone deploy/02-factory-runtime/lite-vm deploy/02-factory-runtime/ha-gke; do

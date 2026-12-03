@@ -1,4 +1,4 @@
-# Closed compatibility matrix for packs/generic (v0.6.0).
+# Closed compatibility matrix for packs/generic (v0.8.0).
 # bootstrap-hub-project.sh rejects any Hub whose scion version is not in scion.tested.
 schema_version: '1'
 pack: generic
@@ -32,11 +32,10 @@ models:
   claude_default: claude-opus-5-5
   claude_fast: claude-sonnet-5-5
 canary:
-  run_id: HC-2026-11-28-15
-  date_brt: '2026-11-28'
-  notes: 'Live GCP sandbox HC-15 verified on 2-project no-Sandbox Landing Zone (enable_sandbox_project=false,
-    74 TF resources) + Lite Single-VM (scion v0.4.0-preview.4): Phase A platform-init
-    (1x), 212 ms zero-jsonschema Tier-A scan, dual monorepo factories (api lean 5-role
-    + custom Dockerfile.customer verified under --network=none, web full agent-team
-    existing_hub=true), concurrent coordinators, sibling daily-kaizen schedules, L1
-    offline-verified gates, INV-18 0 denials, $0 teardown.'
+  run_id: HC-2026-12-01-16
+  date_brt: '2026-12-01'
+  notes: 'Live GCP qualification HC-16 (cupim, scion v0.4.0-preview.5) verified S1 +
+    S5 + S6: 3-project Landing Zone + Lite VM, real Vertex AI turn (HC16_VERTEX_OK)
+    with Track 1 scion usage in Kaizen, live Cloud Run v2 verdict PASS + forged PR-1/non-CI
+    rejection, F2-B Scheduled Out-of-Band Janitor (Cloud Scheduler OAuth2 -> Cloud Run
+    v2 Job), /opt/* immutability, fde-factory doctor live, INV-18 0 denials, $0 teardown.'

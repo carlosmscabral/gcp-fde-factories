@@ -174,3 +174,17 @@ def check_iam_inventory(base: list[str], projects: dict[str, str], items: list[d
             missing = [x for x in dict.fromkeys(expected) if x not in existing]
             out_checks.append(make_check(f"{check_prefix}:{pid}", "fail" if missing else "pass", f"Missing {noun} on {pid}: {missing}" if missing else f"All expected {noun} present on {pid}."))
     return out_checks
+
+
+def is_remote_hub_local_docker_only_fail(parsed: dict[str, Any]) -> bool:
+    """Returns True when a remote Hub is healthy and only local workstation Docker failed (Q01-F2)."""
+    plat = parsed.get("platformHealth") if isinstance(parsed.get("platformHealth"), dict) else {}
+    if str(plat.get("status") or "").lower() != "pass":
+        return False
+    for sec_key in ("platformHealth", "hubHealth", "general"):
+        sec = parsed.get(sec_key) if isinstance(parsed.get(sec_key), dict) else {}
+        if any(str(c.get("status") or "").lower() == "fail" for c in (sec.get("checks") or []) if isinstance(c, dict)):
+            return False
+    rt = parsed.get("runtime") if isinstance(parsed.get("runtime"), dict) else {}
+    rt_fails = [c for c in (rt.get("checks") or []) if isinstance(c, dict) and str(c.get("status") or "").lower() == "fail"]
+    return bool(rt_fails) and all(str(c.get("name") or "").lower() == "docker" for c in rt_fails)

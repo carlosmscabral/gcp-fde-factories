@@ -88,7 +88,7 @@ Follow the skill core-gcp-fde/skills/factory-onboard/SKILL.md to configure an au
    - **Block 1 — Product Owner (4 questions):** 1-sentence mission and non-goals, pack (`generic`/`adk`/`gecx`) and scope (full repo or monorepo subdir), team preset (**`lean` with 5 roles** default vs. `full` with 15–16 roles), invariants + Wave-1 tasks, and autonomy/intake (`factory:ready`).
    - **Block 2 — Engineering (4 questions pre-filled from CI):** confirm `build`/`lint`/`test`/`e2e`, extra tools in `.factory/Dockerfile.customer`, GCP boundary + per-role model/`thinking_level` + cost limits, and active/excluded skills + workspace hazard review.
 3. **HARD GATE — Blueprint Summary & free adjustment loop:** before writing a single byte to your repository, the agent stops and displays the consolidated **Blueprint Summary** (roles, models, cost limits, skills, emitted files, and Scion platform defaults). You can adjust anything before approving — the agent proceeds only after explicit human sign-off (`confirmed_by`).
-4. **Validated PR (`fail-closed`):** emits one unified `.factory/[<prefix>/]factory.yaml`, a surgical `<= 6 KB` block in `AGENTS.md` plus an `@AGENTS.md` bridge in `CLAUDE.md`, runs unified validation, and opens the PR without overwriting legacy repository conventions.
+4. **Validated PR (`fail-closed`) with diff preview:** emits one unified `.factory/[<prefix>/]factory.yaml`, a surgical `<= 6 KB` block in `AGENTS.md` plus an `@AGENTS.md` bridge in `CLAUDE.md`, supports rendered diff previews (`emit --dry-run --preview` or TUI `factory_onboard.py wizard`), runs unified validation, and opens the PR without overwriting legacy repository conventions.
 5. **Merge → Supervised standby (`1 Hub → N Factories`):**
    - **Phase A (1× per organization or environment):** Terraform provisions the Landing Zone + private Hub (`lite-vm` or `ha-gke`) and locks global governance (see [docs/PLATFORM_HUB_SETUP.md](docs/PLATFORM_HUB_SETUP.md)).
    - **Phase B (N× on the same Hub):** after the PR merges, the repository reconciles onto the Hub (even from Dockerless workstations), receives per-project cost caps, and starts the Coordinator in **supervised standby** — waiting for `"Approved, start Wave-1"` or a `factory:ready` issue.
@@ -100,7 +100,7 @@ Consolidated output shown at the **HARD GATE** before writing any file to `payme
 
 ```markdown
 # Factory Blueprint Summary (`payments-service`)
-- Pack: `generic@0.6.0` | Mode: `sandbox-direct` | Deploy: `cloud-run` | Autonomy: `supervised`
+- Pack: `generic@0.8.0` | Mode: `sandbox-direct` | Deploy: `cloud-run` | Autonomy: `supervised`
 - Agent Limits: `max_duration=2h` | `max_turns=60` | `max_model_calls=150` | `auto_suspend_idle=true`
 - Kaizen Schedule: `enabled=true` | `0 0 * * *` (`America/Sao_Paulo`, 00:00 BRT) -> `sw-coordinator`
 ```
@@ -227,15 +227,16 @@ Idle agents run with `auto_suspend_idle: true`, the **External Delta Watcher** p
 | **[📖 Docs Site (Astro Starlight)](https://carlosmscabral.github.io/gcp-fde-factories/)** | Searchable documentation site (`docs-site/`) published on GitHub Pages with guides, ADRs, Invariants, and 17 diagrams/UI mockups (PT-BR). |
 | **[🎓 Full Didactic Guide (0 → 100)](docs/AGENT_AUTHORING_AND_OPERATIONS.md)** | Single-file edition (12 chapters + 16 diagrams): Scion fundamentals, agent X-ray (`dev-pix`), Split-SA security, AI Coding Agent onboarding, and Day 2 (PT-BR). |
 | **[🛠️ Hands-On Walkthrough (Zero → `$0` Teardown)](docs/HANDS_ON_WALKTHROUGH.md)** | Step-by-step live GCP guide for `generic`, `adk`, and `gecx`, paired with `./scripts/hands-on-walkthrough.sh`. |
-| **[🏢 Platform Hub Setup (`1 Hub → N Factories`)](docs/PLATFORM_HUB_SETUP.md)** | Phase A (`platform-init`, 1×) vs. Phase B (`apply`, N×) separation and multi-factory isolation on a shared Hub. |
+| **[🏢 Platform Hub Setup (`1 Hub → N Factories`)](docs/PLATFORM_HUB_SETUP.md)** | Phase A (`platform-init`, 1×) vs. Phase B (`apply`, N×) separation, `fde-factory prereqs`/`doctor`, and multi-factory isolation on a shared Hub. |
+| **[🔄 Upgrades, Upstream Sync & Distillation](docs/UPGRADE_AND_MAINTENANCE.md)** | `fde-factory sync-upstreams` automation, weekly Drift Watch, two-stage promotion (`L0`–`L3`), and Kaizen `[CATALOG-CANDIDATE]` distillation. |
 | **[🗺️ GCP Architectures (Interactive HTML Walkthrough)](https://carlosmscabral.github.io/gcp-fde-factories/interactive/gcp-factory-architectures.html)** | Interactive step-by-step visual guide comparing 2-Project No-Sandbox, 3-Project Lite VM + Sandbox, and Enterprise HA GKE. |
 
 ### Architecture, Governance & Live Evidence
 | Resource | Description |
 | :--- | :--- |
-| **[🔐 Landing Zone & Org Policies](docs/CUSTOMER_LANDING_ZONE_REQUIREMENTS.md)** | 3/2/1-project topologies, API matrix, Custom Roles, Split-SA, and [Enterprise Checklist](deploy/ENTERPRISE_PREREQUISITES.md). |
-| **[📐 21 Architecture Decision Records (`ADR-001`–`ADR-021`)](docs/adr/README.md)** | Traceable decisions across IAM, Vertex AI, native ADK, Wave-2 onboarding, Delta Watcher, container lockdown, and upstream-first FinOps. |
-| **[⚖️ 21 Architectural Invariants (`INV-01`–`INV-21`)](docs/INVARIANTS.md)** | Verifiable contracts linking ADRs, enforcing code paths, and automated tests. |
-| **[🏔️ Hillclimbing Qualification (`HC-01`–`HC-16`)](docs/HILLCLIMBING_CHARTER.md)** | 16 live GCP campaigns with `$0` residual ([Interactive HTML Dashboard](https://carlosmscabral.github.io/gcp-fde-factories/interactive/hillclimbing-dashboard.html)). |
+| **[🔐 Landing Zone & Org Policies](docs/CUSTOMER_LANDING_ZONE_REQUIREMENTS.md)** | 3/2/1-project topologies, API matrix, Custom Roles, Split-SA, `fde-factory prereqs`, and [Enterprise Checklist](deploy/ENTERPRISE_PREREQUISITES.md). |
+| **[📐 22 Architecture Decision Records (`ADR-001`–`ADR-022`)](docs/adr/README.md)** | Traceable decisions across IAM, Vertex AI, native ADK, Wave-2 onboarding, Delta Watcher, container lockdown, upstream-first FinOps, and the `L0`–`L3` pyramid (`ADR-022`). |
+| **[⚖️ 21 Architectural Invariants (`INV-01`–`INV-21`)](docs/INVARIANTS.md)** | Verifiable contracts linking ADRs, enforcing code paths, and automated domain test suites. |
+| **[🏔️ Tiered Qualification & Hillclimbing (`HC-01`–`HC-16` & `Q-01`)](docs/HILLCLIMBING_CHARTER.md)** | `L0`–`L3` pyramid, `$0` `L1` smoke (`scripts/ci-l1-smoke.sh`), `S1`–`S6` Freshness Matrix (`6/6 FRESH`), Phase 2 benchmarks (`canaries/benchmarks/tasks.yaml`, `BM-ADK-01` Pass@1), and 17 live GCP campaigns with `$0` residual ([Interactive HTML Dashboard](https://carlosmscabral.github.io/gcp-fde-factories/interactive/hillclimbing-dashboard.html)). |
 | **[🧪 Contributing & Local Validation (`CONTRIBUTING.md`)](CONTRIBUTING.md)** | Local `uv` + `build.sh` setup, offline test suite execution, offline Release Kit packaging, and local Docs Site build. |
 | **Repository Layers** | [`core-gcp-fde/`](core-gcp-fde/README.md) · [`deploy/`](deploy/README.md) · [`schemas/`](schemas/README.md) · [`canaries/`](canaries/README.md) · [`docs/specs/`](docs/specs/SPEC_KAIZEN_AND_BROWNFIELD_ONBOARDING.md) |

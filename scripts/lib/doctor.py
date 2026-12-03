@@ -19,6 +19,7 @@ from scripts.lib.budget_engine import check_workarounds_ttl
 from scripts.lib.compat_checks import check_cross_pack_compat_parity
 from scripts.lib.doctor_delta import compute_shared_hub_delta
 from scripts.lib.doctor_gcp import HttpPostFn, RunFn, check_post_hub_readiness, check_pre_hub_readiness, lz_val, make_check
+from scripts.lib.doctor_probes import is_remote_hub_local_docker_only_fail
 from scripts.lib.io_utils import load_json, load_yaml
 from scripts.lib.lock_verifier import verify_skills_lock
 from scripts.lib.onboard_validator import discover_factory_configs, validate_factory_repo
@@ -37,7 +38,9 @@ def default_run(cmd: list[str]) -> tuple[int, str, str]:
         return 127, "", str(exc)
 
 
-def _check_scion_cli(repo_root: pathlib.Path, scion_bin: str, hub_url: str, run_fn: RunFn) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+def _check_scion_cli(
+    repo_root: pathlib.Path, scion_bin: str, hub_url: str, run_fn: RunFn, *, skip_native_doctor: bool = False
+) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
     """Checks Scion binary version against compat.yaml and composes native `scion doctor --format json`."""
     checks: list[dict[str, Any]] = []
     resolved = scion_bin or (shutil.which("scion") or "")
@@ -58,6 +61,11 @@ def _check_scion_cli(repo_root: pathlib.Path, scion_bin: str, hub_url: str, run_
     else:
         checks.append(make_check("scion_version", "fail", f"scion {detected} is outside compat.yaml closed tested list {tested}."))
 
+    # Cloud-mode runs without --hub must skip localhost probing so an unrelated local Hub cannot fail pre-hub (Q01-F1).
+    if skip_native_doctor:
+        checks.append(make_check("scion_native_doctor", "skip", "Skipped localhost scion doctor because --hub was not provided."))
+        return checks, None
+
     doc_cmd = [resolved, "doctor", "--format", "json"] + (["--hub", hub_url] if hub_url else [])
     d_rc, d_out, d_err = run_fn(doc_cmd)
     native_payload: dict[str, Any] | None = None
@@ -67,8 +75,11 @@ def _check_scion_cli(repo_root: pathlib.Path, scion_bin: str, hub_url: str, run_
             if isinstance(parsed, dict):
                 native_payload = parsed
                 nat_status = str(parsed.get("status") or ("fail" if d_rc != 0 else "unknown")).lower()
-                mapped = "pass" if nat_status == "pass" and d_rc == 0 else ("warn" if nat_status == "warn" and d_rc == 0 else "fail")
-                checks.append(make_check("scion_native_doctor", mapped, f"Native scion doctor reported status='{nat_status}' (rc={d_rc})."))
+                if hub_url and nat_status == "fail" and is_remote_hub_local_docker_only_fail(parsed):
+                    checks.append(make_check("scion_native_doctor", "warn", "Remote Hub is healthy. Local workstation Docker is unavailable because remote broker runs containers."))
+                else:
+                    mapped = "pass" if nat_status == "pass" and d_rc == 0 else ("warn" if nat_status == "warn" and d_rc == 0 else "fail")
+                    checks.append(make_check("scion_native_doctor", mapped, f"Native scion doctor reported status='{nat_status}' (rc={d_rc})."))
         except json.JSONDecodeError:
             checks.append(make_check("scion_native_doctor", "fail" if d_rc != 0 else "warn", f"Native scion doctor returned non-JSON output (rc={d_rc})."))
     else:
@@ -162,9 +173,6 @@ def run_doctor(
         san_errs = scan_repository(repo_root)
         checks.append(make_check("clean_room_sanitizer", "pass" if not san_errs else "fail", "0 clean-room violations." if not san_errs else f"{len(san_errs)} violation(s) detected."))
 
-    scion_checks, native_doctor = _check_scion_cli(repo_root, scion_bin, hub_url, run_fn)
-    checks.extend(scion_checks)
-
     if target_repo is not None:
         rep = validate_factory_repo(target_repo, schemas_dir=repo_root / "schemas")
         checks.append(make_check("target_repo_factory_config", "pass" if rep["ok"] else "fail", f"Validated {target_repo} factory config." if rep["ok"] else "; ".join(rep.get("errors", [])[:3])))
@@ -187,6 +195,10 @@ def run_doctor(
     eff_sbx = sandbox_project or (gcp_project if (gcp_project and not hub_project) else "")
     has_projects = bool(eff_hub or eff_inf or eff_sbx)
     resolved_mode = _resolve_mode(mode, existing_hub=existing_hub, profile=profile, landing_zone=landing_zone, has_projects=has_projects)
+
+    skip_native = resolved_mode in ("pre-hub", "post-hub", "delta") and not hub_url
+    scion_checks, native_doctor = _check_scion_cli(repo_root, scion_bin, hub_url, run_fn, skip_native_doctor=skip_native)
+    checks.extend(scion_checks)
 
     tfvars_adjustments: list[str] = []
     shared_hub_delta: dict[str, Any] | None = None

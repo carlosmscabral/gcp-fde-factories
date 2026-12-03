@@ -213,11 +213,13 @@
     var qualityHtml = '';
     if (run.quality_metrics && typeof run.quality_metrics === 'object') {
       var qm = run.quality_metrics;
+      var wc = qm.wall_clock_min != null ? ' &middot; Wall Clock: <strong>' + esc(qm.wall_clock_min) + ' min</strong>' : '';
+      var tok = qm.tokens_total != null ? ' &middot; Tokens: <strong>' + esc(qm.tokens_total) + '</strong>' : '';
       qualityHtml = '<div class="card"><h2>Phase 2 Agent Quality Benchmark</h2>' +
         '<p class="sub">Task <span class="mono">' + esc(qm.task_id) + '</span> &middot; Verdict: ' + statusPill(qm.verdict_level) +
         ' &middot; Pass@1: <strong>' + (qm.pass_at_1 ? 'YES' : 'NO') + '</strong>' +
         ' &middot; First-Pass Verdict: <strong>' + esc(qm.first_pass_verdict_rate_pct) + '%</strong>' +
-        ' &middot; Review Rounds: <strong>' + esc(qm.review_rounds) + '</strong></p></div>';
+        ' &middot; Review Rounds: <strong>' + esc(qm.review_rounds) + '</strong>' + wc + tok + '</p></div>';
     }
 
     var additiveHtml = Object.keys(run.additive_gates || {}).map(function(bKey) {
@@ -325,7 +327,7 @@
     var mount = document.getElementById('heatmap-mount');
     mount.innerHTML =
       '<div class="table-scroll"><table class="heatmap"><thead><tr>' +
-      '<th class="col-gate">Gate</th><th class="col-req">Requirement &amp; ' + esc(shortCode(selectedRun.run_id)) + ' Evidence</th>' +
+      '<th class="col-gate">Gate</th><th class="col-req">Requirement &amp; ' + esc(shortCode(gateMetaSrc.run_id)) + ' Evidence</th>' +
       headCols + '</tr></thead><tbody>' + bodyRows + '</tbody></table></div>';
     document.querySelectorAll('.win-btn').forEach(function(b) {
       b.classList.toggle('active', b.dataset.win === state.matrixWindow);

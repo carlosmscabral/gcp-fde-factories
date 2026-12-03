@@ -79,10 +79,10 @@ sequenceDiagram
 
 | Category | Count | Included Items | Context Strategy |
 | :--- | :--- | :--- | :--- |
-| **Templates (`adk-*`)** | **16** | 13 SEP roles (`scion-frontiers/agent-team@08faf48`) + `adk-deployer` + `adk-eval-tester` + `adk-kaizen-analyst` | All 16 roles strictly `<= 1,800` lines |
+| **Templates (`adk-*`)** | **16** | 13 SEP roles (`scion-frontiers/agent-team@94e41614`) + `adk-deployer` + `adk-eval-tester` + `adk-kaizen-analyst` | All 16 roles strictly `<= 1,800` lines |
 | **Project-Attached Skills** | **5** | `gcp-fde-guardrails`, `gcp-sandbox-contract`, `gcp-kaizen-light`, `adk-domain-guardrails`, `adk-ge-export-contract` | Attached to every role via `scion project skills add` |
 | **SEP & Kaizen Role Skills** | **6** | `software-engineering-process`, `code-review`, `artifact-durability`, `agent-state-continuity`, `release-notes-daily`, `gcp-kaizen-analyst` | Role-scoped via `skill://scion/global/<name>` |
-| **Vendored `google/agents-cli` Skills** | **7** | `google-agents-cli-workflow`, `scaffold`, `adk-code`, `eval`, `deploy`, `publish`, `observability` (Apache-2.0 @ `2fa159a8`) | Role-scoped strictly to matching roles (`architect`, `developer`, `test-engineer`, `adk-deployer`, `adk-eval-tester`) |
+| **Vendored `google/agents-cli` Skills** | **7** | `google-agents-cli-workflow`, `scaffold`, `adk-code`, `eval`, `deploy`, `publish`, `observability` (Apache-2.0 `v1.16.0` @ `ea7a3c90`) | Role-scoped strictly to matching roles (`architect`, `developer`, `test-engineer`, `adk-deployer`, `adk-eval-tester`) |
 
 ---
 

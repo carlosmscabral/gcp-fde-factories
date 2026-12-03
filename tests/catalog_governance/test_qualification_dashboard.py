@@ -117,21 +117,28 @@ def test_hillclimbing_v2_scales_cleanly_to_40_runs() -> None:
 
 
 def test_coverage_freshness_matrix_and_ledger_schema_v2(tmp_path) -> None:
-    """Verifies S1-S6 freshness across HC-01..HC-16, schema v2 NOT_RUN/quality_metrics validation, and mixed rendering."""
+    """Verifies S1-S6 freshness across historical v1 and live Q-01 v2 runs, validation rules, and mixed rendering."""
     runs, _ = load_ledger(REPO_ROOT / "docs/hillclimbing-runs.jsonl")
+    # Historical v1 baseline (HC-01..HC-16) flags S2/S3/S4 as STALE against v0.4.0-preview.5.
+    v1_runs = [r for r in runs if str(r.get("schema_version") or "1") == "1"]
+    v1_freshness = {item["id"]: item for item in compute_coverage_freshness(v1_runs, "v0.4.0-preview.5")}
+    assert v1_freshness["S1"]["freshness"] == "FRESH"
+    assert v1_freshness["S5"]["freshness"] == "FRESH"
+    assert v1_freshness["S6"]["freshness"] == "FRESH"
+    assert v1_freshness["S2"]["freshness"] == "STALE"
+    assert v1_freshness["S3"]["freshness"] == "STALE"
+    assert v1_freshness["S4"]["freshness"] == "STALE"
+
+    # Full ledger including Q-2026-12-03-01 (Ledger v2 debut) brings all 6 suites S1-S6 to FRESH.
     freshness = {item["id"]: item for item in compute_coverage_freshness(runs, "v0.4.0-preview.5")}
-    assert freshness["S1"]["freshness"] == "FRESH"
-    assert freshness["S5"]["freshness"] == "FRESH"
-    assert freshness["S6"]["freshness"] == "FRESH"
-    assert freshness["S2"]["freshness"] == "STALE"
-    assert freshness["S3"]["freshness"] == "STALE"
-    assert freshness["S4"]["freshness"] == "STALE"
+    for sid in ("S1", "S2", "S3", "S4", "S5", "S6"):
+        assert freshness[sid]["freshness"] == "FRESH", f"{sid} expected FRESH, got {freshness[sid]}"
 
     v2_run = {
         "schema_version": "2",
-        "run_id": "Q-2026-12-02-01",
-        "date_brt": "2026-12-02",
-        "completed_at_brt": "2026-12-02 18:00 BRT",
+        "run_id": "Q-2026-12-04-02",
+        "date_brt": "2026-12-04",
+        "completed_at_brt": "2026-12-04 18:00 BRT",
         "release_tag": "cupim",
         "release_version": "v0.8.0",
         "release_display": "Cupim",
@@ -195,9 +202,9 @@ def test_coverage_freshness_matrix_and_ledger_schema_v2(tmp_path) -> None:
 
     # PASS followed by FAIL must emit REGRESSED instead of staying FRESH.
     regressed_run = copy.deepcopy(v2_run)
-    regressed_run["run_id"] = "Q-2026-12-03-01"
-    regressed_run["date_brt"] = "2026-12-03"
-    regressed_run["completed_at_brt"] = "2026-12-03 18:00 BRT"
+    regressed_run["run_id"] = "Q-2026-12-05-03"
+    regressed_run["date_brt"] = "2026-12-05"
+    regressed_run["completed_at_brt"] = "2026-12-05 18:00 BRT"
     regressed_run["suites"]["S1"] = {"status": "FAIL", "reason": "Live container smoke regression."}
     regressed_run["evolution_metrics"]["executed_suites_count"] = 5
     regressed_run["evolution_metrics"]["not_run_suites_count"] = 1
@@ -218,12 +225,12 @@ def test_coverage_freshness_matrix_and_ledger_schema_v2(tmp_path) -> None:
     assert len(loaded) == len(runs) + 1
     mixed_html = render_dashboard_html(loaded, digest)
     assert "Capability Suite Freshness Matrix" in mixed_html
-    assert "Q-2026-12-02-01" in mixed_html
-    assert "Q-01" in mixed_html
+    assert "Q-2026-12-04-02" in mixed_html
+    assert "Q-02" in mixed_html
 
     bad_ledger = tmp_path / "bad_v2.jsonl"
     bad_entry = copy.deepcopy(v2_run)
-    bad_entry["run_id"] = "Q-2026-12-02-01');alert(1);//"
+    bad_entry["run_id"] = "Q-2026-12-04-02');alert(1);//"
     bad_ledger.write_text(json.dumps(bad_entry) + "\n", encoding="utf-8")
     with pytest.raises(ValueError, match="invalid run_id"):
         load_ledger(bad_ledger)

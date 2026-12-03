@@ -9,7 +9,7 @@
 > - **Nunca usou Scion?** Leia em sequência a partir do **Capítulo 1** (Bloco I leva ~10 minutos).
 > - **Quer ir direto configurar uma fábrica com seu AI Coding Agent?** Pule para o **[Capítulo 11](#capítulo-11--como-um-usuário-configura-e-opera-uma-fábrica-usando-um-ai-coding-agent)**.
 > - **Quer comandos de provisionamento GCP do zero ao teardown?** Veja [HANDS_ON_WALKTHROUGH.md](HANDS_ON_WALKTHROUGH.md) e [PLATFORM_HUB_SETUP.md](PLATFORM_HUB_SETUP.md).
-> - **Quer contratos formais e decisões arquiteturais?** Veja [INVARIANTS.md](INVARIANTS.md) (`INV-01`–`INV-21`) e [docs/adr/](adr/README.md) (`ADR-001`–`ADR-021`).
+> - **Quer contratos formais e decisões arquiteturais?** Veja [INVARIANTS.md](INVARIANTS.md) (`INV-01`–`INV-21`) e [docs/adr/](adr/README.md) (`ADR-001`–`ADR-022`).
 
 ### Mapa do Guia (Progressão 0 → 100)
 
@@ -30,7 +30,7 @@
   11. [Capítulo 11 — Como Um Usuário Configura e Opera Uma Fábrica Usando Um AI Coding Agent](#capítulo-11--como-um-usuário-configura-e-opera-uma-fábrica-usando-um-ai-coding-agent)
   12. [Capítulo 12 — Conceitos do `gcp-fde-factories` (Alto Nível → Detalhes & Dia 2)](#capítulo-12--conceitos-do-gcp-fde-factories-alto-nível--detalhes--dia-2)
 - **Apêndice — Consulta Rápida**
-  - [Apêndice A — Convenção dos 3 Prefixos, Glossário, Ledger `HC-01`–`HC-16` e Referências](#apêndice-a--convenção-dos-3-prefixos-glossário-ledger-hc-01hc-16-e-referências)
+  - [Apêndice A — Convenção dos 3 Prefixos, Glossário, Ledger `HC-01`–`HC-16` & `Q-01` e Referências](#apêndice-a--convenção-dos-3-prefixos-glossário-ledger-hc-01hc-16--q-01-e-referências)
 
 ---
 
@@ -419,7 +419,7 @@ Mesmo antes de você adicionar uma única skill do `gcp-fde-factories`, todo con
   - `sciontool expose` & `sciontool doctor` — expõem portas HTTP locais pelo proxy do Hub e rodam autodiagnóstico de ambiente.
 - **`scion` CLI (dentro do container):** permite ao agente falar com a API do Hub usando seu próprio JWT de 10 h — sempre limitado pelo `--role`: com `baseline`, `dev-pix` consegue usar `scion message`, `scion artifact` e `scion decisions`, mas recebe `403` se tentar `scion start` (reservado a `--role full`).
 
-#### B. As 10 Platform Skills Nativas (`resources/platform_skills/` no Upstream `v0.4.0-preview.4`)
+#### B. As 10 Platform Skills Nativas (`resources/platform_skills/` no Upstream `v0.4.0-preview.5`)
 O binário do Scion carrega essas 10 skills embutidas (`embed.FS`). Na hora de subir `dev-pix`, o Broker filtra as condicionais e copia automaticamente as pastas para o diretório de skills do harness:
 
 | Categoria | Platform Skill Nativa | Como / Quando Entra no Container | Exemplo de Uso por `dev-pix` (ou `sw-coordinator`) |
@@ -607,7 +607,7 @@ O Scion **não** prende você ao registry oficial. Ele já oferece **3 mecanismo
    5. Reescrita de prefixo por **`image_registry`** *(menor prioridade)*
 
 > [!WARNING]
-> **2 pegadinhas reais do Scion nativo ao customizar harnesses (`v0.4.0-preview.4`):**
+> **2 pegadinhas reais do Scion nativo ao customizar harnesses (`v0.4.0-preview.5`):**
 > 1. **Template não escolhe imagem:** se você escrever `image:` dentro de um `scion-agent.yaml` de Template, o Scion **ignora com warning**. A regra de arquitetura do Scion é estrita: *Template define o cargo/prompt; Harness Config e Settings definem a imagem*.
 > 2. **Quando uma mudança no `harness-config` chega a um agente já vivo:** o bundle de provisionamento (`config.yaml` e `provision.py`) é re-hidratado a cada `scion start`, mas arquivos dentro de `home/` (ex.: `.claude/settings.json`) só são copiados na **criação** ou ao **reencarnar** o agente (`reincarnate`).
 
@@ -716,7 +716,7 @@ Veja como os 4 eixos se combinam em 4 agentes reais da mesma fábrica:
 | **`dep-pr42`** | `sw-generic-deployer` | **`baseline`** | **`sw-deployer`** | `branch` | Pode subir um Cloud Run efêmero `[CI]` no Sandbox, mas tem **zero** poder para criar agentes no Hub ou aprovar o próprio Veredito. |
 | **`eval-pr42`** *(packs ADK/GECX)* | `adk-eval-tester` | **`baseline`** | **`adk-evaluator`** | `branch` | Só executa testes/evals read-only no Sandbox; recebe **`403`** em qualquer operação de escrita ou deleção. |
 
-### 10.2 AK1 Kernel, Regra *No-Escalation* e 2 Pegadinhas Reais do `v0.4.0-preview.4`
+### 10.2 AK1 Kernel, Regra *No-Escalation* e 2 Pegadinhas Reais do `v0.4.0-preview.5`
 
 - **Fórmula *No-Escalation*:** um agente pai nunca pode criar um filho com mais poder do que ele mesmo (`min(--role, role_do_pai, scion.io/max-agent-role)`). Tentativas de escalação retornam `HTTP 403`.
 - **Posse Humana (*Provenance Claims*):** o JWT grava `creator_user_id`. Sempre inicie o Coordinator raiz com um **usuário do cliente** (nunca um consultor temporário), pois se o criador perder acesso ao projeto, o Scion restringe os agentes daquela sub-árvore.
@@ -848,7 +848,7 @@ Agora que você domina o Scion e o fluxo com AI Coding Agent, aqui está o mapa 
 ### 12.1 Visão de Alto Nível: 4 Camadas, 3 Packs e Topologias GCP
 
 **Arquitetura em 4 Camadas (sem forkar upstream):**
-- **L0 — Upstream Vendored (`vendor/`):** templates SEP (`scion-frontiers/agent-team@08faf48`) e scaffold ADK (`agents-cli v1.15.0`) pinados por commit SHA.
+- **L0 — Upstream Vendored (`vendor/`):** templates SEP (`scion-frontiers/agent-team@94e41614`) e scaffold ADK (`agents-cli v1.16.0`) pinados por commit SHA.
 - **L1 — Core Compartilhado (`core-gcp-fde/`):** skills de governança (`gcp-fde-guardrails`, `gcp-sandbox-contract`, `factory-onboard`), CLI `factory_onboard.py` e motor Kaizen.
 - **L2 — Packs de Domínio (`packs/*`):** 3 packs prontos que compilam via `./build.sh --release-kit` em **Release Kits 100% offline** (zero download em tempo de execução no cliente):
 
@@ -1023,7 +1023,7 @@ Em seguida, **`@sw-coordinator` encerra (`stop`) o `kaizen-2026-12-01`** e apres
 
 ---
 
-# Apêndice A — Convenção dos 3 Prefixos, Glossário, Ledger `HC-01`–`HC-16` e Referências
+# Apêndice A — Convenção dos 3 Prefixos, Glossário, Ledger `HC-01`–`HC-16` & `Q-01` e Referências
 
 Esta seção fica no final de propósito: consulte apenas quando precisar decifrar uma sigla, conferir o nome exato de um recurso ou consultar o histórico de provas reais no GCP.
 
@@ -1054,9 +1054,9 @@ Esta seção fica no final de propósito: consulte apenas quando precisar decifr
 | **Tier A / Tier B (Kaizen)** | **Tier A:** coleta 0-token local (Hub, Git, verdicts). **Tier B:** leitura opcional de Cloud Monitoring/Logging via SA `kaizen-viewer`. |
 | **WIF & DRS** | **WIF:** *Workload Identity Federation* (OIDC keyless no GitHub Actions). **DRS:** *Domain Restricted Sharing* (`constraints/iam.allowedPolicyMemberDomains`). |
 
-### A.3 Ledger de Qualificação Live no GCP (`HC-01`–`HC-16`)
+### A.3 Ledger de Qualificação Live no GCP (`HC-01`–`HC-16` & `Q-01`)
 
-Todas as decisões deste guia foram validadas em **16 campanhas reais** sobre projetos GCP efêmeros com teardown verificado a `$0` ([HILLCLIMBING_CHARTER.md](HILLCLIMBING_CHARTER.md), [hillclimbing-dashboard.html](hillclimbing-dashboard.html)):
+Todas as decisões deste guia foram validadas em **17 campanhas reais** (**6/6 suítes `S1`–`S6` `FRESH`** em `scion v0.4.0-preview.5`) sobre projetos GCP efêmeros com teardown verificado a `$0` ([HILLCLIMBING_CHARTER.md](HILLCLIMBING_CHARTER.md), [hillclimbing-dashboard.html](hillclimbing-dashboard.html)):
 
 | Campanha | Marco / Release | O Que Foi Provado ao Vivo |
 | :--- | :--- | :--- |
@@ -1067,13 +1067,14 @@ Todas as decisões deste guia foram validadas em **16 campanhas reais** sobre pr
 | **`HC-10`–`HC-12`** | **`costela v0.7.0`** | Delegação 4-SA 100% autônoma, multi-pack GKE/VM, isolamento `sandbox_builder`, `46/46` probes Policy Troubleshooter e `INV-18` Zero-Silent-403. |
 | **`HC-13`–`HC-15`** | **`costela` + Wave 1 & 2** | Scion `v0.4.0-preview.4`, External Delta Watcher (`M3.7`), `daily-kaizen`, hardening de containers, lean onboarding (`factory.yaml`, `lean` 5 papéis, 2-block `/grill-me`, Blueprint Summary sign-off) e `1 Hub → N Factories` (`platform-init` vs. `apply`). |
 | **`HC-16`** | **`cupim v0.8.0`** | Scion `v0.4.0-preview.5`, `fde-factory doctor` + CLI unificada, FinOps upstream-first (`tokenomics.usage_ledger` + `scion usage`, zero billing kill-switch) e Scheduled Out-of-Band Sandbox Janitor (`ADR-021`, `INV-21`). |
+| **`Q-2026-12-03-01`** | **`cupim v0.8.0+q01` (Ledger v2)** | Estreia completa do Ledger Schema v2 (`ADR-022`): `S2` ADK + benchmark Fase 2 `BM-ADK-01` (**Pass@1 em 4,1 min**, `0` rounds de revisão, `7/7` pytest, H3 `sandbox_builder`, Agent Engine + Agent Registry + `VERDICT PASS`), `S3` GECX/CES `v1beta` (`runSession` + `GOLDEN` `evaluationRuns`), `S4` HA GKE `1.36.4` WI/Filestore CSI (`4/4` pods), `S6` (`8/8` `403` + `8/8` PT + `INV-18` `0` denials), `fde-factory prereqs`/`doctor` live (`Q01-F1`/`Q01-F2` corrigidos) e **6/6 suítes `S1`–`S6` `FRESH`**. |
 
-A partir do **`ADR-022`**, o ledger evoluiu para o modelo **Schema v2** com pirâmide em 4 camadas (`L0` testes de domínio + cobertura, `L1` `scripts/ci-l1-smoke.sh` para containers e `scion` CLI a `$0`, `L2` smoke GCP direcionado, `L3` matriz completa + benchmarks Phase 2) e matriz de frescor sobre as 6 suítes permanentes **`S1`–`S6`** com estado explícito `NOT_RUN`.
+A partir do **`ADR-022`**, o ledger evoluiu para o modelo **Schema v2** com pirâmide em 4 camadas (`L0` testes de domínio + cobertura, `L1` `scripts/ci-l1-smoke.sh` para containers e `scion` CLI a `$0`, `L2` smoke GCP direcionado, `L3` matriz completa + benchmarks Phase 2 em `canaries/benchmarks/tasks.yaml`) e matriz de frescor sobre as 6 suítes permanentes **`S1`–`S6`** com estado explícito `NOT_RUN`.
 
 ### A.4 Referências Oficiais & Roadmap
 
 - **Scion `v0.4.0-preview.5` (Upstream):** [Overview](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.5/docs-site/src/content/docs/overview.md), [Choosing a Mode](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.5/docs-site/src/content/docs/choosing-a-mode.md), [Core Concepts](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.5/docs-site/src/content/docs/concepts.md), [Workspaces](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.5/docs-site/src/content/docs/local/workspace.md), [Artifacts](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.5/docs-site/src/content/docs/hosted/user/artifacts.md), [Messaging & Decisions](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.5/docs-site/src/content/docs/hosted/user/messaging.md), [Permissions & Roles](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.5/docs-site/src/content/docs/hosted/ha/permissions.md), [Custom Images](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.5/docs-site/src/content/docs/local/custom-images.md), [Lifecycle & Triage](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.5/docs-site/src/content/docs/local/agent-lifecycle.md) e [Coding Agent CLI](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.5/docs-site/src/content/docs/hosted/user/coding-agent-cli.md).
 - **SEP (`scion-frontiers/agent-team`):** [Repositório @ `94e4161`](https://github.com/scion-frontiers/agent-team/tree/94e41614c8a679b4e59b1967f7a5c53229506556) e [SEP `SKILL.md`](https://github.com/scion-frontiers/agent-team/blob/94e41614c8a679b4e59b1967f7a5c53229506556/skills/software-engineering-process/SKILL.md).
 - **ADK & `google/agents-cli`:** [google/agents-cli](https://github.com/google/agents-cli) e [ADK Docs](https://google.github.io/adk-docs/).
-- **Guias Irmãos deste Repositório:** [HANDS_ON_WALKTHROUGH.md](HANDS_ON_WALKTHROUGH.md), [PLATFORM_HUB_SETUP.md](PLATFORM_HUB_SETUP.md), [CUSTOMER_LANDING_ZONE_REQUIREMENTS.md](CUSTOMER_LANDING_ZONE_REQUIREMENTS.md), [INVARIANTS.md](INVARIANTS.md), [docs/adr/README.md](adr/README.md), [deploy/ENTERPRISE_PREREQUISITES.md](../deploy/ENTERPRISE_PREREQUISITES.md) e [gcp-factory-architectures.html](gcp-factory-architectures.html).
-- **Roadmap Público:** Issue `#1` (sync automatizado de upstream + canaries live), Issue `#3` (integração opt-in do CodeMender na camada de segurança), Issue `#5` (harnesses plugáveis OpenCode/Grok) e Issue `#6` (`fde-factory prereqs`, `doctor` multi-modo e auditoria documental).
+- **Guias Irmãos deste Repositório:** [HANDS_ON_WALKTHROUGH.md](HANDS_ON_WALKTHROUGH.md), [PLATFORM_HUB_SETUP.md](PLATFORM_HUB_SETUP.md), [UPGRADE_AND_MAINTENANCE.md](UPGRADE_AND_MAINTENANCE.md), [CUSTOMER_LANDING_ZONE_REQUIREMENTS.md](CUSTOMER_LANDING_ZONE_REQUIREMENTS.md), [INVARIANTS.md](INVARIANTS.md), [docs/adr/README.md](adr/README.md), [deploy/ENTERPRISE_PREREQUISITES.md](../deploy/ENTERPRISE_PREREQUISITES.md) e [gcp-factory-architectures.html](gcp-factory-architectures.html).
+- **Roadmap Público (Issues Abertas):** Issue `#3` (integração opt-in do CodeMender na camada de segurança), Issue `#5` (harnesses plugáveis OpenCode/Grok) e Issue `#22` (ancoragem obrigatória em work-item Issue/PR + atribuição upstream-first de Tokenomics por PR). *(Issues `#1` sync automatizado de upstreams + Drift Watch, `#6` `fde-factory prereqs`/`doctor` multi-modo e `#19` `factory_onboard.py wizard` + diff preview já entregues e validados.)*

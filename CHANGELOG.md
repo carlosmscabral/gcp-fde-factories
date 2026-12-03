@@ -3,6 +3,19 @@
 All notable releases of `gcp-fde-factories` are documented in this file.
 Releases use semantic versioning paired with alphabetical Brazilian beef-cut codenames.
 
+## [Unreleased]
+
+### Qualification & Benchmarks (`ADR-022`, `Q-2026-12-03-01`)
+- Implemented tiered GCP qualification (`L0`–`L3`), permanent Capability Suites (`S1`–`S6`), Ledger Schema v2 (`schemas/qualification-run.schema.json`), and live Freshness Matrix in `docs/hillclimbing-dashboard.html`.
+- Standardized reproducible Phase 2 Agent Quality Benchmarks (`canaries/benchmarks/tasks.yaml`: `BM-GENERIC-01`, `BM-ADK-01`, `BM-GECX-01`) with `canaries/benchmarks/check_benchmark_catalog.py` and ledger `task_id` validation.
+- Debuted Ledger Schema v2 with live `L3_quality_benchmark` qualification **`Q-2026-12-03-01`** on `scion v0.4.0-preview.5`, refreshing `S2` (ADK / Agent Engine + live `BM-ADK-01` Pass@1 in `4.1 min`, `0` review rounds, `7/7` pytest, H3 `sandbox_builder`, Agent Registry, `VERDICT PASS`, Janitor sweep to `0`), `S3` (GECX / CES `v1beta` `runSession` + `GOLDEN` `evaluationRuns` + split-SA `403` + `VERDICT PASS` + Janitor sweep to `0`), `S4` (Shielded HA GKE `1.36.4`, custom-VPC Filestore CSI RWX, `4/4` WI STS pods), and `S6` (`8/8` `403` probes, `8/8` Policy Troubleshooter `actAs`, `INV-18` `0` unexpected denials), bringing all **6/6 suites to `FRESH`** with `$0` residual teardown.
+
+### Enterprise Prerequisites, Automated Upstream Sync & Onboarding UX (Issues `#1`, `#6`, `#19`)
+- **Issue `#6`:** Added `fde-factory prereqs` (least-privilege Customer Access Request + `stage01.suggested.tfvars` generator) and multi-mode `fde-factory doctor` (`pre-hub`, `post-hub`, `delta`); verified live in `Q-01` and locked live escapes `Q01-F1` (skip localhost `scion doctor` in cloud modes without `--hub`) and `Q01-F2` (downgrade remote-Hub local-only `runtime.docker` fail to `warn` when remote Hub `platformHealth` passes).
+- **Issue `#1`:** Added `scripts/sync-upstreams.py` / `fde-factory sync-upstreams`, weekly `.github/workflows/upstream-drift-watch.yml`, two-stage upgrade runbook (`docs/UPGRADE_AND_MAINTENANCE.md`), and `[CATALOG-CANDIDATE]` distillation in `gcp-kaizen-analyst`.
+- **Issue `#19`:** Added post-onboarding interactive TUI (`factory_onboard.py wizard`), unified diff preview (`emit --dry-run --preview`), and interactive confirmation (`emit --interactive`) with zero third-party dependencies.
+- Bumped `packs/adk/repo-scaffold/agents-cli-manifest.yaml` `acli_version` from `1.15.0` to `1.16.0` to match `packs/adk/Dockerfile`.
+
 ## [0.8.0] — 2026-12-01 (`cupim`)
 
 ### Upstream & Compatibility

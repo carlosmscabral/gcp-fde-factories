@@ -1,4 +1,4 @@
-# Closed compatibility matrix for packs/adk (v0.5.0).
+# Closed compatibility matrix for packs/adk (v0.8.0).
 # bootstrap-hub-project.sh rejects any Hub whose scion version is not in scion.tested.
 schema_version: '1'
 pack: adk
@@ -37,8 +37,10 @@ models:
   claude_default: claude-opus-5-5
   claude_fast: claude-sonnet-5-5
 canary:
-  run_id: adk-v010-ge-contract-2026-11-24
-  date_brt: '2026-11-24'
-  notes: google-adk[eval,a2a]==2.15.0 and google-agents-cli==1.15.0 dependency graph
-    resolved; GE export contract canary and offline gates verified; live Sandbox E2E
-    awaits Stage 03 rebuild.
+  run_id: Q-2026-12-03-01
+  date_brt: '2026-12-03'
+  notes: Live GCP qualification Q-01 (scion v0.4.0-preview.5, google-adk 2.15.0,
+    google-agents-cli 1.16.0) verified Phase 2 benchmark BM-ADK-01 (Pass@1, 4.1 min,
+    0 review rounds, 7/7 pytest), H3 sandbox_builder Cloud Build, Vertex AI Agent
+    Engine deploy + Agent Registry + remote smoke + adk eval + Verdict PASS, Janitor
+    sweep to 0, INV-18 0 denials, and $0 teardown.

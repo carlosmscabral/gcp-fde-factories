@@ -61,7 +61,7 @@ Mesmo antes de você adicionar uma única skill do `gcp-fde-factories`, todo con
   - `sciontool expose` & `sciontool doctor` — expõem portas HTTP locais pelo proxy do Hub e rodam autodiagnóstico de ambiente.
 - **`scion` CLI (dentro do container):** permite ao agente falar com a API do Hub usando seu próprio JWT de 10 h — sempre limitado pelo `--role`: com `baseline`, `dev-pix` consegue usar `scion message`, `scion artifact` e `scion decisions`, mas recebe `403` se tentar `scion start` (reservado a `--role full`).
 
-#### B. As 10 Platform Skills Nativas (`resources/platform_skills/` no Upstream `v0.4.0-preview.4`)
+#### B. As 10 Platform Skills Nativas (`resources/platform_skills/` no Upstream `v0.4.0-preview.5`)
 O binário do Scion carrega essas 10 skills embutidas (`embed.FS`). Na hora de subir `dev-pix`, o Broker filtra as condicionais e copia automaticamente as pastas para o diretório de skills do harness:
 
 | Categoria | Platform Skill Nativa | Como / Quando Entra no Container | Exemplo de Uso por `dev-pix` (ou `sw-coordinator`) |

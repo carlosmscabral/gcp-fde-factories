@@ -376,3 +376,72 @@ def test_error_paths_cli_h1_m1_m8_m10_m11_m12_l2_l4_l6(tmp_path: pathlib.Path) -
         assert status == 0 and attempts["n"] == 2 and "error" in body
     finally:
         urllib.request.urlopen = orig_urlopen  # type: ignore[assignment]
+
+
+@pytest.mark.regression("Q01-F1")
+@pytest.mark.regression("Q01-F2")
+def test_doctor_cloud_mode_skips_localhost_and_downgrades_remote_docker_only_fail(tmp_path: pathlib.Path) -> None:
+    """Locks Q01-F1 (skip localhost scion doctor in cloud modes without --hub) and Q01-F2 (thin workstation without local docker)."""
+    fake_scion = create_fake_scion(tmp_path / "bin", version="v0.4.0-preview.5")
+    called_doctor: list[list[str]] = []
+
+    def run_no_hub(cmd: list[str]) -> tuple[int, str, str]:
+        if cmd[-1] == "version":
+            return 0, "scion v0.4.0-preview.5", ""
+        if "doctor" in cmd:
+            called_doctor.append(cmd)
+            return 1, json.dumps({"status": "fail"}), ""
+        if "auth" in cmd and "list" in cmd:
+            return 0, "ops@example.com\n", ""
+        if "auth" in cmd and "print-access-token" in cmd:
+            return 0, "tok\n", ""
+        if "services" in cmd and "list" in cmd:
+            return 0, "serviceusage.googleapis.com\ncloudresourcemanager.googleapis.com\niam.googleapis.com\n", ""
+        return 0, json.dumps({}), ""
+
+    rep_pre = run_doctor(
+        REPO_ROOT,
+        mode="pre-hub",
+        hub_project="hub-proj-01",
+        scion_bin=str(fake_scion),
+        run_fn=run_no_hub,
+        http_post_fn=lambda *_: (200, {"permissions": []}),
+    )
+    by_pre = {c["name"]: c for c in rep_pre["checks"]}
+    assert by_pre["scion_native_doctor"]["status"] == "skip"
+    assert called_doctor == []
+
+    # Q01-F2: Healthy remote Hub with local docker absent on workstation downgrades to warn.
+    remote_docker_only = {
+        "formatVersion": 2,
+        "status": "fail",
+        "platformHealth": {"state": "ok", "status": "pass", "checks": [{"name": "health-summary", "status": "pass"}]},
+        "general": {"checks": [{"name": "git", "status": "pass"}]},
+        "hubHealth": {"checks": [{"name": "hub-connectivity", "status": "pass"}, {"name": "hub-auth", "status": "pass"}]},
+        "runtime": {"name": "docker", "checks": [{"name": "runtime", "status": "pass"}, {"name": "docker", "status": "fail", "message": "docker not found in PATH"}]},
+    }
+
+    def run_remote_hub(cmd: list[str]) -> tuple[int, str, str]:
+        if cmd[-1] == "version":
+            return 0, "scion v0.4.0-preview.5", ""
+        if "doctor" in cmd:
+            return 1, json.dumps(remote_docker_only), ""
+        return 0, "", ""
+
+    rep_hub = run_doctor(REPO_ROOT, mode="catalog", hub_url="http://127.0.0.1:18080", scion_bin=str(fake_scion), run_fn=run_remote_hub)
+    by_hub = {c["name"]: c for c in rep_hub["checks"]}
+    assert by_hub["scion_native_doctor"]["status"] == "warn"
+    assert rep_hub["ok"] is True
+
+    # Real remote Hub failure MUST still fail closed (never downgraded by Q01-F2).
+    broken_hub = {**remote_docker_only, "hubHealth": {"checks": [{"name": "hub-auth", "status": "fail"}]}}
+    rep_broken = run_doctor(
+        REPO_ROOT,
+        mode="catalog",
+        hub_url="http://127.0.0.1:18080",
+        scion_bin=str(fake_scion),
+        run_fn=lambda cmd: (0, "scion v0.4.0-preview.5", "") if cmd[-1] == "version" else (1, json.dumps(broken_hub), ""),
+    )
+    by_broken = {c["name"]: c for c in rep_broken["checks"]}
+    assert by_broken["scion_native_doctor"]["status"] == "fail"
+    assert rep_broken["ok"] is False

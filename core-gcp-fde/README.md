@@ -21,8 +21,8 @@ flowchart TB
         S1["gcp-fde-guardrails<br/>(Wake, Diversity, IAM, FinOps)"]
         S2["gcp-sandbox-contract<br/>(6-level Verdict, Anti-Forgery, Zero-PII)"]
         S3["gcp-kaizen-light<br/>(2nd-occurrence Poka-Yoke)"]
-        S4["gcp-kaizen-analyst<br/>(4-Step Ladder, Option A Delegation)"]
-        S5["factory-onboard<br/>(2-Block / 8-Q /grill-me, lean/full, validate)"]
+        S4["gcp-kaizen-analyst<br/>(4-Step Ladder, Option A, [CATALOG-CANDIDATE])"]
+        S5["factory-onboard<br/>(2-Block / 8-Q /grill-me, TUI wizard, preview)"]
     end
 
     subgraph TPL["Core Template Deltas (templates/)"]
@@ -61,8 +61,9 @@ stateDiagram-v2
 ## 3. Zero-Overwrite Brownfield Onboarding (`factory_onboard.py`)
 
 1. **`scan` (0 tokens):** inspects manifests, linters, tests, Git Flow, CI workflows, existing AI coding files (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.cursorrules`, Copilot), and diffs detected binaries against `packs/<pack>/toolchain-manifest.json` (separating installable recipes from unsupported binaries).
-2. **`emit` (Atomic Layer 3):** emits a single `.factory/[<prefix>/]factory.yaml` (validated against `schemas/factory.schema.json` with `wave_0` folded in and zero empty Day-0 Knowledge Plane placeholders; v1 `hub-project.yaml`/`factory-profile.yaml` kept as legacy compat shim), surgical `<= 6 KB` `AGENTS.md` + `CLAUDE.md` `@AGENTS.md` bridge, `skills/<slug>-repo-conventions/SKILL.md`, and conditional `.factory/Dockerfile.customer` (`--dry-run` / `--pr`).
+2. **`wizard` & `emit` (Atomic Layer 3 + Diff Preview):** run `factory_onboard.py wizard --repo <dir>` for an interactive terminal TUI (`--answers` for CI/non-TTY) or `emit --dry-run --preview` / `--interactive` to inspect unified diffs before writing `.factory/[<prefix>/]factory.yaml` (validated against `schemas/factory.schema.json` with `wave_0` folded in and zero empty Day-0 Knowledge Plane placeholders; v1 `hub-project.yaml`/`factory-profile.yaml` kept as legacy compat shim), surgical `<= 6 KB` `AGENTS.md` + `CLAUDE.md` `@AGENTS.md` bridge, `skills/<slug>-repo-conventions/SKILL.md`, and conditional `.factory/Dockerfile.customer` (`--dry-run` / `--pr`).
 3. **`validate` (Unified Fail-Closed Gate):** single `factory_onboard.py validate --repo <dir> [--config .factory/<prefix>/factory.yaml]` checking schema, human `confirmed_by`, `AGENTS.md <= 6 KB`, links, skill collisions, and strict 4-rule Dockerfile lint.
+4. **Catalog Distillation (`[CATALOG-CANDIDATE]`):** `gcp-kaizen-analyst` flags repo-agnostic improvements with `[CATALOG-CANDIDATE]` so maintainers can promote proven patterns back into `core-gcp-fde/` or `packs/<pack>/` ([docs/UPGRADE_AND_MAINTENANCE.md](../docs/UPGRADE_AND_MAINTENANCE.md)).
 
 ---
 
@@ -85,4 +86,7 @@ stateDiagram-v2
 python3 core-gcp-fde/scripts/factory_onboard.py scan \
   --repo /path/to/repo \
   --pack generic --roster-preset lean --emit-draft /tmp/factory-draft.yaml --json
+
+# Interactive TUI wizard with unified diff preview before writing files
+python3 core-gcp-fde/scripts/factory_onboard.py wizard --repo /path/to/repo --pack generic
 ```

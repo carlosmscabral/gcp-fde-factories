@@ -88,7 +88,7 @@ Siga a skill core-gcp-fde/skills/factory-onboard/SKILL.md para configurar uma f�
    - **Bloco 1 — Product Owner (4 perguntas):** missão em 1 frase e não-objetivos, pack (`generic`/`adk`/`gecx`) e escopo (repo inteiro ou subpasta de monorepo), tamanho do time (**`lean` com 5 papéis** como padrão vs. `full` com 15–16 papéis), invariantes + tarefas Wave-1 e autonomia/intake (`factory:ready`).
    - **Bloco 2 — Engenharia (4 perguntas já pré-preenchidas pelo CI):** confirmação de `build`/`lint`/`test`/`e2e`, ferramentas extras em `.factory/Dockerfile.customer`, fronteira no GCP + modelo/`thinking_level` por papel + limites de custo, e skills ativas/excluídas + revisão de hazards.
 3. **HARD GATE — Blueprint Summary & loop de ajuste livre:** antes de escrever um único byte no repositório, o agente para e mostra o **Blueprint Summary** consolidado (papéis, modelos, travas de custo, skills, arquivos a gerar e defaults da plataforma Scion). Você pode ajustar qualquer item antes de aprovar — o agente só segue após sua aprovação explícita (`confirmed_by`).
-4. **PR validado (`fail-closed`):** emite um único `.factory/[<prefix>/]factory.yaml`, um bloco cirúrgico (`<= 6 KB`) em `AGENTS.md` com bridge `@AGENTS.md` em `CLAUDE.md`, roda a validação unificada e abre o PR sem sobrescrever convenções legadas do repositório.
+4. **PR validado (`fail-closed`) com preview de diff:** emite um único `.factory/[<prefix>/]factory.yaml`, um bloco cirúrgico (`<= 6 KB`) em `AGENTS.md` com bridge `@AGENTS.md` em `CLAUDE.md`, exibe preview de diffs (`emit --dry-run --preview` ou TUI `factory_onboard.py wizard`), roda a validação unificada e abre o PR sem sobrescrever convenções legadas do repositório.
 5. **Merge → Fábrica em standby supervisionado (`1 Hub → N Fábricas`):**
    - **Phase A (1× por organização ou ambiente):** Terraform provisiona a Landing Zone + Hub privado (`lite-vm` ou `ha-gke`) e trava a governança global (detalhes em [docs/PLATFORM_HUB_SETUP.md](docs/PLATFORM_HUB_SETUP.md)).
    - **Phase B (N× no mesmo Hub):** após o merge do PR, o repositório é reconciliado no Hub (mesmo em estações sem Docker local), recebe limites de custo por projeto e sobe o Coordinator em **standby supervisionado** — aguardando `"Aprovado, pode iniciar a Wave-1"` ou uma issue com `factory:ready`.
@@ -100,7 +100,7 @@ Trecho consolidado que o agente apresenta no **HARD GATE** antes de criar qualqu
 
 ```markdown
 # Factory Blueprint Summary (`loja-pagamentos`)
-- Pack: `generic@0.6.0` | Mode: `sandbox-direct` | Deploy: `cloud-run` | Autonomy: `supervised`
+- Pack: `generic@0.8.0` | Mode: `sandbox-direct` | Deploy: `cloud-run` | Autonomy: `supervised`
 - Agent Limits: `max_duration=2h` | `max_turns=60` | `max_model_calls=150` | `auto_suspend_idle=true`
 - Kaizen Schedule: `enabled=true` | `0 0 * * *` (`America/Sao_Paulo`, 00:00 BRT) -> `sw-coordinator`
 ```
@@ -227,15 +227,16 @@ Em repouso, agentes operam com `auto_suspend_idle: true`, o **External Delta Wat
 | **[📖 Docs Site (Astro Starlight)](https://carlosmscabral.github.io/gcp-fde-factories/)** | Documentação navegável no estilo do Scion upstream (`docs-site/`) publicada via GitHub Pages com busca full-text em todos os guias, ADRs, Invariantes e 17 ilustrações/mockups. |
 | **[🎓 Guia Didático Completo (0 → 100)](docs/AGENT_AUTHORING_AND_OPERATIONS.md)** | Versão em arquivo único (12 capítulos + 16 diagramas): Scion do zero, Raio-X de um agente (`dev-pix`), segurança Split-SA, jornada com AI Coding Agent e Dia 2. |
 | **[🛠️ Hands-On Walkthrough (Zero → Teardown `$0`)](docs/HANDS_ON_WALKTHROUGH.md)** | Roteiro prático passo a passo para `generic`, `adk` e `gecx`, pareado com `./scripts/hands-on-walkthrough.sh`. |
-| **[🏢 Platform Hub Setup (`1 Hub → N Factories`)](docs/PLATFORM_HUB_SETUP.md)** | Separação Phase A (`platform-init`, 1×) vs. Phase B (`apply`, N×) e isolamento entre múltiplas fábricas no mesmo Hub. |
+| **[🏢 Platform Hub Setup (`1 Hub → N Factories`)](docs/PLATFORM_HUB_SETUP.md)** | Separação Phase A (`platform-init`, 1×) vs. Phase B (`apply`, N×), `fde-factory prereqs`/`doctor` e isolamento entre múltiplas fábricas no mesmo Hub. |
+| **[🔄 Upgrades, Upstream Sync & Destilação](docs/UPGRADE_AND_MAINTENANCE.md)** | Automação `fde-factory sync-upstreams`, Drift Watch semanal, promoção em dois estágios (`L0`–`L3`) e destilação `[CATALOG-CANDIDATE]` do Kaizen. |
 | **[🗺️ Arquiteturas GCP (Walkthrough HTML Interativo)](https://carlosmscabral.github.io/gcp-fde-factories/interactive/gcp-factory-architectures.html)** | Guia visual interativo passo a passo comparando 2-Project No-Sandbox, 3-Project Lite VM + Sandbox e Enterprise HA GKE. |
 
 ### Arquitetura, Governança & Provas Live
 | Recurso | Descrição |
 | :--- | :--- |
-| **[🔐 Landing Zone & Org Policies](docs/CUSTOMER_LANDING_ZONE_REQUIREMENTS.md)** | Topologias 3/2/1 projetos, matriz de APIs, Custom Roles, Split-SA e [Checklist Enterprise](deploy/ENTERPRISE_PREREQUISITES.md). |
+| **[🔐 Landing Zone & Org Policies](docs/CUSTOMER_LANDING_ZONE_REQUIREMENTS.md)** | Topologias 3/2/1 projetos, matriz de APIs, Custom Roles, Split-SA, `fde-factory prereqs` e [Checklist Enterprise](deploy/ENTERPRISE_PREREQUISITES.md). |
 | **[📐 22 Architecture Decision Records (`ADR-001`–`ADR-022`)](docs/adr/README.md)** | Todas as decisões rastreáveis de IAM, Vertex AI, ADK nativo, onboarding Wave 2, Delta Watcher, lockdown de containers, FinOps upstream-first e pirâmide `L0`–`L3` (`ADR-022`). |
 | **[⚖️ 21 Invariantes Arquiteturais (`INV-01`–`INV-21`)](docs/INVARIANTS.md)** | Contratos verificáveis ligando ADRs, caminhos de código e pacotes de teste por domínio. |
-| **[🏔️ Tiered Qualification & Hillclimbing (`HC-01`–`HC-16`)](docs/HILLCLIMBING_CHARTER.md)** | Pirâmide `L0`–`L3`, smoke `L1` `$0` (`scripts/ci-l1-smoke.sh`), matriz de frescor `S1`–`S6` e 16 campanhas live em GCP com `$0` residual ([Dashboard HTML Interativo](https://carlosmscabral.github.io/gcp-fde-factories/interactive/hillclimbing-dashboard.html)). |
+| **[🏔️ Tiered Qualification & Hillclimbing (`HC-01`–`HC-16` & `Q-01`)](docs/HILLCLIMBING_CHARTER.md)** | Pirâmide `L0`–`L3`, smoke `L1` `$0` (`scripts/ci-l1-smoke.sh`), matriz de frescor `S1`–`S6` (`6/6 FRESH`), benchmarks Fase 2 (`canaries/benchmarks/tasks.yaml`, `BM-ADK-01` Pass@1) e 17 campanhas live em GCP com `$0` residual ([Dashboard HTML Interativo](https://carlosmscabral.github.io/gcp-fde-factories/interactive/hillclimbing-dashboard.html)). |
 | **[🧪 Contribuição & Validação Local (`CONTRIBUTING.md`)](CONTRIBUTING.md)** | Setup local (`uv` + `build.sh`), execução da suíte de testes offline, empacotamento de Release Kits e build local do Docs Site. |
 | **Camadas do Repositório** | [`core-gcp-fde/`](core-gcp-fde/README.md) · [`deploy/`](deploy/README.md) · [`schemas/`](schemas/README.md) · [`canaries/`](canaries/README.md) · [`docs/specs/`](docs/specs/SPEC_KAIZEN_AND_BROWNFIELD_ONBOARDING.md) |
