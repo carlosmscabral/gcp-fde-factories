@@ -191,6 +191,13 @@ def render_blueprint_markdown(summary: dict[str, Any]) -> str:
         f"- **Coordinator & Vertex Env:** {_md_code(sd_proj.get('coordinator_startup', ''))} | env {_md_code(sd_proj.get('vertex_env_injection', ''))}",
         f"- **Container & Intake RBAC:** {_md_code(sd_proj.get('container_isolation', ''))} | Delta Watcher RBAC: {_md_code(sd_proj.get('delta_watcher_rbac', ''))}",
     ])
+    gcp_prereqs = summary.get("gcp_prerequisites")
+    if isinstance(gcp_prereqs, dict) and gcp_prereqs.get("compact_lines"):
+        lines.extend([
+            "",
+            "### GCP Landing Zone & Access Delta",
+            *[str(item) for item in gcp_prereqs["compact_lines"]],
+        ])
     if preserved_day2:
         lines.extend([
             "",

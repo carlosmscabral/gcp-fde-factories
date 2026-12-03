@@ -1,7 +1,7 @@
-"""Unified `fde-factory` CLI entrypoint (F1).
+"""Unified `fde-factory` CLI entrypoint (F1 and Issue #6).
 
-Provides a single discoverable command surface wrapping check, release-kit, test, onboard,
-kaizen, verify-verdict, and doctor without duplicating underlying module logic.
+Wraps check, release-kit, test, onboard, kaizen, verify-verdict, prereqs, and multi-mode
+doctor without duplicating underlying module logic.
 """
 from __future__ import annotations
 
@@ -10,8 +10,16 @@ import json
 import pathlib
 import subprocess
 import sys
+from typing import Any
+
+import yaml
 
 from scripts.lib.doctor import run_doctor
+from scripts.lib.io_utils import load_json, load_yaml
+from scripts.lib.onboard_tier_a import read_git_origin_url
+from scripts.lib.prereqs_generator import generate_prereqs_plan, parse_github_slug
+from scripts.lib.prereqs_renderer import render_access_request_markdown, write_prereqs_bundle
+
 
 def _resolve_repo_root() -> pathlib.Path:
     """Resolves the catalog repository root and fails fast on non-editable installs outside the repo (ADV-M9)."""
@@ -28,55 +36,129 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent.parent
 
 def _run_python_script(repo_root: pathlib.Path, script_rel: str, extra_args: list[str]) -> int:
     """Delegates a subcommand to an existing repository Python script using the active interpreter."""
-    script_path = repo_root / script_rel
-    proc = subprocess.run([sys.executable, str(script_path), *extra_args], check=False)
+    proc = subprocess.run([sys.executable, str(repo_root / script_rel), *extra_args], check=False)
     return int(proc.returncode)
 
 
-def _render_doctor_text(report: dict[str, object]) -> None:
+def _render_doctor_text(report: dict[str, Any]) -> None:
     """Prints a concise human-readable diagnostic summary for `fde-factory doctor`."""
-    print(f"fde-factory doctor: {str(report['status']).upper()}")
-    for chk in report["checks"]:  # type: ignore[index]
+    print(f"fde-factory doctor ({report.get('mode', 'catalog')}): {str(report['status']).upper()}")
+    for chk in report["checks"]:
         tag = str(chk["status"]).upper().ljust(4)
         print(f"  [{tag}] {chk['name']}: {chk['detail']}")
+    for adj in report.get("tfvars_adjustments") or []:
+        print(f"Suggested tfvars adjustment: {adj}")
+    delta = report.get("shared_hub_delta")
+    if isinstance(delta, dict) and delta.get("incremental_tfvars"):
+        print("Shared-Hub incremental tfvars:")
+        for line in str(delta["incremental_tfvars"]).splitlines():
+            print(f"  {line}")
+
+
+def _handle_prereqs(repo_root: pathlib.Path, args: argparse.Namespace) -> int:
+    """Generates dynamic GCP prerequisites, suggested tfvars, and optional out-dir bundle."""
+    try:
+        profile = load_yaml(args.profile)
+        live_probe: dict[str, Any] | None = None
+        if args.live_probe_json is not None:
+            if not args.live_probe_json.is_file():
+                raise ValueError(f"Live probe JSON not found: {args.live_probe_json}")
+            live_probe = load_json(args.live_probe_json)
+        github_repo = args.github_repo
+        if not github_repo and args.repo and args.repo.is_dir():
+            github_repo = parse_github_slug(read_git_origin_url(args.repo.resolve()))
+        plan = generate_prereqs_plan(
+            repo_root,
+            profile,
+            topology=args.topology,
+            runtime=args.runtime,
+            hub_project_id=args.hub_project,
+            inference_project_id=args.inference_project,
+            sandbox_project_id=args.sandbox_project,
+            region=args.region,
+            zone=args.zone,
+            name_prefix=args.name_prefix,
+            create_custom_vpc=not args.shared_vpc,
+            enable_delta_watcher=args.enable_delta_watcher,
+            enable_scheduled_janitor=args.enable_scheduled_janitor,
+            enable_github_wif=args.enable_github_wif,
+            github_repo=github_repo,
+            live_probe=live_probe,
+        )
+    except (OSError, ValueError, json.JSONDecodeError, yaml.YAMLError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+
+    if args.out_dir is not None:
+        plan["written_files"] = write_prereqs_bundle(plan, args.out_dir)
+    if args.as_json:
+        print(json.dumps(plan, indent=2))
+    else:
+        print(render_access_request_markdown(plan), end="")
+        if args.out_dir is not None:
+            print(f"\nWrote bundle to: {', '.join(plan['written_files'])}")
+    return 0
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    """Builds the unified `fde-factory` CLI argument parser."""
+    parser = argparse.ArgumentParser(prog="fde-factory", description="Unified CLI for gcp-fde-factories validation, Release Kits, onboarding, Kaizen, prereqs, and doctor.")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("check", help="Validate a Factory Pack contract, budgets, locks, and clean-room rules.").add_argument("pack")
+    p_kit = sub.add_parser("release-kit", help="Validate and build a self-contained offline Release Kit.")
+    p_kit.add_argument("pack")
+    p_kit.add_argument("--out", required=True)
+    sub.add_parser("test", help="Run the catalog pytest suite including ADK scaffold tests.").add_argument("pytest_args", nargs=argparse.REMAINDER)
+
+    p_doc = sub.add_parser("doctor", help="Run multi-mode factory preflight checks and compose native `scion doctor`.")
+    p_doc.add_argument("--mode", choices=("auto", "pre-hub", "post-hub", "delta", "catalog"), default="auto")
+    p_doc.add_argument("--repo", type=pathlib.Path, default=None)
+    p_doc.add_argument("--config", default="")
+    p_doc.add_argument("--runtime", choices=("lite-vm", "ha-gke"), default=None)
+    p_doc.add_argument("--enable-github-wif", action=argparse.BooleanOptionalAction, default=None)
+    p_doc.add_argument("--fail-on-delta", action="store_true")
+    p_doc.add_argument("--hub", default="")
+    p_doc.add_argument("--gcp-project", default="")
+    p_doc.add_argument("--hub-project", default="")
+    p_doc.add_argument("--inference-project", default="")
+    p_doc.add_argument("--sandbox-project", default="")
+    p_doc.add_argument("--profile", type=pathlib.Path, default=None)
+    p_doc.add_argument("--landing-zone", type=pathlib.Path, default=None)
+    p_doc.add_argument("--existing-hub", action="store_true")
+    p_doc.add_argument("--github-repo", default="")
+    p_doc.add_argument("--gcloud-config", default="")
+    p_doc.add_argument("--scion-bin", default="")
+    p_doc.add_argument("--sanitize", action="store_true")
+    p_doc.add_argument("--json", action="store_true", dest="as_json")
+
+    p_pre = sub.add_parser("prereqs", help="Generate tailored GCP access requests and Stage 01/02 suggested tfvars.")
+    p_pre.add_argument("--profile", type=pathlib.Path, required=True)
+    p_pre.add_argument("--repo", type=pathlib.Path, default=None)
+    p_pre.add_argument("--topology", choices=("auto", "3-project", "2-project", "1-project", "no-sandbox"), default="auto")
+    p_pre.add_argument("--runtime", choices=("lite-vm", "ha-gke"), default=None)
+    p_pre.add_argument("--hub-project", default="")
+    p_pre.add_argument("--inference-project", default="")
+    p_pre.add_argument("--sandbox-project", default="")
+    p_pre.add_argument("--region", default="us-central1")
+    p_pre.add_argument("--zone", default="")
+    p_pre.add_argument("--name-prefix", default="")
+    p_pre.add_argument("--github-repo", default="")
+    p_pre.add_argument("--shared-vpc", action="store_true")
+    p_pre.add_argument("--enable-delta-watcher", action=argparse.BooleanOptionalAction, default=None)
+    p_pre.add_argument("--enable-scheduled-janitor", action=argparse.BooleanOptionalAction, default=None)
+    p_pre.add_argument("--enable-github-wif", action=argparse.BooleanOptionalAction, default=None)
+    p_pre.add_argument("--live-probe-json", type=pathlib.Path, default=None)
+    p_pre.add_argument("--out-dir", type=pathlib.Path, default=None)
+    p_pre.add_argument("--json", action="store_true", dest="as_json")
+
+    for cmd_name, help_txt in (("onboard", "Delegate to factory_onboard.py."), ("kaizen", "Delegate to kaizen_collect.py."), ("verify-verdict", "Delegate to verify-verdict.py.")):
+        sub.add_parser(cmd_name, help=help_txt).add_argument("args", nargs=argparse.REMAINDER)
+    return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     """Parses `fde-factory` subcommands and dispatches to the owning catalog module."""
-    parser = argparse.ArgumentParser(
-        prog="fde-factory",
-        description="Unified CLI for gcp-fde-factories validation, Release Kits, onboarding, Kaizen, and doctor diagnostics.",
-    )
-    sub = parser.add_subparsers(dest="cmd", required=True)
-
-    p_check = sub.add_parser("check", help="Validate a Factory Pack contract, budgets, locks, and clean-room rules.")
-    p_check.add_argument("pack", help="Pack directory path (e.g. packs/generic, packs/adk, packs/gecx).")
-
-    p_kit = sub.add_parser("release-kit", help="Validate and build a self-contained offline Release Kit.")
-    p_kit.add_argument("pack", help="Pack directory path.")
-    p_kit.add_argument("--out", required=True, help="Output directory for the offline Release Kit.")
-
-    p_test = sub.add_parser("test", help="Run the catalog pytest suite including ADK scaffold tests.")
-    p_test.add_argument("pytest_args", nargs=argparse.REMAINDER, help="Optional extra pytest flags.")
-
-    p_doc = sub.add_parser("doctor", help="Run factory preflight checks and compose native `scion doctor`.")
-    p_doc.add_argument("--repo", type=pathlib.Path, default=None, help="Optional customer repository to validate.")
-    p_doc.add_argument("--hub", default="", help="Optional Scion Hub URL passed to native `scion doctor`.")
-    p_doc.add_argument("--gcp-project", default="", help="Optional GCP project ID for Org Policy preflight checks.")
-    p_doc.add_argument("--gcloud-config", default="", help="Optional gcloud configuration profile name.")
-    p_doc.add_argument("--scion-bin", default="", help="Optional explicit path to the scion binary.")
-    p_doc.add_argument("--sanitize", action="store_true", help="Also run the full repository clean-room sanitizer.")
-    p_doc.add_argument("--json", action="store_true", dest="as_json", help="Emit structured JSON report.")
-
-    for passthrough_cmd, help_txt in (
-        ("onboard", "Delegate to core-gcp-fde/scripts/factory_onboard.py."),
-        ("kaizen", "Delegate to core-gcp-fde/scripts/kaizen_collect.py."),
-        ("verify-verdict", "Delegate to scripts/verify-verdict.py."),
-    ):
-        p_pt = sub.add_parser(passthrough_cmd, help=help_txt)
-        p_pt.add_argument("args", nargs=argparse.REMAINDER)
-
-    args = parser.parse_args(argv)
+    args = _build_parser().parse_args(argv)
     try:
         repo_root = _resolve_repo_root()
     except RuntimeError as exc:
@@ -90,36 +172,25 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "test":
         extra = [a for a in args.pytest_args if a != "--"]
         rc1 = subprocess.run([sys.executable, "-m", "pytest", "-q", str(repo_root / "tests"), *extra], check=False).returncode
-        if rc1 != 0:
-            return int(rc1)
-        return int(
-            subprocess.run(
-                [sys.executable, "-m", "pytest", "-q", str(repo_root / "packs/adk/repo-scaffold/tests")],
-                check=False,
-            ).returncode
-        )
+        return int(rc1) if rc1 != 0 else int(subprocess.run([sys.executable, "-m", "pytest", "-q", str(repo_root / "packs/adk/repo-scaffold/tests")], check=False).returncode)
     if args.cmd == "doctor":
         report = run_doctor(
-            repo_root,
-            target_repo=args.repo,
-            hub_url=args.hub,
-            gcp_project=args.gcp_project,
-            gcloud_config=args.gcloud_config,
-            scion_bin=args.scion_bin,
-            run_sanitize=args.sanitize,
+            repo_root, mode=args.mode, target_repo=args.repo, config_name=args.config, hub_url=args.hub,
+            gcp_project=args.gcp_project, hub_project=args.hub_project, inference_project=args.inference_project,
+            sandbox_project=args.sandbox_project, profile_path=args.profile, landing_zone_path=args.landing_zone,
+            existing_hub=args.existing_hub, runtime=args.runtime, enable_github_wif=args.enable_github_wif,
+            github_repo=args.github_repo, gcloud_config=args.gcloud_config, scion_bin=args.scion_bin, run_sanitize=args.sanitize,
         )
-        if args.as_json:
-            print(json.dumps(report, indent=2))
-        else:
-            _render_doctor_text(report)
-        return 0 if report["ok"] else 1
-    if args.cmd == "onboard":
-        return _run_python_script(repo_root, "core-gcp-fde/scripts/factory_onboard.py", [a for a in args.args if a != "--"])
-    if args.cmd == "kaizen":
-        return _run_python_script(repo_root, "core-gcp-fde/scripts/kaizen_collect.py", [a for a in args.args if a != "--"])
-    if args.cmd == "verify-verdict":
-        return _run_python_script(repo_root, "scripts/verify-verdict.py", [a for a in args.args if a != "--"])
-    return 2
+        print(json.dumps(report, indent=2)) if args.as_json else _render_doctor_text(report)
+        if not report["ok"]:
+            return 1
+        if args.fail_on_delta and (report.get("shared_hub_delta") or {}).get("has_delta"):
+            return 3
+        return 0
+    if args.cmd == "prereqs":
+        return _handle_prereqs(repo_root, args)
+    script_map = {"onboard": "core-gcp-fde/scripts/factory_onboard.py", "kaizen": "core-gcp-fde/scripts/kaizen_collect.py", "verify-verdict": "scripts/verify-verdict.py"}
+    return _run_python_script(repo_root, script_map[args.cmd], [a for a in args.args if a != "--"]) if args.cmd in script_map else 2
 
 
 if __name__ == "__main__":

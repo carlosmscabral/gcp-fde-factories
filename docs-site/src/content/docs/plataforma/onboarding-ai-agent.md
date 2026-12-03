@@ -48,7 +48,7 @@ Antes de escrever **um único byte** no repositório cliente, o agente é obriga
 python3 core-gcp-fde/scripts/factory_onboard.py summary --profile "$DRAFT" --repo ~/loja-pagamentos
 ```
 
-Você recebe uma tela única consolidada com **todas as decisões** (fatos do repo, tabela de papéis × harness × modelo × thinking, limites de custo, skills ativas/excluídas, arquivos a emitir e **Seção 7 read-only** com os defaults de plataforma do Scion).
+Você recebe uma tela única consolidada com **todas as decisões** (fatos do repo, tabela de papéis × harness × modelo × thinking, limites de custo, skills ativas/excluídas, resumo de **GCP Landing Zone & Access Delta**, arquivos a emitir e **Seção 7 read-only** com os defaults de plataforma do Scion). Para gerar o pedido completo ao time de Plataforma/SecOps e validar os projetos alvo antes do `apply`, rode também `fde-factory doctor --mode pre-hub` (ou `--mode delta` em Hub compartilhado) e `fde-factory prereqs --profile "$DRAFT" --out-dir ./prereqs`.
 
 > **Exemplo do loop interativo na prática:**
 > - **Você:** *"Gostei, mas muda o `developer` para modelo `medium` com thinking `30`, baixa `max_turns` para `25` e exclui a skill `gcp-kaizen-light`."*

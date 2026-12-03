@@ -103,14 +103,14 @@ const PAGE_SPEC = [
   {
     slug: 'plataforma/operacao-e-triage',
     title: 'Operação & Triage Dia 2',
-    description: 'Painel de bolso do Dia 2, tabela empírica de troubleshooting (HC-01 a HC-15) e checklist de teardown bottom-up até $0.',
+    description: 'Painel de bolso do Dia 2, tabela empírica de troubleshooting (HC-01 a HC-16) e checklist de teardown bottom-up até $0.',
     startHeading: '### 12.4 Painel de Bolso',
     endHeading: '# Apêndice A —',
   },
   {
     slug: 'referencia/glossario-e-prefixos',
-    title: 'Glossário, Prefixos & Ledger HC-01–15',
-    description: 'Convenção dos 3 prefixos (GCP, Hub e Templates), glossário alfabético, histórico das 15 campanhas live e referências oficiais do Scion.',
+    title: 'Glossário, Prefixos & Ledger HC-01–16',
+    description: 'Convenção dos 3 prefixos (GCP, Hub e Templates), glossário alfabético, histórico das 16 campanhas live e referências oficiais do Scion.',
     startHeading: '# Apêndice A —',
     endHeading: null,
   },

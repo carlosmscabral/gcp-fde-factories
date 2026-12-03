@@ -1,0 +1,151 @@
+"""Read-only Google Cloud pre-hub and post-hub orchestrators for `fde-factory doctor`.
+
+Inspects cold-start APIs, enterprise Organization Policies across hub, inference, and
+sandbox projects, role-aware Stage 01 IAM permissions, and provisioned Landing Zone outputs.
+"""
+from __future__ import annotations
+
+from typing import Any
+
+from scripts.lib.doctor_probes import (
+    HttpPostFn,
+    RunFn,
+    check_active_gcloud_auth,
+    check_iam_inventory,
+    default_http_post,
+    gcloud_base,
+    lz_bool,
+    lz_val,
+    make_check,
+    probe_project_apis_and_iam,
+)
+from scripts.lib.gcp_org_policies import (
+    ENTERPRISE_ORG_POLICIES,
+    evaluate_effective_org_policy,
+    filter_applicable_org_policies,
+)
+from scripts.lib.prereqs_tfvars import validate_project_id
+
+
+def _dedupe_projects(hub: str, inf: str, sbx: str) -> dict[str, list[str]]:
+    """Groups role labels (`hub`, `inference`, `sandbox`) under each unique project ID."""
+    grouped: dict[str, list[str]] = {}
+    for role, pid in (("hub", hub), ("inference", inf), ("sandbox", sbx)):
+        clean = pid.strip()
+        if clean:
+            grouped.setdefault(clean, []).append(role)
+    return grouped
+
+
+def check_pre_hub_readiness(
+    hub_project: str,
+    inference_project: str,
+    sandbox_project: str,
+    *,
+    plan: dict[str, Any] | None = None,
+    gcloud_config: str = "",
+    run_fn: RunFn,
+    http_post_fn: HttpPostFn = default_http_post,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Runs Mode A read-only Org Policy, cold-start API, and caller IAM checks across projects."""
+    grouped = _dedupe_projects(hub_project, inference_project, sandbox_project)
+    for pid in grouped:
+        try:
+            validate_project_id(pid, "target", strict=False)
+        except ValueError as exc:
+            return [make_check("gcp_project_input", "fail", str(exc))], []
+
+    base, err_chk = gcloud_base(gcloud_config)
+    if err_chk is not None or base is None:
+        return ([err_chk] if err_chk else []), []
+    ok_auth, auth_chk = check_active_gcloud_auth(base, run_fn)
+    checks: list[dict[str, Any]] = [auth_chk]
+    if not ok_auth:
+        return checks, []
+
+    t_rc, t_out, _ = run_fn([*base, "auth", "print-access-token"])
+    token = t_out.strip().splitlines()[0] if t_rc == 0 and t_out.strip() else ""
+    multi_project = len(grouped) > 1
+    role_to_project = {role: pid for pid, roles in grouped.items() for role in roles}
+    wif_enabled = bool((plan.get("stage01_toggles") or {}).get("enable_github_wif")) if plan else False
+    adjustments: list[str] = []
+
+    for pid, roles in grouped.items():
+        checks.extend(probe_project_apis_and_iam(base, pid, roles, f":{pid}" if multi_project else "", run_fn, token, http_post_fn, wif_enabled))
+    checks.append(make_check("caller_billing_budget_iam", "warn", "Billing Account permissions (billing.budgets.create) are not project-scorable. Confirm Billing Budgets Admin before apply."))
+
+    if plan:
+        policies = plan.get("org_policies") or []
+    else:
+        triggers = {"lite_vm"} | ({"cross_project"} if len(grouped) > 1 else set())
+        policies = filter_applicable_org_policies(triggers)
+        checks.append(make_check("org_policy_profile_dependent", "skip", "Pass --profile to also inspect github_wif and cross_vendor Vertex AI Org Policies."))
+
+    seen_pairs: set[tuple[str, str]] = set()
+    for pol in policies:
+        constraint = str(pol["constraint"])
+        hint = str(pol.get("tfvars_hint") or pol.get("zero_relaxation_alt") or "")
+        compat_design = bool(pol.get("compatible_by_design", False))
+        target_pids = [role_to_project[r] for r in (pol.get("projects") or []) if r in role_to_project] or list(grouped.keys())
+        for pid in dict.fromkeys(target_pids):
+            if (pid, constraint) in seen_pairs:
+                continue
+            seen_pairs.add((pid, constraint))
+            chk_name = f"org_policy:{pid}:{constraint}" if multi_project else f"org_policy:{constraint}"
+            o_rc, o_out, _ = run_fn([*base, "resource-manager", "org-policies", "describe", constraint, f"--project={pid}", "--effective", "--format=json"])
+            if o_rc != 0:
+                checks.append(make_check(chk_name, "warn", f"Could not inspect effective policy {constraint} on {pid} (lacks orgpolicy viewer or API disabled)."))
+            else:
+                enforced, note = evaluate_effective_org_policy(constraint, o_out)
+                if enforced and compat_design:
+                    checks.append(make_check(chk_name, "pass", f"Enforced on {pid} and compatible by design. {hint}"))
+                elif enforced:
+                    checks.append(make_check(chk_name, "warn", f"Enforced on {pid}. {hint}"))
+                    if hint and hint not in adjustments:
+                        adjustments.append(hint)
+                else:
+                    checks.append(make_check(chk_name, "pass", f"{note} ({pid})" if note else f"Not restricting {pid}."))
+    return checks, adjustments
+
+
+def check_post_hub_readiness(landing_zone: dict[str, Any], plan: dict[str, Any], *, gcloud_config: str = "", run_fn: RunFn) -> list[dict[str, Any]]:
+    """Runs Mode B read-only API, Service Account, Custom Role, and WIF checks against Stage 01 outputs."""
+    base, err_chk = gcloud_base(gcloud_config)
+    if err_chk is not None or base is None:
+        return [err_chk] if err_chk else []
+    ok_auth, auth_chk = check_active_gcloud_auth(base, run_fn)
+    checks: list[dict[str, Any]] = [auth_chk]
+    if not ok_auth:
+        return checks
+
+    projects = {"hub": lz_val(landing_zone, "hub_project_id"), "inference": lz_val(landing_zone, "inference_project_id"), "sandbox": lz_val(landing_zone, "sandbox_project_id")}
+    api_cache: dict[str, tuple[int, set[str]]] = {}
+    for role, apis in (plan.get("apis_by_project") or {}).items():
+        pid = projects.get(role, "")
+        if not pid or not apis:
+            continue
+        if pid not in api_cache:
+            rc, out, _ = run_fn([*base, "services", "list", "--enabled", f"--project={pid}", "--format=value(config.name)"])
+            api_cache[pid] = (rc, {l.strip() for l in out.splitlines() if l.strip()})
+        rc, enabled = api_cache[pid]
+        if rc != 0:
+            checks.append(make_check(f"post_hub_apis:{role}", "warn", f"Could not verify APIs on {pid} (missing serviceusage.services.list)."))
+        else:
+            missing = [api for api in apis if api not in enabled]
+            checks.append(make_check(f"post_hub_apis:{role}", "fail" if missing else "pass", f"Missing {role} APIs on {pid}: {missing}" if missing else f"All {len(apis)} {role} APIs enabled on {pid}."))
+
+    prefix = lz_val(landing_zone, "name_prefix") or plan["identity"]["name_prefix"]
+    checks.extend(check_iam_inventory(base, projects, plan.get("service_accounts") or [], ["iam", "service-accounts", "list", "--format=value(email)"], "post_hub_sas", "SAs", lambda sa, pid: f"{sa['account_id'].replace('${var.name_prefix}', prefix)}@{pid}.iam.gserviceaccount.com", run_fn, lambda s: s))
+    checks.extend(check_iam_inventory(base, projects, plan.get("custom_roles") or [], ["iam", "roles", "list", "--format=value(name)"], "post_hub_roles", "Custom Roles", lambda r, _pid: r["role_id"], run_fn, lambda s: s.rsplit("/", 1)[-1]))
+
+    if plan.get("github_ci"):
+        wif = lz_val(landing_zone, "github_wif_provider_name")
+        checks.append(make_check("post_hub_wif", "pass" if wif else "fail", f"WIF provider present: {wif}" if wif else "enable_github_wif expected github_wif_provider_name in landing-zone outputs."))
+    if (plan.get("finops_and_licensing") or {}).get("model_garden_partner_opt_in"):
+        checks.append(make_check("post_hub_model_garden", "warn", f"Confirm partner models and vertexai.allowedModels are enabled on {projects['inference']}."))
+    if (plan.get("finops_and_licensing") or {}).get("gemini_enterprise_license"):
+        checks.append(make_check("post_hub_ge_license", "warn", f"Run ge_export.py preflight against {projects['sandbox']} to verify an active Gemini Enterprise licenseConfig."))
+    return checks
+
+
+__all__ = ["ENTERPRISE_ORG_POLICIES", "HttpPostFn", "RunFn", "check_post_hub_readiness", "check_pre_hub_readiness", "lz_bool", "lz_val", "make_check"]
