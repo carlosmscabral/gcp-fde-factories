@@ -82,6 +82,7 @@ def _handle_prereqs(repo_root: pathlib.Path, args: argparse.Namespace) -> int:
             enable_delta_watcher=args.enable_delta_watcher,
             enable_scheduled_janitor=args.enable_scheduled_janitor,
             enable_github_wif=args.enable_github_wif,
+            enable_bigquery_analytics=args.enable_bigquery_analytics,
             github_repo=github_repo,
             live_probe=live_probe,
         )
@@ -116,6 +117,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_doc.add_argument("--config", default="")
     p_doc.add_argument("--runtime", choices=("lite-vm", "ha-gke"), default=None)
     p_doc.add_argument("--enable-github-wif", action=argparse.BooleanOptionalAction, default=None)
+    p_doc.add_argument("--enable-bigquery-analytics", action=argparse.BooleanOptionalAction, default=None)
     p_doc.add_argument("--fail-on-delta", action="store_true")
     p_doc.add_argument("--hub", default="")
     p_doc.add_argument("--gcp-project", default="")
@@ -147,6 +149,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_pre.add_argument("--enable-delta-watcher", action=argparse.BooleanOptionalAction, default=None)
     p_pre.add_argument("--enable-scheduled-janitor", action=argparse.BooleanOptionalAction, default=None)
     p_pre.add_argument("--enable-github-wif", action=argparse.BooleanOptionalAction, default=None)
+    p_pre.add_argument("--enable-bigquery-analytics", action=argparse.BooleanOptionalAction, default=None)
     p_pre.add_argument("--live-probe-json", type=pathlib.Path, default=None)
     p_pre.add_argument("--out-dir", type=pathlib.Path, default=None)
     p_pre.add_argument("--json", action="store_true", dest="as_json")
@@ -154,6 +157,7 @@ def _build_parser() -> argparse.ArgumentParser:
     for cmd_name, help_txt in (
         ("onboard", "Delegate to factory_onboard.py."),
         ("kaizen", "Delegate to kaizen_collect.py."),
+        ("bq-export", "Delegate to bq_export.py."),
         ("verify-verdict", "Delegate to verify-verdict.py."),
         ("sync-upstreams", "Delegate to sync-upstreams.py."),
     ):
@@ -184,6 +188,7 @@ def main(argv: list[str] | None = None) -> int:
             gcp_project=args.gcp_project, hub_project=args.hub_project, inference_project=args.inference_project,
             sandbox_project=args.sandbox_project, profile_path=args.profile, landing_zone_path=args.landing_zone,
             existing_hub=args.existing_hub, runtime=args.runtime, enable_github_wif=args.enable_github_wif,
+            enable_bigquery_analytics=args.enable_bigquery_analytics,
             github_repo=args.github_repo, gcloud_config=args.gcloud_config, scion_bin=args.scion_bin, run_sanitize=args.sanitize,
         )
         print(json.dumps(report, indent=2)) if args.as_json else _render_doctor_text(report)
@@ -197,6 +202,7 @@ def main(argv: list[str] | None = None) -> int:
     script_map = {
         "onboard": "core-gcp-fde/scripts/factory_onboard.py",
         "kaizen": "core-gcp-fde/scripts/kaizen_collect.py",
+        "bq-export": "core-gcp-fde/scripts/bq_export.py",
         "verify-verdict": "scripts/verify-verdict.py",
         "sync-upstreams": "scripts/sync-upstreams.py",
     }

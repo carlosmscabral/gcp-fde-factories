@@ -66,10 +66,10 @@ RUN printf 'export VIRTUAL_ENV=/opt/gcp-fde/.venv\nexport PATH="/opt/gcp-fde/.ve
            printf '\n# Persist core-gcp-fde venv on zsh shells (HC15-F1)\nexport VIRTUAL_ENV=/opt/gcp-fde/.venv\nexport PATH="/opt/gcp-fde/.venv/bin:$PATH"\n' >> "$zf"; \
          fi; \
        done \
-    && chmod 0555 "${GCP_FDE_DIR}/kaizen_collect.py" "${GCP_FDE_DIR}/pr_unit_economics.py" "${GCP_FDE_DIR}/factory_onboard.py" "${GCP_FDE_DIR}/verify-verdict.py" \
+    && chmod 0555 "${GCP_FDE_DIR}/kaizen_collect.py" "${GCP_FDE_DIR}/pr_unit_economics.py" "${GCP_FDE_DIR}/bq_export.py" "${GCP_FDE_DIR}/factory_onboard.py" "${GCP_FDE_DIR}/verify-verdict.py" \
     && chown -R root:root "${GCP_FDE_DIR}" \
     && chmod -R a+rX,go-w "${GCP_FDE_DIR}" \
-    && su -l scion -c 'gh --version >/dev/null && git lfs version >/dev/null && python3 -c "import yaml" && pytest --version >/dev/null && python3 /opt/gcp-fde/kaizen_collect.py --help >/dev/null && python3 /opt/gcp-fde/pr_unit_economics.py --help >/dev/null && python3 /opt/gcp-fde/factory_onboard.py --help >/dev/null' \
+    && su -l scion -c 'gh --version >/dev/null && git lfs version >/dev/null && python3 -c "import yaml" && pytest --version >/dev/null && python3 /opt/gcp-fde/kaizen_collect.py --help >/dev/null && python3 /opt/gcp-fde/pr_unit_economics.py --help >/dev/null && python3 /opt/gcp-fde/bq_export.py --help >/dev/null && python3 /opt/gcp-fde/factory_onboard.py --help >/dev/null' \
     && su -s /bin/bash -l scion -c 'python3 -c "import yaml" && pytest --version >/dev/null' \
     && su -s /bin/sh scion -c '/usr/bin/python3 -c "import yaml"'
 

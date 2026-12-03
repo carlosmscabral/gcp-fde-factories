@@ -54,8 +54,8 @@ def _assert_readonly_gcloud_commands(commands: list[list[str]]) -> None:
 def test_terraform_catalog_prereqs_and_docs_parity() -> None:
     """Verifies every Stage 01 API, SA, Custom Role table count, and Stage 02 var parity against docs."""
     cat = parse_terraform_catalog(REPO_ROOT)
-    assert len(cat["service_accounts"]) == 15
-    assert len(cat["custom_roles"]) == 12
+    assert len(cat["service_accounts"]) == 16
+    assert len(cat["custom_roles"]) == 13
 
     req_doc = (REPO_ROOT / "docs" / "CUSTOMER_LANDING_ZONE_REQUIREMENTS.md").read_text(encoding="utf-8")
     sec3 = req_doc.split("\n## 3.")[1].split("\n## 4.")[0]
@@ -75,6 +75,7 @@ def test_terraform_catalog_prereqs_and_docs_parity() -> None:
             {"pack": pack, "mode": "sandbox-direct", "deploy_target": deploy_target, "kaizen": {"enable_gcp_obs": True}, "intake": {"enabled": True, "provider": "github"}},
             runtime="ha-gke",
             enable_scheduled_janitor=True,
+            enable_bigquery_analytics=True,
         )
         for lst in plan["apis_by_project"].values():
             emitted_apis.update(lst)

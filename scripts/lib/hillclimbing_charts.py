@@ -34,6 +34,7 @@ LAYER_LABELS = {
     "kaizen": "Kaizen Engine",
     "upstream-scion": "Upstream Scion",
     "docs": "Docs & Scaffolding",
+    "qualification-audit": "Qualification Audit (INV-18)",
 }
 
 RELEASE_DISPLAY_LABELS = {

@@ -37,6 +37,7 @@ O **`gcp-fde-factories`** adiciona a linha de montagem corporativa pronta no Goo
 - **Onboarding guiado sem YAML manual:** entrevista `/grill-me` via AI Coding Agent com 3 packs 100% offline (`generic`, `adk`, `gecx`).
 - **Segurança Zero-Key Split-SA:** sem chaves estáticas, separação estrita entre papéis e `DEV / HML / PRD` fora do Hub.
 - **Qualidade, FinOps por PR e melhoria contínua:** `Verdict Gate` anti-falsificação no CI, ancoragem obrigatória de work-item (`INV-22`) com atribuição upstream-first de Tokenomics por PR (`pr_unit_economics.py`, 0 tokens), `External Delta Watcher` (`0` tokens no polling) e `Kaizen` diário às `00:00 BRT`.
+- **Visão longitudinal multi-fábrica (opt-in):** Plano Analítico BigQuery desligado por padrão (`enable_bigquery_analytics = false`) com 12 meses de custo por PR verificado, first-pass, testes flaky e ciclo de vida do Kaizen, escrito só por uma SA dedicada sem permissão de delete (`ADR-024`, `INV-23`).
 
 <p align="center">
   <a href="docs/AGENT_AUTHORING_AND_OPERATIONS.md#capítulo-1--o-que-é-o-scion-em-3-minutos-sem-jargão">
@@ -215,6 +216,13 @@ Em repouso, agentes operam com `auto_suspend_idle: true`, o **External Delta Wat
 
 </details>
 
+<details>
+<summary><strong>Consigo comparar custo por PR, first-pass e testes flaky entre vários repositórios?</strong></summary>
+
+Sim, com o **Plano Analítico BigQuery opt-in** (`ADR-024`, `INV-23`). Ele fica desligado por padrão. Com `enable_bigquery_analytics = true`, o Stage 01 cria no `hub_project_id` o dataset `factory_analytics` (4 tabelas particionadas e 3 views), um dataset `factory_analytics_staging` com TTL de 1 h e a SA escritora dedicada `<prefix>-bq-writer@`. Só essa SA escreve, via WIF do Verdict Gate ou operador humano. Agentes autônomos nunca escrevem. O Git JSON continua como fonte de verdade, e a exportação nunca bloqueia o PR. POs consultam as views no Looker Studio, no Connected Sheets ou no Conversational Analytics do BigQuery. Veja os playbooks na [seção 12.5 do Guia Didático](docs/AGENT_AUTHORING_AND_OPERATIONS.md#125-plano-analítico-bigquery-opcional-e-playbooks-do-po-adr-024) e o [ADR-024](docs/adr/ADR-024-bigquery-analytical-plane.md).
+
+</details>
+
 ---
 
 <a id="mapa"></a>
@@ -235,8 +243,8 @@ Em repouso, agentes operam com `auto_suspend_idle: true`, o **External Delta Wat
 | Recurso | Descrição |
 | :--- | :--- |
 | **[🔐 Landing Zone & Org Policies](docs/CUSTOMER_LANDING_ZONE_REQUIREMENTS.md)** | Topologias 3/2/1 projetos, matriz de APIs, Custom Roles, Split-SA, `fde-factory prereqs` e [Checklist Enterprise](deploy/ENTERPRISE_PREREQUISITES.md). |
-| **[📐 23 Architecture Decision Records (`ADR-001`–`ADR-023`)](docs/adr/README.md)** | Todas as decisões rastreáveis de IAM, Vertex AI, ADK nativo, onboarding Wave 2, Delta Watcher, lockdown de containers, FinOps upstream-first, pirâmide `L0`–`L3` (`ADR-022`) e ancoragem/Tokenomics por PR (`ADR-023`). |
-| **[⚖️ 22 Invariantes Arquiteturais (`INV-01`–`INV-22`)](docs/INVARIANTS.md)** | Contratos verificáveis ligando ADRs, caminhos de código e pacotes de teste por domínio. |
-| **[🏔️ Tiered Qualification & Hillclimbing (`HC-01`–`HC-16` & `Q-01`–`Q-02`)](docs/HILLCLIMBING_CHARTER.md)** | Pirâmide `L0`–`L3`, smoke `L1` `$0` (`scripts/ci-l1-smoke.sh`), matriz de frescor `S1`–`S6` (`6/6 FRESH`), benchmarks Fase 2 (`canaries/benchmarks/tasks.yaml`: `BM-ADK-01` e `BM-GENERIC-01` Pass@1) e 18 campanhas live em GCP com `$0` residual ([Dashboard HTML Interativo](https://carlosmscabral.github.io/gcp-fde-factories/interactive/hillclimbing-dashboard.html)). |
+| **[📐 24 Architecture Decision Records (`ADR-001`–`ADR-024`)](docs/adr/README.md)** | Todas as decisões rastreáveis de IAM, Vertex AI, ADK nativo, onboarding Wave 2, Delta Watcher, lockdown de containers, FinOps upstream-first, pirâmide `L0`–`L3` (`ADR-022`), ancoragem/Tokenomics por PR (`ADR-023`) e Plano Analítico BigQuery opt-in (`ADR-024`). |
+| **[⚖️ 23 Invariantes Arquiteturais (`INV-01`–`INV-23`)](docs/INVARIANTS.md)** | Contratos verificáveis ligando ADRs, caminhos de código e pacotes de teste por domínio. |
+| **[🏔️ Tiered Qualification & Hillclimbing (`HC-01`–`HC-16` & `Q-01`–`Q-03`)](docs/HILLCLIMBING_CHARTER.md)** | Pirâmide `L0`–`L3`, smoke `L1` `$0` (`scripts/ci-l1-smoke.sh`), matriz de frescor `S1`–`S6` (`6/6 FRESH`), benchmarks Fase 2 (`canaries/benchmarks/tasks.yaml`: `BM-ADK-01` e `BM-GENERIC-01` Pass@1) e 19 campanhas live em GCP com `$0` residual ([Dashboard HTML Interativo](https://carlosmscabral.github.io/gcp-fde-factories/interactive/hillclimbing-dashboard.html)). |
 | **[🧪 Contribuição & Validação Local (`CONTRIBUTING.md`)](CONTRIBUTING.md)** | Setup local (`uv` + `build.sh`), execução da suíte de testes offline, empacotamento de Release Kits e build local do Docs Site. |
 | **Camadas do Repositório** | [`core-gcp-fde/`](core-gcp-fde/README.md) · [`deploy/`](deploy/README.md) · [`schemas/`](schemas/README.md) · [`canaries/`](canaries/README.md) · [`docs/specs/`](docs/specs/SPEC_KAIZEN_AND_BROWNFIELD_ONBOARDING.md) |

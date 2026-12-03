@@ -16,6 +16,7 @@ from typing import Any, Callable
 
 RunFn = Callable[[list[str]], tuple[int, str, str]]
 HttpPostFn = Callable[[str, dict[str, str], dict[str, Any]], tuple[int, dict[str, Any]]]
+HttpGetFn = Callable[[str, dict[str, str]], tuple[int, dict[str, Any]]]
 CORE_COLD_START_APIS = ("serviceusage.googleapis.com", "cloudresourcemanager.googleapis.com", "iam.googleapis.com")
 BASE_BOOTSTRAP_PERMS = (
     "resourcemanager.projects.setIamPolicy",
@@ -30,6 +31,9 @@ HUB_BOOTSTRAP_PERMS = (
     "storage.buckets.create",
     "pubsub.topics.create",
     "secretmanager.secrets.setIamPolicy",
+    # Stage 01 sets user_project_override = true with billing_project = hub, so every API call needs
+    # serviceusage.services.use on the Hub. A new project can lag on this grant for minutes (Q03-F1).
+    "serviceusage.services.use",
 )
 
 
@@ -53,6 +57,28 @@ def lz_bool(landing_zone: dict[str, Any], key: str) -> bool | None:
     entry = landing_zone.get(key)
     val = entry.get("value") if isinstance(entry, dict) else entry
     return val if isinstance(val, bool) else None
+
+
+def lz_obj(landing_zone: dict[str, Any], key: str) -> dict[str, Any]:
+    """Extracts an object output from Terraform `output -json`, returning {} when absent or null."""
+    entry = landing_zone.get(key)
+    val = entry.get("value") if isinstance(entry, dict) and "value" in entry else entry
+    return val if isinstance(val, dict) else {}
+
+
+def default_http_get(url: str, headers: dict[str, str]) -> tuple[int, dict[str, Any]]:
+    """Executes one read-only JSON GET request against Google Cloud REST APIs."""
+    req = urllib.request.Request(url, headers=headers, method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            raw = resp.read().decode("utf-8", errors="replace").strip()
+            body = json.loads(raw) if raw else {}
+            return int(resp.status), body if isinstance(body, dict) else {}
+    except urllib.error.HTTPError as exc:
+        err_raw = exc.read().decode("utf-8", errors="replace")[:240] if getattr(exc, "fp", None) else ""
+        return int(exc.code), {"error": err_raw or str(exc.code)}
+    except (http.client.HTTPException, urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
+        return 0, {"error": str(exc)[:180]}
 
 
 def default_http_post(
@@ -110,11 +136,16 @@ def check_active_gcloud_auth(base: list[str], run_fn: RunFn) -> tuple[bool, dict
     return False, make_check("gcp_auth", "fail", f"No active gcloud account found: {err.strip()[:140]}")
 
 
-def bootstrap_perms_for_roles(roles: list[str], wif_enabled: bool) -> list[str]:
+def bootstrap_perms_for_roles(roles: list[str], wif_enabled: bool, bq_enabled: bool = False) -> list[str]:
     """Selects role-specific Stage 01 bootstrap permissions for one project."""
     perms = list(BASE_BOOTSTRAP_PERMS)
     if "hub" in roles:
         perms.extend(HUB_BOOTSTRAP_PERMS)
+        if bq_enabled:
+            perms.extend([
+                "bigquery.datasets.create", "bigquery.datasets.update", "bigquery.datasets.setIamPolicy",
+                "bigquery.tables.create", "iam.serviceAccounts.setIamPolicy",
+            ])
     if "sandbox" in roles:
         perms.append("artifactregistry.repositories.create")
         if wif_enabled:
@@ -131,6 +162,7 @@ def probe_project_apis_and_iam(
     token: str,
     http_post_fn: HttpPostFn,
     wif_enabled: bool,
+    bq_enabled: bool = False,
 ) -> list[dict[str, Any]]:
     """Probes cold-start APIs via gcloud and caller Stage 01 IAM permissions via Resource Manager REST."""
     checks: list[dict[str, Any]] = []
@@ -144,7 +176,7 @@ def probe_project_apis_and_iam(
     if not token:
         checks.append(make_check(f"caller_bootstrap_iam{suffix}", "warn", f"Could not obtain gcloud access token for {pid}. Verify Stage 01 permissions before apply."))
         return checks
-    needed = bootstrap_perms_for_roles(roles, wif_enabled)
+    needed = bootstrap_perms_for_roles(roles, wif_enabled, bq_enabled=bq_enabled)
     url = f"https://cloudresourcemanager.googleapis.com/v3/projects/{urllib.parse.quote(pid, safe='')}:testIamPermissions"
     status, body = http_post_fn(url, {"Authorization": f"Bearer {token}"}, {"permissions": needed})
     if status != 200:

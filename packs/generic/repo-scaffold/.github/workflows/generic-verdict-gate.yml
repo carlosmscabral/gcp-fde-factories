@@ -343,6 +343,56 @@ jobs:
                 "${EXTRA_ARGS[@]}"
             '
 
+      - name: Authenticate to BigQuery analytics_writer SA via WIF (optional, ADR-024)
+        if: env.SKIP_VERDICT != 'true' && env.WIF_PROVIDER != '' && vars.FACTORY_BQ_PROJECT != '' && vars.FACTORY_BQ_DATASET != '' && vars.FACTORY_BQ_WRITER_SA_EMAIL != ''
+        id: auth-bq
+        timeout-minutes: 5
+        continue-on-error: true
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: "${{ env.WIF_PROVIDER }}"
+          service_account: "${{ vars.FACTORY_BQ_WRITER_SA_EMAIL }}"
+          token_format: access_token
+          create_credentials_file: false
+
+      - name: Export verified PR Verdict to BigQuery (optional, non-blocking, ADR-024)
+        if: env.SKIP_VERDICT != 'true' && vars.FACTORY_BQ_PROJECT != '' && vars.FACTORY_BQ_DATASET != '' && vars.FACTORY_BQ_WRITER_SA_EMAIL != ''
+        timeout-minutes: 5
+        continue-on-error: true
+        env:
+          GCP_ACCESS_TOKEN: "${{ steps.auth-bq.outputs.access_token }}"
+          AUTH_OUTCOME: "${{ steps.auth-bq.outcome }}"
+          FACTORY_BQ_PROJECT: "${{ vars.FACTORY_BQ_PROJECT }}"
+          FACTORY_BQ_DATASET: "${{ vars.FACTORY_BQ_DATASET }}"
+        run: |
+          if [[ "${AUTH_OUTCOME}" != "success" || -z "${GCP_ACCESS_TOKEN:-}" ]]; then
+            echo "::warning title=BigQuery export::WIF authentication to FACTORY_BQ_WRITER_SA_EMAIL failed (non-blocking, INV-18)."
+            echo "- BigQuery Analytical Export: skipped (WIF auth failed)." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          set +e
+          BQ_OUT=$(docker run --rm --entrypoint "" --user "$(id -u):$(id -g)" \
+            -v "/tmp/verdict-check:/verdict:ro" \
+            -e GCP_ACCESS_TOKEN -e FACTORY_BQ_PROJECT -e FACTORY_BQ_DATASET -e GITHUB_REPOSITORY -e GITHUB_RUN_ATTEMPT \
+            "$GENERIC_RUNTIME_IMAGE" \
+            python3 /opt/gcp-fde/bq_export.py \
+              --verdict /verdict/verdict.json \
+              --pack generic \
+              --repo-slug "$GITHUB_REPOSITORY" \
+              --run-attempt "${GITHUB_RUN_ATTEMPT:-1}" \
+              --bq-project "$FACTORY_BQ_PROJECT" \
+              --bq-dataset "$FACTORY_BQ_DATASET" \
+              --strict-bq 2>&1)
+          BQ_RC=$?
+          set -e
+          if [[ "$BQ_RC" -ne 0 ]]; then
+            echo "::warning title=BigQuery export::Non-blocking export failed (rc=${BQ_RC}). Check runtime image digest and WIF IAM."
+            echo "- BigQuery Analytical Export: warning (rc=${BQ_RC}, non-blocking)." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "- BigQuery Analytical Export: exported PR verdict to \`${FACTORY_BQ_PROJECT}.${FACTORY_BQ_DATASET}\`." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          printf '%s\n' "$BQ_OUT"
+
       - name: Authenticate to Janitor SA for always() sandbox teardown
         if: always() && (env.DEPLOY_TARGET == 'cloud-run' || env.RUN_CUSTOM_E2E == 'true') && env.WIF_PROVIDER != '' && env.JANITOR_SA != '' && env.SANDBOX_PROJECT != ''
         id: auth-janitor
