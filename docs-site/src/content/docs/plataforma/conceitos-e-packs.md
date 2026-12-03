@@ -69,3 +69,35 @@ sequenceDiagram
 - **`packs/generic`:** `generic_sandbox_gate.py --base-ref origin/main` lê os comandos de teste do commit base (impedindo que um PR apague seus próprios testes) e roda Level 1 sem credenciais GCP.
 - **`packs/adk` (`ADR-014`):** `adk_sandbox_gate.py --mode level1-only` valida `pytest`, `Dockerfile` (`USER appuser`, `uvicorn app.fast_api_app:app`, zero `cloudpickle`) e `ge_export.py`; em `--mode sandbox-live`, usa a SA same-project `<name_prefix>-adk-runtime@<sbx>` (compatível com orgs que proíbem SAs cross-project) e `adk-verdict-gate.yml` valida o readback por `SANDBOX_PROJECT_NUMBER` + limpa ReasoningEngines/Cloud Run `factory_ci=true` no `always()`.
 - **`packs/gecx`:** suporta CX Agent Studio (texto e áudio `BidiRunSession`), separa `gecx-deployer` (push `[CI]`) de `gecx-eval-tester` (execução de `evaluationRuns`) e sinaliza dependências externas (ex.: CCaaS) como `not-verifiable-in-sandbox`.
+
+#### Ancoragem Obrigatória de Work-Item & Etiquetagem de Workers (`ADR-023`, `INV-22`)
+
+Para saber exatamente **quantas chamadas de modelo, quantos tokens e qual o custo estimado (por fase: build, review, rework, eval/deploy)** de cada entrega — sem gastar 1 token extra de LLM raspando transcrições — toda tarefa de código segue a âncora **`INV-22`** na `loja-pagamentos`:
+
+| Canal de Entrada | Regra de Ancoragem (`work_item`) | Exemplo Concreto na `loja-pagamentos` |
+| :--- | :--- | :--- |
+| **External Delta Watcher** (`factory:ready`) | Reutiliza `issue-<N>` recebido no payload `[work_item=issue-<N>]`. | Issue `#42` ("Webhook Pix HMAC") → `work_item=issue-42`. |
+| **Scion Web Chat** (com GitHub Issues ativo) | Antes de spawnar código, exige `#N` do usuário ou cria uma Issue concisa — **nunca** aplica `factory:ready` em Issues auto-criadas (evita duplo disparo no Delta Watcher). | PO pede "adicione retry no Pix" no Chat → Coordinator cria `#43` (sem `factory:ready`) → `work_item=issue-43`. |
+| **Repo sem Issues / `gh issue create` negado** | Usa identificador determinístico `wave-<W>-<K>` (ou `pr-<M>` assim que o PR abre). | `work_item=wave-1-01` → PR `#17`. |
+| **Q&A puro / status / leitura em 1 turno** | **Exceção explícita (zero burocracia):** respondido direto no Chat sem abrir Issue. | *"Qual o status dos PRs abertos?"* → resposta direta, sem Issue. |
+
+Ao disparar qualquer worker não-orquestrador, o Coordinator combina **`--role baseline`** (menor privilégio — bloqueia `project:agent:create` com `HTTP 403`, mantendo leitura de uso/lista) com as labels nativas do Scion e fecha o elo no corpo do PR com `Closes #42`:
+
+```bash
+# 1. Fase de implementacao (build)
+scion start i42-dev -t sw-developer --role baseline \
+  --harness-config sw-antigravity-vertex --model extra-large --thinking-level 100 \
+  --label work_item=issue-42 --label work_phase=build
+
+# 2. Fase de revisao cega cross-model (ja vinculada ao PR #17 aberto com "Closes #42")
+scion start i42-rev-1 -t sw-code-reviewer --role baseline \
+  --harness-config sw-antigravity-vertex --model large --thinking-level 100 \
+  --label work_item=issue-42 --label work_phase=review --label pr_number=17
+
+# 3. Se houver rodada de retrabalho apos review, cria worker fresco (labels de spawn sao imutaveis!)
+scion start i42-rework-1 -t sw-developer --role baseline \
+  --harness-config sw-antigravity-vertex --model extra-large --thinking-level 100 \
+  --label work_item=issue-42 --label work_phase=rework --label pr_number=17
+```
+
+> **Por que criar `i42-rework-1` em vez de reutilizar `i42-dev`?** Labels de agente no Scion `v0.4.0-preview.5` são fixadas no `scion start`. Criar um worker novo para a rodada de retrabalho separa com precisão cirúrgica o custo de `build` vs. `rework` (`rework_ratio` / `rework_call_ratio`). E o Stage 03 `platform-init` configura `server.hub.soft_delete_retention=168h` (7 dias) para que `scion list --deleted` preserve essas labels mesmo depois que `i42-dev` ou `i42-rev-1` forem encerrados.

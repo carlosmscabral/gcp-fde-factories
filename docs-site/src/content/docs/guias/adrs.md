@@ -33,6 +33,7 @@ flowchart TB
   ADR020["ADR-020<br/>Wave 1 CVE & Strict Dockerfile"]
   ADR021["ADR-021<br/>Upstream Tokenomics & Janitor"]
   ADR022["ADR-022<br/>Tiered QA Matrix & Shift-Left CI"]
+  ADR023["ADR-023<br/>Work-Item Anchor & PR Tokenomics"]
 
   ADR001 --> ADR004
   ADR001 --> ADR008
@@ -67,6 +68,9 @@ flowchart TB
   ADR007 --> ADR021
   ADR012 --> ADR022
   ADR010 --> ADR022
+  ADR005 --> ADR023
+  ADR007 --> ADR023
+  ADR021 --> ADR023
 ```
 
 ## Decision Index
@@ -95,6 +99,7 @@ flowchart TB
 | [ADR-020](https://github.com/carlosmscabral/gcp-fde-factories/blob/main/docs/adr/ADR-020-wave1-container-cve-lockdown-and-strict-dockerfile-gate.md) | Wave 1 Container CVE Lockdown and Strict Dockerfile Gate | Accepted (amends ADR-015) | INV-06, INV-12 | `core-gcp-fde/images/base.Dockerfile`, `scripts/lib/onboard_security.py`, `scripts/lib/dockerfile_recipes.py` |
 | [ADR-021](https://github.com/carlosmscabral/gcp-fde-factories/blob/main/docs/adr/ADR-021-upstream-first-tokenomics-and-scheduled-janitor.md) | Upstream-First Tokenomics and Scheduled Out-of-Band Sandbox Janitor | Accepted (amends ADR-001, ADR-005, ADR-007) | INV-04, INV-06, INV-08, INV-21 | `scripts/lib/kaizen_usage.py`, `deploy/01-landing-zone/scheduled_janitor.tf`, `deploy/02-factory-runtime/lite-vm/scheduled_janitor.tf` |
 | [ADR-022](https://github.com/carlosmscabral/gcp-fde-factories/blob/main/docs/adr/ADR-022-tiered-qualification-matrix-and-shift-left-ci.md) | Tiered Qualification Matrix (`L0`-`L3`) and Shift-Left CI | Accepted (amends ADR-012) | INV-16 | `scripts/ci-l1-smoke.sh`, `schemas/qualification-run.schema.json`, `scripts/lib/hillclimbing_matrix.py` |
+| [ADR-023](https://github.com/carlosmscabral/gcp-fde-factories/blob/main/docs/adr/ADR-023-work-item-anchoring-and-pr-tokenomics.md) | Mandatory Work-Item Anchoring and Upstream-First Per-PR Tokenomics | Accepted (amends ADR-005, ADR-007, ADR-021) | INV-11, INV-19, INV-21, INV-22 | `core-gcp-fde/skills/gcp-fde-guardrails/SKILL.md`, `scripts/lib/kaizen_usage.py`, `scripts/lib/kaizen_unit_economics.py`, `schemas/kaizen-snapshot.schema.json` |
 
 ## Canonical Terminology Glossary
 

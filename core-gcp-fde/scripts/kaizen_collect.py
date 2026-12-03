@@ -13,7 +13,8 @@ import pathlib
 import sys
 
 SCRIPT_ROOT = pathlib.Path(__file__).resolve().parent
-REPO_ROOT = SCRIPT_ROOT.parent.parent if (SCRIPT_ROOT.parent.parent / "scripts" / "lib").exists() else SCRIPT_ROOT
+_CANDIDATE_ROOT = SCRIPT_ROOT.parents[1] if len(SCRIPT_ROOT.parents) > 1 else SCRIPT_ROOT
+REPO_ROOT = _CANDIDATE_ROOT if (_CANDIDATE_ROOT / "scripts" / "lib").exists() else SCRIPT_ROOT
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
@@ -52,6 +53,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--history-dir", type=pathlib.Path, default=None)
     parser.add_argument("--no-history", action="store_true", help="Disable dated snapshot archiving.")
     parser.add_argument("--toolchain-manifest", type=pathlib.Path, default=None)
+    parser.add_argument("--usage-since", default="7d", help="Lookback window for `scion usage` queries.")
+    parser.add_argument("--pricing-file", type=pathlib.Path, default=None, help="Optional YAML public list-price rate card.")
     parser.add_argument("--time-zone", default="America/Sao_Paulo")
     parser.add_argument("--skip-drift", action="store_true")
     parser.add_argument("--enable-gcp-obs", action="store_true")
@@ -118,6 +121,8 @@ def main(argv: list[str] | None = None) -> int:
         sandbox_project=args.sandbox_project if args.enable_gcp_obs else "",
         gcp_obs_window_hours=args.gcp_obs_window_hours,
         time_zone=args.time_zone,
+        usage_since=args.usage_since,
+        pricing_path=args.pricing_file,
     )
     if obs_err:
         snapshot["source_errors"].append(obs_err[:240])

@@ -1,0 +1,121 @@
+{
+  "scope": {
+    "kind": "project",
+    "id": "a1b2c3d4-e5f6-4a7b-8c9d-a0b1c2d3e401"
+  },
+  "window": {
+    "since": "2026-11-27T00:00:00Z",
+    "until": "2026-12-03T23:59:59.999999Z",
+    "granularity": "day"
+  },
+  "group_by": [
+    "agent",
+    "model"
+  ],
+  "calls": 66,
+  "error_calls": 0,
+  "events": 70,
+  "null_token_events": 70,
+  "tokens": {
+    "input": null,
+    "output": null,
+    "cache_read": null,
+    "cache_write": null,
+    "cache_write_1h": null,
+    "reasoning": null,
+    "summable_tokens": null
+  },
+  "groups": [
+    {
+      "agent_id": "a1b2c3d4-e5f6-4a7b-8c9d-a0b1c2d3e101",
+      "model": "gemini-4-neon-high",
+      "calls": 34,
+      "error_calls": 0,
+      "events": 35,
+      "null_token_events": 35,
+      "tokens": {
+        "input": null,
+        "output": null,
+        "cache_read": null,
+        "cache_write": null,
+        "cache_write_1h": null,
+        "reasoning": null,
+        "summable_tokens": null
+      }
+    },
+    {
+      "agent_id": "a1b2c3d4-e5f6-4a7b-8c9d-a0b1c2d3e102",
+      "model": "gemini-4-neon-high",
+      "calls": 16,
+      "error_calls": 0,
+      "events": 17,
+      "null_token_events": 17,
+      "tokens": {
+        "input": null,
+        "output": null,
+        "cache_read": null,
+        "cache_write": null,
+        "cache_write_1h": null,
+        "reasoning": null,
+        "summable_tokens": null
+      }
+    },
+    {
+      "agent_id": "a1b2c3d4-e5f6-4a7b-8c9d-a0b1c2d3e103",
+      "model": "gemini-4-carbon-medium",
+      "calls": 12,
+      "error_calls": 0,
+      "events": 12,
+      "null_token_events": 12,
+      "tokens": {
+        "input": null,
+        "output": null,
+        "cache_read": null,
+        "cache_write": null,
+        "cache_write_1h": null,
+        "reasoning": null,
+        "summable_tokens": null
+      }
+    },
+    {
+      "agent_id": "a1b2c3d4-e5f6-4a7b-8c9d-a0b1c2d3e104",
+      "model": "gemini-4-neon-high",
+      "calls": 4,
+      "error_calls": 0,
+      "events": 5,
+      "null_token_events": 5,
+      "tokens": {
+        "input": null,
+        "output": null,
+        "cache_read": null,
+        "cache_write": null,
+        "cache_write_1h": null,
+        "reasoning": null,
+        "summable_tokens": null
+      }
+    },
+    {
+      "agent_id": "a1b2c3d4-e5f6-4a7b-8c9d-a0b1c2d3e103",
+      "model": "gemini-4-neon-medium",
+      "calls": 0,
+      "error_calls": 0,
+      "events": 1,
+      "null_token_events": 1,
+      "tokens": {
+        "input": null,
+        "output": null,
+        "cache_read": null,
+        "cache_write": null,
+        "cache_write_1h": null,
+        "reasoning": null,
+        "summable_tokens": null
+      }
+    }
+  ],
+  "truncated": false,
+  "measurement_status": "calls_only",
+  "unmeasured_agents": 0,
+  "stale_agents": 0,
+  "as_of": "2026-12-03T12:42:31.502Z",
+  "last_receipt_at": "2026-12-03T12:42:30.467723Z"
+}

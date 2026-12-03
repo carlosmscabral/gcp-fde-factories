@@ -63,7 +63,7 @@ def collect_github_ci(
     rc, pr_out, err = run_cmd(
         [
             "gh", "pr", "list", "--state", "merged", "--limit", "25",
-            "--json", "number,title,body,createdAt,mergedAt,mergeCommit,reviews,commits",
+            "--json", "number,title,body,headRefName,closingIssuesReferences,createdAt,mergedAt,mergeCommit,reviews,commits",
         ],
         repo_dir,
     )

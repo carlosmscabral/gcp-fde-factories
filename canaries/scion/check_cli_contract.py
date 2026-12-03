@@ -18,8 +18,8 @@ FLAG_RE = re.compile(r"(?:^|\s)(--[a-z][a-z0-9-]*|-[a-zA-Z])\b")
 
 REQUIRED_FLAGS: dict[str, tuple[str, ...]] = {
     "root": ("--format", "--hub", "--project", "--non-interactive", "--yes"),
-    "start": ("-t", "--never-suspend", "--service-account", "--harness-config", "--image", "--model", "--role"),
-    "list": ("--all", "--running", "--template", "--phase"),
+    "start": ("-t", "--never-suspend", "--service-account", "--harness-config", "--image", "--model", "--role", "--label"),
+    "list": ("--all", "--running", "--template", "--phase", "--deleted", "--label", "--count", "--sort", "--reverse"),
     "artifact list": ("--all", "--format"),
     "decisions list": ("--all", "--json"),
     "schedule list": ("--show",),
@@ -28,7 +28,7 @@ REQUIRED_FLAGS: dict[str, tuple[str, ...]] = {
     "hub env set": ("--project", "--always"),
     "hub experiments enable": ("--revision",),
     "message": ("--wake", "--artifact", "--decisions"),
-    "usage": ("--since", "--by", "--json", "--project"),
+    "usage": ("--since", "--by", "--limit", "--json", "--project"),
     "doctor": ("--verbose",),
 }
 

@@ -33,6 +33,7 @@ for candidate in (REPO_ROOT, SCRIPT_DIR, pathlib.Path("/opt/gcp-fde")):
         sys.path.insert(0, str(candidate))
 
 from scripts.lib.io_utils import sha256_tree
+from scripts.lib.kaizen_unit_economics_format import sanitize_verdict_optional_fields
 from scripts.lib.schema_validator import validate_against_schema
 
 try:
@@ -176,6 +177,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--ge-manifest", default="ge_manifest.json")
     p.add_argument("--ge-export-out", type=pathlib.Path, default=None)
     p.add_argument("--pr-number", required=True, type=int)
+    p.add_argument("--issue-number", type=int, default=None, help="Optional tracking GitHub Issue number (ADR-023).")
+    p.add_argument("--tokenomics-summary-json", type=pathlib.Path, default=None, help="Optional Verdict tokenomics_summary JSON.")
     p.add_argument("--commit-sha", required=True)
     p.add_argument("--diversity-profile", default="", choices=["", "cross-vendor", "cross-model", "single-family"])
     p.add_argument("--mode", default="level1-only", choices=["level1-only", "sandbox-live"])
@@ -232,6 +235,14 @@ def _write_verdict(
         "verdict": verdict,
         "created_at_utc": dt.datetime.now(dt.timezone.utc).isoformat().replace("+00:00", "Z"),
     }
+    opt_fields, opt_warnings = sanitize_verdict_optional_fields(
+        getattr(args, "issue_number", None),
+        getattr(args, "tokenomics_summary_json", None),
+        pr_number=args.pr_number,
+    )
+    for warn in opt_warnings:
+        print(f"WARNING: {warn}", file=sys.stderr)
+    payload.update(opt_fields)
     schema_errs = validate_against_schema(payload, args.verdict_schema)
     if schema_errs:
         print("INTERNAL VERDICT SCHEMA ERROR: " + " | ".join(schema_errs), file=sys.stderr)

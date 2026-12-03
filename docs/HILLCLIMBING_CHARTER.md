@@ -1,6 +1,6 @@
 # Factory Qualification Charter: Tiered Regression Pyramid (`L0`–`L3`) & Live E2E Matrix
 
-**Status:** Active (Ledger Baseline: `HC-01` through `HC-16` immutable v1, Ledger Schema v2 live since `Q-2026-12-03-01`, **6/6 `S1`–`S6` `FRESH`** on `scion v0.4.0-preview.5` per [ADR-022](adr/ADR-022-tiered-qualification-matrix-and-shift-left-ci.md))  
+**Status:** Active (Ledger Baseline: `HC-01` through `HC-16` immutable v1, Ledger Schema v2 live since `Q-2026-12-03-01`, **6/6 `S1`–`S6` `FRESH`** through `Q-2026-12-03-02` on `scion v0.4.0-preview.5` per [ADR-022](adr/ADR-022-tiered-qualification-matrix-and-shift-left-ci.md) and [ADR-023](adr/ADR-023-work-item-anchoring-and-pr-tokenomics.md))  
 **Ledger:** [`docs/hillclimbing-runs.jsonl`](hillclimbing-runs.jsonl) (`schema_version: "1"` historical + `schemas/qualification-run.schema.json` v2)  
 **Interactive Dashboard:** [`docs/hillclimbing-dashboard.html`](hillclimbing-dashboard.html) (generated deterministically by `scripts/render-hillclimbing-report.py`)  
 **Historical Gate Reference:** [core_v1_gates.md](qualification/core_v1_gates.md) (`M0.1`–`M5.3` immutable baseline)  
@@ -61,18 +61,18 @@ For Vertex AI Agent Engine, `packs/adk/scripts/adk_sandbox_gate.py` enforces `l2
 
 ## 6. Qualification Phase 2: Agent Quality Benchmark
 
-With functional plumbing stabilized across `HC-01`–`HC-16` (`ADR-022` superseding `ADR-012` deferral), Phase 2 measures autonomous software delivery quality inside live sandboxes using standardized benchmark tasks in [`canaries/benchmarks/tasks.yaml`](../canaries/benchmarks/tasks.yaml) (`BM-GENERIC-01`, `BM-ADK-01`, `BM-GECX-01`, verified by `canaries/benchmarks/check_benchmark_catalog.py`) and `quality_metrics` in `schemas/qualification-run.schema.json` (first executed live on `BM-ADK-01` in `Q-2026-12-03-01`: `Pass@1`, `4.1 min`, `0` review rounds, `live-gcp-verified`):
+With functional plumbing stabilized across `HC-01`–`HC-16` (`ADR-022` superseding `ADR-012` deferral), Phase 2 measures autonomous software delivery quality inside live sandboxes using standardized benchmark tasks in [`canaries/benchmarks/tasks.yaml`](../canaries/benchmarks/tasks.yaml) (`BM-GENERIC-01`, `BM-ADK-01`, `BM-GECX-01`, verified by `canaries/benchmarks/check_benchmark_catalog.py`) and `quality_metrics` in `schemas/qualification-run.schema.json` (executed live on `BM-ADK-01` in `Q-2026-12-03-01`: `Pass@1`, `4.1 min`, `0` review rounds, `live-gcp-verified`, and on `BM-GENERIC-01` in `Q-2026-12-03-02`: `Pass@1`, `10.5 min`, `1` cross-model review round, `4/4` mutation probes killed, `offline-verified`):
 
 - **Single-Attempt Success (`pass@1`):** Boolean indicator of whether a canary agent resolves the benchmark task without human intervention.
-- **First-Pass Verdict Rate (`first_pass_verdict_rate_pct`):** Target `>= 85%` of PRs achieving `live-gcp-verified` on first Verdict submission.
+- **First-Pass Verdict Rate (`first_pass_verdict_rate_pct`):** Target `>= 85%` of PRs achieving `live-gcp-verified` (or `offline-verified` for `deploy_target: none`) on first Verdict submission.
 - **Review Rounds (`review_rounds`):** Target `<= 2` cross-model review cycles from initial PR to merge readiness.
-- **Wall-Clock & Tokenomics (`wall_clock_min`, `tokens_total`, `cost_usd`):** Captured zero-token from Scion `usage --json` (`INV-21`).
+- **Wall-Clock & Tokenomics (`wall_clock_min`, `tokens_total`, `cost_usd`):** Captured zero-token from Scion `usage --by agent,model --json` + `list --deleted` via `core-gcp-fde/scripts/pr_unit_economics.py --out-quality-metrics` (`INV-21`, `INV-22`), omitting `tokens_total`/`cost_usd` when `measurement_status` is `calls_only`.
 
 ---
 
-## 7. Program Ledger (`HC-01`–`HC-16` & `Q-01`)
+## 7. Program Ledger (`HC-01`–`HC-16` & `Q-01`–`Q-02`)
 
-All 17 qualification campaigns remain queryable in `docs/hillclimbing-runs.jsonl` and rendered in [`docs/hillclimbing-dashboard.html`](hillclimbing-dashboard.html):
+All 18 qualification campaigns remain queryable in `docs/hillclimbing-runs.jsonl` and rendered in [`docs/hillclimbing-dashboard.html`](hillclimbing-dashboard.html):
 
 | Round Group | Release | Primary Scope Verified | End-of-Round Teardown |
 | :--- | :--- | :--- | :--- |
@@ -84,3 +84,4 @@ All 17 qualification campaigns remain queryable in `docs/hillclimbing-runs.jsonl
 | `HC-13`–`HC-15` | `costela` Wave 1–2 | Scion `preview.4`, External Delta Watcher, CVE container lockdown, `factory.yaml` | `$0` residual |
 | `HC-16` | `cupim v0.8.0` | Scion `preview.5`, `fde-factory doctor`, scheduled Janitor (`ADR-021`), `INV-18` | `$0` residual |
 | `Q-2026-12-03-01` | `cupim v0.8.0+q01` | Ledger v2 debut (`S2` ADK + `BM-ADK-01` Pass@1, `S3` GECX/CES, `S4` HA GKE `1.36.4` WI, `S6` 403/PT/`INV-18`), `6/6` `FRESH`, `Q01-F1`/`Q01-F2` fixed | `$0` residual |
+| `Q-2026-12-03-02` | `cupim v0.8.0+q02` | Issue #22 Work-Item Anchoring & Per-PR Unit Economics (`S1` Generic + `BM-GENERIC-01` Pass@1 autonomous labeled pipeline, `S5` Delta Watcher `[work_item=issue-1]` + `INV-19` zero echo + live `usage`/`list --deleted` golden fixtures, `S6` baseline `403` + `10/10` PT + `/opt/*` RO + `INV-18` `0` denials), `6/6` `FRESH`, `Q02-F1`–`Q02-F4` fixed | `$0` residual |

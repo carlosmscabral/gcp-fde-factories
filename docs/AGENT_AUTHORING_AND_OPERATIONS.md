@@ -9,7 +9,7 @@
 > - **Nunca usou Scion?** Leia em sequência a partir do **Capítulo 1** (Bloco I leva ~10 minutos).
 > - **Quer ir direto configurar uma fábrica com seu AI Coding Agent?** Pule para o **[Capítulo 11](#capítulo-11--como-um-usuário-configura-e-opera-uma-fábrica-usando-um-ai-coding-agent)**.
 > - **Quer comandos de provisionamento GCP do zero ao teardown?** Veja [HANDS_ON_WALKTHROUGH.md](HANDS_ON_WALKTHROUGH.md) e [PLATFORM_HUB_SETUP.md](PLATFORM_HUB_SETUP.md).
-> - **Quer contratos formais e decisões arquiteturais?** Veja [INVARIANTS.md](INVARIANTS.md) (`INV-01`–`INV-21`) e [docs/adr/](adr/README.md) (`ADR-001`–`ADR-022`).
+> - **Quer contratos formais e decisões arquiteturais?** Veja [INVARIANTS.md](INVARIANTS.md) (`INV-01`–`INV-22`) e [docs/adr/](adr/README.md) (`ADR-001`–`ADR-023`).
 
 ### Mapa do Guia (Progressão 0 → 100)
 
@@ -532,7 +532,7 @@ scion artifact publish .design/adr-001.md --version-of scion://artifact/5f1c2d3e
 
 **3. Schedules & External Delta Watcher (acordar a fábrica sem gastar tokens):**
 - **Schedules no Hub:** o Stage 03 agenda `daily-kaizen` (`0 0 * * * America/Sao_Paulo`, `00:00 BRT`, com `--wake`) para acordar o Coordinator uma vez por dia.
-- **External Delta Watcher (opt-in):** um serviço Cloud Run privado + Cloud Scheduler consulta issues do GitHub marcadas com `factory:ready` (pulando issues com `factory:hold` ou comentários do próprio bot) e acorda o Coordinator via OIDC apenas quando há trabalho real (**0 tokens** enquanto a fila está vazia).
+- **External Delta Watcher (opt-in):** um serviço Cloud Run privado + Cloud Scheduler consulta issues do GitHub marcadas com `factory:ready` (pulando issues com `factory:hold` ou comentários do próprio bot contendo `<!-- scion-factory -->`, garantindo `INV-19` sem loop de eco) e acorda o Coordinator via OIDC apenas quando há trabalho real (**0 tokens** enquanto a fila está vazia), já anexando o identificador canônico **`[work_item=issue-<N>]`** (`INV-22`) na linha de disparo.
 
 ---
 
@@ -907,6 +907,38 @@ sequenceDiagram
 - **`packs/adk` (`ADR-014`):** `adk_sandbox_gate.py --mode level1-only` valida `pytest`, `Dockerfile` (`USER appuser`, `uvicorn app.fast_api_app:app`, zero `cloudpickle`) e `ge_export.py`; em `--mode sandbox-live`, usa a SA same-project `<name_prefix>-adk-runtime@<sbx>` (compatível com orgs que proíbem SAs cross-project) e `adk-verdict-gate.yml` valida o readback por `SANDBOX_PROJECT_NUMBER` + limpa ReasoningEngines/Cloud Run `factory_ci=true` no `always()`.
 - **`packs/gecx`:** suporta CX Agent Studio (texto e áudio `BidiRunSession`), separa `gecx-deployer` (push `[CI]`) de `gecx-eval-tester` (execução de `evaluationRuns`) e sinaliza dependências externas (ex.: CCaaS) como `not-verifiable-in-sandbox`.
 
+#### Ancoragem Obrigatória de Work-Item & Etiquetagem de Workers (`ADR-023`, `INV-22`)
+
+Para saber exatamente **quantas chamadas de modelo, quantos tokens e qual o custo estimado (por fase: build, review, rework, eval/deploy)** de cada entrega — sem gastar 1 token extra de LLM raspando transcrições — toda tarefa de código segue a âncora **`INV-22`** na `loja-pagamentos`:
+
+| Canal de Entrada | Regra de Ancoragem (`work_item`) | Exemplo Concreto na `loja-pagamentos` |
+| :--- | :--- | :--- |
+| **External Delta Watcher** (`factory:ready`) | Reutiliza `issue-<N>` recebido no payload `[work_item=issue-<N>]`. | Issue `#42` ("Webhook Pix HMAC") → `work_item=issue-42`. |
+| **Scion Web Chat** (com GitHub Issues ativo) | Antes de spawnar código, exige `#N` do usuário ou cria uma Issue concisa — **nunca** aplica `factory:ready` em Issues auto-criadas (evita duplo disparo no Delta Watcher). | PO pede "adicione retry no Pix" no Chat → Coordinator cria `#43` (sem `factory:ready`) → `work_item=issue-43`. |
+| **Repo sem Issues / `gh issue create` negado** | Usa identificador determinístico `wave-<W>-<K>` (ou `pr-<M>` assim que o PR abre). | `work_item=wave-1-01` → PR `#17`. |
+| **Q&A puro / status / leitura em 1 turno** | **Exceção explícita (zero burocracia):** respondido direto no Chat sem abrir Issue. | *"Qual o status dos PRs abertos?"* → resposta direta, sem Issue. |
+
+Ao disparar qualquer worker não-orquestrador, o Coordinator combina **`--role baseline`** (menor privilégio — bloqueia `project:agent:create` com `HTTP 403`, mantendo leitura de uso/lista) com as labels nativas do Scion e fecha o elo no corpo do PR com `Closes #42`:
+
+```bash
+# 1. Fase de implementacao (build)
+scion start i42-dev -t sw-developer --role baseline \
+  --harness-config sw-antigravity-vertex --model extra-large --thinking-level 100 \
+  --label work_item=issue-42 --label work_phase=build
+
+# 2. Fase de revisao cega cross-model (ja vinculada ao PR #17 aberto com "Closes #42")
+scion start i42-rev-1 -t sw-code-reviewer --role baseline \
+  --harness-config sw-antigravity-vertex --model large --thinking-level 100 \
+  --label work_item=issue-42 --label work_phase=review --label pr_number=17
+
+# 3. Se houver rodada de retrabalho apos review, cria worker fresco (labels de spawn sao imutaveis!)
+scion start i42-rework-1 -t sw-developer --role baseline \
+  --harness-config sw-antigravity-vertex --model extra-large --thinking-level 100 \
+  --label work_item=issue-42 --label work_phase=rework --label pr_number=17
+```
+
+> **Por que criar `i42-rework-1` em vez de reutilizar `i42-dev`?** Labels de agente no Scion `v0.4.0-preview.5` são fixadas no `scion start`. Criar um worker novo para a rodada de retrabalho separa com precisão cirúrgica o custo de `build` vs. `rework` (`rework_ratio` / `rework_call_ratio`). E o Stage 03 `platform-init` configura `server.hub.soft_delete_retention=168h` (7 dias) para que `scion list --deleted` preserve essas labels mesmo depois que `i42-dev` ou `i42-rev-1` forem encerrados.
+
 ### 12.3 Motor Kaizen Closed-Loop na Prática (Exemplo Completo na `loja-pagamentos`)
 
 Fábricas de software degradam se falhas repetidas de CI, retrabalho de revisão e erros de ferramenta não forem eliminados na raiz — mas deixar um LLM lendo logs o dia inteiro queima cota e gera PRs barulhentos. Por isso nosso motor **Kaizen Closed-Loop** (`ADR-007`, `INV-11`) separa **coleta determinística (0 tokens)**, **diagnóstico governado em `--role baseline`** e **verificação automática com critério de rollback no ciclo seguinte**.
@@ -953,9 +985,42 @@ Abaixo está uma **noite completa de operação real** do `kaizen-analyst` no no
   "control_plane": { "stalled_agents": [], "limits_exceeded_agents": ["dev-pix-pr44"] },
   "github_ci": { "merged_prs": 6, "avg_review_rounds": 2.9, "failed_ci_runs": 4, "hygiene_issues_open": 1 },
   "scratchpad": { "workarounds_expiring_soon": [{ "id": "WRK-003", "component": "sw-developer", "days_remaining": 7 }] },
-  "repo_drift": { "drift_detected": true, "missing_binaries": ["mypy"] }
+  "repo_drift": { "drift_detected": true, "missing_binaries": ["mypy"] },
+  "unit_economics": {
+    "window": "7d",
+    "pricing_basis": "public_list_estimate_not_invoice",
+    "measurement_status": "measured",
+    "unattributed_overhead": { "model_calls": 34, "agent_slugs": ["sw-coordinator"] },
+    "by_work_item": [
+      {
+        "work_item": "issue-42", "issue_number": 42, "pr_numbers": [17],
+        "build_tokens": 95000, "review_tokens": 25000, "rework_tokens": 0,
+        "total_tokens": 120000, "model_calls": 28, "review_rounds": 1,
+        "rework_ratio": 0.0, "estimated_cost_usd": 0.4125
+      }
+    ]
+  }
 }
 ```
+
+#### Passo 1B — Atribuição de Tokenomics por PR (`pr_unit_economics.py`, 0 Tokens)
+Tanto o `kaizen_collect.py` quanto o CLI enxuto `/opt/gcp-fde/pr_unit_economics.py` (ambos executáveis mesmo em `--role baseline` como `USER scion`!) fazem o *join* 100% determinístico de três fontes nativas:
+1. **`scion usage --since <janela> --by agent,model --limit 500 --json`** (ledger nativo do Hub quando `tokenomics.usage_ledger` está ativo; degrada sem erro para `skipped` se desligado).
+2. **`scion --format json list --deleted --count 500 --sort created --reverse`** (mapeia `agent_id` → `work_item`, `work_phase`, `pr_number`, preservando agentes encerrados durante a janela `server.hub.soft_delete_retention=168h`).
+3. **GitHub PRs (abertos e mergeados)** via `closingIssuesReferences` (de `Closes #42`), contando `review_rounds = max(reviews_github, agentes_de_review)` para refletir corretamente revisões cegas via comentário PAT.
+
+```bash
+# Gera resumo por PR em Markdown (<!-- scion-factory -->), payload opcional do Verdict e quality_metrics:
+python3 /opt/gcp-fde/pr_unit_economics.py \
+  --repo . --since auto --pr-number 17 \
+  --out-md /tmp/pr-17-economics.md \
+  --out-verdict-summary /tmp/pr-17-verdict-summary.json \
+  --out-quality-metrics /tmp/pr-17-quality.json --task-id BM-GENERIC-01 --pass-at-1
+```
+
+- **Honestidade de Medição (`null` preservado):** se o harness operar em modo `calls_only` (como observado ao vivo em `agy 1.5.20` no `Q-02`, quando o tailer SQLite detecta drift de schema) ou usar um modelo fora da tabela pública GA (`core-gcp-fde/data/model-pricing.yaml`), o coletor **nunca inventa `0` tokens nem `$0.00`** — preserva `null` em tokens/USD enquanto continua reportando `model_calls`, `phase_calls` e `rework_call_ratio`.
+- **Aviso Obrigatório de Preço:** todo valor em USD calculado por `core-gcp-fde/data/model-pricing.yaml` carrega `pricing_basis: "public_list_estimate_not_invoice"` — trata-se exclusivamente de estimativa baseada em **preço público de lista do Vertex AI**, nunca da fatura real ou de acordos comerciais do cliente no Cloud Billing.
+- **Não-Bloqueante no Verdict Gate (`INV-22`) & Zero Loop de Eco (`INV-19`):** `issue_number` e `tokenomics_summary` em `schemas/verdict.schema.json` são opcionais e informativos (telemetria malformada emite aviso e é descartada sem jamais quebrar a verificação de integridade do PR), e o comentário Markdown sempre abre com `<!-- scion-factory -->` para que o Delta Watcher ignore o próprio comentário.
 
 #### Passo 2 — Checagem Closed-Loop Primeiro (`kaizen_verifier.py` + Anti-Reward-Hacking)
 A **primeira obrigação** do `kaizen-analyst` é ler `proposal_verifications` antes de propor qualquer novidade:
@@ -1018,12 +1083,14 @@ Em seguida, **`@sw-coordinator` encerra (`stop`) o `kaizen-2026-12-01`** e apres
 | **`error (crashed)` / exit `137`** | OOM ou falha de processo pesado. | Tente `scion resume --force <agente>` ou isole builds pesados em `Dockerfile.customer-tester`. |
 | **`no_runtime_broker` (422)** | Reconexão temporária após restart da VM. | Aguarde 30–60 s e confira `scion runtime-broker status`. |
 | **`skill_resolution_failed`** | Skill ausente no Skill Bank ou symlink proibido. | Confira `scion skills list` e re-execute `bootstrap-hub-project.sh apply`. |
+| **Workers deletados caem em `unattributed_overhead`** | `server.hub.soft_delete_retention` não configurado no Hub (`Q02-F2`). | Rode `scion hub settings set server.hub.soft_delete_retention 168h` (ou Phase A `platform-init`). |
+| **`unit_economics` exibe `calls_only` e tokens `null`** | Harness degradou para contagem de chamadas (ex.: `agy 1.5.20`) ou modelo sem preço público GA. | Comportamento esperado e honesto (`INV-22`): use `model_calls` / `phase_calls` e nunca trate `null` como `0`. |
 
 **Teardown *bottom-up* (até `$0`, `INV-16`):** confirme `git push` de todas as branches → encerre workers → `eng-manager` → `<prefix>-coordinator` → faça backup opcional (`bootstrap-hub-project.sh backup`) → destrua Stage 02 primeiro, depois Stage 01.
 
 ---
 
-# Apêndice A — Convenção dos 3 Prefixos, Glossário, Ledger `HC-01`–`HC-16` & `Q-01` e Referências
+# Apêndice A — Convenção dos 3 Prefixos, Glossário, Ledger `HC-01`–`HC-16` & `Q-01`–`Q-02` e Referências
 
 Esta seção fica no final de propósito: consulte apenas quando precisar decifrar uma sigla, conferir o nome exato de um recurso ou consultar o histórico de provas reais no GCP.
 
@@ -1053,10 +1120,11 @@ Esta seção fica no final de propósito: consulte apenas quando precisar decifr
 | **SEP** (*Software Engineering Process*) | Metodologia multi-agente upstream (`scion-frontiers/agent-team`): design direto ao humano, auditoria pré-PR de segurança e revisão de código cega. |
 | **Tier A / Tier B (Kaizen)** | **Tier A:** coleta 0-token local (Hub, Git, verdicts). **Tier B:** leitura opcional de Cloud Monitoring/Logging via SA `kaizen-viewer`. |
 | **WIF & DRS** | **WIF:** *Workload Identity Federation* (OIDC keyless no GitHub Actions). **DRS:** *Domain Restricted Sharing* (`constraints/iam.allowedPolicyMemberDomains`). |
+| **Work-Item Anchoring & Unit Economics (`INV-22`)** | Regra que ancora cada entrega de código a um `work_item` (`issue-<N>`/`pr-<M>`/`wave-<W>-<K>`) via `--label` no `scion start` e atribui `scion usage` por PR/fase a 0 tokens (`public_list_estimate_not_invoice`). |
 
-### A.3 Ledger de Qualificação Live no GCP (`HC-01`–`HC-16` & `Q-01`)
+### A.3 Ledger de Qualificação Live no GCP (`HC-01`–`HC-16` & `Q-01`–`Q-02`)
 
-Todas as decisões deste guia foram validadas em **17 campanhas reais** (**6/6 suítes `S1`–`S6` `FRESH`** em `scion v0.4.0-preview.5`) sobre projetos GCP efêmeros com teardown verificado a `$0` ([HILLCLIMBING_CHARTER.md](HILLCLIMBING_CHARTER.md), [hillclimbing-dashboard.html](hillclimbing-dashboard.html)):
+Todas as decisões deste guia foram validadas em **18 campanhas reais** (**6/6 suítes `S1`–`S6` `FRESH`** em `scion v0.4.0-preview.5`) sobre projetos GCP efêmeros com teardown verificado a `$0` ([HILLCLIMBING_CHARTER.md](HILLCLIMBING_CHARTER.md), [hillclimbing-dashboard.html](hillclimbing-dashboard.html)):
 
 | Campanha | Marco / Release | O Que Foi Provado ao Vivo |
 | :--- | :--- | :--- |
@@ -1068,6 +1136,7 @@ Todas as decisões deste guia foram validadas em **17 campanhas reais** (**6/6 s
 | **`HC-13`–`HC-15`** | **`costela` + Wave 1 & 2** | Scion `v0.4.0-preview.4`, External Delta Watcher (`M3.7`), `daily-kaizen`, hardening de containers, lean onboarding (`factory.yaml`, `lean` 5 papéis, 2-block `/grill-me`, Blueprint Summary sign-off) e `1 Hub → N Factories` (`platform-init` vs. `apply`). |
 | **`HC-16`** | **`cupim v0.8.0`** | Scion `v0.4.0-preview.5`, `fde-factory doctor` + CLI unificada, FinOps upstream-first (`tokenomics.usage_ledger` + `scion usage`, zero billing kill-switch) e Scheduled Out-of-Band Sandbox Janitor (`ADR-021`, `INV-21`). |
 | **`Q-2026-12-03-01`** | **`cupim v0.8.0+q01` (Ledger v2)** | Estreia completa do Ledger Schema v2 (`ADR-022`): `S2` ADK + benchmark Fase 2 `BM-ADK-01` (**Pass@1 em 4,1 min**, `0` rounds de revisão, `7/7` pytest, H3 `sandbox_builder`, Agent Engine + Agent Registry + `VERDICT PASS`), `S3` GECX/CES `v1beta` (`runSession` + `GOLDEN` `evaluationRuns`), `S4` HA GKE `1.36.4` WI/Filestore CSI (`4/4` pods), `S6` (`8/8` `403` + `8/8` PT + `INV-18` `0` denials), `fde-factory prereqs`/`doctor` live (`Q01-F1`/`Q01-F2` corrigidos) e **6/6 suítes `S1`–`S6` `FRESH`**. |
+| **`Q-2026-12-03-02`** | **`cupim v0.8.0+q02` (Issue `#22`)** | Qualificação completa de Ancoragem de Work-Item & Tokenomics por PR (`ADR-023`, `INV-22`): `S1` Generic + **`BM-GENERIC-01` Pass@1 autônomo em 10,5 min** (`@sw-coordinator` acordado via Delta Watcher privado `[work_item=issue-1]` spawnou `i1-dev` com `--label work_item=issue-1 --label work_phase=build` abrindo PR `#2` com `Closes #1` + `6/6` pytest, e `i1-rev-1` cross-model com `pr_number=2` aprovando com `4/4` mutation probes mortos), `VERDICT PASS` com `issue_number` & `tokenomics_summary` (SHA forjado rejeitado), `S5` (`INV-19` zero loop de eco + join real `usage`/`list --deleted` no host e dentro do container `--role baseline` como `USER scion` + fixtures *golden* `v0.4.0-preview.5`), `S6` (`HTTP 403` em `--role baseline`, `10/10` PT, `/opt/*` RO, `INV-18` `0` denials), `Q02-F1`–`Q02-F4` corrigidos e **6/6 suítes `S1`–`S6` `FRESH`**. |
 
 A partir do **`ADR-022`**, o ledger evoluiu para o modelo **Schema v2** com pirâmide em 4 camadas (`L0` testes de domínio + cobertura, `L1` `scripts/ci-l1-smoke.sh` para containers e `scion` CLI a `$0`, `L2` smoke GCP direcionado, `L3` matriz completa + benchmarks Phase 2 em `canaries/benchmarks/tasks.yaml`) e matriz de frescor sobre as 6 suítes permanentes **`S1`–`S6`** com estado explícito `NOT_RUN`.
 
@@ -1077,4 +1146,4 @@ A partir do **`ADR-022`**, o ledger evoluiu para o modelo **Schema v2** com pir�
 - **SEP (`scion-frontiers/agent-team`):** [Repositório @ `94e4161`](https://github.com/scion-frontiers/agent-team/tree/94e41614c8a679b4e59b1967f7a5c53229506556) e [SEP `SKILL.md`](https://github.com/scion-frontiers/agent-team/blob/94e41614c8a679b4e59b1967f7a5c53229506556/skills/software-engineering-process/SKILL.md).
 - **ADK & `google/agents-cli`:** [google/agents-cli](https://github.com/google/agents-cli) e [ADK Docs](https://google.github.io/adk-docs/).
 - **Guias Irmãos deste Repositório:** [HANDS_ON_WALKTHROUGH.md](HANDS_ON_WALKTHROUGH.md), [PLATFORM_HUB_SETUP.md](PLATFORM_HUB_SETUP.md), [UPGRADE_AND_MAINTENANCE.md](UPGRADE_AND_MAINTENANCE.md), [CUSTOMER_LANDING_ZONE_REQUIREMENTS.md](CUSTOMER_LANDING_ZONE_REQUIREMENTS.md), [INVARIANTS.md](INVARIANTS.md), [docs/adr/README.md](adr/README.md), [deploy/ENTERPRISE_PREREQUISITES.md](../deploy/ENTERPRISE_PREREQUISITES.md) e [gcp-factory-architectures.html](gcp-factory-architectures.html).
-- **Roadmap Público (Issues Abertas):** Issue `#3` (integração opt-in do CodeMender na camada de segurança), Issue `#5` (harnesses plugáveis OpenCode/Grok) e Issue `#22` (ancoragem obrigatória em work-item Issue/PR + atribuição upstream-first de Tokenomics por PR). *(Issues `#1` sync automatizado de upstreams + Drift Watch, `#6` `fde-factory prereqs`/`doctor` multi-modo e `#19` `factory_onboard.py wizard` + diff preview já entregues e validados.)*
+- **Roadmap Público (Issues Abertas):** Issue `#3` (integração opt-in do CodeMender na camada de segurança) e Issue `#5` (harnesses plugáveis OpenCode/Grok). *(Issues `#1` sync automatizado de upstreams + Drift Watch, `#6` `fde-factory prereqs`/`doctor` multi-modo, `#19` `factory_onboard.py wizard` + diff preview e `#22` ancoragem em work-item + Tokenomics por PR já entregues e validados.)*

@@ -37,3 +37,13 @@ description: Core Google Cloud FDE factory guardrails overriding periodic sweeps
 - Do not enable unvetted workspace hooks or project `.mcp.json` servers inside agent containers.
 - If a repository tracks files with Git LFS, run `git lfs push origin <branch>` before `git push` because `core.hooksPath` is neutralized at `/dev/null`.
 - source: https://agents.md/
+
+## Rule 7 — Anchor Every Code Task to a Work Item and Label Child Agents
+- Before dispatching `developer`, `architect`, `test-engineer`, `deployer`, or `eval-tester` for any code change, anchor the work to a tracking work-item ID:
+  - If woken by External Delta Watcher (`factory:ready`), use `issue-<N>`.
+  - If woken via Scion Web Chat on a repository with GitHub Issues enabled, create a concise tracking Issue first (or require the user to cite `#N`) before spawning implementation agents. Never apply `factory:ready` to Coordinator self-created tracking Issues so External Delta Watcher does not double-dispatch them.
+  - If a repository has no issue tracker or `gh issue create` is denied, use a deterministic `work_id` (`wave-<W>-<K>` or `pr-<M>` once opened).
+- Pure Q&A, status checks, or one-turn read-only lookups answered directly in chat do not require opening an Issue.
+- Include `Closes #<N>` in every PR body when a tracking Issue exists.
+- Pass `--role baseline --label work_item=<id> --label work_phase=<build|review|rework|security|qa|eval|deploy>` (plus `--label pr_number=<M>` once a PR exists) on every non-orchestrator child `scion start` (pass `--role full` only to sub-coordinators and `eng-manager`). For post-review rework rounds where rework attribution is needed, spawn a fresh `i<N>-rework-<k>` worker with `--role baseline --label work_phase=rework` instead of sending inline `scion message --wake` to the original `build` agent.
+- source: canaries/scion/check_cli_contract.py

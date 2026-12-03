@@ -9,7 +9,7 @@ Layer 1 holds every reusable capability shared across all domain packs (`packs/g
 ```mermaid
 flowchart TB
     subgraph IMG["Base Container Image (images/base.Dockerfile)"]
-        OPT["/opt/gcp-fde/<br/>kaizen_collect.py • factory_onboard.py<br/>verify-verdict.py • schemas/ • WORKAROUNDS.yaml"]
+        OPT["/opt/gcp-fde/<br/>kaizen_collect.py • pr_unit_economics.py • factory_onboard.py<br/>verify-verdict.py • data/model-pricing.yaml • schemas/ • WORKAROUNDS.yaml"]
     end
 
     subgraph HC["Vertex AI Harness Configs (harness-configs/)"]
@@ -81,6 +81,13 @@ stateDiagram-v2
   --repo . \
   --enable-gcp-obs --gcp-obs-json /tmp/gcp-obs-summary.json \
   --out /tmp/kaizen-snapshot.json
+
+# Run 0-token per-PR Unit Economics attribution (Markdown + Verdict summary + quality_metrics)
+.venv/bin/python core-gcp-fde/scripts/pr_unit_economics.py \
+  --repo . --hub-url http://127.0.0.1:18080 --project-id <PROJ_UUID> \
+  --since auto --pr-number 42 \
+  --out-md /tmp/pr-42-economics.md \
+  --out-verdict-summary /tmp/pr-42-verdict-summary.json
 
 # Scan any customer repository statically before Day-0 onboarding
 python3 core-gcp-fde/scripts/factory_onboard.py scan \

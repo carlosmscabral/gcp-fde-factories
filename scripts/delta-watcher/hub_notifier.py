@@ -60,14 +60,15 @@ def format_wakeup_message(repo_slug: str, provider: str, events: list[WakeupEven
         f"Detected {len(events)} actionable delta event(s). Follow SEP (Depth-1 vs Depth-3) without adding non-SEP status labels:",
     ]
     for ev in events:
+        work_item = f"issue-{ev.issue_number}"
         if ev.kind == "new_issue":
-            lines.append(f"- NEW ISSUE #{ev.issue_number}: {ev.title} ({ev.url})")
+            lines.append(f"- NEW ISSUE #{ev.issue_number} [work_item={work_item}]: {ev.title} ({ev.url})")
         elif ev.kind == "human_comment":
-            lines.append(f"- HUMAN REPLY on #{ev.issue_number} by @{ev.author}: {ev.summary} ({ev.url})")
+            lines.append(f"- HUMAN REPLY on #{ev.issue_number} [work_item={work_item}] by @{ev.author}: {ev.summary} ({ev.url})")
         elif ev.kind == "pr_action_needed":
-            lines.append(f"- PR ACTION #{ev.pr_number} (issue #{ev.issue_number}): {ev.summary} ({ev.url})")
+            lines.append(f"- PR ACTION #{ev.pr_number} (issue #{ev.issue_number}, work_item={work_item}): {ev.summary} ({ev.url})")
         else:
-            lines.append(f"- DELTA #{ev.issue_number}: {ev.summary} ({ev.url})")
+            lines.append(f"- DELTA #{ev.issue_number} [work_item={work_item}]: {ev.summary} ({ev.url})")
     return "\n".join(lines)
 
 
@@ -117,6 +118,7 @@ class HubNotifier:
                     "kind": ev.kind,
                     "issue_number": ev.issue_number,
                     "pr_number": ev.pr_number,
+                    "work_item": f"issue-{ev.issue_number}",
                     "url": ev.url,
                 }
                 for ev in events

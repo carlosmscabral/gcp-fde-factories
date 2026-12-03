@@ -57,6 +57,16 @@ def atomic_write_bytes(path: pathlib.Path, data: bytes) -> None:
         raise
 
 
+def safe_write_text_no_symlink(path: pathlib.Path, content: str) -> None:
+    """Refuses symlinks on target or parent components before writing UTF-8 atomically (M8)."""
+    for anc in (path, *path.parents):
+        if anc.is_symlink():
+            raise ValueError(f"Refusing to write through symlink: {anc}")
+        if anc == anc.parent or anc.exists():
+            break
+    atomic_write_bytes(path, content.encode("utf-8"))
+
+
 def load_yaml(path: pathlib.Path) -> dict[str, Any]:
     """Loads a YAML file and verifies that the root node is a mapping."""
     data = yaml.safe_load(path.read_text(encoding="utf-8"))

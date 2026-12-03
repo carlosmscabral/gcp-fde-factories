@@ -1,0 +1,56 @@
+# Configurable public Google Cloud Vertex AI list-price rate card (ADR-023).
+# Figures reflect standard public list prices per 1,000,000 tokens (standard context tier <=200K input).
+# Every USD figure derived from this table MUST carry pricing_basis: "public_list_estimate_not_invoice".
+# Unlisted, preview, or long-context (>200K) models return null or partial USD instead of fabricating 0.00.
+# Operators can override or extend this table via --pricing-file without modifying the catalog.
+schema_version: "1"
+pricing_basis: "public_list_estimate_not_invoice"
+currency: "USD"
+unit: "per_1m_tokens"
+effective_date: "2026-12-03"
+source_url: "https://cloud.google.com/vertex-ai/generative-ai/pricing"
+disclaimer: >-
+  Estimated from public Google Cloud Vertex AI list prices only (standard <=200K context tier).
+  Long-context prompts (>200K input tokens) may incur higher public list tiers. Figures are not
+  a Cloud Billing invoice and exclude commercial agreements, committed-use discounts, and regional taxes.
+
+# Optional explicit exact-name aliases mapping model IDs to a key in models below.
+aliases: {}
+
+models:
+  gemini-2.5-pro:
+    # Gemini context caching bills storage per hour rather than per-token cache_write.
+    input: 1.25
+    output: 10.00
+    cache_read: 0.125
+    as_of: "2026-12-03"
+    source: "https://cloud.google.com/vertex-ai/generative-ai/pricing"
+    long_context_note: "Standard <=200K tier. Prompts >200K bill at higher public list rates."
+  gemini-2.5-flash:
+    input: 0.30
+    output: 2.50
+    cache_read: 0.03
+    as_of: "2026-12-03"
+    source: "https://cloud.google.com/vertex-ai/generative-ai/pricing"
+  gemini-2.5-flash-lite:
+    input: 0.10
+    output: 0.40
+    cache_read: 0.01
+    as_of: "2026-12-03"
+    source: "https://cloud.google.com/vertex-ai/generative-ai/pricing"
+  claude-opus-4-5:
+    input: 5.00
+    output: 25.00
+    cache_read: 0.50
+    cache_write: 6.25
+    cache_write_1h: 10.00
+    as_of: "2026-12-03"
+    source: "https://cloud.google.com/vertex-ai/generative-ai/pricing"
+  claude-sonnet-4-5:
+    input: 3.00
+    output: 15.00
+    cache_read: 0.30
+    cache_write: 3.75
+    cache_write_1h: 6.00
+    as_of: "2026-12-03"
+    source: "https://cloud.google.com/vertex-ai/generative-ai/pricing"
