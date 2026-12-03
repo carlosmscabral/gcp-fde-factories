@@ -351,3 +351,23 @@ def test_stage01_hcl_structural_invariants() -> None:
     for _, role_name, body in custom_roles:
         assert '".*"' not in body and '"*"' not in body, f"Wildcard permission forbidden in custom role {role_name}"
         assert "ces.conversations." not in body and "contactcenterinsights." not in body, f"PII perm in {role_name}"
+
+
+@pytest.mark.regression("Q04-A-F3")
+def test_q04_a_f3_sandbox_vertex_service_agent_roles_pre_granted() -> None:
+    """Locks Q04-A-F3: Stage 01 pre-grants both Vertex AI service agent roles before the first Agent Engine deploy.
+
+    Q-01 and Q-04 saw the first CreateReasoningEngine on a new Sandbox add these roles mid-request
+    (service-agent-manager SetIamPolicy) and fail the deploy with code 13.
+    """
+    code_only = strip_hcl_comments((LZ_DIR / "iam_gecx.tf").read_text(encoding="utf-8"))
+    blocks = {name: body for _, name, body in iter_blocks(code_only, "resource", "google_project_iam_member")}
+    re_role = blocks["sandbox_reasoning_engine_service_agent_role"]
+    assert 'role    = "roles/aiplatform.reasoningEngineServiceAgent"' in re_role
+    assert "@gcp-sa-aiplatform-re.iam.gserviceaccount.com" in re_role
+    assert "project = var.sandbox_project_id" in re_role
+    assert "var.enable_sandbox_project && var.enable_adk_sandbox_roles" in re_role
+    sa_role = blocks["sandbox_aiplatform_service_agent_role"]
+    assert 'role    = "roles/aiplatform.serviceAgent"' in sa_role
+    assert "google_project_service_identity.sandbox_aiplatform_agent[0].email" in sa_role
+    assert "project = var.sandbox_project_id" in sa_role
