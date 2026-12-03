@@ -11,6 +11,7 @@ import json
 import pathlib
 from typing import Any
 
+from scripts.lib.kaizen_gh_compat import run_gh_json
 from scripts.lib.kaizen_repo_sources import RunCmdFn, clean_token_str
 from scripts.lib.kaizen_sources import default_run_cmd
 
@@ -179,7 +180,7 @@ def collect_github_prs_for_attribution(
         return list(by_num.values())
 
     if pr_number is not None and pr_number >= 1:
-        rc, out, _ = run_cmd(["gh", "pr", "view", str(pr_number), "--json", _PR_ATTR_FIELDS], repo_dir)
+        rc, out, _ = run_gh_json(run_cmd, ["gh", "pr", "view", str(pr_number)], _PR_ATTR_FIELDS, repo_dir)
         if rc == 0:
             try:
                 parsed = json.loads(out)
@@ -189,7 +190,7 @@ def collect_github_prs_for_attribution(
                 pass
         return list(by_num.values())
 
-    rc, out, _ = run_cmd(["gh", "pr", "list", "--state", "open", "--limit", "25", "--json", _PR_ATTR_FIELDS], repo_dir)
+    rc, out, _ = run_gh_json(run_cmd, ["gh", "pr", "list", "--state", "open", "--limit", "25"], _PR_ATTR_FIELDS, repo_dir)
     if rc == 0:
         try:
             open_prs = json.loads(out)

@@ -486,3 +486,48 @@ def test_kaizen_tokenomics_degrades_cleanly_when_disabled_or_missing() -> None:
     assert status_missing == "skipped"
     assert data_missing is None
     assert errs_missing == []
+
+
+@pytest.mark.regression("Q04-B-F4")
+def test_q04_b_f4_kaizen_gh_queries_survive_gh_2_46_unknown_json_field(tmp_path: pathlib.Path) -> None:
+    """Kaizen GitHub sources must survive gh 2.46.0, which rejects the closingIssuesReferences field.
+
+    Live Q-04 in-container kaizen_collect.py lost the github_ci source and PR attribution with
+    'Unknown JSON field: "closingIssuesReferences"'. The shim retries once without the field, and the
+    accumulator still links PRs to Issues through `Closes #N` in the PR body.
+    """
+    from scripts.lib.kaizen_gh_compat import run_gh_json
+    from scripts.lib.kaizen_repo_sources import collect_github_ci
+    from scripts.lib.kaizen_unit_accumulator import index_prs
+    from scripts.lib.kaizen_usage import collect_github_prs_for_attribution
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    calls: list[list[str]] = []
+    merged = {"number": 2, "title": "feat", "body": "Adds helper.\n\nCloses #1", "headRefName": "feat/1-x",
+              "createdAt": "2026-12-03T19:00:10Z", "mergedAt": "2026-12-03T20:00:10Z", "reviews": [{"state": "APPROVED"}]}
+
+    def fake_gh_246(cmd: list[str], cwd: pathlib.Path | None) -> tuple[int, str, str]:
+        calls.append(cmd)
+        fields = cmd[cmd.index("--json") + 1] if "--json" in cmd else ""
+        if "closingIssuesReferences" in fields:
+            return 1, "", 'Unknown JSON field: "closingIssuesReferences"\nAvailable fields: additions assignees'
+        if cmd[:3] == ["gh", "pr", "list"]:
+            return 0, json.dumps([merged]), ""
+        if cmd[:3] == ["gh", "pr", "view"]:
+            return 0, json.dumps(merged), ""
+        return 0, "[]", ""
+
+    status, metrics, prs, errors = collect_github_ci(repo, fake_gh_246)
+    assert status == "ok" and errors == []
+    assert metrics["merged_prs"] == 1 and prs and prs[0]["number"] == 2
+    attributed = collect_github_prs_for_attribution(repo, pr_number=2, run_cmd=fake_gh_246)
+    assert [pr["number"] for pr in attributed] == [2]
+    by_issue, _ = index_prs(attributed)
+    assert 1 in by_issue
+
+    # Auth and network failures stay visible: the shim retries only the unknown-field rejection.
+    calls.clear()
+    rc, _, err = run_gh_json(lambda c, d: (calls.append(c) or (1, "", "HTTP 401: Bad credentials")),
+                             ["gh", "pr", "list"], "number,closingIssuesReferences", repo)
+    assert rc == 1 and "401" in err and len(calls) == 1
