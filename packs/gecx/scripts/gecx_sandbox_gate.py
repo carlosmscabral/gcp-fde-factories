@@ -107,6 +107,7 @@ def evaluate_rest_runs(
 
     total_cases = 0
     total_failed = 0
+    total_errored = 0
     for run in runs:
         name = str(run.get("name", ""))
         if name:
@@ -114,6 +115,8 @@ def evaluate_rest_runs(
         progress = run.get("progress") or {}
         total_cases += int(progress.get("totalCount", 0) or 0)
         total_failed += int(progress.get("failedCount", 0) or 0)
+        # Live CES v1beta reports crashed cases as errorCount and omits zero counters (Q04-A-F1).
+        total_errored += int(progress.get("errorCount", 0) or 0)
         state = str(run.get("state") or "")
         if state and state.upper() not in ("SUCCEEDED", "COMPLETED", "STATE_UNSPECIFIED"):
             reasons.append(f"Run {name} ended in non-passing state '{state}'.")
@@ -126,6 +129,8 @@ def evaluate_rest_runs(
         reasons.append("CES evaluationRuns executed 0 total test cases (fail-closed).")
     if total_failed > 0:
         reasons.append(f"CES evaluationRuns recorded {total_failed} failed case(s).")
+    if total_errored > 0:
+        reasons.append(f"CES evaluationRuns recorded {total_errored} errored case(s).")
     return len(reasons) == 0, run_names, reasons
 
 

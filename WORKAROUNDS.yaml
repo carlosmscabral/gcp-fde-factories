@@ -49,3 +49,12 @@ workarounds:
     reason: "HC-02 (HC02-F6) proved federated OIDC user provisioning creates member users without adding them to the hub-members group (which carries global skill.read), causing skill_resolution_failed on agent start."
     mitigation: "Add newly provisioned non-admin OIDC operators to the hub-members group via POST /api/v1/groups/<hub-members-id>/members (role=member) during onboarding."
     removal_test: "Sign in as a new non-admin OIDC user on v0.4.0-preview.5+ and verify scion start resolves global skills without manual hub-members group insertion."
+
+  - id: "WK-007"
+    component: "scion==v0.4.0-preview.5"
+    added_date: "2026-12-03"
+    expires_date: "2027-03-03"
+    summary: "Coordinators run child scion start from outside the Git checkout because the runtime image git 2.47.3 fails the git >= 2.48.0 worktree preflight."
+    reason: "Q-04 (Q04-B-F2) proved scion start inside /workspace fails the local git >= 2.48.0 relative-paths worktree preflight on the Debian trixie runtime image (git 2.47.3), even in clone-per-agent Hub mode. Q-02 coordinators silently retried from /tmp."
+    mitigation: "packs/*/templates/coordinator/delta.md tells coordinators to run (cd /tmp && scion start ...). The Hub broker clones each child workspace over HTTPS, so the child needs no local worktree."
+    removal_test: "Run scion start inside /workspace on a runtime image with git >= 2.48.0, or on a Scion release that skips the preflight in clone-per-agent mode, and confirm the child agent starts."

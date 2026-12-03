@@ -189,3 +189,20 @@ def test_tests_are_organized_by_domain_not_chronological_hc_files() -> None:
     assert chronological == [], (
         f"Chronological test modules are forbidden under tests/: {chronological}"
     )
+
+
+@pytest.mark.regression("Q04-B-F5")
+def test_q04_b_f5_hillclimbing_skill_checks_real_kaizen_error_field() -> None:
+    """The hillclimbing skill must check the Kaizen error key that the snapshot schema really emits.
+
+    The skill asked qualifiers for `collection_errors: null`. The snapshot never emits that key, so the
+    check passed vacuously while the in-container github_ci source failed (Q04-B-F4).
+    """
+    import json
+
+    schema = json.loads((REPO_ROOT / "schemas/kaizen-snapshot.schema.json").read_text(encoding="utf-8"))
+    assert "source_errors" in schema["properties"]
+    assert "collection_errors" not in schema["properties"]
+    skill = (REPO_ROOT / ".agents/skills/gcp-fde-hillclimbing/SKILL.md").read_text(encoding="utf-8")
+    assert "source_errors: []" in skill
+    assert "collection_errors" not in skill

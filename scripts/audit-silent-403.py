@@ -4,7 +4,7 @@
 Scans Cloud Logging across Hub, Inference, and Sandbox projects for silent background
 PERMISSION_DENIED, HTTP 403, gRPC status code 7, SERVICE_DISABLED, or OTLP exporter errors.
 Detection lives in scripts/lib/silent_403.py. This thin CLI reports declared negative-probe
-denials separately and exits 0 only when zero unexpected denials remain.
+denials and GKE-managed bootstrap denials separately and exits 0 only when zero unexpected denials remain.
 """
 from __future__ import annotations
 
@@ -25,6 +25,7 @@ from scripts.lib.silent_403 import (  # noqa: E402
     SILENT_DENIAL_PATTERNS,
     classify_log_entries,
     fetch_project_denial_entries,
+    is_gke_platform_denial,
     split_probe_findings,
 )
 
@@ -62,19 +63,24 @@ def main(argv: list[str] | None = None) -> int:
     since = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=args.since_minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")
     token = _resolve_token(args.gcloud_config)
     allowlist = DEFAULT_INTENTIONAL_PROBE_EXCLUSIONS + tuple(args.allowlist)
-    report: dict[str, Any] = {"since_utc": since, "projects": {}, "total_unexpected_denials": 0, "total_intentional_probe_denials": 0}
+    report: dict[str, Any] = {"since_utc": since, "projects": {}, "total_unexpected_denials": 0, "total_intentional_probe_denials": 0,
+                              "total_gke_platform_denials": 0}
     for proj in args.projects:
         raw = fetch_project_denial_entries(proj, since, token)
         unexpected, probes = split_probe_findings(classify_log_entries(raw, allowlist_substrings=allowlist), tuple(args.probe_principal))
+        # GKE-managed bootstrap RBAC denials are counted, never hidden, and never block INV-18 (Q04-A-F4).
+        platform = sum(1 for entry in raw if is_gke_platform_denial(entry))
         report["projects"][proj] = {
             "raw_candidate_entries": len(raw),
             "unexpected_denials": len(unexpected),
             "intentional_probe_denials": len(probes),
+            "gke_platform_denials": platform,
             "findings": unexpected,
             "probe_findings": probes,
         }
         report["total_unexpected_denials"] += len(unexpected)
         report["total_intentional_probe_denials"] += len(probes)
+        report["total_gke_platform_denials"] += platform
     print(json.dumps(report, indent=2))
     return 0 if report["total_unexpected_denials"] == 0 else 1
 

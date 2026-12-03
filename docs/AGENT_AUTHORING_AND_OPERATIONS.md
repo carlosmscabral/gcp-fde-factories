@@ -1198,7 +1198,7 @@ ORDER BY invoiced_usd_total DESC;
 
 ---
 
-# Apêndice A — Convenção dos 3 Prefixos, Glossário, Ledger `HC-01`–`HC-16` & `Q-01`–`Q-03` e Referências
+# Apêndice A — Convenção dos 3 Prefixos, Glossário, Ledger `HC-01`–`HC-16` & `Q-01`–`Q-04` e Referências
 
 Esta seção fica no final de propósito: consulte apenas quando precisar decifrar uma sigla, conferir o nome exato de um recurso ou consultar o histórico de provas reais no GCP.
 
@@ -1231,9 +1231,9 @@ Esta seção fica no final de propósito: consulte apenas quando precisar decifr
 | **WIF & DRS** | **WIF:** *Workload Identity Federation* (OIDC keyless no GitHub Actions). **DRS:** *Domain Restricted Sharing* (`constraints/iam.allowedPolicyMemberDomains`). |
 | **Work-Item Anchoring & Unit Economics (`INV-22`)** | Regra que ancora cada entrega de código a um `work_item` (`issue-<N>`/`pr-<M>`/`wave-<W>-<K>`) via `--label` no `scion start` e atribui `scion usage` por PR/fase a 0 tokens (`public_list_estimate_not_invoice`). |
 
-### A.3 Ledger de Qualificação Live no GCP (`HC-01`–`HC-16` & `Q-01`–`Q-03`)
+### A.3 Ledger de Qualificação Live no GCP (`HC-01`–`HC-16` & `Q-01`–`Q-04`)
 
-Todas as decisões deste guia foram validadas em **19 campanhas reais** (**6/6 suítes `S1`–`S6` `FRESH`** em `scion v0.4.0-preview.5`) sobre projetos GCP efêmeros com teardown verificado a `$0` ([HILLCLIMBING_CHARTER.md](HILLCLIMBING_CHARTER.md), [hillclimbing-dashboard.html](hillclimbing-dashboard.html)):
+Todas as decisões deste guia foram validadas em **20 campanhas reais** (**6/6 suítes `S1`–`S6` `FRESH`** em `scion v0.4.0-preview.5`) sobre projetos GCP efêmeros com teardown verificado a `$0` ([HILLCLIMBING_CHARTER.md](HILLCLIMBING_CHARTER.md), [hillclimbing-dashboard.html](hillclimbing-dashboard.html)):
 
 | Campanha | Marco / Release | O Que Foi Provado ao Vivo |
 | :--- | :--- | :--- |
@@ -1247,6 +1247,7 @@ Todas as decisões deste guia foram validadas em **19 campanhas reais** (**6/6 s
 | **`Q-2026-12-03-01`** | **`cupim v0.8.0+q01` (Ledger v2)** | Estreia completa do Ledger Schema v2 (`ADR-022`): `S2` ADK + benchmark Fase 2 `BM-ADK-01` (**Pass@1 em 4,1 min**, `0` rounds de revisão, `7/7` pytest, H3 `sandbox_builder`, Agent Engine + Agent Registry + `VERDICT PASS`), `S3` GECX/CES `v1beta` (`runSession` + `GOLDEN` `evaluationRuns`), `S4` HA GKE `1.36.4` WI/Filestore CSI (`4/4` pods), `S6` (`8/8` `403` + `8/8` PT + `INV-18` `0` denials), `fde-factory prereqs`/`doctor` live (`Q01-F1`/`Q01-F2` corrigidos) e **6/6 suítes `S1`–`S6` `FRESH`**. |
 | **`Q-2026-12-03-02`** | **`cupim v0.8.0+q02` (Issue `#22`)** | Qualificação completa de Ancoragem de Work-Item & Tokenomics por PR (`ADR-023`, `INV-22`): `S1` Generic + **`BM-GENERIC-01` Pass@1 autônomo em 10,5 min** (`@sw-coordinator` acordado via Delta Watcher privado `[work_item=issue-1]` spawnou `i1-dev` com `--label work_item=issue-1 --label work_phase=build` abrindo PR `#2` com `Closes #1` + `6/6` pytest, e `i1-rev-1` cross-model com `pr_number=2` aprovando com `4/4` mutation probes mortos), `VERDICT PASS` com `issue_number` & `tokenomics_summary` (SHA forjado rejeitado), `S5` (`INV-19` zero loop de eco + join real `usage`/`list --deleted` no host e dentro do container `--role baseline` como `USER scion` + fixtures *golden* `v0.4.0-preview.5`), `S6` (`HTTP 403` em `--role baseline`, `10/10` PT, `/opt/*` RO, `INV-18` `0` denials), `Q02-F1`–`Q02-F4` corrigidos e **6/6 suítes `S1`–`S6` `FRESH`**. |
 | **`Q-2026-12-03-03`** | **`cupim v0.8.0+q03` (Issue `#30`)** | Plano Analítico BigQuery opt-in (`ADR-024`, `INV-23`) em 2 projetos efêmeros: Stage 01 com drift zero, ingestão dupla com `0` chaves `MERGE` duplicadas, views lidas como `kaizen_viewer`, reconciliação de billing via Authorized View, `6/6` probes Split-SA com HTTP `403`, `INV-18` com `0` negações inesperadas e `Q03-F1`..`Q03-F3` corrigidos (auditoria passou a contar o status code `7` do BigQuery). |
+| **`Q-2026-12-03-04`** | **`cupim v0.8.0+q04` (L0–L3)** | Matriz completa em 2 topologias paralelas: `S1`–`S6` requalificadas com a auditoria `INV-18` corrigida, `BM-ADK-01` (Pass@1 em 1,6 min) e `BM-GENERIC-01` (Pass@1 em 14,6 min), trilha BigQuery com exportação real via WIF no CI, 9 escapes corrigidos e `Q04-B-F3` (preset `cross-model` na mesma família Gemini) em aberto. |
 
 A partir do **`ADR-022`**, o ledger evoluiu para o modelo **Schema v2** com pirâmide em 4 camadas (`L0` testes de domínio + cobertura, `L1` `scripts/ci-l1-smoke.sh` para containers e `scion` CLI a `$0`, `L2` smoke GCP direcionado, `L3` matriz completa + benchmarks Phase 2 em `canaries/benchmarks/tasks.yaml`) e matriz de frescor sobre as 6 suítes permanentes **`S1`–`S6`** com estado explícito `NOT_RUN`.
 

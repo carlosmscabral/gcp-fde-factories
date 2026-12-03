@@ -13,6 +13,8 @@ from zoneinfo import ZoneInfo
 
 import yaml
 
+from scripts.lib.kaizen_gh_compat import run_gh_json
+
 RunCmdFn = Callable[[list[str], pathlib.Path | None], tuple[int, str, str]]
 
 ALLOWED_VERDICTS = frozenset({
@@ -60,11 +62,11 @@ def collect_github_ci(
 
     # Cap merged PR pagination at 25 so GitHub GraphQL nested connections (reviews + commits)
     # stay below GitHub's hard 500,000-node query ceiling on real repositories.
-    rc, pr_out, err = run_cmd(
-        [
-            "gh", "pr", "list", "--state", "merged", "--limit", "25",
-            "--json", "number,title,body,headRefName,closingIssuesReferences,createdAt,mergedAt,mergeCommit,reviews,commits",
-        ],
+    # run_gh_json retries without closingIssuesReferences on gh 2.46.0 agent images (Q04-B-F4).
+    rc, pr_out, err = run_gh_json(
+        run_cmd,
+        ["gh", "pr", "list", "--state", "merged", "--limit", "25"],
+        "number,title,body,headRefName,closingIssuesReferences,createdAt,mergedAt,mergeCommit,reviews,commits",
         repo_dir,
     )
     if rc == 127:

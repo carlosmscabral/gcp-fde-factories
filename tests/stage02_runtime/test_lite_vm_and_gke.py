@@ -86,6 +86,25 @@ def test_hc13_f3_cloud_run_v2_strips_compute_v1_prefix_from_subnet_self_link() -
     assert "subnetwork = var.subnet_self_link" not in dw_run_tf
 
 
+@pytest.mark.regression("Q04-B-F1")
+def test_q04_b_f1_delta_watcher_ignores_api_filled_service_scaling() -> None:
+    """Stage 02 Delta Watcher must ignore the API-filled service-level scaling block to keep zero drift.
+
+    The Cloud Run v2 API returns service-level scaling zeros after an update. If Terraform tracks the
+    block, the second plan shows a perpetual diff. Revision scaling stays declared in template.scaling.
+    """
+    dw_run_tf = strip_hcl_comments(
+        (REPO_ROOT / "deploy/02-factory-runtime/lite-vm/delta_watcher.tf").read_text(encoding="utf-8")
+    )
+    service = dw_run_tf.split('resource "google_cloud_run_v2_service" "delta_watcher"', 1)[1]
+    service = service.split('resource "google_cloud_run_v2_service_iam_member"', 1)[0]
+    assert re.search(r"lifecycle\s*\{\s*ignore_changes\s*=\s*\[scaling\]", service)
+    template_scaling = re.search(r"template\s*\{.*?scaling\s*\{(?P<body>[^}]*)\}", service, re.DOTALL)
+    assert template_scaling is not None
+    assert "min_instance_count = 0" in template_scaling.group("body")
+    assert "max_instance_count = 1" in template_scaling.group("body")
+
+
 @pytest.mark.regression("HC16-F2")
 def test_hc16_f2_cloud_init_uses_https_base_url() -> None:
     """Lite-VM cloud-init must default SCION_SERVER_BASE_URL to https:// for Scion v0.4.0-preview.5+."""
@@ -195,3 +214,14 @@ def test_docs_workflow_concurrency_and_dependabot_guardrails() -> None:
         "/packs/adk/repo-scaffold",
         "/packs/generic/repo-scaffold",
     }
+
+
+@pytest.mark.regression("Q04-A-F2")
+def test_q04_a_f2_iam_propagation_budgets_cover_live_latency() -> None:
+    """Locks Q04-A-F2: documented IAM propagation waits cover the live TokenCreator (150 s) and WI (3 min) delays."""
+    skill = (REPO_ROOT / ".agents/skills/gcp-fde-hillclimbing/SKILL.md").read_text(encoding="utf-8")
+    assert "up to `30 x 10s`" in skill
+    assert "up to `10 x 6s` before" not in skill
+    gke_readme = (REPO_ROOT / "deploy/02-factory-runtime/ha-gke/README.md").read_text(encoding="utf-8")
+    assert "Workload Identity bindings propagate in 1-5 min" in gke_readme
+    assert "retry for up to 5 min" in gke_readme
