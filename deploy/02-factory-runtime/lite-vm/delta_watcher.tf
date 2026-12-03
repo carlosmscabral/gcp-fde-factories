@@ -112,6 +112,11 @@ resource "google_cloud_run_v2_service" "delta_watcher" {
   }
 
   lifecycle {
+    # The Cloud Run v2 API fills the service-level scaling block with zero values after an update.
+    # This module scales only through template.scaling, so Terraform ignores the service-level block.
+    # If Terraform tracks it, every plan after the first update shows a perpetual diff (Q04-B-F1).
+    ignore_changes = [scaling]
+
     precondition {
       condition     = length(trimspace(var.delta_watcher_image)) > 0 && length(trimspace(var.delta_watcher_sa_email)) > 0 && length(trimspace(var.delta_watcher_invoker_sa_email)) > 0 && length(trimspace(var.delta_watcher_state_bucket)) > 0 && length(trimspace(var.delta_watcher_tracker_repo)) > 0
       error_message = "Set delta_watcher_image, delta_watcher_sa_email, delta_watcher_invoker_sa_email, delta_watcher_state_bucket, and delta_watcher_tracker_repo when enable_delta_watcher is true."
