@@ -75,9 +75,9 @@ With functional plumbing stabilized across `HC-01`–`HC-16` (`ADR-022` supersed
 
 ---
 
-## 7. Program Ledger (`HC-01`–`HC-16` & `Q-01`–`Q-03`)
+## 7. Program Ledger (`HC-01`–`HC-16` & `Q-01`–`Q-04`)
 
-All 19 qualification campaigns remain queryable in `docs/hillclimbing-runs.jsonl` and rendered in [`docs/hillclimbing-dashboard.html`](/gcp-fde-factories/interactive/hillclimbing-dashboard.html):
+All 20 qualification campaigns remain queryable in `docs/hillclimbing-runs.jsonl` and rendered in [`docs/hillclimbing-dashboard.html`](/gcp-fde-factories/interactive/hillclimbing-dashboard.html):
 
 | Round Group | Release | Primary Scope Verified | End-of-Round Teardown |
 | :--- | :--- | :--- | :--- |
@@ -91,6 +91,7 @@ All 19 qualification campaigns remain queryable in `docs/hillclimbing-runs.jsonl
 | `Q-2026-12-03-01` | `cupim v0.8.0+q01` | Ledger v2 debut (`S2` ADK + `BM-ADK-01` Pass@1, `S3` GECX/CES, `S4` HA GKE `1.36.4` WI, `S6` 403/PT/`INV-18`), `6/6` `FRESH`, `Q01-F1`/`Q01-F2` fixed | `$0` residual |
 | `Q-2026-12-03-02` | `cupim v0.8.0+q02` | Issue #22 Work-Item Anchoring & Per-PR Unit Economics (`S1` Generic + `BM-GENERIC-01` Pass@1 autonomous labeled pipeline, `S5` Delta Watcher `[work_item=issue-1]` + `INV-19` zero echo + live `usage`/`list --deleted` golden fixtures, `S6` baseline `403` + `10/10` PT + `/opt/*` RO + `INV-18` `0` denials), `6/6` `FRESH`, `Q02-F1`–`Q02-F4` fixed | `$0` residual |
 | `Q-2026-12-03-03` | `cupim v0.8.0+q03` | Issue #30 opt-in BigQuery Analytical Plane (`ADR-024`, `INV-23`): Stage 01 + 0 drift, double-ingestion idempotency (0 duplicate `MERGE` keys), `kaizen_viewer` views, `6/6` Split-SA `403` probes, `S6` + `INV-18` with `Q03-F1`..`Q03-F3` fixed (audit now counts status code `7`) | `$0` residual |
+| `Q-2026-12-03-04` | `cupim v0.8.0+q04` | L0–L3 full matrix on 2 parallel topologies: `S1`–`S6` all re-qualified with the fixed `INV-18` audit, `BM-ADK-01` (Pass@1, 1.6 min) and `BM-GENERIC-01` (Pass@1, 14.6 min), BigQuery track + live CI WIF export, `Q04-A-F1`..`F4` and `Q04-B-F1`..`F5` fixed, `Q04-B-F3` open | `$0` residual |
 
 ---
 
