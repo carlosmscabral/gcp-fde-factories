@@ -29,6 +29,7 @@ LAYER_LABELS = {
     "delta-watcher": "Delta Watcher",
     "pack-adk": "Pack ADK",
     "brownfield": "Brownfield Onboarding",
+    "cli-doctor": "Factory Doctor CLI",
     "ci-verdict": "CI & Verdict Gate",
     "kaizen": "Kaizen Engine",
     "upstream-scion": "Upstream Scion",

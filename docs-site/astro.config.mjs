@@ -133,7 +133,7 @@ export default defineConfig({
         {
           label: 'Referência & Dashboards',
           items: [
-            { label: 'Glossário, Prefixos & Ledger HC-01–15', slug: 'referencia/glossario-e-prefixos' },
+            { label: 'Glossário, Prefixos & Ledger HC-01–16 & Q-01', slug: 'referencia/glossario-e-prefixos' },
             { label: 'ADRs, Invariantes & Dashboards', slug: 'referencia/guias-e-adrs' },
           ],
         },

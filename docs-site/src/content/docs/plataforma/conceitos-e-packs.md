@@ -10,7 +10,7 @@ Agora que você domina o Scion e o fluxo com AI Coding Agent, aqui está o mapa 
 ### 12.1 Visão de Alto Nível: 4 Camadas, 3 Packs e Topologias GCP
 
 **Arquitetura em 4 Camadas (sem forkar upstream):**
-- **L0 — Upstream Vendored (`vendor/`):** templates SEP (`scion-frontiers/agent-team@08faf48`) e scaffold ADK (`agents-cli v1.15.0`) pinados por commit SHA.
+- **L0 — Upstream Vendored (`vendor/`):** templates SEP (`scion-frontiers/agent-team@94e41614`) e scaffold ADK (`agents-cli v1.16.0`) pinados por commit SHA.
 - **L1 — Core Compartilhado (`core-gcp-fde/`):** skills de governança (`gcp-fde-guardrails`, `gcp-sandbox-contract`, `factory-onboard`), CLI `factory_onboard.py` e motor Kaizen.
 - **L2 — Packs de Domínio (`packs/*`):** 3 packs prontos que compilam via `./build.sh --release-kit` em **Release Kits 100% offline** (zero download em tempo de execução no cliente):
 

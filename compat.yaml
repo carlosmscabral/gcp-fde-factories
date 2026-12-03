@@ -33,8 +33,9 @@ models:
   claude_default: claude-opus-5-5
   claude_fast: claude-sonnet-5-5
 canary:
-  run_id: phase1b-gcp-validation-2026-11-22
-  date_brt: '2026-11-22'
-  notes: Passed live-gcp-verified E2E (70.34s), negative security gates, internal
-    Cloud Build rebuild (1m55s), and 68.6s IAM kill-switch in isolated GCP validation
-    projects.
+  run_id: Q-2026-12-03-01
+  date_brt: '2026-12-03'
+  notes: Live GCP qualification Q-01 (Ledger v2, scion v0.4.0-preview.5) verified S3
+    GECX CES v1beta runSession + GOLDEN evaluationRuns + split-SA 403 + independent
+    Verdict PASS + Janitor sweep to 0, S4 HA GKE 1.36.4 WI/Filestore CSI, S6 8/8 403
+    & PT + INV-18 0 denials, and $0 teardown (6/6 suites FRESH).

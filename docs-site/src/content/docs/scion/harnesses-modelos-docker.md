@@ -73,7 +73,7 @@ O Scion **não** prende você ao registry oficial. Ele já oferece **3 mecanismo
    5. Reescrita de prefixo por **`image_registry`** *(menor prioridade)*
 
 :::caution
-**2 pegadinhas reais do Scion nativo ao customizar harnesses (`v0.4.0-preview.4`):**
+**2 pegadinhas reais do Scion nativo ao customizar harnesses (`v0.4.0-preview.5`):**
 1. **Template não escolhe imagem:** se você escrever `image:` dentro de um `scion-agent.yaml` de Template, o Scion **ignora com warning**. A regra de arquitetura do Scion é estrita: *Template define o cargo/prompt; Harness Config e Settings definem a imagem*.
 2. **Quando uma mudança no `harness-config` chega a um agente já vivo:** o bundle de provisionamento (`config.yaml` e `provision.py`) é re-hidratado a cada `scion start`, mas arquivos dentro de `home/` (ex.: `.claude/settings.json`) só são copiados na **criação** ou ao **reencarnar** o agente (`reincarnate`).
 :::

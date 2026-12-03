@@ -1,5 +1,5 @@
 name: "starter-adk-agent"
-acli_version: "1.15.0"
+acli_version: "1.16.0"
 agent_directory: "app"
 region: "us-central1"
 base_template: "adk_python"

@@ -103,14 +103,14 @@ const PAGE_SPEC = [
   {
     slug: 'plataforma/operacao-e-triage',
     title: 'Operação & Triage Dia 2',
-    description: 'Painel de bolso do Dia 2, tabela empírica de troubleshooting (HC-01 a HC-16) e checklist de teardown bottom-up até $0.',
+    description: 'Painel de bolso do Dia 2, tabela empírica de troubleshooting (HC-01 a Q-01) e checklist de teardown bottom-up até $0.',
     startHeading: '### 12.4 Painel de Bolso',
     endHeading: '# Apêndice A —',
   },
   {
     slug: 'referencia/glossario-e-prefixos',
-    title: 'Glossário, Prefixos & Ledger HC-01–16',
-    description: 'Convenção dos 3 prefixos (GCP, Hub e Templates), glossário alfabético, histórico das 16 campanhas live e referências oficiais do Scion.',
+    title: 'Glossário, Prefixos & Ledger HC-01–16 & Q-01',
+    description: 'Convenção dos 3 prefixos (GCP, Hub e Templates), glossário alfabético, histórico das 17 campanhas live (6/6 S1–S6 FRESH) e referências oficiais do Scion.',
     startHeading: '# Apêndice A —',
     endHeading: null,
   },
@@ -214,6 +214,7 @@ function rewriteGuideLinksAndImages(markdown) {
     ['../deploy/ENTERPRISE_PREREQUISITES.md', `${BASE}/guias/enterprise-prerequisites/`],
     ['INVARIANTS.md', `${BASE}/guias/invariantes/`],
     ['HILLCLIMBING_CHARTER.md', `${BASE}/guias/hillclimbing-charter/`],
+    ['UPGRADE_AND_MAINTENANCE.md', `${BASE}/guias/upgrade-and-maintenance/`],
     ['adr/README.md', `${BASE}/guias/adrs/`],
     ['../core-gcp-fde/skills/factory-onboard/SKILL.md', `${GITHUB_BLOB}/core-gcp-fde/skills/factory-onboard/SKILL.md`],
   ];

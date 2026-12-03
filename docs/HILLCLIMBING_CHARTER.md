@@ -1,6 +1,6 @@
 # Factory Qualification Charter: Tiered Regression Pyramid (`L0`–`L3`) & Live E2E Matrix
 
-**Status:** Active (Ledger Baseline: `HC-01` through `HC-16` immutable, Schema v2 active per [ADR-022](adr/ADR-022-tiered-qualification-matrix-and-shift-left-ci.md))  
+**Status:** Active (Ledger Baseline: `HC-01` through `HC-16` immutable v1, Ledger Schema v2 live since `Q-2026-12-03-01`, **6/6 `S1`–`S6` `FRESH`** on `scion v0.4.0-preview.5` per [ADR-022](adr/ADR-022-tiered-qualification-matrix-and-shift-left-ci.md))  
 **Ledger:** [`docs/hillclimbing-runs.jsonl`](hillclimbing-runs.jsonl) (`schema_version: "1"` historical + `schemas/qualification-run.schema.json` v2)  
 **Interactive Dashboard:** [`docs/hillclimbing-dashboard.html`](hillclimbing-dashboard.html) (generated deterministically by `scripts/render-hillclimbing-report.py`)  
 **Historical Gate Reference:** [core_v1_gates.md](qualification/core_v1_gates.md) (`M0.1`–`M5.3` immutable baseline)  
@@ -61,7 +61,7 @@ For Vertex AI Agent Engine, `packs/adk/scripts/adk_sandbox_gate.py` enforces `l2
 
 ## 6. Qualification Phase 2: Agent Quality Benchmark
 
-With functional plumbing stabilized across `HC-01`–`HC-16` (`ADR-022` superseding `ADR-012` deferral), Phase 2 measures autonomous software delivery quality inside live sandboxes using `quality_metrics` in `schemas/qualification-run.schema.json`:
+With functional plumbing stabilized across `HC-01`–`HC-16` (`ADR-022` superseding `ADR-012` deferral), Phase 2 measures autonomous software delivery quality inside live sandboxes using standardized benchmark tasks in [`canaries/benchmarks/tasks.yaml`](../canaries/benchmarks/tasks.yaml) (`BM-GENERIC-01`, `BM-ADK-01`, `BM-GECX-01`, verified by `canaries/benchmarks/check_benchmark_catalog.py`) and `quality_metrics` in `schemas/qualification-run.schema.json` (first executed live on `BM-ADK-01` in `Q-2026-12-03-01`: `Pass@1`, `4.1 min`, `0` review rounds, `live-gcp-verified`):
 
 - **Single-Attempt Success (`pass@1`):** Boolean indicator of whether a canary agent resolves the benchmark task without human intervention.
 - **First-Pass Verdict Rate (`first_pass_verdict_rate_pct`):** Target `>= 85%` of PRs achieving `live-gcp-verified` on first Verdict submission.
@@ -70,9 +70,9 @@ With functional plumbing stabilized across `HC-01`–`HC-16` (`ADR-022` supersed
 
 ---
 
-## 7. Historical Program Ledger (`HC-01`–`HC-16`)
+## 7. Program Ledger (`HC-01`–`HC-16` & `Q-01`)
 
-All 16 foundational campaigns remain queryable in `docs/hillclimbing-runs.jsonl` and rendered in [`docs/hillclimbing-dashboard.html`](hillclimbing-dashboard.html):
+All 17 qualification campaigns remain queryable in `docs/hillclimbing-runs.jsonl` and rendered in [`docs/hillclimbing-dashboard.html`](hillclimbing-dashboard.html):
 
 | Round Group | Release | Primary Scope Verified | End-of-Round Teardown |
 | :--- | :--- | :--- | :--- |
@@ -83,3 +83,4 @@ All 16 foundational campaigns remain queryable in `docs/hillclimbing-runs.jsonl`
 | `HC-10`–`HC-12` | `costela v0.7.0` | 4-SA autonomous delegation, GKE multi-pack, Sandbox Builder, `INV-18` audit | `$0` residual |
 | `HC-13`–`HC-15` | `costela` Wave 1–2 | Scion `preview.4`, External Delta Watcher, CVE container lockdown, `factory.yaml` | `$0` residual |
 | `HC-16` | `cupim v0.8.0` | Scion `preview.5`, `fde-factory doctor`, scheduled Janitor (`ADR-021`), `INV-18` | `$0` residual |
+| `Q-2026-12-03-01` | `cupim v0.8.0+q01` | Ledger v2 debut (`S2` ADK + `BM-ADK-01` Pass@1, `S3` GECX/CES, `S4` HA GKE `1.36.4` WI, `S6` 403/PT/`INV-18`), `6/6` `FRESH`, `Q01-F1`/`Q01-F2` fixed | `$0` residual |

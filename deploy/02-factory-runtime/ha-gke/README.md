@@ -1,8 +1,8 @@
 # Stage 02 — HA GKE Runtime Contract Bridge (`ha-gke`)
 
-> **Status: Validated Contract Bridge (HC-01 Verified).** This module validates Stage 01 outputs and emits the normalized parameter and security contract (`normalized_runtime_contract`) for deploying upstream `GoogleCloudPlatform/scion` (`v0.4.0-preview.5`) on GKE.
+> **Status: Validated Contract Bridge (`S4` / `Q-2026-12-03-01` Verified on GKE `1.36.4` + `scion v0.4.0-preview.5`).** This module validates Stage 01 outputs and emits the normalized parameter and security contract (`normalized_runtime_contract`) for deploying upstream `GoogleCloudPlatform/scion` (`v0.4.0-preview.5`) on GKE.
 
-## Upstream References (Verified in HC-01)
+## Upstream References (Verified in `HC-01`, `HC-11`, and `Q-01`)
 
 - **Helm Chart:** `https://github.com/GoogleCloudPlatform/scion/tree/v0.4.0-preview.5/deploy/helm/scion-hub`
 - **Terraform Stack:** `git::https://github.com/GoogleCloudPlatform/scion.git//deploy/terraform/configurations/hub-gke?ref=v0.4.0-preview.5`

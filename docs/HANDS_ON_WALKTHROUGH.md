@@ -1,6 +1,6 @@
 # Guia Didático Hands-On — Fábricas Autônomas do Zero ao Teardown (`packs/gecx`, `packs/adk` e `packs/generic`)
 
-**Versão:** `v0.8.0` (`cupim · HC-16`) · **Scion Pinado:** `v0.4.0-preview.5`
+**Versão:** `v0.8.0+q01` (`cupim · HC-16 & Q-01 · 6/6 FRESH`) · **Scion Pinado:** `v0.4.0-preview.5`
 **Audiência:** FDEs e engenheiros Google Cloud executando o fluxo completo de `packs/gecx`, `packs/adk` ou `packs/generic` (`sw-*`) do zero até o teardown a `$0`, sem passos ocultos.
 
 ---
@@ -156,8 +156,13 @@ Constrói **a imagem lean de CI (`<pack>-runtime`)** e **a imagem de agente Scio
 Materialize o Layer 3 (`.factory/[<prefix>/]factory.yaml` + `AGENTS.md <= 6 KB`) no repositório cliente, rode o gate unificado `validate` e abra o túnel IAP + autenticação no Scion Hub. Passe `--pack-image "$PACK_IMAGE_DIGEST"` apenas quando `missing_binaries` ou `heavy_test_binaries` exigir um `Dockerfile.customer` gerado automaticamente (quando não há binários extras, o `emit` dispensa `--pack-image` e pode rodar antes mesmo do Cloud Build da Etapa D):
 
 ```bash
-# 1. Emita o overlay Wave 2 (--dry-run / --pr suportados) e valide
+# 1. Visualize os diffs (--dry-run --preview), use o TUI interativo (wizard) ou emita o overlay Wave 2 (--interactive / --pr suportados) e valide
 #    Se houver missing_binaries/heavy_test_binaries, adicione: --pack-image "$(jq -r ".images[\"${PACK}-antigravity-runtime\"]" "/tmp/${PACK}-kit/manifest.json")"
+python3 core-gcp-fde/scripts/factory_onboard.py emit \
+  --repo /caminho/do/repo-cliente \
+  --profile /tmp/factory-draft.yaml \
+  --dry-run --preview
+
 python3 core-gcp-fde/scripts/factory_onboard.py emit \
   --repo /caminho/do/repo-cliente \
   --profile /tmp/factory-draft.yaml
@@ -275,4 +280,4 @@ terraform -chdir=deploy/01-landing-zone destroy -var-file=/tmp/stage01.tfvars
 # Ex. Cloud Run: gcloud run services list --project=<SANDBOX_PROJECT> --filter="metadata.labels.factory_ci=true"
 ```
 
-Consulte [CUSTOMER_LANDING_ZONE_REQUIREMENTS.md](CUSTOMER_LANDING_ZONE_REQUIREMENTS.md) para a matriz completa de APIs, Service Accounts e Custom Roles, e [AGENT_AUTHORING_AND_OPERATIONS.md](AGENT_AUTHORING_AND_OPERATIONS.md) para o manual operacional completo do Scion.
+Consulte [CUSTOMER_LANDING_ZONE_REQUIREMENTS.md](CUSTOMER_LANDING_ZONE_REQUIREMENTS.md) para a matriz completa de APIs, Service Accounts e Custom Roles, [UPGRADE_AND_MAINTENANCE.md](UPGRADE_AND_MAINTENANCE.md) para atualizações de upstreams (`fde-factory sync-upstreams`) e destilação de Kaizen, e [AGENT_AUTHORING_AND_OPERATIONS.md](AGENT_AUTHORING_AND_OPERATIONS.md) para o manual operacional completo do Scion.

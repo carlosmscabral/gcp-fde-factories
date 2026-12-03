@@ -58,7 +58,7 @@ NOTE: One Scion Hub safely hosts multiple factories across distinct repositories
      to inspect incremental Stage 01/02 permissions, WIF repo additions, or prefix collisions (and run `fde-factory prereqs --profile /tmp/factory-draft.yaml --out-dir /tmp/prereqs` for any new SecOps request).
    - In monorepos with multiple factories, set `monorepo.enabled: true`, `monorepo.subdir`, and a unique `monorepo.agent_prefix`. Config emits to `.factory/<prefix>/factory.yaml` without colliding with sibling factories.
 3. If the repository requires runtimes outside the pack base image, author `.factory/[<prefix>/]Dockerfile.customer` inheriting `ARG BASE_IMAGE` and list every required command in `toolchain.verify_binaries`.
-4. Preview diffs (`emit --dry-run`), open the onboarding PR (`emit --pr`), and verify with one fail-closed command:
+4. Preview rendered unified diffs (`emit --dry-run --preview`) or run the interactive TUI (`factory_onboard.py wizard --repo /path/to/repo`), open the onboarding PR (`emit --pr` or `emit --interactive`), and verify with one fail-closed command:
    ```bash
    python3 core-gcp-fde/scripts/factory_onboard.py validate \
      --repo /path/to/repo \
@@ -82,3 +82,5 @@ NOTE: One Scion Hub safely hosts multiple factories across distinct repositories
 - **GitHub.com and GHES (`native_github`):** Full support for Scion GitHub App, `gh` PR creation, GitHub Actions WIF Verdict Gates, and External Delta Watcher.
 - **GitLab, Azure DevOps, Bitbucket (`best_effort`):** HTTPS clone/push works via Scion's project-scoped `GITHUB_TOKEN` secret. PR automation and Delta Watcher polling are not native; keep `intake.enabled: false` and trigger runs via Scion Web Chat or CLI.
 - **Tier-C Build Systems (Bazel, Nix flakes, Xcode, CUDA/GPU, external Jenkins `@Library`):** Detected early during Tier-A scan. Supply an explicit custom `.factory/Dockerfile.customer` or select `mode: ci-only` instead of relying on automatic container heuristics.
+
+For Day-2 upstream version upgrades (`fde-factory sync-upstreams`), two-stage qualification promotion (`L0`–`L3`), and `[CATALOG-CANDIDATE]` distillation from Kaizen, see [UPGRADE_AND_MAINTENANCE.md](UPGRADE_AND_MAINTENANCE.md).

@@ -114,7 +114,7 @@ The GECX Sandbox verifies **text flows**, **offline Python callbacks**, **tool u
 # Run Level 1 offline checks on the starter scaffold
 .venv/bin/python packs/gecx/scripts/gecx_sandbox_gate.py \
   --repo-dir packs/gecx/repo-scaffold \
-  --app-dir cxas_app/Starter_App \
+  --app-rel-dir cxas_app/Starter_App \
   --pr-number 1 \
   --commit-sha 0123456789abcdef0123456789abcdef01234567 \
   --mode level1-only \
