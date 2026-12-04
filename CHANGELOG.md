@@ -5,6 +5,12 @@ Releases use semantic versioning paired with alphabetical Brazilian beef-cut cod
 
 ## [Unreleased]
 
+## [0.9.0] — 2026-12-04 (`dry-aged`)
+
+### Portal Quality, Governance & L0 Parity Guards (PRs `#45`–`#47`)
+- **Anti-overengineering guardrails & Wave 1 hygiene (`#45`):** Codified single-source-of-truth, cohesion-over-LOC-caps, constant security posture, and governance restraint rules in `AGENTS.md` and pruned remaining Wave 1 orphaned docs.
+- **Starlight portal & interactive diagram polish (`#46`, `#47`):** Fixed Starlight table column wrapping (`overflow-wrap: normal`), hoisted Expressive Code `<link>`/`<script>` elements before client-side Mermaid v11 replacement, aligned `docs/gcp-factory-architectures.html` (`v0.9.0`, 5 tabs with explicit `Infra / Artifact` tooltips), and added permanent L0 guards for PT-BR/`[EN]` portal language parity, Mermaid v11 node-label safety, and HTML walkthrough hygiene.
+
 ### Wave 1B Simplification — Curated Scion Pointer Guide, 12 Active ADRs & 12 Platform Invariants
 - **Condensed Operations Guide Bloco II (`W1-4`):** Replaced 6 upstream-duplicating chapters (former Chapters 4–9, `-479` lines in `docs/AGENT_AUTHORING_AND_OPERATIONS.md`) with 1 curated **Mapa Rápido do Scion & Deltas FDE** chapter linking directly to pinned `GoogleCloudPlatform/scion` `v0.4.0-preview.5` docs alongside FDE-specific deltas, CLI/`tmux` survival kit, semantic `cross-vendor` routing, and the Layer 3 `Dockerfile.customer` pipeline. Updated `docs-site` sidebar, `sync-guide.mjs`, and `index.mdx` (`6 -> 1` Bloco II Starlight page).
 - **Curated Governance (`26 -> 12` Active ADRs, `25 -> 12` Active Platform Invariants):** Consolidated 14 overlapping/amended/deferred ADR files into 12 authoritative active ADRs (preserving canonical IDs with zero ID reuse and recording all 14 retired IDs in `docs/adr/README.md` lineage + deferred BigQuery roadmap inside `ADR-026`). Curated `docs/INVARIANTS.md` to 12 non-negotiable platform invariants, reclassified ADK packaging as a pack-specific contract (`ADR-014`), and demoted work-item anchoring (`INV-22`) to an optional recommended convention (`ADR-026`, `gcp-fde-guardrails` Rule 7). Updated `README.md`, `README.en.md`, `docs-site/`, and governance/parity tests dynamically.

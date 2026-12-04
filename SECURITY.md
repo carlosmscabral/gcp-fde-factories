@@ -8,8 +8,8 @@ Only the latest tagged release on `main` receives security fixes and upstream co
 
 | Version | Supported |
 | :--- | :---: |
-| `0.8.x` | Yes |
-| `< 0.8.0` | No |
+| `0.9.x` | Yes |
+| `< 0.9.0` | No |
 
 ## Reporting a Vulnerability
 

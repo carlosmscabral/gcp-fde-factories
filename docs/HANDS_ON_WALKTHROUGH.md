@@ -1,6 +1,6 @@
 # Guia Didático Hands-On — Fábricas Autônomas do Zero ao Teardown (`packs/gecx`, `packs/adk` e `packs/generic`)
 
-**Versão:** `v0.8.0+q06` (`cupim · HC-16 & Q-01–Q-06 · 6/6 FRESH`) · **Scion Pinado:** `v0.4.0-preview.5`
+**Versão:** `v0.9.0` (`dry-aged · Q-01–Q-06 · 6/6 FRESH`) · **Scion Pinado:** `v0.4.0-preview.5`
 **Audiência:** FDEs e engenheiros Google Cloud executando o fluxo completo de `packs/gecx`, `packs/adk` ou `packs/generic` (`sw-*`) do zero até o teardown a `$0`, sem passos ocultos.
 
 ---

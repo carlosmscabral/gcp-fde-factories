@@ -13,7 +13,7 @@ from typing import Any
 
 from scripts.lib.io_utils import load_json, load_yaml
 
-CORE_VERSION = "0.8.0"
+CORE_VERSION = "0.9.0"
 _SCION_URL_TAG_RE = re.compile(r"/releases/download/([^/]+)/")
 _TF_VAR_DEFAULT_RE = r'variable\s+"{name}"\s*\{{[^}}]*?default\s*=\s*"([^"]+)"'
 

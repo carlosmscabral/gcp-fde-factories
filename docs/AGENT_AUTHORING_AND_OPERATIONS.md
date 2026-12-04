@@ -1,4 +1,4 @@
-# Guia Didático & Visual — Scion `v0.4.0-preview.5` + Plataforma `gcp-fde-factories` (`v0.8.0`)
+# Guia Didático & Visual — Scion `v0.4.0-preview.5` + Plataforma `gcp-fde-factories` (`v0.9.0`)
 
 **Para quem é este guia:** FDEs, Arquitetos Google Cloud, Tech Leads e Engenheiros — **mesmo quem nunca ouviu falar de Scion**. Você começa entendendo o conceito em 3 minutos e avança gradualmente até arquitetura interna, segurança Zero-Key no GCP, onboarding via AI Coding Agent (`/grill-me`) e operação no Dia 2.
 

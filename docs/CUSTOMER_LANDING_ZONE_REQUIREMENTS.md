@@ -1,6 +1,6 @@
 # Requisitos de Landing Zone para Clientes — Fábricas GCP FDE (`packs/gecx`, `packs/adk` e `packs/generic`)
 
-**Versão:** `v0.8.0` (Release `cupim` — 01/12/2026 BRT)
+**Versão:** `v0.9.0` (Release `dry-aged` — 04/12/2026 BRT)
 **Audiência:** Times de Plataforma GCP, SecOps, IAM, FinOps e Engenharia de IA do Cliente
 **Escopo:** Piloto e operação controlada de fábricas autônomas **GECX (`packs/gecx`)**, **ADK + Gemini Enterprise (`packs/adk`)** e **Software Genérico (`packs/generic`, `sw-*`)** dentro do Google Cloud do cliente
 

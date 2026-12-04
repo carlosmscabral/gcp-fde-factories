@@ -3,7 +3,7 @@ name: gcp-kaizen-analyst
 description: Closed-loop Kaizen diagnostics using 0-token telemetry, 4-step intervention ladder, surgical prompt/harness diffs with rollback criteria, and Option A Researcher delegation.
 ---
 
-# GCP Kaizen Analyst (`v0.8.0`)
+# GCP Kaizen Analyst (`v0.9.0`)
 
 ## 1. Run 0-Token Telemetry Collection and Verify Prior Proposals First
 - Verify `/opt/gcp-fde/kaizen_collect.py` exists. If it is absent, report `blocked` and stop immediately.

@@ -3,7 +3,7 @@
 # bootstrap-hub-project.sh rejects any Hub whose scion version is not in scion.tested.
 schema_version: '1'
 pack: gecx
-pack_version: 0.8.0
+pack_version: 0.9.0
 scion:
   tested:
   - v0.4.0-preview.5
@@ -50,7 +50,7 @@ canary:
   notes: Live GCP qualification Q-06 (scion v0.4.0-preview.5, ADR-026) verified S1 + S6 with 6/6 suites FRESH and $0 teardown.
 packs:
   gecx:
-    pack_version: 0.8.0
+    pack_version: 0.9.0
     toolchain:
       cxas_scrapi:
         pip_version: 1.11.0
@@ -64,7 +64,7 @@ packs:
       date_brt: '2026-12-04'
       notes: Live GCP qualification Q-05 verified S3 CES v1beta runSession + GOLDEN evaluationRuns, 403 boundaries, verify-verdict, Janitor 0, and $0 teardown.
   adk:
-    pack_version: 0.8.0
+    pack_version: 0.9.0
     toolchain:
       google_adk:
         pip_version: 2.15.0
@@ -83,10 +83,10 @@ packs:
       date_brt: '2026-12-04'
       notes: Live GCP qualification Q-05 verified cross-vendor BM-ADK-01 Pass@1, Agent Engine remote smoke, Agent Registry, Verdict PASS, Janitor 0, and $0 teardown.
   generic:
-    pack_version: 0.8.0
+    pack_version: 0.9.0
     toolchain:
       core_base:
-        pip_version: 0.8.0
+        pip_version: 0.9.0
         repository: scion-frontiers/agent-team
         skill_commit: 94e41614c8a679b4e59b1967f7a5c53229506556
         license: Apache-2.0
