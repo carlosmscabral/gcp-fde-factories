@@ -46,7 +46,7 @@ output "artifact_registry_url" {
 
 output "sandbox_artifact_registry_url" {
   description = "Disposable Sandbox Artifact Registry URL for autonomous PR container builds (costela H3)."
-  value       = var.enable_sandbox_project && (var.enable_adk_sandbox_roles || var.enable_generic_sandbox_roles) ? "${var.region}-docker.pkg.dev/${var.sandbox_project_id}/${google_artifact_registry_repository.sandbox_images[0].repository_id}" : null
+  value       = var.enable_sandbox_project && (local.enable_adk_sandbox_roles || local.enable_generic_sandbox_roles) ? "${var.region}-docker.pkg.dev/${var.sandbox_project_id}/${google_artifact_registry_repository.sandbox_images[0].repository_id}" : null
 }
 
 output "hub_sa_email" {
@@ -88,15 +88,11 @@ output "release_builder_sa_email" {
 
 output "sandbox_builder_sa_email" {
   description = "Dedicated Sandbox Cloud Build Service Account email isolated from Hub Artifact Registry (costela H3)."
-  value       = var.enable_sandbox_project && (var.enable_adk_sandbox_roles || var.enable_generic_sandbox_roles) ? google_service_account.sandbox_builder[0].email : null
-}
-
-output "gke_node_sa_email" {
-  value = var.enable_gke_api ? google_service_account.gke_node[0].email : null
+  value       = var.enable_sandbox_project && (local.enable_adk_sandbox_roles || local.enable_generic_sandbox_roles) ? google_service_account.sandbox_builder[0].email : null
 }
 
 output "adk_runtime_sa_email" {
-  value = var.enable_sandbox_project && var.enable_adk_sandbox_roles ? google_service_account.adk_runtime[0].email : null
+  value = var.enable_sandbox_project && local.enable_adk_sandbox_roles ? google_service_account.adk_runtime[0].email : null
 }
 
 output "sandbox_staging_bucket" {
@@ -129,17 +125,17 @@ output "delta_watcher_state_bucket" {
 
 output "gecx_sandbox_roles_enabled" {
   description = "True when Stage 01 provisioned GECX CES/TTS Sandbox custom roles and APIs."
-  value       = var.enable_sandbox_project && var.enable_gecx_sandbox_roles
+  value       = var.enable_sandbox_project && local.enable_gecx_sandbox_roles
 }
 
 output "adk_sandbox_roles_enabled" {
   description = "True when Stage 01 provisioned ADK Agent Engine / Gemini Enterprise Sandbox roles and APIs."
-  value       = var.enable_sandbox_project && var.enable_adk_sandbox_roles
+  value       = var.enable_sandbox_project && local.enable_adk_sandbox_roles
 }
 
 output "generic_sandbox_roles_enabled" {
   description = "True when Stage 01 provisioned Generic Cloud Run Sandbox custom roles and APIs."
-  value       = var.enable_sandbox_project && var.enable_generic_sandbox_roles
+  value       = var.enable_sandbox_project && local.enable_generic_sandbox_roles
 }
 
 output "bigquery_analytics" {

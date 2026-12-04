@@ -55,7 +55,7 @@ def test_stage01_cross_project_iam_and_apis_hc01_hardening() -> None:
     iam_tf = strip_hcl_comments(load_tf_tree(LZ_DIR, "iam*.tf"))
 
     assert '"policytroubleshooter.googleapis.com"' in apis_tf
-    assert '"container.googleapis.com"' in apis_tf
+    assert '"container.googleapis.com"' not in apis_tf
     assert 'resource "google_project_service_identity" "ces_service_agent"' in finops_tf
     assert 'resource "google_storage_bucket_iam_member" "builder_staging_rw"' in finops_tf
 
@@ -92,14 +92,11 @@ def test_stage01_cross_project_iam_and_apis_hc01_hardening() -> None:
 
 @pytest.mark.regression("HC-02")
 def test_hc02_stage01_gke_node_adk_runtime_and_ge_manage_iam() -> None:
-    """Locks in HC02-F4 (gke_node SA), HC02-F7 (vpc_name), HC02-F10 (adk_runtime SA), and HC02-F12 (agents.manage)."""
+    """Locks in HC02-F7 (vpc_name), HC02-F10 (adk_runtime SA), and HC02-F12 (agents.manage)."""
     iam_tf = load_tf_tree(LZ_DIR, "iam*.tf")
     outputs_tf = (LZ_DIR / "outputs.tf").read_text(encoding="utf-8")
 
     for res_name in (
-        'resource "google_service_account" "gke_node"',
-        'resource "google_project_iam_member" "gke_node_default"',
-        'resource "google_project_iam_member" "gke_node_ar_reader"',
         'resource "google_service_account" "adk_runtime"',
         'resource "google_service_account_iam_member" "deployer_adk_runtime_act_as"',
         'resource "google_project_iam_member" "adk_runtime_inference_predict"',
@@ -109,7 +106,7 @@ def test_hc02_stage01_gke_node_adk_runtime_and_ge_manage_iam() -> None:
 
     assert iam_tf.count('"discoveryengine.agents.manage"') == 2
 
-    for out_name in ("vpc_name", "sandbox_project_number", "gke_node_sa_email", "adk_runtime_sa_email"):
+    for out_name in ("vpc_name", "sandbox_project_number", "adk_runtime_sa_email"):
         assert f'output "{out_name}"' in outputs_tf, f"Missing Stage 01 output: {out_name}"
 
 
@@ -209,7 +206,11 @@ def test_h7_m8_stage01_optional_sandbox_and_generic_custom_roles() -> None:
     finops_tf = (LZ_DIR / "finops.tf").read_text(encoding="utf-8")
 
     assert 'variable "enable_sandbox_project"' in vars_tf
-    assert 'variable "enable_generic_sandbox_roles"' in vars_tf
+    assert 'variable "packs"' in vars_tf
+    assert 'variable "enable_gecx_sandbox_roles"' not in vars_tf
+    assert 'variable "enable_generic_sandbox_roles"' not in vars_tf
+    packs_block = vars_tf.split('variable "packs"', 1)[1].split("locals {", 1)[0]
+    assert not re.search(r"^\s*default\s*=", packs_block, re.M), "var.packs must have no default so non-GECX deploys never inherit CES roles (B-8)."
     assert re.search(
         r"staging_project_id\s+=\s+var\.enable_sandbox_project \? var\.sandbox_project_id : var\.hub_project_id",
         finops_tf,
@@ -311,7 +312,6 @@ def test_native_scion_telemetry_defaults_across_stage01_and_stage02() -> None:
     apis_tf = (LZ_DIR / "apis.tf").read_text(encoding="utf-8")
     iam_tf = load_tf_tree(LZ_DIR, "iam*.tf")
     cloud_init = (REPO_ROOT / "deploy/02-factory-runtime/lite-vm/cloud-init.tftpl").read_text(encoding="utf-8")
-    ha_gke = (REPO_ROOT / "deploy/02-factory-runtime/ha-gke/main.tf").read_text(encoding="utf-8")
 
     assert '"cloudtrace.googleapis.com"' in apis_tf
     assert '"telemetry.googleapis.com"' in apis_tf
@@ -334,9 +334,6 @@ def test_native_scion_telemetry_defaults_across_stage01_and_stage02() -> None:
 
     assert 'provider: "gcp"' in cloud_init
     assert 'gcp_project_id: "${hub_project_id}"' in cloud_init
-    assert "telemetry_enabled           = true" in ha_gke
-    assert 'telemetry_cloud_provider    = "gcp"' in ha_gke
-    assert "telemetry_gcp_project_id    = var.hub_project_id" in ha_gke
 
 
 def test_stage01_hcl_structural_invariants() -> None:
@@ -366,7 +363,7 @@ def test_q04_a_f3_sandbox_vertex_service_agent_roles_pre_granted() -> None:
     assert 'role    = "roles/aiplatform.reasoningEngineServiceAgent"' in re_role
     assert "@gcp-sa-aiplatform-re.iam.gserviceaccount.com" in re_role
     assert "project = var.sandbox_project_id" in re_role
-    assert "var.enable_sandbox_project && var.enable_adk_sandbox_roles" in re_role
+    assert "var.enable_sandbox_project && local.enable_adk_sandbox_roles" in re_role
     sa_role = blocks["sandbox_aiplatform_service_agent_role"]
     assert 'role    = "roles/aiplatform.serviceAgent"' in sa_role
     assert "google_project_service_identity.sandbox_aiplatform_agent[0].email" in sa_role

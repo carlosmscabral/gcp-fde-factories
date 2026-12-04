@@ -24,7 +24,6 @@ locals {
       "telemetry.googleapis.com",
       "apphub.googleapis.com",
     ],
-    var.enable_gke_api ? ["container.googleapis.com"] : [],
     var.enable_delta_watcher ? ["cloudscheduler.googleapis.com"] : [],
     var.enable_bigquery_analytics ? ["bigquery.googleapis.com"] : [],
   )
@@ -46,8 +45,8 @@ locals {
       "apphub.googleapis.com",
       "agentregistry.googleapis.com",
     ],
-    var.enable_gecx_sandbox_roles ? ["ces.googleapis.com", "texttospeech.googleapis.com"] : [],
-    var.enable_adk_sandbox_roles ? [
+    local.enable_gecx_sandbox_roles ? ["ces.googleapis.com", "texttospeech.googleapis.com"] : [],
+    local.enable_adk_sandbox_roles ? [
       "discoveryengine.googleapis.com",
       "run.googleapis.com",
       "cloudbuild.googleapis.com",
@@ -56,7 +55,7 @@ locals {
       "cloudtrace.googleapis.com",
       "monitoring.googleapis.com",
     ] : [],
-    var.enable_generic_sandbox_roles ? ["run.googleapis.com", "cloudbuild.googleapis.com", "artifactregistry.googleapis.com"] : [],
+    local.enable_generic_sandbox_roles ? ["run.googleapis.com", "cloudbuild.googleapis.com", "artifactregistry.googleapis.com"] : [],
     var.enable_scheduled_janitor ? ["run.googleapis.com", "cloudscheduler.googleapis.com"] : [],
   ) : []
 

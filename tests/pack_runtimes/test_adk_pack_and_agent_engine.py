@@ -81,9 +81,9 @@ def test_adk_pack_budget_schemas_dockerfile_and_scaffold_parity() -> None:
         "app/app_utils/a2a.py", "app/app_utils/services.py", "app/app_utils/reasoning_engine_adapter.py",
     ):
         assert (scaffold / rel).is_file(), f"Missing ADR-014 scaffold file: {rel}"
-    agents = (scaffold / "AGENTS.md").read_bytes()
-    assert (scaffold / "CLAUDE.md").read_bytes() == agents
-    assert (scaffold / "GEMINI.md").read_bytes() == agents
+    assert (scaffold / "AGENTS.md").is_file()
+    assert (scaffold / "CLAUDE.md").read_text(encoding="utf-8").strip() == "@AGENTS.md"
+    assert (scaffold / "GEMINI.md").read_text(encoding="utf-8").strip() == "@AGENTS.md"
 
     guardrails = (REPO_ROOT / "packs/adk/skills/adk-domain-guardrails/SKILL.md").read_text(encoding="utf-8")
     deployer_delta = (REPO_ROOT / "packs/adk/templates/adk-deployer/delta.md").read_text(encoding="utf-8")

@@ -67,7 +67,7 @@ def default_token_budgets(roster_preset: str = "lean") -> dict[str, Any]:
     }
 
 DEFAULT_FACTORY_KAIZEN: dict[str, Any] = {
-    "enabled": True,
+    "enabled": False,
     "schedule_cron": "0 0 * * *",
     "time_zone": "America/Sao_Paulo",
     "enable_gcp_obs": False,

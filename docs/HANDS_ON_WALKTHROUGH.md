@@ -25,7 +25,7 @@ O script executa os passos locais de verificação e build para **qualquer um do
 ./scripts/hands-on-walkthrough.sh --pack generic --step 1   # Static Catalog Gate (--check)
 ./scripts/hands-on-walkthrough.sh --pack generic --step 2   # Full Offline Unit Test Suite (--test)
 ./scripts/hands-on-walkthrough.sh --pack generic --step 3   # Build Offline Release Kit (--release-kit)
-./scripts/hands-on-walkthrough.sh --pack generic --step 4   # Terraform Validate (01 + lite-vm + ha-gke)
+./scripts/hands-on-walkthrough.sh --pack generic --step 4   # Terraform Validate (01 + lite-vm)
 ./scripts/hands-on-walkthrough.sh --pack generic --step 5   # Contract Canaries (GECX/ADK; Scion snapshot-only)
 ```
 
@@ -101,13 +101,13 @@ fde-factory prereqs --profile /tmp/factory-draft.yaml \
 
 Use `/tmp/prereqs/stage01.suggested.tfvars` (ou copie [deploy/01-landing-zone/example.tfvars](../deploy/01-landing-zone/example.tfvars) para `/tmp/stage01.tfvars`).
 
-> [!WARNING]
-> **Pegadinha importante de IAM (`variables.tf`):** `enable_gecx_sandbox_roles` vem **`true` por padrão** para compatibilidade retroativa. Ao implantar `packs/adk` ou `packs/generic`, defina explicitamente **`enable_gecx_sandbox_roles = false`** (o comando `fde-factory prereqs` já gera isso automaticamente) para evitar criar 65 permissões CES e habilitar `ces.googleapis.com` sem necessidade.
+> [!NOTE]
+> **Seleção explícita de packs (`var.packs`, `B-8`):** em `variables.tf`, `packs` **não tem valor default** — assim projetos `adk` ou `generic` nunca herdam 110 grants CES nem APIs CES/TTS por omissão.
 
-- **`packs/gecx`:** `enable_gecx_sandbox_roles = true`
-- **`packs/adk`:** `enable_gecx_sandbox_roles = false` e `enable_adk_sandbox_roles = true` (cria também `<name_prefix>-adk-runtime@` no Sandbox — `ADR-013`)
-- **`packs/generic` com Cloud Run Sandbox:** `enable_gecx_sandbox_roles = false` e `enable_generic_sandbox_roles = true` (`iam_generic.tf`)
-- **Exceção CI-only / `deploy_target: none` sem Sandbox:** `enable_sandbox_project = false` e `enable_gecx_sandbox_roles = false` (omite SAs de Sandbox e move o staging bucket para `hub_project_id`)
+- **`packs/gecx`:** `packs = ["gecx"]`
+- **`packs/adk`:** `packs = ["adk"]` (cria também `<name_prefix>-adk-runtime@` no Sandbox — `ADR-013`)
+- **`packs/generic` com Cloud Run Sandbox:** `packs = ["generic"]` (`iam_generic.tf`)
+- **Exceção CI-only / `deploy_target: none` sem Sandbox:** `enable_sandbox_project = false` e `packs = []` (omite SAs de Sandbox e move o staging bucket para `hub_project_id`)
 - **GitHub Actions WIF keyless:** `enable_github_wif = true` e `github_repository = "org/repo"` *(observação: no Stage 01 atual, o WIF só é provisionado quando `enable_sandbox_project = true`)*
 - **Scheduled Out-of-Band Janitor (`ADR-021`):** `enable_scheduled_janitor = true` no Stage 01 e Stage 02 `lite-vm` para varredura horária automática em Cloud Run v2 Job
 - **Plano Analítico BigQuery opt-in (`ADR-024`, `ADR-026`, `INV-23`):** `enable_bigquery_analytics = true` (padrão `false`) cria no `hub_project_id` o dataset `factory_analytics` (time travel de 7 dias), o dataset `factory_analytics_staging` (TTL de 1 h), 4 tabelas particionadas, 2 views (`v_po_weekly_summary` e `v_flaky_tests_30d`, USD estimado em preço público de lista) e a SA escritora `<name_prefix>-bq-writer@`. Liste os POs em `analytics_viewer_members`. Em laboratório efêmero, defina também **`bigquery_force_destroy = true`** para o teardown a `$0` não travar em `deletion_protection`.
@@ -121,7 +121,7 @@ terraform -chdir=deploy/01-landing-zone output -json > /tmp/landing-zone-outputs
 
 ### Etapa C — Aplicar Stage 02 (`deploy/02-factory-runtime/lite-vm`)
 
-*(Nota: `deploy/02-factory-runtime/ha-gke` é uma ponte de contrato sem blocos `resource` — ela valida outputs do Stage 01 e emite parâmetros para o módulo Terraform/Helm upstream do Scion. Um único Hub `lite-vm` suporta várias fábricas em paralelo — validado no `HC-09`.)*
+*(Nota: para HA GKE multi-réplica, implante diretamente o Helm chart / Terraform upstream do `GoogleCloudPlatform/scion` documentado em [deploy/README.md](../deploy/README.md). Um único Hub `lite-vm` suporta várias fábricas em paralelo — validado no `HC-09`.)*
 
 ```bash
 jq '{

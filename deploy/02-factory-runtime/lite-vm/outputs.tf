@@ -8,6 +8,11 @@ output "hub_internal_ip" {
   value = google_compute_instance.scion_hub_vm.network_interface[0].network_ip
 }
 
+output "gcp_iam_deny_unknown_policy" {
+  description = "Active Scion Hub Policy Troubleshooter deny-unknown posture configured on Stage 02 (single source for Stage 03, B-1)."
+  value       = var.gcp_iam_deny_unknown_policy
+}
+
 output "ssh_iap_command" {
   value = "gcloud compute ssh ${google_compute_instance.scion_hub_vm.name} --zone=${var.zone} --project=${var.hub_project_id} --tunnel-through-iap"
 }

@@ -20,7 +20,7 @@ flowchart LR
 
     subgraph S2["Stage 02: 02-factory-runtime (Platform / FDE)"]
         VM["lite-vm (Production Pilot)<br/>Shielded VM, 0 Public IP<br/>Pinned Scion SHA-256"]
-        GKE["ha-gke (Preview Bridge)<br/>Contract outputs for upstream<br/>Scion GKE Terraform module"]
+        GKE["HA GKE (Upstream Scion)<br/>Deploy directly via official<br/>Scion Helm / Terraform stacks"]
     end
 
     subgraph S3["Stage 03: 03-hub-bootstrap (Customer Principal)"]
@@ -62,11 +62,8 @@ Stage 03 distinguishes clearly between two container classes so CI stays fast an
 | `create_custom_vpc` | `true` | Creates private VPC + Cloud NAT (exporting `vpc_name` for custom Filestore CSI StorageClass). Set `false` + `existing_subnet_self_link` for customer Shared VPC |
 | `existing_inference_predict_role_id` | `""` | Optional existing Custom Role ID (for example `vertexInferencePredict`) on a shared/persistent `inference_project_id`. Stage 01 binds SAs to that role without recreating or destroying it (`ADR-025`) |
 | `enable_sandbox_project` | `true` | Provisions Sandbox project APIs, staging bucket, Sandbox AR, and Sandbox SAs. Set `false` for 2-Project Generic No-Sandbox setups (`deploy_target: none`) |
-| `enable_gecx_sandbox_roles` | `true` | Backward-compatible default for `packs/gecx`: enables CES/TTS APIs, materializes the CES service identity, and creates `gecxSandboxDeployer`, `gecxSandboxEvaluator`, `gecxSandboxJanitor`. Set `false` for `packs/adk` and `packs/generic` |
-| `enable_adk_sandbox_roles` | `false` | Enables Discovery Engine, Cloud Run, and Cloud Build APIs, provisions same-project `adk_runtime` SA (`HC-02 F10`), grants cross-project Hub AR reader to `sandbox_deployer`, `adk_runtime`, and Sandbox service agents, and creates `adkSandboxDeployer`, `adkSandboxEvaluator`, `adkSandboxJanitor`, and `adkSandboxRuntime` |
-| `enable_generic_sandbox_roles` | `false` | Provisions least-privilege Cloud Run deploy/verify/janitor Custom Roles in `sandbox_project_id` for `packs/generic` when `deploy_target: cloud_run` |
+| `packs` | *(required, no default)* | Explicit list of target packs (`"gecx"`, `"adk"`, `"generic"`, or `[]` when `enable_sandbox_project = false`). Replaces legacy boolean pack toggles so non-GECX projects never inherit CES roles or APIs by omission (`B-8`) |
 | `enable_agent_engine_re_ar_reader` | `false` | Grants `roles/artifactregistry.reader` on `hub_project_id` to `service-<sandbox_num>@gcp-sa-aiplatform-re.iam.gserviceaccount.com` once materialized by the first ReasoningEngine API call (`HC-02 F11`) |
-| `enable_gke_api` | `false` | Enables `container.googleapis.com` on `hub_project_id` and creates the least-privilege `<prefix>-gke-node@` Node Pool SA (`gke_node_sa_email`, `HC-02 F4`) |
 | `enable_kaizen_gcp_obs` | `false` | Creates optional `<prefix>-kaizen@` SA with read-only Monitoring & Logging Viewer |
 | `enable_github_wif` | `false` | Provisions keyless GitHub Actions WIF pool/provider restricted strictly to `github_repository` / `github_repositories` (`owner/repo`) for `sandbox_evaluator` and `sandbox_janitor` |
 | `enable_delta_watcher` | `false` | Enables `cloudscheduler.googleapis.com`, provisions least-privilege `<prefix>-delta-watcher@` + `<prefix>-dw-invoker@` SAs, IAM-conditioned GCS cursor bucket (`delta-watcher/`), and empty Secret Manager container (`delta_watcher_token_secret_id`, zero secret value in state). Stage 03 auto-binds the 2-permission `delta-watcher-messenger` Hub role (`agent.message`, `agent.read` only) |
@@ -92,11 +89,13 @@ Stage 03 distinguishes clearly between two container classes so CI stays fast an
   --antigravity-base-image ghcr.io/homebrew-scion/scion-antigravity:v0.4.0-preview.5
 
 # 2a. Phase A (1x per Hub): lock Hub-global governance, Decisions/Artifacts, lifecycle, and telemetry
+# Pass --stage02-outputs <stage02-outputs.json> so Stage 03 inherits gcp_iam_deny_unknown_policy from Stage 02 (B-1)
 /tmp/adk-kit/bootstrap/bootstrap-hub-project.sh platform-init \
   --kit /tmp/adk-kit --hub http://127.0.0.1:8080 \
-  --landing-zone /tmp/landing-zone-outputs.json
+  --landing-zone /tmp/landing-zone-outputs.json \
+  --stage02-outputs /tmp/stage02-outputs.json
 
-# 2b. Phase B (Nx per factory): reconcile per-repo skills, templates, SAs, Coordinator (--never-suspend), and daily-kaizen
+# 2b. Phase B (Nx per factory): reconcile per-repo skills, templates, SAs, Coordinator (--never-suspend), and opt-in daily-kaizen
 /tmp/adk-kit/bootstrap/bootstrap-hub-project.sh preflight --kit /tmp/adk-kit --hub http://127.0.0.1:8080
 /tmp/adk-kit/bootstrap/bootstrap-hub-project.sh plan      --kit /tmp/adk-kit --hub http://127.0.0.1:8080
 /tmp/adk-kit/bootstrap/bootstrap-hub-project.sh apply     --kit /tmp/adk-kit --hub http://127.0.0.1:8080 \
@@ -104,6 +103,16 @@ Stage 03 distinguishes clearly between two container classes so CI stays fast an
   --repo /path/to/customer-repo
   # Optional for monorepos with multiple factories: --config .factory/<prefix>/factory.yaml
 ```
+
+### Production HA GKE (Upstream Scion)
+
+For high-availability multi-replica GKE Hubs, deploy the official upstream `GoogleCloudPlatform/scion` stacks directly (pinned to `v0.4.0-preview.5` from `compat.yaml`):
+
+- **Helm chart:** `https://github.com/GoogleCloudPlatform/scion/tree/v0.4.0-preview.5/deploy/helm/scion-hub`
+- **Terraform hub-gke:** `git::https://github.com/GoogleCloudPlatform/scion.git//deploy/terraform/configurations/hub-gke?ref=v0.4.0-preview.5`
+- **Non-root GKE Hub image spec:** `https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.5/image-build/cloudbuild-hub-gke.yaml`
+
+Apply the same security posture as `lite-vm`: `gcp_iam_check_mode=enforce`, `default_gcp_identity_mode=block`, `default_agent_role=baseline`, in-cluster TLS, ReadWriteMany StorageClass (`scion-filestore-rwx`), dedicated Workload Identity KSAs (`factory-coordinator`, `factory-worker`, `pack-deployer`, `pack-evaluator`, optional `kaizen-viewer`; keep `sandbox-janitor` excluded from agent pods), and remember that Workload Identity bindings propagate in 1-5 min (retry for up to 5 min after binding).
 
 ---
 

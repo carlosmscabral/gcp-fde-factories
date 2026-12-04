@@ -120,14 +120,19 @@ def run_check(pack_rel: str) -> int:
     errors.extend(check_workarounds_ttl(REPO_ROOT / "WORKAROUNDS.yaml"))
     errors.extend(scan_repository(REPO_ROOT))
 
-    # Enforce AGENTS.md, CLAUDE.md, and GEMINI.md byte parity inside repo-scaffold/.
+    # Enforce AGENTS.md parity inside repo-scaffold/: CLAUDE.md and GEMINI.md must use @AGENTS.md bridge or match byte-for-byte.
     scaffold = pack_dir / "repo-scaffold"
     if (scaffold / "AGENTS.md").exists():
         base = (scaffold / "AGENTS.md").read_bytes()
         for sibling in ("CLAUDE.md", "GEMINI.md"):
             sib_path = scaffold / sibling
-            if not sib_path.exists() or sib_path.read_bytes() != base:
-                errors.append(f"Scaffold parity failure: {sib_path} differs from AGENTS.md.")
+            if not sib_path.exists():
+                errors.append(f"Scaffold parity failure: missing {sib_path}.")
+                continue
+            sib_bytes = sib_path.read_bytes()
+            has_bridge = "@AGENTS.md" in sib_bytes.decode("utf-8", errors="ignore").splitlines()
+            if sib_bytes != base and not has_bridge:
+                errors.append(f"Scaffold parity failure: {sib_path} must either import @AGENTS.md or match AGENTS.md.")
 
     if errors:
         print(f"CHECK FAILED ({len(errors)} error(s)):", file=sys.stderr)

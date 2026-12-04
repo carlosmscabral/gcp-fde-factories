@@ -8,7 +8,7 @@ description: Wave 2 lean 80/20 onboarding skill (1 Hub -> N Factories) with univ
 ## 0. Separate Phase A (Platform / Hub Setup, 1×) from Phase B (Factory Onboarding, N×)
 - **Phase A (Platform / Hub Setup — run ONCE per organization or environment):**
   - Run `fde-factory doctor --mode pre-hub --hub-project <HUB> --inference-project <INF> [--sandbox-project <SBX>] --json` to probe Org Policies, cold-start APIs, and caller IAM before Terraform.
-  - Provision Stage 01 GCP Landing Zone (`deploy/01-landing-zone`), Stage 02 Scion Hub (`lite-vm` or `ha-gke`), and Hub-global settings (GitHub App in Hub Admin UI `/admin/server-config`, `hub.admin_managed_brokers`, and optional External Delta Watcher). See `docs/PLATFORM_HUB_SETUP.md`.
+  - Provision Stage 01 GCP Landing Zone (`deploy/01-landing-zone`), Stage 02 Scion Hub (`lite-vm`, or the upstream Scion GKE Helm/Terraform stack in `deploy/README.md`), and Hub-global settings (GitHub App in Hub Admin UI `/admin/server-config`, `hub.admin_managed_brokers`, and optional External Delta Watcher). See `docs/PLATFORM_HUB_SETUP.md`.
 - **Phase B (Per-Factory Onboarding — run N× on the SAME Hub):**
   - Onboard each repository (or each monorepo subproject under `.factory/<prefix>/factory.yaml`) using this skill and Stage 03 `bootstrap-hub-project.sh apply`.
   - When `existing_hub: true`, run `fde-factory doctor --mode delta --landing-zone <outputs.json> --profile "$DRAFT" --repo <TARGET_REPO>` to inspect incremental Stage 01/02 permissions or prefix collisions before `apply`.

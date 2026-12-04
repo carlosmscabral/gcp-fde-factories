@@ -151,8 +151,8 @@ def test_architecture_html_dynamic_iac_parity_accessibility_and_offline_hygiene(
     subnet_default = str(cat["stage01_variables"]["subnet_cidr"]["default"]).strip('"')
     assert subnet_default in html, f"Expected Stage 01 subnet_cidr {subnet_default} in architecture HTML"
     assert f"{len(cat['custom_roles'])} explicit" in html, "Custom role count must match Stage 01 Terraform"
-    ha_gke_vars = (REPO_ROOT / "deploy" / "02-factory-runtime" / "ha-gke" / "variables.tf").read_text(encoding="utf-8")
-    assert "scion-filestore-rwx" in ha_gke_vars and "scion-filestore-rwx" in html
+    deploy_readme = (REPO_ROOT / "deploy" / "README.md").read_text(encoding="utf-8")
+    assert "scion-filestore-rwx" in deploy_readme and "scion-filestore-rwx" in html
     assert "in_cluster_hub_tls_required" in html
     bq_tf = (REPO_ROOT / "deploy" / "01-landing-zone" / "bigquery_analytics.tf").read_text(encoding="utf-8")
     for token in (

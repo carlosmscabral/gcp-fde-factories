@@ -248,7 +248,7 @@ def build_draft_profile(
                 "reviewer_replicas": proposed["reviewer_replicas"],
             },
             "modernization_gaps": list(scan_facts.get("modernization_gaps") or []),
-            "kaizen_enabled": True,
+            "kaizen_enabled": False,
             "kaizen_schedule_cron": "0 0 * * *",
             "kaizen_time_zone": "America/Sao_Paulo",
             "intake": _default_intake_from_scan(scan_facts),

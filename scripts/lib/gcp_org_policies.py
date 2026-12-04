@@ -41,7 +41,7 @@ ENTERPRISE_ORG_POLICIES: tuple[OrgPolicySpec, ...] = (
         impact="Blocks required GCP APIs during Stage 01 Terraform apply.",
         min_exception="Allowlist only the APIs required for the selected pack on the target projects.",
         zero_relaxation_alt="None for mandatory APIs. Disable optional features when not needed.",
-        tfvars_hint="Disable unused pack roles (for example set enable_gecx_sandbox_roles = false for adk or generic).",
+        tfvars_hint='List only active packs in Stage 01 var.packs (for example packs = ["adk"] or packs = ["generic"]).',
     ),
     OrgPolicySpec(
         constraint="gcp.resourceLocations",

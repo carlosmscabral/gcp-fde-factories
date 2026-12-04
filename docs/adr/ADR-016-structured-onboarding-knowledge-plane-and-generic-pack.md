@@ -52,7 +52,7 @@ Three operational gaps also surfaced during live `v0.5.0` operation:
 - `core-gcp-fde/data/grill-questions.yaml` and `core-gcp-fde/skills/factory-onboard/SKILL.md`
 - `core-gcp-fde/scripts/factory_onboard.py`
 - `scripts/lib/{io_utils,onboard_stack_detectors,onboard_roles,onboard_questions,onboard_kp,onboard_hub_config,onboard_scanner,onboard_emitter}.py`
-- `schemas/factory-profile.schema.json`, `schemas/hub-project.schema.json`, and `canaries/scion/scion_v0.4.0-preview.3_cli_contract.json`
+- `schemas/factory-profile.schema.json`, `schemas/hub-project.schema.json`, and `canaries/scion/scion_v0.4.0-preview.5_cli_contract.json`
 - `packs/generic/**` and `deploy/01-landing-zone/{variables,apis,finops,iam,iam_generic,outputs}.tf`
 - `deploy/03-hub-bootstrap/{parse_hub_project.py,bootstrap-hub-project.sh,stage-release-kit.sh,cloudbuild.yaml}`
 - `tests/pack_runtimes/test_generic_pack_and_gates.py`

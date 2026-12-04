@@ -132,7 +132,7 @@ jobs:
             python3 scripts/render-hillclimbing-report.py --check || return 1
             python3 scripts/sanitize-public-check.py || return 1
             terraform fmt -check -recursive deploy/ || return 1
-            for tf_dir in deploy/01-landing-zone deploy/02-factory-runtime/lite-vm deploy/02-factory-runtime/ha-gke; do
+            for tf_dir in deploy/01-landing-zone deploy/02-factory-runtime/lite-vm; do
               terraform -chdir="$tf_dir" init -backend=false -input=false || return 1
               terraform -chdir="$tf_dir" validate || return 1
             done

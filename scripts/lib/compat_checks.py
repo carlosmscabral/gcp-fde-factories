@@ -80,14 +80,11 @@ def check_upstream_pin_consistency(repo_root: pathlib.Path) -> list[str]:
 
     # Verify Stage 02 Terraform defaults and Scion CLI contract match compat.yaml.
     lite_tf = repo_root / "deploy/02-factory-runtime/lite-vm/variables.tf"
-    gke_tf = repo_root / "deploy/02-factory-runtime/ha-gke/variables.tf"
     if lite_tf.is_file():
         if _extract_regex(lite_tf, _TF_VAR_DEFAULT_RE.format(name="scion_version")) != scion_tag:
             errors.append(f"Pin drift: lite-vm/variables.tf scion_version != compat.yaml '{scion_tag}'.")
         if _extract_regex(lite_tf, _TF_VAR_DEFAULT_RE.format(name="scion_binary_sha256")) != scion_sha:
             errors.append("Pin drift: lite-vm/variables.tf scion_binary_sha256 != compat.yaml.")
-    if gke_tf.is_file() and _extract_regex(gke_tf, _TF_VAR_DEFAULT_RE.format(name="scion_version")) != scion_tag:
-        errors.append(f"Pin drift: ha-gke/variables.tf scion_version != compat.yaml '{scion_tag}'.")
 
     scion_contract = repo_root / "canaries/scion/cli_contract.json"
     if scion_contract.is_file() and load_json(scion_contract).get("scion_version") != scion_tag:

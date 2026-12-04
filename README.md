@@ -1,8 +1,4 @@
 <p align="center">
-  <img src="docs/assets/hero_banner.png" alt="gcp-fde-factories — Reusable Autonomous Software Factories on Google Cloud Scion" width="100%" />
-</p>
-
-<p align="center">
   <a href="https://carlosmscabral.github.io/gcp-fde-factories/"><img src="https://img.shields.io/badge/Docs_Site-Starlight_Live-1A73E8?style=for-the-badge&logo=astro&logoColor=white" alt="Docs Site" /></a>
   <a href="docs/AGENT_AUTHORING_AND_OPERATIONS.md"><img src="https://img.shields.io/badge/Guia_Didático-0_→_100_(12_Caps)-1E8E3E?style=for-the-badge&logo=bookstack&logoColor=white" alt="Guia Didático" /></a>
   <img src="https://img.shields.io/badge/Scion-v0.4.0--preview.5-4285F4?style=for-the-badge&logo=googlecloud&logoColor=white" alt="Scion v0.4.0-preview.5" />
@@ -38,12 +34,6 @@ O **`gcp-fde-factories`** adiciona a linha de montagem corporativa pronta no Goo
 - **Segurança Zero-Key Split-SA:** sem chaves estáticas, separação estrita entre papéis e `DEV / HML / PRD` fora do Hub.
 - **Qualidade, FinOps por PR e melhoria contínua:** `Verdict Gate` anti-falsificação no CI, ancoragem obrigatória de work-item (`INV-22`) com atribuição upstream-first de Tokenomics por PR (`pr_unit_economics.py`, 0 tokens), `External Delta Watcher` (`0` tokens no polling) e `Kaizen` diário às `00:00 BRT`.
 - **Visão longitudinal multi-fábrica (opt-in):** Plano Analítico BigQuery desligado por padrão (`enable_bigquery_analytics = false`) com 12 meses de custo por PR verificado, first-pass, testes flaky e ciclo de vida do Kaizen, escrito só por uma SA dedicada sem permissão de delete (`ADR-024`, `INV-23`).
-
-<p align="center">
-  <a href="docs/AGENT_AUTHORING_AND_OPERATIONS.md#capítulo-1--o-que-é-o-scion-em-3-minutos-sem-jargão">
-    <img src="docs/assets/01_what_is_scion_and_factories.png" alt="Scion + gcp-fde-factories — Visão de Alto Nível" width="96%" />
-  </a>
-</p>
 
 ### Por onde começar?
 
@@ -91,7 +81,7 @@ Siga a skill core-gcp-fde/skills/factory-onboard/SKILL.md para configurar uma f�
 3. **HARD GATE — Blueprint Summary & loop de ajuste livre:** antes de escrever um único byte no repositório, o agente para e mostra o **Blueprint Summary** consolidado (papéis, modelos, travas de custo, skills, arquivos a gerar e defaults da plataforma Scion). Você pode ajustar qualquer item antes de aprovar — o agente só segue após sua aprovação explícita (`confirmed_by`).
 4. **PR validado (`fail-closed`) com preview de diff:** emite um único `.factory/[<prefix>/]factory.yaml`, um bloco cirúrgico (`<= 6 KB`) em `AGENTS.md` com bridge `@AGENTS.md` em `CLAUDE.md`, exibe preview de diffs (`emit --dry-run --preview` ou TUI `factory_onboard.py wizard`), roda a validação unificada e abre o PR sem sobrescrever convenções legadas do repositório.
 5. **Merge → Fábrica em standby supervisionado (`1 Hub → N Fábricas`):**
-   - **Phase A (1× por organização ou ambiente):** Terraform provisiona a Landing Zone + Hub privado (`lite-vm` ou `ha-gke`) e trava a governança global (detalhes em [docs/PLATFORM_HUB_SETUP.md](docs/PLATFORM_HUB_SETUP.md)).
+   - **Phase A (1× por organização ou ambiente):** Terraform provisiona a Landing Zone + Hub privado (`lite-vm`, ou stack GKE upstream do Scion) e trava a governança global (detalhes em [docs/PLATFORM_HUB_SETUP.md](docs/PLATFORM_HUB_SETUP.md)).
    - **Phase B (N× no mesmo Hub):** após o merge do PR, o repositório é reconciliado no Hub (mesmo em estações sem Docker local), recebe limites de custo por projeto e sobe o Coordinator em **standby supervisionado** — aguardando `"Aprovado, pode iniciar a Wave-1"` ou uma issue com `factory:ready`.
 
 <details>
@@ -138,14 +128,6 @@ Depois que o PR de onboarding entra na `main` e o Coordinator sobe em standby no
 
 <details>
 <summary><strong>Ver telas do Dia 2: Web UI do Scion &amp; Ciclo Fechado de Kaizen</strong></summary>
-
-<p align="center">
-  <img src="docs/assets/scion_web_dashboard_map.png" alt="Mapa da Web UI do Scion — Projetos, Agentes, Decisões e Artefatos" width="96%" />
-</p>
-
-<p align="center">
-  <img src="docs/assets/10_kaizen_closed_loop_walkthrough.png" alt="Ciclo Fechado de Kaizen Diário às 00:00 BRT" width="96%" />
-</p>
 
 </details>
 

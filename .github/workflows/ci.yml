@@ -72,7 +72,7 @@ jobs:
       - name: Format-check and validate Terraform stages
         run: |
           terraform fmt -check -recursive -diff deploy/
-          for dir in deploy/01-landing-zone deploy/02-factory-runtime/lite-vm deploy/02-factory-runtime/ha-gke; do
+          for dir in deploy/01-landing-zone deploy/02-factory-runtime/lite-vm; do
             terraform -chdir="$dir" init -backend=false -input=false
             terraform -chdir="$dir" validate
           done

@@ -31,16 +31,18 @@ def test_stage02_vm_and_gke_runtime_contracts_hc01() -> None:
     assert "${gcp_iam_deny_unknown_policy}" in cloud_init
     assert 'default     = "fail-open"' in vm_vars
 
-    ha_gke = strip_hcl_comments(
-        (REPO_ROOT / "deploy/02-factory-runtime/ha-gke/main.tf").read_text(encoding="utf-8")
+    lite_outputs = strip_hcl_comments(
+        (REPO_ROOT / "deploy/02-factory-runtime/lite-vm/outputs.tf").read_text(encoding="utf-8")
     )
-    assert "//deploy/terraform?ref=" not in ha_gke
-    assert "deploy/helm/scion-hub" in ha_gke
-    assert "deploy/terraform/configurations/hub-gke" in ha_gke
-    assert "var.shared_dir_storage_class" in ha_gke
-    assert "in_cluster_hub_tls_required = true" in ha_gke
-    assert "pvc-or-cloudsql-required" in ha_gke
-    assert "sandbox-janitor" in ha_gke
+    assert 'output "gcp_iam_deny_unknown_policy"' in lite_outputs
+
+    # HA GKE points directly to official upstream Scion Helm/Terraform stacks in deploy/README.md (W0-1).
+    assert not (REPO_ROOT / "deploy/02-factory-runtime/ha-gke").exists()
+    deploy_readme = (REPO_ROOT / "deploy/README.md").read_text(encoding="utf-8")
+    assert "deploy/helm/scion-hub" in deploy_readme
+    assert "deploy/terraform/configurations/hub-gke" in deploy_readme
+    assert "scion-filestore-rwx" in deploy_readme
+    assert "sandbox-janitor" in deploy_readme
 
 
 @pytest.mark.regression("HC-02")
@@ -63,17 +65,11 @@ def test_hc02_lite_vm_apt_timeouts_oidc_projects_and_wk006() -> None:
 
 @pytest.mark.regression("HC11-F1")
 def test_hc11_f1_ha_gke_declares_coordinator_and_kaizen_ksas_without_janitor() -> None:
-    """Confirms Stage 02 HA GKE contract binds factory-coordinator and keeps sandbox-janitor forbidden."""
-    gke_tf = (REPO_ROOT / "deploy/02-factory-runtime/ha-gke/main.tf").read_text(encoding="utf-8")
-    for ksa in ('"factory-coordinator"', '"factory-worker"', '"pack-deployer"', '"pack-evaluator"'):
-        assert ksa in gke_tf
-    assert "optional_workload_identity_ksas" in gke_tf
-    assert '"kaizen-viewer"' in gke_tf
-    assert 'forbidden_workload_identity_ksas = [\n      "sandbox-janitor",' in gke_tf
-
-    gke_readme = (REPO_ROOT / "deploy/02-factory-runtime/ha-gke/README.md").read_text(encoding="utf-8")
-    assert "factory-coordinator" in gke_readme
-    assert "kaizen-viewer" in gke_readme
+    """Confirms upstream HA GKE guidance in deploy/README.md binds coordinator/kaizen and excludes sandbox-janitor."""
+    deploy_readme = (REPO_ROOT / "deploy/README.md").read_text(encoding="utf-8")
+    for ksa in ("factory-coordinator", "factory-worker", "pack-deployer", "pack-evaluator", "kaizen-viewer"):
+        assert ksa in deploy_readme
+    assert "sandbox-janitor" in deploy_readme
 
 
 @pytest.mark.regression("HC13-F3")
@@ -184,10 +180,8 @@ def test_compat_scion_preview5_pins_and_stage02_defaults() -> None:
         assert expected_tag in scion_cfg["binary_url"], f"{path} binary_url mismatch"
 
     lite_vars = (REPO_ROOT / "deploy/02-factory-runtime/lite-vm/variables.tf").read_text(encoding="utf-8")
-    ha_vars = (REPO_ROOT / "deploy/02-factory-runtime/ha-gke/variables.tf").read_text(encoding="utf-8")
     assert f'default     = "{expected_tag}"' in lite_vars
     assert f'default     = "{expected_sha}"' in lite_vars
-    assert f'default     = "{expected_tag}"' in ha_vars
 
 
 @pytest.mark.regression("DEPS-HYGIENE")
@@ -222,6 +216,6 @@ def test_q04_a_f2_iam_propagation_budgets_cover_live_latency() -> None:
     skill = (REPO_ROOT / ".agents/skills/gcp-fde-hillclimbing/SKILL.md").read_text(encoding="utf-8")
     assert "up to `30 x 10s`" in skill
     assert "up to `10 x 6s` before" not in skill
-    gke_readme = (REPO_ROOT / "deploy/02-factory-runtime/ha-gke/README.md").read_text(encoding="utf-8")
-    assert "Workload Identity bindings propagate in 1-5 min" in gke_readme
-    assert "retry for up to 5 min" in gke_readme
+    deploy_readme = (REPO_ROOT / "deploy/README.md").read_text(encoding="utf-8")
+    assert "Workload Identity bindings propagate in 1-5 min" in deploy_readme
+    assert "retry for up to 5 min" in deploy_readme

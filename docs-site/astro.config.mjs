@@ -8,7 +8,7 @@ const [ghOwner, ghName] = ghRepo.split('/');
 const site = process.env.DOCS_SITE_URL || `https://${ghOwner}.github.io`;
 const base = process.env.DOCS_BASE_PATH || `/${ghName}`;
 const repoUrl = process.env.DOCS_REPO_URL || `https://github.com/${ghRepo}`;
-const ogImage = `${site.replace(/\/$/, '')}${base.replace(/\/$/, '')}/assets/hero_banner.png`;
+const ogImage = `${site.replace(/\/$/, '')}${base.replace(/\/$/, '')}/assets/gcp_landing_zone_and_split_sa.png`;
 
 // Astro + Starlight configuration modeled on GoogleCloudPlatform/scion docs-site.
 export default defineConfig({

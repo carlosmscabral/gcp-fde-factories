@@ -6,7 +6,7 @@ This guide separates one-time platform infrastructure setup (**Phase A**) from r
 
 | Phase | Cadence | Owner | Artifacts and Actions |
 | :--- | :--- | :--- | :--- |
-| **Phase A: Platform / Hub Setup** | **1×** per organization or environment | Platform / Cloud Engineer | Stage 01 GCP Landing Zone, Stage 02 Scion Hub (`lite-vm` or `ha-gke`), Hub-wide GitHub App, `hub.admin_managed_brokers`, Hub defaults |
+| **Phase A: Platform / Hub Setup** | **1×** per organization or environment | Platform / Cloud Engineer | Stage 01 GCP Landing Zone, Stage 02 Scion Hub (`lite-vm` or upstream Scion GKE stack), Hub-wide GitHub App, `hub.admin_managed_brokers`, Hub defaults |
 | **Phase B: Factory Onboarding** | **N×** per repository or monorepo subproject | Product Owner + Tech Lead | Tier-A `scan`, 2-block `/grill-me`, `.factory/[<prefix>/]factory.yaml`, optional `Dockerfile.customer`, `validate`, `emit --pr`, Stage 03 `apply` |
 
 NOTE: One Scion Hub safely hosts multiple factories across distinct repositories and distinct monorepo subprojects.
@@ -16,11 +16,11 @@ NOTE: One Scion Hub safely hosts multiple factories across distinct repositories
 1. Run read-only preflight diagnostics (`fde-factory doctor --mode pre-hub --hub-project <HUB> --inference-project <INF> [--sandbox-project <SBX>]`) to check cold-start APIs, caller IAM, and Org Policies before Terraform.
 2. Apply Stage 01 Terraform (`deploy/01-landing-zone`) to create the Hub VPC, Artifact Registry, Staging bucket, and least-privilege Service Accounts.
    - Set `enable_sandbox_project = false` when onboarded repositories use `ci-only` or `deploy_target: none`.
-   - Set `enable_gecx_sandbox_roles = false` unless onboarding `packs/gecx`.
-   - Set `enable_delta_watcher = true` if you want zero-token GitHub Issue polling behind IAP (**Lite Single-VM runtime only**; unsupported on `ha-gke`).
+   - Set `packs = ["gecx"]`, `["adk"]`, `["generic"]`, or `[]` explicitly (`packs` has no default so non-GECX deployments never inherit CES roles/APIs).
+   - Set `enable_delta_watcher = true` if you want zero-token GitHub Issue polling behind IAP (**Lite Single-VM runtime only**).
    - Set `enable_scheduled_janitor = true` to run the out-of-band hourly Sandbox Janitor Cloud Run v2 Job (`ADR-021`).
    - Set `enable_bigquery_analytics = true` (default `false`) to provision the opt-in BigQuery Analytical Plane in `hub_project_id` (`ADR-024`, `INV-23`). Stage 01 creates one Hub-wide dataset (`factory_analytics` by default), a `<dataset>_staging` dataset with a 1-hour table TTL, and the dedicated writer SA `<prefix>-bq-writer@`. Every factory on the Hub exports into the same dataset, keyed by `repo_slug`. Pass `--enable-bigquery-analytics` to `fde-factory prereqs` first so the SecOps request includes the BigQuery API, IAM, CMEK, and VPC-SC items.
-3. Apply Stage 02 Terraform (`deploy/02-factory-runtime/lite-vm` or `deploy/02-factory-runtime/ha-gke`) to boot Scion Hub `v0.4.0-preview.5`.
+3. Apply Stage 02 Terraform (`deploy/02-factory-runtime/lite-vm`, or the upstream Scion GKE Helm/Terraform stack in `deploy/README.md`) to boot Scion Hub `v0.4.0-preview.5`, and save `terraform output -json > stage02-outputs.json`.
 4. Configure Hub-global Git authentication once in the Hub Admin UI (`/admin/server-config -> GitHub App`).
    - Recommended (enterprise): Scion GitHub App mints short-lived 1-hour repository-scoped tokens with zero PAT rotation.
    - Fallback (PAT or non-GitHub HTTPS host such as GitLab/ADO): store a project-scoped `GITHUB_TOKEN` secret with `injectionMode=always`.

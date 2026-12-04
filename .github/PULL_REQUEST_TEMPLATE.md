@@ -9,6 +9,6 @@
 - [ ] All 3 canaries passed (`canaries/scion`, `canaries/gecx`, `canaries/adk`)
 - [ ] `terraform fmt -check -recursive deploy/` and `terraform validate` passed (if Terraform changed)
 - [ ] `.venv/bin/python scripts/sanitize-public-check.py` returned `0` violations
-- [ ] `AGENTS.md`, `CLAUDE.md`, and `GEMINI.md` remain byte-identical inside `packs/*/repo-scaffold/`
+- [ ] `CLAUDE.md` and `GEMINI.md` inside `packs/*/repo-scaffold/` import `@AGENTS.md` (single source of truth)
 - [ ] Complete documentation, README, IAM/SA, and dry-run (`prereqs`/`doctor`) review finished for any major feature or flag change
-- [ ] `docs-site` regenerated and checked (`astro check` + `astro build`) if docs changed
+- [ ] `docs-site` checked (`npm run check` + `npm run build` — generated `.md` pages stay gitignored) if docs changed

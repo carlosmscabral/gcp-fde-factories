@@ -1,7 +1,7 @@
 # Optional multi-pack ADK runtime Service Account and Sandbox IAM bindings.
 
 resource "google_service_account" "adk_runtime" {
-  count = var.enable_sandbox_project && var.enable_adk_sandbox_roles ? 1 : 0
+  count = var.enable_sandbox_project && local.enable_adk_sandbox_roles ? 1 : 0
 
   project      = var.sandbox_project_id
   account_id   = "${var.name_prefix}-adk-runtime"
@@ -11,7 +11,7 @@ resource "google_service_account" "adk_runtime" {
 }
 
 resource "google_service_account_iam_member" "deployer_adk_runtime_act_as" {
-  count = var.enable_sandbox_project && var.enable_adk_sandbox_roles ? 1 : 0
+  count = var.enable_sandbox_project && local.enable_adk_sandbox_roles ? 1 : 0
 
   service_account_id = google_service_account.adk_runtime[0].name
   role               = "roles/iam.serviceAccountUser"
@@ -19,7 +19,7 @@ resource "google_service_account_iam_member" "deployer_adk_runtime_act_as" {
 }
 
 resource "google_project_iam_member" "adk_runtime_inference_predict" {
-  count = var.enable_sandbox_project && var.enable_adk_sandbox_roles ? 1 : 0
+  count = var.enable_sandbox_project && local.enable_adk_sandbox_roles ? 1 : 0
 
   project = var.inference_project_id
   role    = local.inference_vertex_predict_role_id
@@ -27,7 +27,7 @@ resource "google_project_iam_member" "adk_runtime_inference_predict" {
 }
 
 resource "google_project_iam_member" "adk_runtime_inference_usage" {
-  count = var.enable_sandbox_project && var.enable_adk_sandbox_roles ? 1 : 0
+  count = var.enable_sandbox_project && local.enable_adk_sandbox_roles ? 1 : 0
 
   project = var.inference_project_id
   role    = "roles/serviceusage.serviceUsageConsumer"
@@ -35,7 +35,7 @@ resource "google_project_iam_member" "adk_runtime_inference_usage" {
 }
 
 resource "google_project_iam_member" "adk_runtime_sandbox_predict" {
-  count = var.enable_sandbox_project && var.enable_adk_sandbox_roles ? 1 : 0
+  count = var.enable_sandbox_project && local.enable_adk_sandbox_roles ? 1 : 0
 
   project = var.sandbox_project_id
   role    = google_project_iam_custom_role.sandbox_evaluator_predict[0].id
@@ -43,7 +43,7 @@ resource "google_project_iam_member" "adk_runtime_sandbox_predict" {
 }
 
 resource "google_project_iam_member" "adk_runtime_sandbox_usage" {
-  count = var.enable_sandbox_project && var.enable_adk_sandbox_roles ? 1 : 0
+  count = var.enable_sandbox_project && local.enable_adk_sandbox_roles ? 1 : 0
 
   project = var.sandbox_project_id
   role    = "roles/serviceusage.serviceUsageConsumer"
@@ -51,7 +51,7 @@ resource "google_project_iam_member" "adk_runtime_sandbox_usage" {
 }
 
 resource "google_project_iam_member" "adk_runtime_hub_ar_reader" {
-  count = var.enable_sandbox_project && var.enable_adk_sandbox_roles ? 1 : 0
+  count = var.enable_sandbox_project && local.enable_adk_sandbox_roles ? 1 : 0
 
   project = var.hub_project_id
   role    = "roles/artifactregistry.reader"
@@ -62,7 +62,7 @@ resource "google_project_iam_member" "adk_runtime_hub_ar_reader" {
 # Grants session/memory CRUD and telemetry writes inside sandbox_project_id without reasoningEngines create/delete or IAM rights.
 
 resource "google_project_iam_member" "adk_runtime_sandbox_sessions" {
-  count = var.enable_sandbox_project && var.enable_adk_sandbox_roles ? 1 : 0
+  count = var.enable_sandbox_project && local.enable_adk_sandbox_roles ? 1 : 0
 
   project = var.sandbox_project_id
   role    = google_project_iam_custom_role.adk_sandbox_runtime[0].id
@@ -72,7 +72,7 @@ resource "google_project_iam_member" "adk_runtime_sandbox_sessions" {
 # Predefined observability roles on disposable Sandbox prevent SDK drift (e.g. OTLP telemetry.traces.write)
 # while adkSandboxRuntime enforces M2 session/memory boundaries without engine lifecycle rights.
 resource "google_project_iam_member" "adk_runtime_sandbox_trace_agent" {
-  count = var.enable_sandbox_project && var.enable_adk_sandbox_roles ? 1 : 0
+  count = var.enable_sandbox_project && local.enable_adk_sandbox_roles ? 1 : 0
 
   project = var.sandbox_project_id
   role    = "roles/cloudtrace.agent"
@@ -80,7 +80,7 @@ resource "google_project_iam_member" "adk_runtime_sandbox_trace_agent" {
 }
 
 resource "google_project_iam_member" "adk_runtime_sandbox_log_writer" {
-  count = var.enable_sandbox_project && var.enable_adk_sandbox_roles ? 1 : 0
+  count = var.enable_sandbox_project && local.enable_adk_sandbox_roles ? 1 : 0
 
   project = var.sandbox_project_id
   role    = "roles/logging.logWriter"
@@ -88,7 +88,7 @@ resource "google_project_iam_member" "adk_runtime_sandbox_log_writer" {
 }
 
 resource "google_project_iam_member" "adk_runtime_sandbox_metric_writer" {
-  count = var.enable_sandbox_project && var.enable_adk_sandbox_roles ? 1 : 0
+  count = var.enable_sandbox_project && local.enable_adk_sandbox_roles ? 1 : 0
 
   project = var.sandbox_project_id
   role    = "roles/monitoring.metricWriter"
@@ -97,7 +97,7 @@ resource "google_project_iam_member" "adk_runtime_sandbox_metric_writer" {
 
 # Predefined Browser role (resourcemanager.projects.get) so OTLP resource detection resolves project metadata without silent 403 (HC12-F3).
 resource "google_project_iam_member" "adk_runtime_sandbox_browser" {
-  count = var.enable_sandbox_project && var.enable_adk_sandbox_roles ? 1 : 0
+  count = var.enable_sandbox_project && local.enable_adk_sandbox_roles ? 1 : 0
 
   project = var.sandbox_project_id
   role    = "roles/browser"
@@ -105,7 +105,7 @@ resource "google_project_iam_member" "adk_runtime_sandbox_browser" {
 }
 
 resource "google_project_iam_member" "evaluator_adk_custom_role" {
-  count = var.enable_sandbox_project && var.enable_adk_sandbox_roles ? 1 : 0
+  count = var.enable_sandbox_project && local.enable_adk_sandbox_roles ? 1 : 0
 
   project = var.sandbox_project_id
   role    = google_project_iam_custom_role.adk_sandbox_evaluator[0].id
@@ -113,7 +113,7 @@ resource "google_project_iam_member" "evaluator_adk_custom_role" {
 }
 
 resource "google_project_iam_member" "janitor_adk_custom_role" {
-  count = var.enable_sandbox_project && var.enable_adk_sandbox_roles ? 1 : 0
+  count = var.enable_sandbox_project && local.enable_adk_sandbox_roles ? 1 : 0
 
   project = var.sandbox_project_id
   role    = google_project_iam_custom_role.adk_sandbox_janitor[0].id
