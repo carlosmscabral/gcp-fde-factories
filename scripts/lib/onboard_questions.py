@@ -13,6 +13,7 @@ from typing import Any
 from scripts.lib.dockerfile_recipes import INSTALL_RECIPES
 from scripts.lib.io_utils import load_yaml
 from scripts.lib.model_routing import build_default_harnesses_and_routing
+from scripts.lib.onboard_factory_v2 import default_token_budgets
 from scripts.lib.onboard_roles import (
     PACK_DEFAULT_VERSIONS,
     propose_roles,
@@ -117,7 +118,10 @@ def _prefill_for_field(field_path: str, scan_facts: dict[str, Any], pack: str, r
             "diversity_profile": "cross-model",
             "harnesses": default_harnesses,
             "model_routing": default_routing,
-            "limits": dict(DEFAULT_LIMITS),
+            "limits": {
+                **DEFAULT_LIMITS,
+                "token_budgets": default_token_budgets(str(roster.get("preset") or "lean")),
+            },
             "kaizen": dict(DEFAULT_KAIZEN),
         },
         "roster": roster,
@@ -312,7 +316,10 @@ def build_draft_profile(
             "max_wip": proposed["max_wip"],
             "reviewer_replicas": proposed["reviewer_replicas"],
         },
-        "limits": dict(DEFAULT_LIMITS),
+        "limits": {
+            **DEFAULT_LIMITS,
+            "token_budgets": default_token_budgets(str(proposed.get("preset") or roster_preset)),
+        },
         "harnesses": default_harnesses,
         "model_routing": default_routing,
         "exclude_skills": [],

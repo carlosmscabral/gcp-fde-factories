@@ -63,10 +63,10 @@ def test_every_adr_in_readme_exists_and_is_git_tracked() -> None:
 
 
 def test_invariants_and_adr_bidirectional_consistency() -> None:
-    """Confirms every INV-01..INV-23 row links to an existing ADR file."""
+    """Confirms every INV-01..INV-25 row links to an existing ADR file."""
     inv_text = INVARIANTS_MD.read_text(encoding="utf-8")
     inv_ids = set(re.findall(r"\bINV-(\d{2})\b", inv_text))
-    expected_ids = {f"{n:02d}" for n in range(1, 24)}
+    expected_ids = {f"{n:02d}" for n in range(1, 26)}
     assert expected_ids.issubset(inv_ids), f"Missing invariants in docs/INVARIANTS.md: {sorted(expected_ids - inv_ids)}"
 
     referenced_adrs = set(ADR_FILE_RE.findall(inv_text))
@@ -171,7 +171,8 @@ def test_enterprise_prerequisites_documents_drs_shielded_and_partner_models() ->
 
     doc = prereqs.read_text(encoding="utf-8")
     assert "constraints/iam.allowedPolicyMemberDomains" in doc
-    assert "enable_budget_pubsub_topic = false" in doc
+    assert "compatible by design" in doc.lower()
+    assert "limits.token_budgets" in doc
     assert "constraints/vertexai.allowedPartnerModelFeatures" in doc
     assert "ADK_RUNTIME_IMAGE_DIGEST" in doc
     assert "constraints/compute.requireShieldedVm" in doc

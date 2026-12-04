@@ -14,8 +14,8 @@ flowchart LR
         NET["Custom VPC + Cloud NAT<br/>or Shared VPC"]
         AR["Artifact Registry<br/>(factory-images)"]
         IAM["5-16 Service Accounts<br/>+ Explicit Custom Roles<br/>+ Optional GitHub WIF"]
-        BUD["Inference Budget Alert (70/90%)<br/>+ Pub/Sub Topic (No Auto-Consumer)"]
-        BQA["Optional BigQuery Analytical Plane<br/>(dataset + 1h staging + bq-writer SA, ADR-024)"]
+        STGB["Sandbox Staging Bucket<br/>(Optional CMEK, 7d TTL)"]
+        BQA["Optional BigQuery Analytical Plane<br/>(dataset + 1h staging + bq-writer SA,<br/>Estimated-Only USD, ADR-024/026)"]
     end
 
     subgraph S2["Stage 02: 02-factory-runtime (Platform / FDE)"]
@@ -66,7 +66,6 @@ Stage 03 distinguishes clearly between two container classes so CI stays fast an
 | `enable_adk_sandbox_roles` | `false` | Enables Discovery Engine, Cloud Run, and Cloud Build APIs, provisions same-project `adk_runtime` SA (`HC-02 F10`), grants cross-project Hub AR reader to `sandbox_deployer`, `adk_runtime`, and Sandbox service agents, and creates `adkSandboxDeployer`, `adkSandboxEvaluator`, `adkSandboxJanitor`, and `adkSandboxRuntime` |
 | `enable_generic_sandbox_roles` | `false` | Provisions least-privilege Cloud Run deploy/verify/janitor Custom Roles in `sandbox_project_id` for `packs/generic` when `deploy_target: cloud_run` |
 | `enable_agent_engine_re_ar_reader` | `false` | Grants `roles/artifactregistry.reader` on `hub_project_id` to `service-<sandbox_num>@gcp-sa-aiplatform-re.iam.gserviceaccount.com` once materialized by the first ReasoningEngine API call (`HC-02 F11`) |
-| `enable_budget_pubsub_topic` | `true` | Attaches the `budget_alerts` Pub/Sub topic to the Inference Billing Budget Alert. Set `false` under strict Domain Restricted Sharing (`constraints/iam.allowedPolicyMemberDomains`) to keep email alerts without Pub/Sub IAM mutation |
 | `enable_gke_api` | `false` | Enables `container.googleapis.com` on `hub_project_id` and creates the least-privilege `<prefix>-gke-node@` Node Pool SA (`gke_node_sa_email`, `HC-02 F4`) |
 | `enable_kaizen_gcp_obs` | `false` | Creates optional `<prefix>-kaizen@` SA with read-only Monitoring & Logging Viewer |
 | `enable_github_wif` | `false` | Provisions keyless GitHub Actions WIF pool/provider restricted strictly to `github_repository` / `github_repositories` (`owner/repo`) for `sandbox_evaluator` and `sandbox_janitor` |
@@ -74,10 +73,9 @@ Stage 03 distinguishes clearly between two container classes so CI stays fast an
 | `enable_scheduled_janitor` | `false` | Enables `run.googleapis.com` + `cloudscheduler.googleapis.com` in `sandbox_project_id` and provisions `<prefix>-jan-invoker@` for the hourly out-of-band Cloud Run v2 Job Sandbox Janitor (`ADR-021`) |
 | `staging_bucket_kms_key_name` / `delta_watcher_bucket_kms_key_name` | `""` | Optional Cloud KMS CryptoKey resource names for CMEK encryption when `constraints/gcp.restrictNonCmekServices` is enforced |
 | `enable_vpc_flow_logs` / `enable_nat_logging` | `false` | Enables VPC Flow Logs on the custom Hub subnet and Cloud NAT error logging |
-| `enable_bigquery_analytics` | `false` | Enables `bigquery.googleapis.com` in `hub_project_id` and provisions the opt-in BigQuery Analytical Plane (`ADR-024`, `INV-23`): core dataset `bigquery_dataset_id` (default `factory_analytics`, 7-day time travel), staging dataset `<dataset>_staging` (1-hour table TTL), 4 partitioned tables, 3 views, the `<prefix>-bq-writer@` SA, and the 3-permission no-delete `factoryAnalyticsWriter` Custom Role |
+| `enable_bigquery_analytics` | `false` | Enables `bigquery.googleapis.com` in `hub_project_id` and provisions the opt-in BigQuery Analytical Plane (`ADR-024`, `ADR-026`, `INV-23`): core dataset `bigquery_dataset_id` (default `factory_analytics`, 7-day time travel), staging dataset `<dataset>_staging` (1-hour table TTL), 4 partitioned tables, 2 views (`v_po_weekly_summary`, `v_flaky_tests_30d`, public-list estimated USD only), the `<prefix>-bq-writer@` SA, and the 3-permission no-delete `factoryAnalyticsWriter` Custom Role |
 | `bigquery_location` / `bigquery_partition_expiration_days` / `bigquery_kms_key_name` | `""` / `365` / `""` | Empty location defaults to `region` (satisfies `constraints/gcp.resourceLocations`). `0` days disables partition expiration. The optional CMEK key must live in the same location as the dataset (Terraform precondition) |
 | `analytics_viewer_members` / `analytics_writer_operator_members` / `bigquery_wif_workflow_refs` | `[]` | Read-only BI principals (`roles/bigquery.jobUser` + dataset `roles/bigquery.dataViewer`). Human `user:`/`group:` principals that may impersonate the writer SA (empty list falls back to the human entries of `factory_operator_members`). Optional `job_workflow_ref` allowlist (`owner/repo/.github/workflows/<file>.yml@refs/heads/<branch>`) that replaces repository-wide WIF on the writer SA |
-| `billing_export_table_fqn` / `billing_export_location` / `enable_billing_export_authorized_view` | `""` / `""` / `false` | Optional invoice reconciliation view `v_billing_reconciled_pr_cost` over a customer Cloud Billing Export table. `billing_export_location` must equal the dataset location. The Authorized View toggle lets viewers query reconciled costs without raw billing table access |
 | `bigquery_force_destroy` | `false` | Disables table `deletion_protection` and enables `delete_contents_on_destroy`. Set `true` in ephemeral qualification tfvars. Production opt-out takes 2 applies: `bigquery_force_destroy = true`, then `enable_bigquery_analytics = false` |
 | `bigquery_query_quota_mib_per_user_per_day` / `bigquery_query_quota_mib_per_project_per_day` | `0` | Optional server-side BigQuery query caps in MiB on `hub_project_id` (`0` keeps Google defaults). The Terraform principal then needs `serviceusage.quotas.update` |
 

@@ -31,7 +31,7 @@ NOTE: One Scion Hub safely hosts multiple factories across distinct repositories
      --hub <HUB_URL> \
      --landing-zone <lz-outputs.json>
    ```
-   - Sets `gcp_iam_check_mode=enforce`, `default_gcp_identity_mode=block`, Hub-global limits, `server.hub.soft_delete_retention=168h` (retaining deleted worker `work_item`/`work_phase` labels for `ADR-023` per-PR Tokenomics), `lifecycle.idle_suspend`, `lifecycle.never_suspend`, Decisions/Artifacts experiments, `tokenomics.usage_ledger`, `agent_policy.limit_ceilings`, `hub.admin_managed_brokers`, and GCP telemetry once.
+   - Sets `gcp_iam_check_mode=enforce`, `default_gcp_identity_mode=block`, Hub-global limits, `server.hub.soft_delete_retention=168h` (retaining deleted worker `work_item`/`work_phase` labels for `ADR-023` per-PR Tokenomics), `lifecycle.idle_suspend`, `lifecycle.never_suspend`, Decisions/Artifacts experiments, `tokenomics.usage_ledger`, `tokenomics.token_budgets`, `agent_policy.limit_ceilings`, `hub.admin_managed_brokers`, and GCP telemetry once.
    - Set `ENFORCE_ADMIN_MANAGED_BROKERS=true` on dedicated Hubs to block unmanaged developer laptops from registering as brokers.
    - Subsequent factories attaching with `existing_hub: true` never overwrite these Hub-global settings.
 6. Stage the desired Factory Pack Release Kit (`stage-release-kit.sh --mode rebuild`) into your Hub Artifact Registry so `@sha256` digests are immutable.
@@ -75,6 +75,7 @@ NOTE: One Scion Hub safely hosts multiple factories across distinct repositories
      --repo /path/to/repo \
      [--config .factory/<prefix>/factory.yaml]
    ```
+   - Stage 03 reconciles per-project `limits.token_budgets` (system-seeded `llm_tokens_per_project_day`, `llm_tokens_per_project_month`, and `usageUnmeasuredPolicy`) onto the target project UUID on both dedicated and shared Hubs (`ADR-026`, `INV-25`), reading back `/api/v1/projects/{id}/usage/budgets`. Reconciling active caps fails closed unless `SCION_HUB_TOKEN` carries `quota:read`, `quota:create`, `quota:update`, and `project:update` scopes (or the operator passes `--allow-missing-project-limits` when Platform Hub Admins manage budgets centrally). Removing or nulling `limits.token_budgets` declaratively clears previously enforced caps back to `0` when `SCION_HUB_TOKEN` is set.
    - Stage 03 lints `.factory/[<prefix>/]Dockerfile.customer` (and optional `Dockerfile.customer-tester`), archives only committed files from `origin/<base_branch>`, builds via the isolated Sandbox Cloud Build SA (`sandbox_builder` -> `sandbox_images` AR when `enable_sandbox_project = true`), verifies every `toolchain.verify_binaries` command as non-root `scion` inside `docker build --network=none`, and pins the resulting `@sha256` digest into a factory-isolated harness-config.
    - On 2-project Hubs (`enable_sandbox_project = false`), building a custom customer Dockerfile into Hub Artifact Registry fails closed unless the operator explicitly passes `--allow-hub-customer-image-build`.
 7. If the Hub enables the BigQuery Analytical Plane, connect the repository to it:

@@ -1,10 +1,10 @@
-"""Configurable public Vertex AI list-price estimator for zero-token Kaizen unit economics (ADR-023).
+"""Public Vertex AI list-price estimator for Kaizen unit economics (ADR-023, ADR-026).
 
-Loads public per-1M-token rates from core-gcp-fde/data/model-pricing.yaml (or an operator override),
-normalizes Vertex AI model resource paths, matches exact or date/version suffixes only (never SKU
-siblings such as -lite or -image), avoids double-counting Scion subset buckets (reasoning and
-cache_write_1h per pkg/telemetrycontract/usage_event.go and pkg/hub/handlers_usage_read.go), and
-flags partial pricing whenever any billable bucket is unmeasured or unpriced.
+This module loads per-1M-token public rates from core-gcp-fde/data/model-pricing.yaml.
+The lookup normalizes Vertex AI model paths and accepts exact keys, aliases, effort tiers
+(-low, -medium, -high), or date/version suffixes only. It rejects unrelated SKU siblings
+such as -lite or -image, avoids double-counting Scion subset buckets (reasoning and
+cache_write_1h), and flags partial pricing when any billable bucket is missing.
 """
 from __future__ import annotations
 
@@ -17,7 +17,10 @@ import yaml
 PRICING_BASIS = "public_list_estimate_not_invoice"
 _ONE_MILLION = 1_000_000.0
 _VERTEX_PREFIX_MARKER = "/models/"
-_VERSION_SUFFIX_RE = re.compile(r"^(?:-\d{3,8}|-preview-\d{2}-\d{2}|-exp-\d{2}-\d{2})$")
+# Allow effort-tier (-low/-medium/-high) and date/version suffixes while rejecting SKU siblings (-lite/-image).
+_VERSION_SUFFIX_RE = re.compile(
+    r"^(?:(?:-(?:low|medium|high))?(?:-\d{3,8}|-preview-\d{2}-\d{2}|-exp-\d{2}-\d{2})|-(?:low|medium|high))$"
+)
 
 
 def default_pricing_path() -> pathlib.Path | None:
@@ -92,7 +95,7 @@ def normalize_model_name(model_id: str | None) -> str:
 
 
 def lookup_model_rates(model_id: str | None, pricing_card: dict[str, Any]) -> dict[str, float] | None:
-    """Matches model_id via exact key, explicit alias, or strict version/date suffix only (H4)."""
+    """Matches model_id via exact key, alias, effort tier, or version suffix only (H4, ADR-026)."""
     norm = normalize_model_name(model_id)
     if not norm:
         return None

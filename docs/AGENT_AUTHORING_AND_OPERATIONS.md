@@ -9,7 +9,7 @@
 > - **Nunca usou Scion?** Leia em sequência a partir do **Capítulo 1** (Bloco I leva ~10 minutos).
 > - **Quer ir direto configurar uma fábrica com seu AI Coding Agent?** Pule para o **[Capítulo 11](#capítulo-11--como-um-usuário-configura-e-opera-uma-fábrica-usando-um-ai-coding-agent)**.
 > - **Quer comandos de provisionamento GCP do zero ao teardown?** Veja [HANDS_ON_WALKTHROUGH.md](HANDS_ON_WALKTHROUGH.md) e [PLATFORM_HUB_SETUP.md](PLATFORM_HUB_SETUP.md).
-> - **Quer contratos formais e decisões arquiteturais?** Veja [INVARIANTS.md](INVARIANTS.md) (`INV-01`–`INV-24`) e [docs/adr/](adr/README.md) (`ADR-001`–`ADR-025`).
+> - **Quer contratos formais e decisões arquiteturais?** Veja [INVARIANTS.md](INVARIANTS.md) (`INV-01`–`INV-25`) e [docs/adr/](adr/README.md) (`ADR-001`–`ADR-026`).
 
 ### Mapa do Guia (Progressão 0 → 100)
 
@@ -875,7 +875,7 @@ Agora que você domina o Scion e o fluxo com AI Coding Agent, aqui está o mapa 
 | **1 Projeto Com Sandbox** | `hub == inf == sbx` | Laboratório rápido ou orgs sob `disableCrossProjectServiceAccountUsage`. |
 
 > [!NOTE]
-> **FinOps Honesto (`finops.tf`):** o Stage 01 cria Budget Alerts (70% / 90%) em Pub/Sub (para notificação/alerta — sob DRS use `enable_budget_pubsub_topic = false`). O **freio rígido em tempo real** vem dos limites por projeto (`default_max_turns`, `default_max_model_calls`, `default_max_duration` — encerrando com `exitCode=10` quando atingidos) somados às cotas TPM do `inference_project_id`.
+> **FinOps Nativo do Scion & Custo Estimado (`ADR-026`, `INV-25`):** o **freio real-time em tokens** combina os limites por agente (`default_max_turns`, `default_max_model_calls`, `default_max_duration` — encerrando com `exitCode=10`) com os **Token Budgets nativos por projeto** (`limits.token_budgets`: `llm_tokens_per_project_day` e `llm_tokens_per_project_month`, ação `pause_new` / `suspend_and_pause` / `notify_only`, reset automático às `00:00 UTC` / **`21:00 BRT`** do dia anterior e desbloqueio emergencial via `:override`). Todos os valores em USD são **estimativas por preço público de lista da Vertex AI** (`core-gcp-fde/data/model-pricing.yaml`) — nunca fatura do Cloud Billing.
 
 ### 12.2 Como o Time Trabalha em Uma Entrega (Exemplo de Fluxo SEP Supervisionado)
 
@@ -1106,7 +1106,7 @@ O Git guarda o Veredito, o snapshot do Kaizen e o comentário de Unit Economics 
 | **Dataset core `factory_analytics`** (`bigquery_dataset_id`) | Localização padrão igual a `region`, time travel de 7 dias, expiração de partição padrão de 365 dias e CMEK opcional (`bigquery_kms_key_name`). |
 | **Dataset `factory_analytics_staging`** | Tabelas efêmeras de carga com TTL de 1 h. |
 | **4 tabelas particionadas** | `unit_economics_work_items` (`snapshot_date`), `pr_verdicts` (`created_at_utc`), `eval_and_test_cases` (`executed_at_utc`) e `kaizen_proposals_lifecycle` (`proposed_at_utc`). |
-| **3 views** | `v_po_weekly_summary`, `v_flaky_tests_30d` e `v_billing_reconciled_pr_cost` (esta só quando `billing_export_table_fqn` está preenchido). |
+| **2 views** | `v_po_weekly_summary` e `v_flaky_tests_30d` (todos os valores em USD são estimativas por preço público de lista, `ADR-026`). |
 | **SA `<prefix>-bq-writer@` + Custom Role `factoryAnalyticsWriter`** | Única escritora, com 3 permissões sem delete (`bigquery.tables.get`, `tables.getData`, `tables.updateData`). Matriz completa de quem lê e quem escreve na seção 10.3. |
 
 #### Como os dados chegam (sem nunca quebrar o PR)
@@ -1134,12 +1134,12 @@ Pré-requisito: a PO está em `analytics_viewer_members`, que recebe `roles/bigq
 
 1. **Looker Studio:** Criar → Fonte de dados → conector **BigQuery** → projeto `<HUB_PROJECT_ID>` → dataset `factory_analytics` → view `v_po_weekly_summary`. Use as credenciais do leitor (*Viewer's credentials*) para cada PO consultar com o próprio IAM. Gráfico sugerido: série temporal de `verified_prs` e `estimated_cost_usd` por `week_start`, com filtro por `repo_slug`.
 2. **Connected Sheets:** no Google Sheets, Dados → Conectores de dados → Conectar ao BigQuery → `factory_analytics.v_flaky_tests_30d`. Monte uma tabela dinâmica por `suite_name` com `same_commit_flips` e agende a atualização semanal.
-3. **Conversational Analytics do BigQuery:** crie um *data agent* que enxerga **só as 3 views** (nunca as tabelas brutas). Dê instruções como *"`estimated_cost_usd` é estimativa de preço público de lista, não fatura"* e *"nunca some `unit_economics_work_items` entre snapshots"*. Pergunta de exemplo: *"Quais 5 testes da loja-pagamentos mais oscilaram no mesmo commit nos últimos 30 dias?"*
+3. **Conversational Analytics do BigQuery:** crie um *data agent* que enxerga **só as 2 views** (nunca as tabelas brutas). Dê instruções como *"`estimated_cost_usd` é estimativa de preço público de lista, não fatura"* e *"nunca some `unit_economics_work_items` entre snapshots"*. Pergunta de exemplo: *"Quais 5 testes da loja-pagamentos mais oscilaram no mesmo commit nos últimos 30 dias?"*
 
 > [!WARNING]
 > **Nunca some `unit_economics_work_items` entre snapshots.** Cada linha cobre uma janela móvel (`window_label`, ex.: `7d`). Somar snapshots diários conta o mesmo token várias vezes. Use `v_po_weekly_summary`, que já guarda só o snapshot mais recente de cada semana.
 
-#### Consultas SQL Prontas (Sobre as 3 Views)
+#### Consultas SQL Prontas (Sobre as 2 Views)
 
 ```sql
 -- 1. Custo estimado por PR verificado nas ultimas 12 semanas (preco publico de lista, nao fatura)
@@ -1176,23 +1176,13 @@ SELECT repo_slug, suite_name, case_id,
 FROM `<HUB_PROJECT_ID>.factory_analytics.v_flaky_tests_30d`
 WHERE judge_score_delta < -0.05
 ORDER BY judge_score_delta;
-
--- 5. Fatura reconciliada por work item em novembro (Fase 3, exige billing_export_table_fqn)
-SELECT repo_slug, record_type,
-  COALESCE(work_item, '(overhead)') AS work_item_or_overhead,
-  billing_currency,
-  ROUND(SUM(reconciled_invoiced_usd), 2) AS invoiced_usd_total
-FROM `<HUB_PROJECT_ID>.factory_analytics.v_billing_reconciled_pr_cost`
-WHERE snapshot_date BETWEEN DATE '2026-11-01' AND DATE '2026-11-30'
-GROUP BY repo_slug, record_type, work_item_or_overhead, billing_currency
-ORDER BY invoiced_usd_total DESC;
 ```
 
-#### Reconciliação com a Fatura (Fase 3, Opcional)
+#### Custo Estimado Somente & Operação Dia 2 dos Token Budgets Nativos (`ADR-026`)
 
-- **Ligação:** preencha `billing_export_table_fqn` com a tabela da exportação do Cloud Billing para o BigQuery (ex.: `<BILLING_PROJECT_ID>.<billing_dataset>.gcp_billing_export_v1_<BILLING_ACCOUNT_ID>`). `billing_export_location` precisa ser igual a `bigquery_location`. Se a exportação de billing estiver em `US`, o dataset analítico também precisa ficar em `US` (`bigquery_location = "US"`).
-- **Sem acesso à fatura bruta:** com `enable_billing_export_authorized_view = true`, o Stage 01 autoriza `v_billing_reconciled_pr_cost` como Authorized View no dataset de billing. Assim os POs leem o custo reconciliado sem ler a exportação bruta. O principal do Terraform precisa poder atualizar esse dataset (`bigquery.datasets.update`).
-- **Como a view aloca:** ela soma custo mais créditos dos SKUs de Vertex AI e de parceiros Claude (Anthropic) por dia e por `inference_project_id`, numa janela de 400 dias. Converte para USD com `currency_conversion_rate` e mostra a moeda original em `billing_currency`. Depois divide o valor do dia entre as linhas de `work_item` e de `unattributed_overhead` pela participação no custo estimado (`allocation_basis = estimated_cost_share`) ou, sem estimativa, pela participação em `model_calls`.
+- **Por que USD estimado somente (`INV-25`):** toda métrica financeira no BigQuery, Kaizen e PR usa a tabela pública atualizada (`core-gcp-fde/data/model-pricing.yaml`, com gate L0 de paridade contra `compat.yaml`). A plataforma evita alocação heurística de faturas de projetos de inferência compartilhados com cargas fora do Scion; reconciliação com USD faturado voltará quando a Vertex AI / Gemini Agent Platform oferecer atribuição nativa por principal.
+- **Corte e retorno automático de acesso:** ao declarar `limits.token_budgets` em `.factory/factory.yaml`, o Stage 03 reconcilia `llm_tokens_per_project_day` e `llm_tokens_per_project_month` no Scion Hub. Ao atingir o teto, o Scion bloqueia novos spawns (`pause_new`) ou suspende agentes ativos (`suspend_and_pause`). O acesso retorna automaticamente na virada da janela UTC (**`21:00 BRT`** do dia anterior para o teto diário; **`21:00 BRT`** do último dia do mês anterior para o mensal).
+- **Break-glass (desbloqueio imediato pelo admin):** sem esperar a virada da janela, um admin do Hub pode conceder extensão temporária via `POST /api/v1/projects/<PROJECT_UUID>/usage/budgets/<BUDGET_ID>:override` (informando `override_until`, `state_version`, `If-Match` e `reason`) ou elevar o teto no `factory.yaml` e reexecutar o Stage 03 `apply`.
 
 #### Guardrails de Custo
 

@@ -23,6 +23,11 @@ limits:
   default_max_turns: 60
   default_max_model_calls: 150
   auto_suspend_idle: true
+  token_budgets:
+    project_daily_tokens: 25000000
+    project_monthly_tokens: 300000000
+    action: "notify_only"
+    unmeasured_harness_policy: "allow"
 git_flow:
   base_branch: "main"
   branch_pattern: "feat/<issue>-<slug>"

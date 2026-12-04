@@ -29,7 +29,6 @@ HUB_BOOTSTRAP_PERMS = (
     "compute.firewalls.create",
     "artifactregistry.repositories.create",
     "storage.buckets.create",
-    "pubsub.topics.create",
     "secretmanager.secrets.setIamPolicy",
     # Stage 01 sets user_project_override = true with billing_project = hub, so every API call needs
     # serviceusage.services.use on the Hub. A new project can lag on this grant for minutes (Q03-F1).

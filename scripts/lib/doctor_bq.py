@@ -1,8 +1,8 @@
-"""BigQuery Analytical Plane diagnostic probes for `fde-factory doctor` (ADR-024, INV-23).
+"""BigQuery Analytical Plane diagnostic probes for `fde-factory doctor` (ADR-024, ADR-026, INV-23).
 
 Audits dataset reachability, staging dataset TTL isolation (H1/L1), CMEK configuration,
-exhaustive Split-SA write boundaries across dataset ACLs and project IAM (M8), BigQuery
-query quota guardrails (H2), and optional Billing Export Authorized View readiness (H3).
+exhaustive Split-SA write boundaries across dataset ACLs and project IAM (M8), and BigQuery
+query quota guardrails (H2).
 """
 from __future__ import annotations
 
@@ -78,11 +78,10 @@ def probe_bigquery_dataset(
     *,
     staging_dataset_id: str = "",
     expect_cmek: bool = False,
-    billing_export_fqn: str = "",
     http_get_fn: HttpGetFn = default_http_get,
     http_post_fn: HttpPostFn = default_http_post,
 ) -> list[dict[str, Any]]:
-    """Probes BigQuery core/staging datasets, CMEK, exhaustive Split-SA boundaries, quotas, and billing view."""
+    """Probes BigQuery core/staging datasets, CMEK, exhaustive Split-SA boundaries, and query quotas."""
     if not token:
         return [make_check("post_hub_bq_dataset", "warn", f"No access token available to inspect BigQuery dataset {project_id}.{dataset_id}.")]
     headers = {"Authorization": f"Bearer {token}", "x-goog-user-project": project_id}
@@ -135,13 +134,4 @@ def probe_bigquery_dataset(
         "pass",
         "Bound jobUser scans with maximumBytesBilled (bq_sink.py) plus Stage 01 bigquery_query_quota_mib_per_user_per_day and bigquery_query_quota_mib_per_project_per_day (H2).",
     ))
-    if billing_export_fqn.strip():
-        v_url = f"https://bigquery.googleapis.com/bigquery/v2/projects/{p_q}/datasets/{d_q}/tables/v_billing_reconciled_pr_cost"
-        v_code, _ = http_get_fn(v_url, headers)
-        checks.append(make_check(
-            "post_hub_bq_billing_view",
-            "pass" if v_code == 200 else "warn",
-            f"Reconciliation view v_billing_reconciled_pr_cost reachable for {billing_export_fqn} (verify Authorized View on billing dataset, H3)."
-            if v_code == 200 else f"Reconciliation view v_billing_reconciled_pr_cost returned HTTP {v_code} for {billing_export_fqn}.",
-        ))
     return checks

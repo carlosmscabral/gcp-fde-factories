@@ -33,7 +33,7 @@ Agora que você domina o Scion e o fluxo com AI Coding Agent, aqui está o mapa 
 | **1 Projeto Com Sandbox** | `hub == inf == sbx` | Laboratório rápido ou orgs sob `disableCrossProjectServiceAccountUsage`. |
 
 :::note
-**FinOps Honesto (`finops.tf`):** o Stage 01 cria Budget Alerts (70% / 90%) em Pub/Sub (para notificação/alerta — sob DRS use `enable_budget_pubsub_topic = false`). O **freio rígido em tempo real** vem dos limites por projeto (`default_max_turns`, `default_max_model_calls`, `default_max_duration` — encerrando com `exitCode=10` quando atingidos) somados às cotas TPM do `inference_project_id`.
+**FinOps Nativo do Scion & Custo Estimado (`ADR-026`, `INV-25`):** o **freio real-time em tokens** combina os limites por agente (`default_max_turns`, `default_max_model_calls`, `default_max_duration` — encerrando com `exitCode=10`) com os **Token Budgets nativos por projeto** (`limits.token_budgets`: `llm_tokens_per_project_day` e `llm_tokens_per_project_month`, ação `pause_new` / `suspend_and_pause` / `notify_only`, reset automático às `00:00 UTC` / **`21:00 BRT`** do dia anterior e desbloqueio emergencial via `:override`). Todos os valores em USD são **estimativas por preço público de lista da Vertex AI** (`core-gcp-fde/data/model-pricing.yaml`) — nunca fatura do Cloud Billing.
 :::
 
 ### 12.2 Como o Time Trabalha em Uma Entrega (Exemplo de Fluxo SEP Supervisionado)

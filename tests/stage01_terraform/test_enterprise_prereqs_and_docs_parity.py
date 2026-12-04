@@ -122,12 +122,12 @@ def test_contrasting_prereqs_and_existing_hub_protection(tmp_path: pathlib.Path)
         "harnesses": {"claude_model_garden_enabled": True}, "intake": {"enabled": True, "provider": "github"},
         "kaizen": {"enable_gcp_obs": True},
     }
-    drs_probe = {"checks": [{"name": "org_policy:hub-proj-1:iam.allowedPolicyMemberDomains", "status": "warn", "detail": "Enforced on hub-proj-1. enable_budget_pubsub_topic = false"}]}
-    full_plan = generate_prereqs_plan(REPO_ROOT, full_profile, enable_scheduled_janitor=True, github_repo="acme/agent-repo", live_probe=drs_probe)
+    full_plan = generate_prereqs_plan(REPO_ROOT, full_profile, enable_scheduled_janitor=True, github_repo="acme/agent-repo")
     ff = full_plan["stage01_toggles"]
     assert ff["enable_gecx_sandbox_roles"] is False
     assert ff["enable_adk_sandbox_roles"] is True
-    assert ff["enable_budget_pubsub_topic"] is False
+    assert "enable_budget_pubsub_topic" not in ff
+    assert full_plan["finops_and_licensing"]["native_token_budgets_guidance"] is True
     assert {p["constraint"] for p in full_plan["org_policies"]} >= {"vertexai.allowedModels", "vertexai.allowedPartnerModelFeatures"}
 
     written = write_prereqs_bundle(full_plan, tmp_path / "fresh")
@@ -214,12 +214,12 @@ def test_doctor_modes_a_b_c_read_only_h3_h6_m5_m9(tmp_path: pathlib.Path) -> Non
     assert by_a["caller_bootstrap_iam:hub-proj-01"]["status"] == "warn"
     assert by_a["caller_bootstrap_iam:inf-proj-01"]["status"] == "pass"
     assert "PERMISSION_DENIED" in by_a["caller_bootstrap_iam:sbx-proj-01"]["detail"]
-    assert by_a["caller_billing_budget_iam"]["status"] == "warn"
+    assert "caller_billing_budget_iam" not in by_a
     # M9: allowlists already permitting US/ubuntu must pass and NOT appear in tfvars_adjustments.
     assert by_a["org_policy:hub-proj-01:gcp.resourceLocations"]["status"] == "pass"
     assert by_a["org_policy:hub-proj-01:compute.trustedImageProjects"]["status"] == "pass"
     assert by_a["org_policy:inf-proj-01:vertexai.allowedModels"]["status"] == "warn"
-    assert "enable_budget_pubsub_topic = false" in rep_a["tfvars_adjustments"]
+    assert "enable_budget_pubsub_topic = false" not in rep_a.get("tfvars_adjustments", [])
 
     # L5 & M3: 1-project via --gcp-project without profile omits cross_project and skips profile-dependent policies.
     rep_1p = run_doctor(REPO_ROOT, mode="pre-hub", gcp_project="solo-proj-01", scion_bin=str(fake_scion), run_fn=fake_mode_a, http_post_fn=lambda *_: (200, {"permissions": list(["resourcemanager.projects.setIamPolicy", "iam.serviceAccounts.create", "iam.roles.create", "serviceusage.services.enable", "compute.networks.create", "compute.firewalls.create", "artifactregistry.repositories.create", "storage.buckets.create", "pubsub.topics.create", "secretmanager.secrets.setIamPolicy"])}))

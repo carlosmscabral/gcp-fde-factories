@@ -78,7 +78,6 @@ def check_pre_hub_readiness(
 
     for pid, roles in grouped.items():
         checks.extend(probe_project_apis_and_iam(base, pid, roles, f":{pid}" if multi_project else "", run_fn, token, http_post_fn, wif_enabled, bq_enabled=bq_enabled))
-    checks.append(make_check("caller_billing_budget_iam", "warn", "Billing Account permissions (billing.budgets.create) are not project-scorable. Confirm Billing Budgets Admin before apply."))
 
     if plan:
         policies = plan.get("org_policies") or []
@@ -175,10 +174,9 @@ def check_post_hub_readiness(
         token = t_out.strip().splitlines()[0] if t_rc == 0 and t_out.strip() else ""
         toggles = plan.get("stage01_toggles") or {}
         expect_cmek = bool(toggles.get("bigquery_kms_key_name"))
-        billing_fqn = str(toggles.get("billing_export_table_fqn") or "").strip()
         checks.extend(probe_bigquery_dataset(
             bq_proj, bq_ds, token, staging_dataset_id=bq_stg_ds, expect_cmek=expect_cmek,
-            billing_export_fqn=billing_fqn, http_get_fn=http_get_fn, http_post_fn=http_post_fn,
+            http_get_fn=http_get_fn, http_post_fn=http_post_fn,
         ))
     if (plan.get("finops_and_licensing") or {}).get("model_garden_partner_opt_in") and projects["inference"]:
         t_rc, t_out, _ = run_fn([*base, "auth", "print-access-token"])

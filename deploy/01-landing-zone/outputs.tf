@@ -99,10 +99,6 @@ output "adk_runtime_sa_email" {
   value = var.enable_sandbox_project && var.enable_adk_sandbox_roles ? google_service_account.adk_runtime[0].email : null
 }
 
-output "budget_pubsub_topic" {
-  value = google_pubsub_topic.budget_alerts.id
-}
-
 output "sandbox_staging_bucket" {
   value = google_storage_bucket.sandbox_staging.name
 }

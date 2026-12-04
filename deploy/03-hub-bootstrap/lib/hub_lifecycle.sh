@@ -84,6 +84,12 @@ do_plan() {
   else
     echo "coordinator_auto_start=skip (${coord_tpl})"
   fi
+  echo "=== PLAN: Project-Scoped Scion Native Token Budgets (ADR-026) ==="
+  if [[ "$(jq -r '(.limits.token_budgets.configured // false) | tostring' <<< "$repo_cfg")" == "true" ]]; then
+    echo "token_budgets=daily:$(jq -r '.limits.token_budgets.project_daily_tokens // 0' <<< "$repo_cfg") monthly:$(jq -r '.limits.token_budgets.project_monthly_tokens // 0' <<< "$repo_cfg") action:$(jq -r '.limits.token_budgets.action // "pause_new"' <<< "$repo_cfg") unmeasured:$(jq -r '.limits.token_budgets.unmeasured_harness_policy // "allow"' <<< "$repo_cfg")"
+  else
+    echo "token_budgets=not configured (unlimited)"
+  fi
   echo "=== PLAN: Current Hub Template Status ==="
   scion templates status --hub "$HUB_URL" || true
 }
@@ -410,6 +416,15 @@ do_apply() {
     apply_project_scoped_limits "$proj_limit_target" "$max_dur" "$max_turns" "$max_calls" "$isolated_hc"
   else
     apply_hub_global_governance "$max_dur" "$max_turns" "$max_calls" "$auto_susp"
+  fi
+  # Reconcile project-scoped Scion native token budgets on both dedicated and shared Hubs (ADR-026, fail-closed H1).
+  local tb_proj_id="${RESOLVED_HUB_PROJECT_ID:-${resolved_proj_id:-}}"
+  if [[ -z "$tb_proj_id" && -n "$PROJECT_SLUG" ]]; then
+    tb_proj_id="$(resolve_project_id)"
+  fi
+  if ! reconcile_project_token_budgets "$repo_cfg" "$tb_proj_id"; then
+    echo "APPLY FAILED: limits.token_budgets declared or stale caps could not be reconciled (export SCION_HUB_TOKEN with quota:read/create/update scopes or pass --allow-missing-project-limits)." >&2
+    exit 1
   fi
 
   # Set project-scope Vertex AI env vars (--always) via native Scion CLI (fallback to REST PUT only if CLI lacks --always)

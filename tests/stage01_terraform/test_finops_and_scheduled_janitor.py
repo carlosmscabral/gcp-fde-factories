@@ -23,14 +23,23 @@ def _load_script_module(rel_path: str, name: str):
     return mod
 
 
-@pytest.mark.regression("HC04-F2")
-def test_finops_budget_supports_drs_pubsub_toggle() -> None:
-    """Verifies HC04-F2 and HC05-F1: Stage 01 exposes enable_budget_pubsub_topic for DRS-enforced GCP organizations."""
+@pytest.mark.regression("ISSUE-36")
+def test_finops_removes_billing_budget_and_pubsub_keeps_staging_bucket() -> None:
+    """Verifies ADR-026: Stage 01 removes Cloud Billing Budget/Pub/Sub alerts and keeps sandbox_staging intact."""
     vars_tf = (LZ_DIR / "variables.tf").read_text(encoding="utf-8")
+    apis_tf = (LZ_DIR / "apis.tf").read_text(encoding="utf-8")
     finops_tf = (LZ_DIR / "finops.tf").read_text(encoding="utf-8")
-    assert 'variable "enable_budget_pubsub_topic"' in vars_tf
-    assert 'dynamic "all_updates_rule"' in finops_tf
-    assert "for_each = var.enable_budget_pubsub_topic ? [1] : []" in finops_tf
+    outputs_tf = (LZ_DIR / "outputs.tf").read_text(encoding="utf-8")
+
+    for removed_var in ("billing_account_id", "monthly_budget_usd", "enable_budget_pubsub_topic"):
+        assert f'variable "{removed_var}"' not in vars_tf
+    assert 'resource "google_billing_budget"' not in finops_tf
+    assert 'resource "google_pubsub_topic"' not in finops_tf
+    assert "pubsub.googleapis.com" not in apis_tf
+    assert "billingbudgets.googleapis.com" not in apis_tf
+    assert 'output "budget_pubsub_topic"' not in outputs_tf
+    assert 'resource "google_storage_bucket" "sandbox_staging"' in finops_tf
+    assert "ADR-026" in finops_tf
 
 
 @pytest.mark.regression("HC07-F1")
@@ -130,3 +139,41 @@ def test_scheduled_janitor_terraform_and_adr021_invariants() -> None:
         encoding="utf-8"
     )
     assert ";" not in adr_text
+
+
+@pytest.mark.regression("ISSUE-36")
+def test_stage01_removed_blocks_and_doctor_hub_token_budgets_readiness() -> None:
+    """Locks M4 Terraform removed handover blocks and L6 doctor post-hub token budget diagnostics."""
+    from scripts.lib.doctor_hub_budgets import check_hub_token_budgets_readiness
+
+    finops_tf = (REPO_ROOT / "deploy/01-landing-zone/finops.tf").read_text(encoding="utf-8")
+    assert "from = google_billing_budget.inference_budget" in finops_tf
+    assert "from = google_pubsub_topic.budget_alerts" in finops_tf
+    assert "destroy = false" in finops_tf
+
+    # L6: Enabled experiments + seeded limits (`items` envelope) pass; HTTP 403 with active caps fails (INV-18).
+    exps_ok = '[{"key":"tokenomics.usage_ledger","enabled":true},{"key":"tokenomics.token_budgets","enabled":true}]'
+    profile_capped = {"limits": {"token_budgets": {"project_daily_tokens": 25_000_000}}}
+
+    checks_ok = check_hub_token_budgets_readiness(
+        "scion",
+        "http://127.0.0.1:18080",
+        profile=profile_capped,
+        run_fn=lambda _cmd: (0, exps_ok, ""),
+        http_get_fn=lambda _u, _t: (200, {"items": [{"name": "llm_tokens_per_project_day"}, {"name": "llm_tokens_per_project_month"}]}),
+        hub_token="tok",
+    )
+    assert [c["status"] for c in checks_ok] == ["pass", "pass"]
+
+    checks_403 = check_hub_token_budgets_readiness(
+        "scion",
+        "http://127.0.0.1:18080",
+        profile=profile_capped,
+        run_fn=lambda _cmd: (0, "[]", ""),
+        http_get_fn=lambda _u, _t: (403, {"error": "forbidden"}),
+        hub_token="tok",
+    )
+    by_name = {c["name"]: c for c in checks_403}
+    assert by_name["post_hub_token_budget_experiments"]["status"] == "fail"
+    assert by_name["post_hub_token_budget_limits"]["status"] == "fail"
+    assert "quota:read" in by_name["post_hub_token_budget_limits"]["detail"]

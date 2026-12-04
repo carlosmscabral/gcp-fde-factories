@@ -85,17 +85,6 @@ variable "subnet_cidr" {
   default     = "10.42.0.0/20"
 }
 
-variable "billing_account_id" {
-  description = "Billing account ID used to attach the Inference Project budget alert."
-  type        = string
-}
-
-variable "monthly_budget_usd" {
-  description = "Monthly CFO budget alert threshold in USD for the Inference Project (70% and 90% alerts; real-time run/token enforcement is handled natively by Scion per ADR-021)."
-  type        = number
-  default     = 500
-}
-
 variable "staging_bucket_location" {
   description = "GCS location for the ephemeral staging bucket. Defaults to US for zero-replacement upgrades; override to var.region (for example us-central1) when org policies restrict multi-region storage."
   type        = string
@@ -123,12 +112,6 @@ variable "enable_nat_logging" {
   description = "If true, enables Cloud NAT error logging on the custom Scion Hub router NAT."
   type        = bool
   default     = false
-}
-
-variable "enable_budget_pubsub_topic" {
-  description = "If true, attaches the Hub Pub/Sub topic to the Billing Budget. Set false in orgs enforcing Domain Restricted Sharing (constraints/iam.allowedPolicyMemberDomains) until billing-budget-alert@system.gserviceaccount.com is permitted (HC-04 F2)."
-  type        = bool
-  default     = true
 }
 
 variable "factory_operator_members" {
@@ -317,34 +300,6 @@ variable "bigquery_wif_workflow_refs" {
     condition     = alltrue([for r in var.bigquery_wif_workflow_refs : can(regex("^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/\\.github/workflows/[A-Za-z0-9._-]+\\.ya?ml@refs/(heads|tags)/[A-Za-z0-9._/-]+$", r))])
     error_message = "Every entry in bigquery_wif_workflow_refs must match 'owner/repo/.github/workflows/<file>.yml@refs/heads/<branch>'."
   }
-}
-
-variable "billing_export_table_fqn" {
-  description = "Optional customer-owned Cloud Billing Export table FQN (project.dataset.table) enabling the v_billing_reconciled_pr_cost view."
-  type        = string
-  default     = ""
-
-  validation {
-    condition     = var.billing_export_table_fqn == "" || can(regex("^(?:[a-z0-9.-]+:)?[a-z0-9-]+\\.[A-Za-z0-9_]+\\.[A-Za-z0-9_]+$", trimspace(var.billing_export_table_fqn)))
-    error_message = "billing_export_table_fqn must be empty or match '[domain:]project_id.dataset_id.table_id'."
-  }
-}
-
-variable "billing_export_location" {
-  description = "Optional BigQuery location of billing_export_table_fqn (for example US or EU). Checked against bigquery_location at apply time so cross-location view creation fails fast (ADR-024 H3)."
-  type        = string
-  default     = ""
-
-  validation {
-    condition     = var.billing_export_location == "" || can(regex("^[A-Za-z0-9-]+$", trimspace(var.billing_export_location)))
-    error_message = "billing_export_location must be empty or a valid BigQuery location identifier."
-  }
-}
-
-variable "enable_billing_export_authorized_view" {
-  description = "If true (with billing_export_table_fqn set), authorizes v_billing_reconciled_pr_cost as an Authorized View on the billing export dataset so viewers query reconciled costs without raw billing table read access (ADR-024 H3)."
-  type        = bool
-  default     = false
 }
 
 variable "bigquery_force_destroy" {

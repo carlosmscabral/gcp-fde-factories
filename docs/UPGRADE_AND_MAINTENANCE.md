@@ -119,8 +119,18 @@ CLONE `<HUB_PROJECT_ID>.factory_analytics.pr_verdicts`
 
 For losses older than 7 days, re-export the JSON artifacts kept in the customer repository (`.factory/verdicts/`, `.factory/kaizen/snapshots/`) with `bq_export.py`. The idempotent `MERGE` never duplicates rows. JUnit and eval case rows come back only if the CI reports still exist.
 
+---
+
+## 6. Upgrading to Native Scion Token Budgets and Estimated-Only FinOps (`ADR-026`, `INV-25`)
+
+Upgrading an existing Stage 01 deployment from pre-`ADR-026` releases requires zero downtime for running Scion Hubs, agents, or BigQuery core tables.
+
+1. **Preserve existing Cloud Billing Budgets without `billing.budgets.delete`:** `deploy/01-landing-zone/finops.tf` declares `removed` blocks with `lifecycle { destroy = false }` (`Terraform >= 1.7.0`) for `google_billing_budget.inference_budget` and `google_pubsub_topic.budget_alerts`. Terraform forgets both resources from state without deleting Finance's existing Billing alert and without requiring Billing Budgets Admin permissions. If your state runner uses an older Terraform binary, run `terraform state rm 'google_billing_budget.inference_budget' 'google_pubsub_topic.budget_alerts'` before `terraform plan`.
+2. **Clean retired `.tfvars` variables:** Delete `billing_account_id`, `monthly_budget_usd`, `enable_budget_pubsub_topic`, `billing_export_table_fqn`, `billing_export_location`, and `enable_billing_export_authorized_view` from local Stage 01 `.tfvars` files before running `terraform apply`. When `enable_bigquery_analytics = true`, Terraform removes only the retired `v_billing_reconciled_pr_cost` SQL view and leaves all four core tables and both operational views untouched.
+3. **Reconcile project-scoped `limits.token_budgets` in Stage 03:** Export `SCION_HUB_TOKEN` with `quota:read`, `quota:create`, `quota:update`, and `project:update` scopes (or pass `--allow-missing-project-limits` on a shared Hub where Platform Hub Admins manage budgets) before running `bootstrap-hub-project.sh apply`. Verify active budgets via `fde-factory doctor --mode post-hub --hub <HUB_URL>`.
+
 ### 5.4 CMEK and Location Gotchas
 
 - If the operator sets `bigquery_kms_key_name`, Stage 01 grants `roles/cloudkms.cryptoKeyEncrypterDecrypter` to the BigQuery service agent. IAM propagation can take about 60 seconds. If the first `terraform apply` fails to create a dataset with a Cloud KMS permission error, wait and run `terraform apply` once more.
 - The KMS key location must equal the dataset location (`bigquery_location`, or `region` when empty). A Terraform precondition stops the plan when they differ.
-- If the operator sets `billing_export_table_fqn`, `billing_export_location` must equal the dataset location. A cross-location view fails at apply time.
+- When updating active models in `compat.yaml` or `packs/*/compat.yaml`, also update `core-gcp-fde/data/model-pricing.yaml` with verified public Vertex AI list prices so the L0 rate-card parity test (`INV-25`) passes.

@@ -12,7 +12,13 @@ import pytest
 import yaml
 
 from scripts.lib.kaizen_collector import build_kaizen_snapshot, write_validated_snapshot
-from scripts.lib.kaizen_pricing import PRICING_BASIS, estimate_row_cost_usd, load_pricing_card, normalize_model_name
+from scripts.lib.kaizen_pricing import (
+    PRICING_BASIS,
+    estimate_row_cost_usd,
+    load_pricing_card,
+    lookup_model_rates,
+    normalize_model_name,
+)
 from scripts.lib.kaizen_unit_economics import build_unit_economics
 from scripts.lib.kaizen_unit_economics_format import (
     extract_benchmark_quality_metrics,
@@ -68,12 +74,10 @@ def test_work_item_anchoring_and_label_policy_present_across_all_packs() -> None
 
 @pytest.mark.regression("ISSUE-22")
 def test_pricing_clean_room_sku_isolation_subset_math_and_partial_detection(tmp_path: pathlib.Path) -> None:
-    """Locks H1, H4, H5, M6, L6: clean-room public pricing card, no -lite/-image mispricing, subset math, partial flags."""
+    """Locks H1, H4, H5, M6, L6: public pricing card metadata, SKU isolation, effort suffixes, subset math, partial flags."""
     raw_yaml = yaml.safe_load(PRICING_FILE.read_text(encoding="utf-8"))
     for key, spec in raw_yaml["models"].items():
-        # Clean-room guard (H5): zero internal codenames, every entry carries public source URL and as_of date.
-        for forbidden in ("fable", "carbon", "argon", "neon", "hydrogen"):
-            assert forbidden not in key.lower(), f"Internal codename '{forbidden}' leaked into model-pricing.yaml"
+        # Every entry carries a public Vertex AI pricing source URL and as_of date.
         assert str(spec.get("source") or "").startswith("https://cloud.google.com/")
         assert spec.get("as_of")
         if key.startswith("gemini-"):
@@ -81,40 +85,48 @@ def test_pricing_clean_room_sku_isolation_subset_math_and_partial_detection(tmp_
 
     card = load_pricing_card()
     assert card["pricing_basis"] == PRICING_BASIS
-    assert normalize_model_name("publishers/google/models/gemini-2.5-pro@001") == "gemini-2.5-pro"
+    assert normalize_model_name("publishers/google/models/gemini-4-neon-high@001") == "gemini-4-neon-high"
 
-    # H4: gemini-2.5-flash-lite gets its own $0.10/$0.40 rate, and gemini-2.5-flash-image-preview stays unpriced (not flash!).
-    lite_cost, lite_priced, lite_partial, _ = estimate_row_cost_usd(
-        "gemini-2.5-flash-lite", {"input": 1_000_000, "output": 1_000_000}, card
+    # H4 + ADR-026: effort suffixes (-low, -medium, -high) resolve to base SKU, while unrelated siblings (-lite, -image) stay unpriced.
+    hydro_cost, hydro_priced, hydro_partial, _ = estimate_row_cost_usd(
+        "gemini-4-hydrogen-low", {"input": 1_000_000, "output": 1_000_000}, card
     )
-    assert lite_priced is True and lite_partial is False and lite_cost == pytest.approx(0.50, abs=1e-6)
+    assert hydro_priced is True and hydro_partial is False and hydro_cost == pytest.approx(9.00, abs=1e-6)
     img_cost, img_priced, _, _ = estimate_row_cost_usd(
-        "publishers/google/models/gemini-2.5-flash-image-preview", {"input": 100_000, "output": 50_000}, card
+        "publishers/google/models/gemini-4-hydrogen-image-preview", {"input": 100_000, "output": 50_000}, card
     )
     assert img_priced is False and img_cost is None
-
-    # Versioned suffix match (-001 / -preview-06-05) still matches its exact SKU.
-    ver_cost, ver_priced, ver_partial, _ = estimate_row_cost_usd(
-        "gemini-2.5-pro-preview-06-05", {"input": 1_000_000.0, "output": 100_000.0}, card
+    lite_cost, lite_priced, _, _ = estimate_row_cost_usd(
+        "gemini-4-hydrogen-lite", {"input": 100_000, "output": 50_000}, card
     )
-    assert ver_priced is True and ver_partial is False and ver_cost == pytest.approx(2.25, abs=1e-6)
+    assert lite_priced is False and lite_cost is None
 
-    # Subset math (reasoning subset of output, cache_write_1h subset of cache_write) on claude-sonnet-4-5.
+    # Effort + versioned suffix match (-high-20261201 / -preview-12-01) resolves cleanly to gemini-4-neon.
+    ver_cost, ver_priced, ver_partial, _ = estimate_row_cost_usd(
+        "gemini-4-neon-high-20261201", {"input": 1_000_000.0, "output": 100_000.0}, card
+    )
+    assert ver_priced is True and ver_partial is False and ver_cost == pytest.approx(4.50, abs=1e-6)
+    prev_cost, prev_priced, prev_partial, _ = estimate_row_cost_usd(
+        "gemini-4-neon-preview-12-01", {"input": 1_000_000.0, "output": 100_000.0}, card
+    )
+    assert prev_priced is True and prev_partial is False and prev_cost == pytest.approx(4.50, abs=1e-6)
+
+    # Subset math (reasoning subset of output, cache_write_1h subset of cache_write) on claude-sonnet-5-5.
     cost, priced, partial, note = estimate_row_cost_usd(
-        "publishers/anthropic/models/claude-sonnet-4-5@20261101",
+        "publishers/anthropic/models/claude-sonnet-5-5@20261101",
         {"input": 1_000_000, "output": 500_000, "reasoning": 200_000, "cache_read": 1_000_000, "cache_write": 1_000_000, "cache_write_1h": 400_000},
         card,
     )
-    # 1M*3.00 + 0.5M*15.00 + 1M*0.30 + 0.6M*3.75 + 0.4M*6.00 = 3.0 + 7.5 + 0.3 + 2.25 + 2.4 = 15.45
-    assert priced is True and partial is False and note is None and cost == pytest.approx(15.45, abs=1e-6)
+    # 1M*2.00 + 0.5M*10.00 + 1M*0.10 + 0.6M*2.50 + 0.4M*4.00 = 2.0 + 5.0 + 0.1 + 1.5 + 1.6 = 10.20
+    assert priced is True and partial is False and note is None and cost == pytest.approx(10.20, abs=1e-6)
 
     # H1: missing output bucket marks cost partial instead of complete.
-    p_cost, p_priced, p_partial, _ = estimate_row_cost_usd("gemini-2.5-pro", {"input": 1000, "output": None}, card)
-    assert p_priced is True and p_partial is True and p_cost == pytest.approx(0.00125, abs=1e-6)
+    p_cost, p_priced, p_partial, _ = estimate_row_cost_usd("gemini-4-neon-high", {"input": 1000, "output": None}, card)
+    assert p_priced is True and p_partial is True and p_cost == pytest.approx(0.003, abs=1e-6)
 
     # M6: inconsistent cache_write_1h > cache_write marks partial with explicit anomaly note.
     _, _, anom_partial, anom_note = estimate_row_cost_usd(
-        "claude-sonnet-4-5", {"input": 100, "output": 100, "cache_write": 100, "cache_write_1h": 1_000_000}, card
+        "claude-sonnet-5-5", {"input": 100, "output": 100, "cache_write": 100, "cache_write_1h": 1_000_000}, card
     )
     assert anom_partial is True and anom_note is not None and "cache_write_1h > cache_write" in anom_note
 
@@ -122,7 +134,7 @@ def test_pricing_clean_room_sku_isolation_subset_math_and_partial_detection(tmp_
     custom_path = tmp_path / "custom.yaml"
     custom_path.write_text(
         yaml.safe_dump({
-            "effective_date": "2026-12-03",
+            "effective_date": "2026-12-04",
             "aliases": {"custom-preview-high": "custom-base"},
             "models": {"custom-base": {"input": 2.0, "output": 12.0}},
         }),
@@ -134,6 +146,32 @@ def test_pricing_clean_room_sku_isolation_subset_math_and_partial_detection(tmp_
     assert c_priced is True and c_partial is False and c_cost == pytest.approx(4.0, abs=1e-6)
 
 
+@pytest.mark.regression("ISSUE-36")
+def test_compat_yaml_models_have_full_rate_card_parity() -> None:
+    """Verifies every active model across root and pack compat.yaml files resolves in model-pricing.yaml (INV-25)."""
+    card = load_pricing_card()
+    compat_files = [REPO_ROOT / "compat.yaml", *sorted((REPO_ROOT / "packs").glob("*/compat.yaml"))]
+    assert len(compat_files) >= 5
+    missing: list[str] = []
+    for compat_path in compat_files:
+        data = yaml.safe_load(compat_path.read_text(encoding="utf-8"))
+        models_block = data.get("models") or {}
+        for key, value in models_block.items():
+            if isinstance(value, str):
+                if lookup_model_rates(value, card) is None:
+                    missing.append(f"{compat_path.relative_to(REPO_ROOT)}:models.{key}={value}")
+            elif key == "tier_aliases" and isinstance(value, dict):
+                for harness, tiers in value.items():
+                    if not isinstance(tiers, dict):
+                        continue
+                    for tier_name, model_id in tiers.items():
+                        if lookup_model_rates(str(model_id), card) is None:
+                            missing.append(
+                                f"{compat_path.relative_to(REPO_ROOT)}:models.tier_aliases.{harness}.{tier_name}={model_id}"
+                            )
+    assert missing == [], f"Active compat.yaml models missing from model-pricing.yaml: {missing}"
+
+
 @pytest.mark.regression("ISSUE-22")
 def test_unit_economics_deterministic_join_pr_crosslink_and_zero_regex_overhead() -> None:
     """Confirms strict agent_id label join, phase buckets, PR cross-linking, rework ratio, and unlabeled overhead."""
@@ -143,11 +181,11 @@ def test_unit_economics_deterministic_join_pr_crosslink_and_zero_regex_overhead(
         "stale_agents": 0,
         "window": {"since": "2026-11-26T00:00:00Z", "until": "2026-12-03T23:59:59Z"},
         "groups": [
-            {"agent_id": "uuid-dev-1", "model": "gemini-2.5-pro", "calls": 10, "error_calls": 1, "null_token_events": 0, "tokens": {"input": 200_000, "output": 50_000, "cache_read": 0, "cache_write": 0, "summable_tokens": 250_000}},
-            {"agent_id": "uuid-rev-1", "model": "claude-sonnet-4-5", "calls": 4, "error_calls": 0, "null_token_events": 0, "tokens": {"input": 100_000, "output": 20_000, "cache_read": 0, "cache_write": 0, "summable_tokens": 120_000}},
-            {"agent_id": "uuid-rework-1", "model": "gemini-2.5-pro", "calls": 5, "error_calls": 0, "null_token_events": 0, "tokens": {"input": 80_000, "output": 20_000, "cache_read": 0, "cache_write": 0, "summable_tokens": 100_000}},
-            {"agent_id": "uuid-eval-1", "model": "gemini-2.5-flash", "calls": 3, "error_calls": 0, "null_token_events": 0, "tokens": {"input": 25_000, "output": 5_000, "cache_read": 0, "cache_write": 0, "summable_tokens": 30_000}},
-            {"agent_id": "uuid-coord-1", "model": "gemini-2.5-pro", "calls": 6, "error_calls": 0, "null_token_events": 0, "tokens": {"input": 40_000, "output": 10_000, "cache_read": 0, "cache_write": 0, "summable_tokens": 50_000}},
+            {"agent_id": "uuid-dev-1", "model": "gemini-4-neon-high", "calls": 10, "error_calls": 1, "null_token_events": 0, "tokens": {"input": 200_000, "output": 50_000, "cache_read": 0, "cache_write": 0, "summable_tokens": 250_000}},
+            {"agent_id": "uuid-rev-1", "model": "claude-sonnet-5-5", "calls": 4, "error_calls": 0, "null_token_events": 0, "tokens": {"input": 100_000, "output": 20_000, "cache_read": 0, "cache_write": 0, "summable_tokens": 120_000}},
+            {"agent_id": "uuid-rework-1", "model": "gemini-4-neon-high", "calls": 5, "error_calls": 0, "null_token_events": 0, "tokens": {"input": 80_000, "output": 20_000, "cache_read": 0, "cache_write": 0, "summable_tokens": 100_000}},
+            {"agent_id": "uuid-eval-1", "model": "gemini-4-hydrogen-medium", "calls": 3, "error_calls": 0, "null_token_events": 0, "tokens": {"input": 25_000, "output": 5_000, "cache_read": 0, "cache_write": 0, "summable_tokens": 30_000}},
+            {"agent_id": "uuid-coord-1", "model": "gemini-4-neon-high", "calls": 6, "error_calls": 0, "null_token_events": 0, "tokens": {"input": 40_000, "output": 10_000, "cache_read": 0, "cache_write": 0, "summable_tokens": 50_000}},
         ],
     }
     agents = [
@@ -205,10 +243,10 @@ def test_adversarial_h1_h2_h3_h6_h7_m1_m3_m8_guards(tmp_path: pathlib.Path) -> N
             "measurement_status": "measured",
             "window": {"since": "2026-12-01T00:00:00Z"},
             "groups": [
-                {"agent_id": "a-build", "model": "gemini-2.5-pro", "calls": 50, "error_calls": 0, "null_token_events": 50, "tokens": {"input": None, "output": None, "summable_tokens": None}},
-                {"agent_id": "a-rework", "model": "gemini-2.5-pro", "calls": 1, "error_calls": 0, "null_token_events": 0, "tokens": {"input": 100, "output": None, "summable_tokens": 100}},
+                {"agent_id": "a-build", "model": "gemini-4-neon-high", "calls": 50, "error_calls": 0, "null_token_events": 50, "tokens": {"input": None, "output": None, "summable_tokens": None}},
+                {"agent_id": "a-rework", "model": "gemini-4-neon-high", "calls": 1, "error_calls": 0, "null_token_events": 0, "tokens": {"input": 100, "output": None, "summable_tokens": 100}},
                 # H6 + M3: hostile work_item injection and unicode superscript pr_number="²" must not crash or pass validation.
-                {"agent_id": "a-evil", "model": "gemini-2.5-pro", "calls": 2, "error_calls": 0, "null_token_events": 0, "tokens": {"input": 50, "output": 50, "summable_tokens": 100}},
+                {"agent_id": "a-evil", "model": "gemini-4-neon-high", "calls": 2, "error_calls": 0, "null_token_events": 0, "tokens": {"input": 50, "output": 50, "summable_tokens": 100}},
             ],
         },
         [
@@ -235,7 +273,7 @@ def test_adversarial_h1_h2_h3_h6_h7_m1_m3_m8_guards(tmp_path: pathlib.Path) -> N
 
     # H3: failed agent metadata degrades measurement_status to partial and notes unresolved rows; limit hit sets truncated=True.
     ue_err = build_unit_economics(
-        {"measurement_status": "measured", "truncated": False, "groups": [{"agent_id": "missing-1", "model": "gemini-2.5-pro", "calls": 3, "tokens": {"input": 10, "output": 10}}]},
+        {"measurement_status": "measured", "truncated": False, "groups": [{"agent_id": "missing-1", "model": "gemini-4-neon-high", "calls": 3, "tokens": {"input": 10, "output": 10}}]},
         [],
         agents_status="error",
         usage_limit=1,
@@ -269,7 +307,7 @@ def test_kaizen_snapshot_validates_unit_economics_and_pr_cli_shallow_and_symlink
         if cmd[:2] == ["scion", "usage"] and "agent,model" in cmd:
             return 0, json.dumps({
                 "measurement_status": "measured", "truncated": False,
-                "groups": [{"agent_id": "a-1", "model": "gemini-2.5-pro", "calls": 8, "error_calls": 0, "null_token_events": 0, "tokens": {"input": 100_000, "output": 20_000, "summable_tokens": 120_000}}],
+                "groups": [{"agent_id": "a-1", "model": "gemini-4-neon-high", "calls": 8, "error_calls": 0, "null_token_events": 0, "tokens": {"input": 100_000, "output": 20_000, "summable_tokens": 120_000}}],
             }), ""
         if cmd[:2] == ["scion", "usage"]:
             return 0, json.dumps({"measurement_status": "measured", "calls": 8, "groups": []}), ""

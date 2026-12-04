@@ -2,7 +2,7 @@
 # Uses additive IAM bindings only and supports 1-project, 2-project, or 3-project customer topologies.
 
 terraform {
-  required_version = ">= 1.6.0"
+  required_version = ">= 1.7.0"
 
   required_providers {
     google = {

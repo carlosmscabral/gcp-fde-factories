@@ -153,10 +153,24 @@ def render_blueprint_markdown(summary: dict[str, Any]) -> str:
     if rm["disabled"]:
         lines.append(f"- **Disabled Roles ({len(rm['disabled'])}):** {', '.join(_md_code(d['role']) for d in rm['disabled'])}")
 
+    tb = cl.get("token_budgets") if isinstance(cl.get("token_budgets"), dict) else {}
+    daily_cap = tb.get("project_daily_tokens")
+    monthly_cap = tb.get("project_monthly_tokens")
+    daily_txt = f"{daily_cap:,}" if isinstance(daily_cap, int) and daily_cap > 0 else "unlimited"
+    monthly_txt = f"{monthly_cap:,}" if isinstance(monthly_cap, int) and monthly_cap > 0 else "unlimited"
+    tb_action = _strip_unsafe_chars(tb.get("action") or "pause_new")
+    tb_unmeasured = _strip_unsafe_chars(tb.get("unmeasured_harness_policy") or "allow")
+    tb_reset = _strip_unsafe_chars(tb.get("reset_window") or "00:00 UTC (21:00 BRT)")
+    usd_note = cl.get("usd_pricing_disclosure") or (
+        "All USD figures in PR comments, Kaizen snapshots, and BigQuery analytics are public Vertex AI list-price estimates only and are not Cloud Billing invoices (ADR-026)."
+    )
+
     lines.extend([
         "",
         "## 4. Cost Controls, Limits, Intake, and Schedules",
         f"- **Agent Limits:** `max_duration={_strip_unsafe_chars(lim['default_max_duration'])}` | `max_turns={_strip_unsafe_chars(lim['default_max_turns'])}` | `max_model_calls={_strip_unsafe_chars(lim['default_max_model_calls'])}` | `auto_suspend_idle={str(lim['auto_suspend_idle']).lower()}`",
+        f"- **Scion Native Token Budgets (`ADR-026`):** `daily={daily_txt}` | `monthly={monthly_txt}` | `action={tb_action}` | `unmeasured={tb_unmeasured}` (resets `{tb_reset}`)",
+        f"- **USD Estimate Disclosure:** {_md_cell(usd_note)}",
     ])
     if cl["shared_hub_limits_warning"]:
         lines.append(f"- **Shared-Hub Warning:** {_md_cell(cl['shared_hub_limits_warning'])}")
