@@ -35,23 +35,25 @@ def test_handwritten_docs_and_docs_site_match_ledger_adr_and_inv_counts() -> Non
 
     adr_files = sorted((REPO_ROOT / "docs/adr").glob("ADR-[0-9][0-9][0-9]-*.md"))
     adr_count = len(adr_files)
-    latest_adr = f"ADR-{adr_count:03d}"
+    assert adr_files, "Expected active ADR-*.md files in docs/adr/."
+    latest_adr = adr_files[-1].name[:7]
 
     inv_text = (REPO_ROOT / "docs/INVARIANTS.md").read_text(encoding="utf-8")
     inv_ids = sorted(set(re.findall(r"^### (INV-\d+)\b", inv_text, flags=re.MULTILINE)))
     inv_count = len(inv_ids)
-    latest_inv = f"INV-{inv_count:02d}"
+    assert inv_ids, "Expected active INV-NN headings in docs/INVARIANTS.md."
+    latest_inv = inv_ids[-1]
 
-    # Verify root READMEs stay aligned on ADR, INV, latest Q-NN, and total campaign counts.
+    # Verify root READMEs stay aligned on active ADR, INV, latest Q-NN, and total campaign counts.
     readme_pt = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
     readme_en = (REPO_ROOT / "README.en.md").read_text(encoding="utf-8")
-    assert f"{adr_count} Architecture Decision Records (`ADR-001`–`{latest_adr}`)" in readme_pt
-    assert f"{inv_count} Invariantes Arquiteturais (`INV-01`–`{latest_inv}`)" in readme_pt
+    assert f"{adr_count} Architecture Decision Records ativos (`ADR-001`–`{latest_adr}`)" in readme_pt
+    assert f"{inv_count} Invariantes Arquiteturais ativos (`INV-01`–`{latest_inv}`)" in readme_pt
     assert f"`Q-01`–`{latest_q}`" in readme_pt
     assert f"{total_runs} campanhas live" in readme_pt
 
-    assert f"{adr_count} Architecture Decision Records (`ADR-001`–`{latest_adr}`)" in readme_en
-    assert f"{inv_count} Architectural Invariants (`INV-01`–`{latest_inv}`)" in readme_en
+    assert f"{adr_count} active Architecture Decision Records (`ADR-001`–`{latest_adr}`)" in readme_en
+    assert f"{inv_count} active Architectural Invariants (`INV-01`–`{latest_inv}`)" in readme_en
     assert f"`Q-01`–`{latest_q}`" in readme_en
     assert f"{total_runs} live GCP campaigns" in readme_en
 
@@ -63,6 +65,8 @@ def test_handwritten_docs_and_docs_site_match_ledger_adr_and_inv_counts() -> Non
     guide = (REPO_ROOT / "docs/AGENT_AUTHORING_AND_OPERATIONS.md").read_text(encoding="utf-8")
     assert f"`Q-01`–`{latest_q}`" in guide
     assert f"**{total_runs} campanhas reais**" in guide
+    assert f"{inv_count} Invariantes ativos" in guide
+    assert f"{adr_count} ADRs ativos" in guide
 
     # Verify hand-written docs-site MDX pages that sync-guide.mjs does not overwrite.
     index_mdx = (REPO_ROOT / "docs-site/src/content/docs/index.mdx").read_text(encoding="utf-8")
@@ -70,8 +74,8 @@ def test_handwritten_docs_and_docs_site_match_ledger_adr_and_inv_counts() -> Non
     assert f"Q-01–{latest_q}" in index_mdx
 
     ref_mdx = (REPO_ROOT / "docs-site/src/content/docs/referencia/guias-e-adrs.mdx").read_text(encoding="utf-8")
-    assert f"{adr_count} Architecture Decision Records" in ref_mdx
-    assert f"{inv_count} Invariantes" in ref_mdx
+    assert f"{adr_count} Architecture Decision Records ativos" in ref_mdx
+    assert f"{inv_count} Invariantes Arquiteturais ativos" in ref_mdx
     assert f"`ADR-001`–`{latest_adr}`" in ref_mdx
     assert f"`INV-01`–`{latest_inv}`" in ref_mdx
     assert f"Q-01–{latest_q}" in ref_mdx

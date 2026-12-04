@@ -111,7 +111,7 @@ Consolidated output shown at the **HARD GATE** before writing any file to `payme
 </details>
 
 > [!TIP]
-> **Want to walk through a complete end-to-end session?** Check the worked example on the **[Docs Site](https://carlosmscabral.github.io/gcp-fde-factories/plataforma/onboarding-ai-agent/)** or in **[Chapter 11 of the Didactic Guide](docs/AGENT_AUTHORING_AND_OPERATIONS.md#capítulo-11--como-um-usuário-configura-e-opera-uma-fábrica-usando-um-ai-coding-agent)**.
+> **Want to walk through a complete end-to-end session?** Check the worked example on the **[Docs Site](https://carlosmscabral.github.io/gcp-fde-factories/plataforma/onboarding-ai-agent/)** or in **[Chapter 6 of the Didactic Guide](docs/AGENT_AUTHORING_AND_OPERATIONS.md#capítulo-6--como-um-usuário-configura-e-opera-uma-fábrica-usando-um-ai-coding-agent)**.
 
 ---
 
@@ -207,7 +207,7 @@ Idle agents run with `auto_suspend_idle: true`, the **External Delta Watcher** p
 | Resource | Description |
 | :--- | :--- |
 | **[📖 Docs Site (Astro Starlight)](https://carlosmscabral.github.io/gcp-fde-factories/)** | Searchable documentation site (`docs-site/`) published on GitHub Pages with guides, ADRs, Invariants, and 17 diagrams/UI mockups (PT-BR). |
-| **[🎓 Full Didactic Guide (0 → 100)](docs/AGENT_AUTHORING_AND_OPERATIONS.md)** | Single-file edition (12 chapters + 16 diagrams): Scion fundamentals, agent X-ray (`dev-pix`), Split-SA security, AI Coding Agent onboarding, and Day 2 (PT-BR). |
+| **[🎓 Full Didactic Guide (0 → 100)](docs/AGENT_AUTHORING_AND_OPERATIONS.md)** | Single-file edition (7 chapters with direct official Scion pointers): fundamentals, Scion quick-map + FDE deltas, Split-SA security, AI Coding Agent onboarding, and Day 2 (PT-BR). |
 | **[🛠️ Hands-On Walkthrough (Zero → `$0` Teardown)](docs/HANDS_ON_WALKTHROUGH.md)** | Step-by-step live GCP guide for `generic`, `adk`, and `gecx`, paired with `./scripts/hands-on-walkthrough.sh`. |
 | **[🏢 Platform Hub Setup (`1 Hub → N Factories`)](docs/PLATFORM_HUB_SETUP.md)** | Phase A (`platform-init`, 1×) vs. Phase B (`apply`, N×) separation, `fde-factory prereqs`/`doctor`, and multi-factory isolation on a shared Hub. |
 | **[🔄 Upgrades, Upstream Bump & Distillation](docs/UPGRADE_AND_MAINTENANCE.md)** | `fde-factory bump` (single root `compat.yaml`), weekly Drift Watch (`09:00 BRT`), two-stage promotion (`L0`–`L3`), and Kaizen `[CATALOG-CANDIDATE]` distillation. |
@@ -217,8 +217,8 @@ Idle agents run with `auto_suspend_idle: true`, the **External Delta Watcher** p
 | Resource | Description |
 | :--- | :--- |
 | **[🔐 Landing Zone & Org Policies](docs/CUSTOMER_LANDING_ZONE_REQUIREMENTS.md)** | 3/2/1-project topologies, API matrix, 12 Custom Roles, 13 Split-SA identities, `fde-factory prereqs`, and [Enterprise Checklist](deploy/ENTERPRISE_PREREQUISITES.md). |
-| **[📐 26 Architecture Decision Records (`ADR-001`–`ADR-026`)](docs/adr/README.md)** | Traceable decisions across IAM, Vertex AI, native ADK, Wave-2 onboarding, Delta Watcher, container lockdown, upstream-first FinOps, the `L0`–`L3` pyramid (`ADR-022`), per-PR cost estimation (`ADR-023`), BigQuery roadmap deferral (`ADR-024`), the zero-hardcode cross-vendor/cross-model premise (`ADR-025`), and native Scion Token Budgets (`ADR-026`). |
-| **[⚖️ 25 Architectural Invariants (`INV-01`–`INV-25`)](docs/INVARIANTS.md)** | Verifiable contracts linking ADRs, enforcing code paths, and automated domain test suites. |
+| **[📐 12 active Architecture Decision Records (`ADR-001`–`ADR-026`)](docs/adr/README.md)** | Consolidated architectural decisions (with full historical ID lineage) covering offline kits, 3-stage deploy, Zero-PII Split-SA + `INV-18`, Verdict Gate + Janitor, closed-loop Kaizen, clean-room, native ADK (`ADR-014`), Delta Watcher (`ADR-018`), unified `factory.yaml` onboarding (`ADR-019`), `L0`–`L3` pyramid (`ADR-022`), zero-hardcode `cross-vendor` routing (`ADR-025`), and native Scion Token Budgets + estimated FinOps (`ADR-026`). |
+| **[⚖️ 12 active Architectural Invariants (`INV-01`–`INV-25`)](docs/INVARIANTS.md)** | Non-negotiable platform contracts linking active ADRs, enforcing code paths, and automated domain test suites (plus optional conventions and lineage). |
 | **[🏔️ Tiered Qualification & Hillclimbing (`Q-01`–`Q-06`)](docs/HILLCLIMBING_CHARTER.md)** | `L0`–`L3` pyramid, `$0` `L1` smoke (`scripts/ci-l1-smoke.sh`), `S1`–`S6` Freshness Matrix (`6/6 FRESH`), Phase 2 benchmarks (`canaries/benchmarks/tasks.yaml`: `BM-ADK-01` and `BM-GENERIC-01` Pass@1 in live `cross-vendor` Gemini + Claude Opus 5.5 mode), and 6 live GCP campaigns with `$0` residual ([Qualification Status `S1`–`S6`](docs/QUALIFICATION_STATUS.md)). |
 | **[🧪 Contributing & Local Validation (`CONTRIBUTING.md`)](CONTRIBUTING.md)** | Local `uv` + `build.sh` setup, offline test suite execution, offline Release Kit packaging, and local Docs Site build. |
 | **Repository Layers** | [`core-gcp-fde/`](core-gcp-fde/README.md) · [`deploy/`](deploy/README.md) · [`schemas/`](schemas/README.md) · [`canaries/`](canaries/README.md) · [`docs/specs/`](docs/specs/SPEC_KAIZEN_AND_BROWNFIELD_ONBOARDING.md) |

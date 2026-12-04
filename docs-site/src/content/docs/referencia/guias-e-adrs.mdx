@@ -1,6 +1,6 @@
 ---
 title: ADRs, Invariantes & Dashboards Interativos
-description: Índice direto para os 26 Architecture Decision Records, 25 Invariantes, pirâmide L0-L3, guias operacionais de provisionamento GCP e páginas HTML interativas.
+description: Índice direto para os 12 Architecture Decision Records ativos, 12 Invariantes de plataforma, pirâmide L0-L3, guias operacionais de provisionamento GCP e páginas HTML interativas.
 ---
 
 import { CardGrid, LinkCard } from '@astrojs/starlight/components';
@@ -33,9 +33,9 @@ import { CardGrid, LinkCard } from '@astrojs/starlight/components';
 
 ## Governança Formal (`INV-01`–`INV-25` & `ADR-001`–`ADR-026`)
 
-- **[25 Invariantes Arquiteturais (`docs/INVARIANTS.md`)](https://github.com/carlosmscabral/gcp-fde-factories/blob/main/docs/INVARIANTS.md):** contratos verificáveis ligando regras de segurança/isolamento aos caminhos de código e testes automatizados por domínio.
-- **[Índice Completo de ADRs (`docs/adr/README.md`)](https://github.com/carlosmscabral/gcp-fde-factories/blob/main/docs/adr/README.md):**
-  - `ADR-001`–`ADR-005`: 4 camadas & vendoring, deploy em 3 estágios, Split-SA Zero-PII, Release Kits offline e Verdict Gate anti-falsificação.
-  - `ADR-006`–`ADR-010`: Roteamento Vertex AI semântico, Kaizen closed-loop, onboarding brownfield, ADK Dockerfile-first e hardening do Scion.
-  - `ADR-011`–`ADR-015`: Clean-room público, Hillclimbing live, ADC quota cross-project (`GOOGLE_CLOUD_QUOTA_PROJECT`), `agents-cli` nativo e validadores de contrato.
-  - `ADR-016`–`ADR-026`: `packs/generic` & Knowledge Plane, delegação Coordinator SA + Sandbox Builder, External Delta Watcher (`M3.7`), Wave 2 `factory.yaml` / multi-fábrica, lockdown CVE de containers, Tokenomics + Scheduled Janitor, Pirâmide `L0`–`L3` + Matriz `S1`–`S6` (`ADR-022`), Ancoragem em Work-Item & Tokenomics por PR (`ADR-023`), Plano Analítico BigQuery opt-in com SA escritora dedicada (`ADR-024`), viés `cross-vendor` (zero hardcode de modelos) com gate fail-closed de família de modelo e preflight `$0` de Claude (`ADR-025`) e Token Budgets nativos do Scion + rate card atual + FinOps estimado (`ADR-026`).
+- **[12 Invariantes Arquiteturais ativos (`docs/INVARIANTS.md`)](https://github.com/carlosmscabral/gcp-fde-factories/blob/main/docs/INVARIANTS.md):** contratos verificáveis de plataforma ligando regras de segurança/isolamento aos caminhos de código e testes automatizados por domínio (com seção dedicada de convenções opcionais e linhagem de IDs consolidados).
+- **[12 Architecture Decision Records ativos (`docs/adr/README.md`)](https://github.com/carlosmscabral/gcp-fde-factories/blob/main/docs/adr/README.md):**
+  - `ADR-001`, `ADR-002`, `ADR-003`: 4 camadas & Release Kits offline com supply chain pinado, deploy em 3 estágios e Custom Roles Zero-PII + Split-SA + delegação Coordinator + Zero-Silent-403 (`INV-18`).
+  - `ADR-005`, `ADR-007`, `ADR-011`: Verdict Gate anti-falsificação + Janitor efêmero/agendado, motor Kaizen closed-loop (`0` tokens) e clean-room público + redação de segredos.
+  - `ADR-014`, `ADR-018`, `ADR-019`: `packs/adk` nativo `agents-cli` Dockerfile-first, External Delta Watcher privado (`INV-19`) e onboarding brownfield unificado `factory.yaml` + `packs/generic` + `1 Hub → N Factories` + linter estrito de Dockerfile.
+  - `ADR-022`, `ADR-025`, `ADR-026`: pirâmide `L0`–`L3` + matriz `S1`–`S6` (`ADR-022`), roteamento Vertex AI `cross-vendor` zero-hardcode com gate fail-closed de família (`ADR-025`) e Token Budgets nativos do Scion + custo estimado por PR + roadmap BigQuery adiado (`ADR-026`).

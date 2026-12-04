@@ -1,7 +1,7 @@
 # ADR-007: Closed-Loop Zero-Token Kaizen Engine
 
 - **Status:** Accepted
-- **Date:** 2026-11-23
+- **Date:** 2026-11-23 (Updated: 2026-12-04)
 - **Invariants:** [INV-11](../INVARIANTS.md#inv-11-zero-token-kaizen-collection-and-human-gated-prs)
 
 ## Context

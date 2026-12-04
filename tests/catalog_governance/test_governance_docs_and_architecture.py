@@ -62,15 +62,28 @@ def test_every_adr_in_readme_exists_and_is_git_tracked() -> None:
 
 
 def test_invariants_and_adr_bidirectional_consistency() -> None:
-    """Confirms every INV-01..INV-25 row links to an existing ADR file."""
+    """Confirms curated active platform invariants and active ADRs cross-reference existing files bidirectionally."""
     inv_text = INVARIANTS_MD.read_text(encoding="utf-8")
-    inv_ids = set(re.findall(r"\bINV-(\d{2})\b", inv_text))
-    expected_ids = {f"{n:02d}" for n in range(1, 26)}
-    assert expected_ids.issubset(inv_ids), f"Missing invariants in docs/INVARIANTS.md: {sorted(expected_ids - inv_ids)}"
+    active_inv_ids = set(re.findall(r"^### (INV-\d{2}):", inv_text, flags=re.MULTILINE))
+    expected_active = {
+        "INV-01", "INV-03", "INV-04", "INV-07", "INV-11", "INV-12",
+        "INV-15", "INV-16", "INV-18", "INV-19", "INV-24", "INV-25",
+    }
+    assert expected_active.issubset(active_inv_ids), (
+        f"Missing active invariants in docs/INVARIANTS.md: {sorted(expected_active - active_inv_ids)}"
+    )
 
     referenced_adrs = set(ADR_FILE_RE.findall(inv_text))
     missing_adrs = sorted(name for name in referenced_adrs if not (ADR_DIR / name).is_file())
     assert missing_adrs == [], f"docs/INVARIANTS.md links missing ADRs: {missing_adrs}"
+
+    # Confirm every active ADR's Invariants header references active platform invariants only.
+    for adr_path in sorted(ADR_DIR.glob("ADR-*.md")):
+        adr_head = "\n".join(adr_path.read_text(encoding="utf-8").splitlines()[:8])
+        linked_invs = set(re.findall(r"\[(INV-\d{2})\]\(\.\./INVARIANTS\.md#", adr_head))
+        assert linked_invs, f"{adr_path.name} must link at least one active invariant in its header."
+        unknown = sorted(linked_invs - active_inv_ids)
+        assert unknown == [], f"{adr_path.name} links non-active invariant(s): {unknown}"
 
 
 def test_adr_and_invariant_backtick_paths_exist() -> None:
@@ -144,11 +157,12 @@ def test_scripts_lib_has_zero_import_cycles() -> None:
 @pytest.mark.regression("HC-04")
 @pytest.mark.regression("HC-05")
 def test_enterprise_prerequisites_documents_drs_shielded_and_partner_models() -> None:
-    """Verifies HC02/HC04/HC05: ENTERPRISE_PREREQUISITES documents DRS, Shielded VMs, partner models, and ADR-013 STE100."""
+    """Verifies HC02/HC04/HC05: ENTERPRISE_PREREQUISITES documents DRS, Shielded VMs, partner models, and consolidated ADR-003."""
     prereqs = REPO_ROOT / "deploy/ENTERPRISE_PREREQUISITES.md"
-    adr13 = REPO_ROOT / "docs/adr/ADR-013-cross-project-adc-quota-and-sandbox-runtime-sa.md"
+    adr03 = REPO_ROOT / "docs/adr/ADR-003-zero-pii-custom-roles-and-split-sa-isolation.md"
     assert prereqs.is_file()
-    assert adr13.is_file()
+    assert adr03.is_file()
+    assert "GOOGLE_CLOUD_QUOTA_PROJECT" in adr03.read_text(encoding="utf-8")
 
     doc = prereqs.read_text(encoding="utf-8")
     assert "constraints/iam.allowedPolicyMemberDomains" in doc

@@ -1,37 +1,43 @@
-# ADR-022: Tiered Qualification Matrix (L0-L3) and Shift-Left CI
+# ADR-022: Tiered Qualification Matrix (`L0`-`L3`), Shift-Left CI, and Verified Teardown
 
-- **Status:** Accepted (amends [ADR-012](ADR-012-functional-hillclimbing-e2e-qualification.md))
-- **Date:** 2026-12-02
-- **Invariants:** [INV-16](../INVARIANTS.md#inv-16-functional-e2e-qualification-and-clean-teardown)
+- **Status:** Accepted (consolidates former ADR-012)
+- **Date:** 2026-12-02 (Consolidated: 2026-12-04)
+- **Invariants:** [INV-16](../INVARIANTS.md#inv-16-tiered-qualification-l0-l3-shift-left-l1-smoke-and-verified-teardown)
 
 ## Context
 
-After sixteen live Google Cloud qualification campaigns (`HC-01` through `HC-16`), core infrastructure reached 83.3% cold-start first-pass stability and 18/18 end-of-round pass consistency.
-Running all 18 `core_v1` gates and growing `additive_gates` in one monolithic live campaign creates three problems.
-First, container runtime regressions (such as `venv` PATH inheritance in login shells or shallow `/opt/*` container paths) escape to expensive live GCP campaigns instead of failing at `$0` in pull-request CI.
-Second, flat chronological files under `tests/test_*.py` mix regression locks across unrelated domains.
-Third, `core_v1` forces every live round to score all 18 gates even when a release campaign targets a subset of packs or topologies, while old suites silently go stale after Scion upgrades.
+Unit mocks alone miss live GCP IAM propagation, Scion Hub wiring, container PATH inheritance, and Vertex AI runtime escapes.
+At the same time, running every live gate monolithically on every change wastes cloud quota, lets container packaging bugs slip past pull-request CI, and lets untested Capability Suites go stale silently after Scion upgrades.
 
 ## Decision
 
-1. **Enforce a Four-Layer Qualification Pyramid (`L0`–`L3`):**
-   - **L0 (`$0`, every PR):** Fast hermetic pytest unit suites under domain packages (`tests/<domain>/test_*.py`), static schema checks, public sanitizer checks, and dashboard sync (`scripts/render-hillclimbing-report.py --check`) with optional coverage reporting (`./build.sh --test --cov`).
-   - **L1 (`$0`, every PR via `scripts/ci-l1-smoke.sh`):** Live `scion` CLI contract validation (`canaries/scion/check_cli_contract.py --live-scion` and `server start --help`) plus real container builds and non-root runtime smoke probes across `base`, `generic`, `adk`, `gecx`, and `delta-watcher`.
+1. **Enforce a Four-Layer Qualification Pyramid (`L0`-`L3`):**
+   - **L0 (`$0`, every PR):** Hermetic pytest unit suites organized into domain packages (`tests/<domain>/test_*.py`), static schema checks, public sanitizer checks, contract canaries, and `scripts/render-hillclimbing-report.py --check`.
+   - **L1 (`$0`, every PR via `scripts/ci-l1-smoke.sh`):** Live `scion` CLI contract validation (`canaries/scion/check_cli_contract.py --live-scion`) plus real container builds and non-root runtime smoke probes across `base`, `generic`, `adk`, `gecx`, and `delta-watcher`.
    - **L2 (low-cost ephemeral GCP, feature merges):** Targeted live GCP tests covering only the suites modified by a pull request.
-   - **L3 (ephemeral GCP matrix, release cuts):** Full qualification across stale suites in the six permanent Capability Suites (`S1`–`S6`) plus Phase 2 Quality Benchmark tasks (`pass@1`, first-pass Verdict rate, and review rounds).
-2. **Compact `tests/` into Eight Domain Packages:** Organize automated tests under `stage01_terraform/`, `stage02_runtime/`, `stage03_bootstrap/`, `onboarding/`, `pack_runtimes/`, `delta_watcher/`, `kaizen/`, and `catalog_governance/` with `@pytest.mark.regression("<ID>")` markers rather than chronological `test_hc*.py` files.
-3. **Adopt Ledger Schema v2 and Explicit `NOT_RUN` Reporting:** Define `schemas/qualification-run.schema.json` (`schema_version: "2"`) tracking `S1`–`S6` status (`PASS`, `PASS_WITH_FRICTION`, `PARTIAL`, `FAIL`, `NOT_RUN` with mandatory `reason` and suite-specific required check tokens) while keeping historical v1 lines `HC-01`–`HC-16` immutable in `docs/hillclimbing-runs.jsonl` and traceable via `HISTORICAL_V1_SUITES` evidence paths. Enforce `validate_v2_run()` automatically inside `load_ledger()` before rendering or `--check`.
-4. **Enforce Coverage Freshness & Regression Tracking (`scripts/lib/hillclimbing_matrix.py`):** Mark each suite `S1`–`S6` as `FRESH` only when verified on the pinned `compat.yaml` Scion version within 3 rounds without a subsequent failure, `REGRESSED` when the latest executed status is `FAIL` or `PARTIAL`, and `STALE` otherwise. Authorize Phase 2 agent Quality Benchmarks (`quality_metrics`) immediately alongside `S1`–`S6` release maintenance (superseding [ADR-012](ADR-012-functional-hillclimbing-e2e-qualification.md) Decision 3 deferral).
+   - **L3 (ephemeral GCP matrix, release cuts):** Full qualification across stale suites in the six permanent Capability Suites (`S1`-`S6`) plus Phase 2 Agent Quality Benchmarks (`canaries/benchmarks/tasks.yaml`: `pass@1`, first-pass Verdict rate, and review rounds).
+2. **Organize tests by domain with `@pytest.mark.regression("<ID>")` markers:**
+   - Place tests inside domain packages under `tests/` (`stage01_terraform/`, `stage02_runtime/`, `stage03_bootstrap/`, `onboarding/`, `pack_runtimes/`, `delta_watcher/`, `kaizen/`, `catalog_governance/`) rather than chronological `test_hc*.py` files.
+3. **Track active Schema v2 `Q-*` runs in a lean ledger and deterministic Markdown status page:**
+   - Validate every record in `docs/hillclimbing-runs.jsonl` against `schemas/qualification-run.schema.json` (`schema_version: "2"`) with explicit `NOT_RUN` reasons for skipped suites. Legacy v1 `HC-01`-`HC-16` records remain archived in `v0.8.0` GitHub Releases.
+   - Compute suite freshness (`FRESH`, `STALE`, `REGRESSED`) in `scripts/lib/hillclimbing_matrix.py` and render deterministic Markdown at `docs/QUALIFICATION_STATUS.md` via `scripts/render-hillclimbing-report.py` (synced into `docs-site`).
+4. **Enforce verified `$0` teardown and lock every live escape:**
+   - Every live GCP qualification run must delete all ephemeral projects, containers, and test repositories after collecting evidence and convert every live failure into a permanent `L0`/`L1` regression test.
 
 ## Consequences
 
-- Container packaging and Scion CLI regressions fail in GitHub Actions at `$0` before live GCP deployment.
-- Live GCP qualification campaigns focus cloud budget on changed features and stale `S1`–`S6` suites without false completeness claims.
-- Engineers navigate regression locks by domain architecture while keeping historical `HC-*` traceability through pytest markers.
+- Container packaging and Scion CLI regressions fail in GitHub Actions at `$0` before cloud spending.
+- Live GCP qualification focuses cloud budget on changed features and stale `S1`-`S6` suites without false completeness claims.
+- Qualification status stays lightweight, diffable in Markdown, and synced automatically with `docs-site`.
 
 ## Enforcement
 
-- `scripts/ci-l1-smoke.sh` and `.github/workflows/ci.yml`
-- `schemas/qualification-run.schema.json` and `scripts/lib/hillclimbing_matrix.py`
+- `docs/HILLCLIMBING_CHARTER.md`
+- `docs/QUALIFICATION_STATUS.md`
+- `scripts/ci-l1-smoke.sh`
+- `scripts/render-hillclimbing-report.py`
+- `scripts/lib/hillclimbing_matrix.py`
+- `schemas/qualification-run.schema.json`
+- `canaries/benchmarks/check_benchmark_catalog.py`
 - `tests/catalog_governance/test_governance_docs_and_architecture.py`
 - `tests/catalog_governance/test_qualification_dashboard.py`

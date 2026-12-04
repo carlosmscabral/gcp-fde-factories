@@ -135,10 +135,12 @@ def test_scheduled_janitor_terraform_and_adr021_invariants() -> None:
     assert "/opt/adk-factory/sandbox_janitor.py" in s2_jan
     assert "/opt/generic-factory/sandbox_janitor.py" in s2_jan
 
-    adr_text = (REPO_ROOT / "docs/adr/ADR-021-upstream-first-tokenomics-and-scheduled-janitor.md").read_text(
-        encoding="utf-8"
-    )
-    assert ";" not in adr_text
+    for adr_file in (
+        "docs/adr/ADR-005-anti-forgery-verdicts-and-janitor-teardown.md",
+        "docs/adr/ADR-026-native-scion-token-budgets-and-estimated-finops.md",
+    ):
+        adr_text = (REPO_ROOT / adr_file).read_text(encoding="utf-8")
+        assert ";" not in adr_text
 
 
 @pytest.mark.regression("ISSUE-36")

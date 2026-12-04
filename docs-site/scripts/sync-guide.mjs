@@ -30,81 +30,46 @@ const PAGE_SPEC = [
     endHeading: '# Bloco II —',
   },
   {
-    slug: 'scion/arquitetura',
-    title: 'Arquitetura Interna do Scion',
-    description: 'Control Plane (Hub) vs. Execução (Runtime Broker + Containers) e o que acontece nos 10 segundos após scion start.',
+    slug: 'scion/mapa-e-deltas',
+    title: 'Mapa Rápido do Scion & Deltas FDE',
+    description: 'Ponteiros diretos para os guias oficiais do Scion v0.4.0-preview.5, kit de sobrevivência CLI/tmux, roteamento semântico cross-vendor e pipeline seguro de Dockerfile.customer.',
     startHeading: '## Capítulo 4 —',
-    endHeading: '## Capítulo 5 —',
-  },
-  {
-    slug: 'scion/projetos-e-repos',
-    title: 'Projeto vs. Repositório, Escopos & Compartilhamento',
-    description: 'Projeto vs. Repo, Workspaces, setups Globais (Hub) vs. Por Projeto, precedência de env/secrets/IAM e como (e se devemos) compartilhar agentes entre projetos.',
-    startHeading: '## Capítulo 5 —',
-    endHeading: '## Capítulo 6 —',
-  },
-  {
-    slug: 'scion/agentes-templates-skills',
-    title: 'Agentes, Templates, Skills & CLI',
-    description: 'Anatomia de templates, as 4 origens de skills, isolamento de filesystem e mini-tutorial prático de CLI + tmux.',
-    startHeading: '## Capítulo 6 —',
-    endHeading: '## Capítulo 7 —',
-  },
-  {
-    slug: 'scion/anatomia-do-agente',
-    title: 'Anatomia de Um Agente (Raio-X)',
-    description: 'Raio-X de dev-pix: cadeia oficial de imagens upstream (ghcr.io/homebrew-scion), boot PID 1 com sciontool init, ordem de leitura e as 10 Platform Skills nativas.',
-    startHeading: '## Capítulo 7 —',
-    endHeading: '## Capítulo 8 —',
-  },
-  {
-    slug: 'scion/interfaces-e-primitivas',
-    title: 'Interfaces, Estados & Primitivas',
-    description: 'Web Dashboard via IAP (Console, Chat, Terminals), máquina de estados Phase x Activity, Decisions, Artifacts (Track Changes), Schedules e Delta Watcher.',
-    startHeading: '## Capítulo 8 —',
-    endHeading: '## Capítulo 9 —',
-  },
-  {
-    slug: 'scion/harnesses-modelos-docker',
-    title: 'Harnesses, Modelos & Imagens Customizadas',
-    description: 'Harness vs. Harness Config, roteamento Vertex AI, operação normal vs. customização nativa do Scion e pipeline de detecção/build Camada 3 (Dockerfile.customer e -tester).',
-    startHeading: '## Capítulo 9 —',
     endHeading: '# Bloco III —',
   },
   {
     slug: 'seguranca/modelo-de-seguranca',
     title: 'Segurança: 4 Eixos, Zero-Key & Split-SA',
     description: 'Os 4 Eixos Ortogonais, AK1 Kernel No-Escalation, emissão de tokens curtos sem chaves JSON (assign + Policy Troubleshooter) e matriz Split-SA no GCP.',
-    startHeading: '## Capítulo 10 —',
+    startHeading: '## Capítulo 5 —',
     endHeading: '# Bloco IV —',
   },
   {
     slug: 'plataforma/onboarding-ai-agent',
     title: 'Setup via AI Coding Agent (/grill-me)',
     description: 'Jornada completa passo a passo usando um AI Coding Agent + skill factory-onboard: scan <2s, /grill-me em 2 blocos, HARD GATE Blueprint Summary, emit e Stage 03 apply.',
-    startHeading: '## Capítulo 11 —',
-    endHeading: '## Capítulo 12 —',
+    startHeading: '## Capítulo 6 —',
+    endHeading: '## Capítulo 7 —',
   },
   {
     slug: 'plataforma/conceitos-e-packs',
     title: 'Conceitos, 3 Packs & Fluxo SEP',
     description: 'Arquitetura em 4 camadas (L0-L3), comparativo generic/adk/gecx, lean vs. full, topologias GCP e fluxo SEP supervisionado.',
-    startHeading: '## Capítulo 12 —',
-    endHeading: '### 12.3 Motor Kaizen',
+    startHeading: '## Capítulo 7 —',
+    endHeading: '### 7.3 Motor Kaizen',
   },
   {
     slug: 'plataforma/kaizen-na-pratica',
     title: 'Motor Kaizen & Unit Economics por PR',
-    description: 'Walkthrough completo na loja-pagamentos: coleta 0-token, atribuição de Tokenomics por PR (pr_unit_economics.py), verificação anti-reward-hacking, Escada de 4 Degraus e gate humano.',
-    startHeading: '### 12.3 Motor Kaizen',
-    endHeading: '### 12.4 Painel de Bolso',
+    description: 'Walkthrough completo na loja-pagamentos: coleta 0-token, atribuição de custo estimado por PR (pr_unit_economics.py), verificação anti-reward-hacking, Escada de 4 Degraus e gate humano.',
+    startHeading: '### 7.3 Motor Kaizen',
+    endHeading: '### 7.4 Painel de Bolso',
     promoteH4: true,
   },
   {
     slug: 'plataforma/operacao-e-triage',
     title: 'Operação & Triage Dia 2',
-    description: 'Painel de bolso do Dia 2, tabela empírica de troubleshooting (HC-01 a Q-02) e checklist de teardown bottom-up até $0.',
-    startHeading: '### 12.4 Painel de Bolso',
+    description: 'Painel de bolso do Dia 2, tabela empírica de troubleshooting, Token Budgets nativos e checklist de teardown bottom-up até $0.',
+    startHeading: '### 7.4 Painel de Bolso',
     endHeading: '# Apêndice A —',
   },
   {
@@ -211,7 +176,7 @@ function rewriteGuideLinksAndImages(markdown) {
     /\]\((gcp-factory-architectures\.html)\)/g,
     `](${BASE}/interactive/$1)`,
   );
-  text = text.replace(/\(veja o Capítulo 9\)/g, `([veja Harnesses & Docker](${BASE}/scion/harnesses-modelos-docker/))`);
+  text = text.replace(/\(veja o Capítulo (?:4|9)\)/g, `([veja o Mapa do Scion & Deltas](${BASE}/scion/mapa-e-deltas/))`);
 
   const internalMap = [
     ['HANDS_ON_WALKTHROUGH.md', `${BASE}/guias/hands-on-walkthrough/`],
@@ -274,7 +239,7 @@ function rewriteRelativeLinksToGitHub(markdown, sourceRel) {
 
 function stripLeadingSectionHeader(chunk) {
   const lines = chunk.trim().split('\n');
-  if (lines.length && /^#{1,3}\s+(Capítulo \d+|Apêndice A|12\.3|12\.4)/.test(lines[0])) {
+  if (lines.length && /^#{1,3}\s+(Capítulo \d+|Apêndice A|(?:7|12)\.3|(?:7|12)\.4)/.test(lines[0])) {
     lines.shift();
   }
   while (lines.length && (lines[0].trim() === '' || lines[0].trim() === '---')) {
@@ -298,6 +263,17 @@ function stripLeadingH1(markdown) {
 }
 
 const rawGuide = fs.readFileSync(guidePath, 'utf8');
+
+// Remove stale generated .md files inside managed guide folders before regenerating.
+for (const dirName of ['fundamentos', 'scion', 'seguranca', 'plataforma', 'guias']) {
+  const dirPath = path.join(contentRoot, dirName);
+  if (!fs.existsSync(dirPath)) continue;
+  for (const entry of fs.readdirSync(dirPath)) {
+    if (entry.endsWith('.md')) {
+      fs.unlinkSync(path.join(dirPath, entry));
+    }
+  }
+}
 
 for (const spec of PAGE_SPEC) {
   const startIdx = rawGuide.indexOf(spec.startHeading);

@@ -111,7 +111,7 @@ Trecho consolidado que o agente apresenta no **HARD GATE** antes de criar qualqu
 </details>
 
 > [!TIP]
-> **Quer ver a sessão inteira passo a passo?** Leia o walkthrough completo (`loja-pagamentos`) no **[Docs Site](https://carlosmscabral.github.io/gcp-fde-factories/plataforma/onboarding-ai-agent/)** ou no **[Capítulo 11 do Guia Didático](docs/AGENT_AUTHORING_AND_OPERATIONS.md#capítulo-11--como-um-usuário-configura-e-opera-uma-fábrica-usando-um-ai-coding-agent)**.
+> **Quer ver a sessão inteira passo a passo?** Leia o walkthrough completo (`loja-pagamentos`) no **[Docs Site](https://carlosmscabral.github.io/gcp-fde-factories/plataforma/onboarding-ai-agent/)** ou no **[Capítulo 6 do Guia Didático](docs/AGENT_AUTHORING_AND_OPERATIONS.md#capítulo-6--como-um-usuário-configura-e-opera-uma-fábrica-usando-um-ai-coding-agent)**.
 
 ---
 
@@ -200,7 +200,7 @@ Em repouso, agentes operam com `auto_suspend_idle: true`, o **External Delta Wat
 <details>
 <summary><strong>Consigo ver estimativa de custo por PR e acompanhar métricas do time?</strong></summary>
 
-Sim. O `pr_unit_economics.py` (0 tokens LLM, consolidado em `scripts/lib/pr_cost_estimate.py` + `model-pricing.yaml`) calcula uma estimativa básica de custo em USD (preço público de lista da Vertex AI, não fatura do Cloud Billing) e tokens diretamente a partir do `scion usage --by agent,model` e posta o resumo no PR/Issue. O `Kaizen` diário (`00:00 BRT`, habilitado por padrão) persiste snapshots e verificação closed-loop em Git (`.factory/kaizen/`). Um plano analítico longitudinal multi-fábrica em BigQuery está documentado como item de roadmap futuro em [ADR-024](docs/adr/ADR-024-bigquery-analytical-plane.md).
+Sim. O `pr_unit_economics.py` (0 tokens LLM, consolidado em `scripts/lib/pr_cost_estimate.py` + `model-pricing.yaml`) calcula uma estimativa básica de custo em USD (preço público de lista da Vertex AI, não fatura do Cloud Billing) e tokens diretamente a partir do `scion usage --by agent,model` e posta o resumo no PR/Issue. O `Kaizen` diário (`00:00 BRT`, habilitado por padrão) persiste snapshots e verificação closed-loop em Git (`.factory/kaizen/`). Um plano analítico longitudinal multi-fábrica em BigQuery está documentado como item de roadmap futuro em [ADR-026 §Roadmap BigQuery](docs/adr/ADR-026-native-scion-token-budgets-and-estimated-finops.md#deferred-roadmap-bigquery-analytical-plane-adr-024).
 
 </details>
 
@@ -214,7 +214,7 @@ Sim. O `pr_unit_economics.py` (0 tokens LLM, consolidado em `scripts/lib/pr_cost
 | Recurso | Descrição |
 | :--- | :--- |
 | **[📖 Docs Site (Astro Starlight)](https://carlosmscabral.github.io/gcp-fde-factories/)** | Documentação navegável no estilo do Scion upstream (`docs-site/`) publicada via GitHub Pages com busca full-text em todos os guias, ADRs, Invariantes e 17 ilustrações/mockups. |
-| **[🎓 Guia Didático Completo (0 → 100)](docs/AGENT_AUTHORING_AND_OPERATIONS.md)** | Versão em arquivo único (12 capítulos + 16 diagramas): Scion do zero, Raio-X de um agente (`dev-pix`), segurança Split-SA, jornada com AI Coding Agent e Dia 2. |
+| **[🎓 Guia Didático Completo (0 → 100)](docs/AGENT_AUTHORING_AND_OPERATIONS.md)** | Versão em arquivo único (7 capítulos com ponteiros diretos para o Scion oficial): visão geral, mapa rápido + deltas FDE, segurança Split-SA, jornada com AI Coding Agent e Dia 2. |
 | **[🛠️ Hands-On Walkthrough (Zero → Teardown `$0`)](docs/HANDS_ON_WALKTHROUGH.md)** | Roteiro prático passo a passo para `generic`, `adk` e `gecx`, pareado com `./scripts/hands-on-walkthrough.sh`. |
 | **[🏢 Platform Hub Setup (`1 Hub → N Factories`)](docs/PLATFORM_HUB_SETUP.md)** | Separação Phase A (`platform-init`, 1×) vs. Phase B (`apply`, N×), `fde-factory prereqs`/`doctor` e isolamento entre múltiplas fábricas no mesmo Hub. |
 | **[🔄 Upgrades, Upstream Bump & Destilação](docs/UPGRADE_AND_MAINTENANCE.md)** | CLI `fde-factory bump` (pin único em `compat.yaml`), Drift Watch semanal (`09:00 BRT`), promoção em dois estágios (`L0`–`L3`) e destilação `[CATALOG-CANDIDATE]` do Kaizen. |
@@ -224,8 +224,8 @@ Sim. O `pr_unit_economics.py` (0 tokens LLM, consolidado em `scripts/lib/pr_cost
 | Recurso | Descrição |
 | :--- | :--- |
 | **[🔐 Landing Zone & Org Policies](docs/CUSTOMER_LANDING_ZONE_REQUIREMENTS.md)** | Topologias 3/2/1 projetos, matriz de APIs, 12 Custom Roles, 13 SAs Split-SA, `fde-factory prereqs` e [Checklist Enterprise](deploy/ENTERPRISE_PREREQUISITES.md). |
-| **[📐 26 Architecture Decision Records (`ADR-001`–`ADR-026`)](docs/adr/README.md)** | Todas as decisões rastreáveis de IAM, Vertex AI, ADK nativo, onboarding Wave 2, Delta Watcher, lockdown de containers, FinOps upstream-first, pirâmide `L0`–`L3` (`ADR-022`), custo estimado por PR (`ADR-023`), BigQuery no roadmap (`ADR-024`), premissa cross-vendor/cross-model zero-hardcode (`ADR-025`) e Token Budgets nativos do Scion (`ADR-026`). |
-| **[⚖️ 25 Invariantes Arquiteturais (`INV-01`–`INV-25`)](docs/INVARIANTS.md)** | Contratos verificáveis ligando ADRs, caminhos de código e pacotes de teste por domínio. |
+| **[📐 12 Architecture Decision Records ativos (`ADR-001`–`ADR-026`)](docs/adr/README.md)** | Decisões arquiteturais consolidadas (com tabela de linhagem para IDs históricos) cobrindo kits offline, deploy em 3 estágios, Split-SA Zero-PII + `INV-18`, Verdict Gate + Janitor, Kaizen closed-loop, clean-room, ADK nativo (`ADR-014`), Delta Watcher (`ADR-018`), onboarding unificado `factory.yaml` (`ADR-019`), pirâmide `L0`–`L3` (`ADR-022`), roteamento `cross-vendor` zero-hardcode (`ADR-025`) e Token Budgets nativos + FinOps estimado (`ADR-026`). |
+| **[⚖️ 12 Invariantes Arquiteturais ativos (`INV-01`–`INV-25`)](docs/INVARIANTS.md)** | Contratos verificáveis de plataforma ligando ADRs ativos, código de enforcement e pacotes de teste por domínio (além da seção de convenções opcionais e linhagem). |
 | **[🏔️ Tiered Qualification & Hillclimbing (`Q-01`–`Q-06`)](docs/HILLCLIMBING_CHARTER.md)** | Pirâmide `L0`–`L3`, smoke `L1` `$0` (`scripts/ci-l1-smoke.sh`), matriz de frescor `S1`–`S6` (`6/6 FRESH`), benchmarks Fase 2 (`canaries/benchmarks/tasks.yaml`: `BM-ADK-01` e `BM-GENERIC-01` Pass@1 em modo `cross-vendor` Gemini + Claude Opus 5.5) e 6 campanhas live v2 em GCP com `$0` residual ([Status de Qualificação `S1`–`S6`](docs/QUALIFICATION_STATUS.md)). |
 | **[🧪 Contribuição & Validação Local (`CONTRIBUTING.md`)](CONTRIBUTING.md)** | Setup local (`uv` + `build.sh`), execução da suíte de testes offline, empacotamento de Release Kits e build local do Docs Site. |
 | **Camadas do Repositório** | [`core-gcp-fde/`](core-gcp-fde/README.md) · [`deploy/`](deploy/README.md) · [`schemas/`](schemas/README.md) · [`canaries/`](canaries/README.md) · [`docs/specs/`](docs/specs/SPEC_KAIZEN_AND_BROWNFIELD_ONBOARDING.md) |
