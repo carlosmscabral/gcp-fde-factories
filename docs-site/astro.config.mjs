@@ -71,8 +71,16 @@ export default defineConfig({
                     try {
                       const { svg } = await mermaid.render('mmd-svg-' + idx, src);
                       wrap.innerHTML = svg;
-                      const figure = pre.closest('.expressive-code') || pre;
-                      figure.replaceWith(wrap);
+                      const ecWrapper = pre.closest('.expressive-code');
+                      if (ecWrapper) {
+                        // Preserve Expressive Code stylesheet/script tags injected in the first block on the page.
+                        ecWrapper.querySelectorAll('link[rel="stylesheet"], script').forEach((asset) => {
+                          document.head.appendChild(asset);
+                        });
+                        ecWrapper.replaceWith(wrap);
+                      } else {
+                        pre.replaceWith(wrap);
+                      }
                     } catch (err) {
                       console.warn('Mermaid render fallback:', err);
                     }
@@ -113,17 +121,22 @@ export default defineConfig({
           ],
         },
         {
-          label: 'Guias Operacionais & Governança',
+          label: 'Guias Operacionais (PT-BR)',
           items: [
             { label: 'Hands-On Walkthrough (Zero → $0)', slug: 'guias/hands-on-walkthrough' },
-            { label: 'Platform Hub Setup (1 Hub → N)', slug: 'guias/platform-hub-setup' },
             { label: 'Landing Zone & Org Policies', slug: 'guias/landing-zone-requirements' },
+          ],
+        },
+        {
+          label: 'Governance, Specs & Reference (EN)',
+          items: [
+            { label: 'Platform Hub Setup (1 Hub → N)', slug: 'guias/platform-hub-setup' },
             { label: 'Enterprise Prerequisites', slug: 'guias/enterprise-prerequisites' },
-            { label: 'Invariantes Arquiteturais', slug: 'guias/invariantes' },
+            { label: 'Architectural Invariants', slug: 'guias/invariantes' },
             { label: 'Hillclimbing Charter', slug: 'guias/hillclimbing-charter' },
-            { label: 'Status de Qualificação (S1–S6)', slug: 'guias/qualification-status' },
-            { label: 'Upgrades & Destilação', slug: 'guias/upgrade-and-maintenance' },
-            { label: 'Índice de ADRs', slug: 'guias/adrs' },
+            { label: 'Qualification Status (S1–S6)', slug: 'guias/qualification-status' },
+            { label: 'Upgrades & Maintenance', slug: 'guias/upgrade-and-maintenance' },
+            { label: 'ADR Index (12 Active ADRs)', slug: 'guias/adrs' },
           ],
         },
         {

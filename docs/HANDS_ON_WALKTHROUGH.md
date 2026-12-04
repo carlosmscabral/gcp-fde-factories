@@ -9,9 +9,9 @@
 
 ```mermaid
 flowchart LR
-    P0["0. Pré-requisitos + E1<br/>Binários pinados + scan<br/>+ /grill-me + prereqs"] -->|"Toggles tfvars"| B["1. Estágios 01 + 02<br/>Terraform GCP<br/>(VPC, AR, 5-16 SAs, Hub VM)"]
-    B -->|"landing-zone-outputs.json<br/>+ Túnel IAP + Login"| C["2. Imagens + E2 + Stage 03<br/>stage-release-kit -> emit (@sha256)<br/>-> bootstrap apply"]
-    C -->|"Standby <pfx>-coordinator<br/>+ PR + Veredito"| D["3. Ciclo PR & Teardown<br/>L1/L2 -> CI Verdict Gate<br/>-> always() Janitor -> Destroy"]
+    P0["Passo 0 · Pré-requisitos + E1<br/>Binários pinados + scan<br/>+ /grill-me + prereqs"] -->|"Toggles tfvars"| B["Passo 1 · Estágios 01 + 02<br/>Terraform GCP<br/>(VPC, AR, 5-13 SAs, Hub VM)"]
+    B -->|"landing-zone-outputs.json<br/>+ Túnel IAP + Login"| C["Passo 2 · Imagens + E2 + Stage 03<br/>stage-release-kit -> emit (@sha256)<br/>-> bootstrap apply"]
+    C -->|"Standby coordinator<br/>+ PR + Veredito"| D["Passo 3 · Ciclo PR & Teardown<br/>L1/L2 -> CI Verdict Gate<br/>-> always() Janitor -> Destroy"]
 ```
 
 ---
