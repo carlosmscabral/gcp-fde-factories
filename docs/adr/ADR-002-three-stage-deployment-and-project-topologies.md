@@ -1,34 +1,41 @@
-# ADR-002: Three-Stage Deployment and Project Topologies
+# ADR-002: Three-Stage Deployment and Multi-Project Topologies
 
 - **Status:** Accepted
-- **Date:** 2026-11-22
-- **Invariants:** [INV-02](../INVARIANTS.md#inv-02-additive-iam-and-explicit-stage-contracts)
+- **Date:** 2026-11-22 (Updated: 2026-12-04)
+- **Invariants:** [INV-03](../INVARIANTS.md#inv-03-additive-iam-only-zero-pii-explicit-custom-roles-and-decoupled-stage-contracts)
 
 ## Context
 
-Enterprise cloud security teams control IAM, networking, and budgets in separate organizations from application engineering teams.
-A monolithic Terraform root mixes Landing Zone governance with runtime deployment and Hub configuration.
-Customers also vary in project availability: production deployments use three projects, while pilots use two or one project.
+Enterprise cloud security teams govern IAM, networking, and APIs separately from application delivery teams.
+A monolithic Terraform root mixes Landing Zone controls with runtime deployment and Hub configuration.
+Customers also vary in project availability: production deployments isolate three projects (`hub`, `inference`, `sandbox`), while pilots use two or one project.
 
 ## Decision
 
-1. Split infrastructure delivery into three decoupled stages under `deploy/`.
-   - **Stage 01 (`deploy/01-landing-zone`):** APIs, optional custom VPC and Cloud NAT, Artifact Registry, FinOps budget alerts, custom IAM roles, and Service Accounts.
-   - **Stage 02 (`deploy/02-factory-runtime`):** Scion Hub runtime. `lite-vm` provisions a Shielded VM for pilots. `ha-gke` is a validated contract bridge emitting `normalized_runtime_contract` with 0 Terraform resources while the operator installs the upstream Helm chart.
-   - **Stage 03 (`deploy/03-hub-bootstrap`):** Image staging (`deploy/03-hub-bootstrap/stage-release-kit.sh`) and idempotent Hub configuration (`deploy/03-hub-bootstrap/bootstrap-hub-project.sh`).
-2. Pass data between stages through explicit JSON outputs (`landing-zone-outputs.json`), never through implicit `terraform_remote_state` coupling.
-3. Accept three independent project variables (`hub_project_id`, `inference_project_id`, `sandbox_project_id`) and deduplicate API and IAM targets automatically.
-4. Use additive IAM resources (`google_project_iam_member`, `google_service_account_iam_member`, `google_storage_bucket_iam_member`) exclusively.
+1. **Split infrastructure delivery into three decoupled stages under `deploy/`:**
+   - **Stage 01 (`deploy/01-landing-zone`):** APIs, optional custom VPC and Cloud NAT, Artifact Registry, `sandbox_staging` GCS bucket, custom IAM roles, Service Accounts, and optional GitHub WIF. Require explicit `var.packs` selection (no default) so non-GECX deployments never inherit 65 CES permissions.
+   - **Stage 02 (`deploy/02-factory-runtime/lite-vm`):** Private Shielded VM Scion Hub behind IAP with optional External Delta Watcher and optional Scheduled Janitor. For HA GKE deployments, operators install the pinned upstream `GoogleCloudPlatform/scion` Helm chart or Terraform directly (documented in `deploy/README.md`).
+   - **Stage 03 (`deploy/03-hub-bootstrap`):** Image staging (`deploy/03-hub-bootstrap/stage-release-kit.sh`) and idempotent Hub reconciliation (`deploy/03-hub-bootstrap/bootstrap-hub-project.sh`) separated into Phase A (`platform-init`) and Phase B (`apply`).
+2. **Exchange state through explicit JSON contracts only:**
+   - Stage 02 and Stage 03 read explicit Stage 01 JSON outputs (`landing-zone-outputs.json`) and Stage 02 outputs (`--stage02-outputs`) instead of implicit `terraform_remote_state` coupling.
+3. **Deduplicate project topologies automatically:**
+   - Accept three independent variables (`hub_project_id`, `inference_project_id`, `sandbox_project_id`) plus `enable_sandbox_project` and deduplicate API and IAM targets automatically across 3-project, 2-project, and 1-project topologies.
+   - Support shared persistent Inference projects through optional `existing_inference_predict_role_id`.
+4. **Use additive IAM resources exclusively:**
+   - Bind IAM strictly with `google_project_iam_member`, `google_service_account_iam_member`, and `google_storage_bucket_iam_member`. Never use authoritative `*_iam_policy` or `*_iam_binding` resources.
 
 ## Consequences
 
 - Security teams review and apply Stage 01 once, then hand `landing-zone-outputs.json` to delivery engineers.
-- The same Terraform codebase supports 3-project, 2-project, and 1-project topologies with zero code forks.
-- Additive IAM prevents Terraform from overwriting existing customer project bindings.
+- One Terraform module supports 3-project, 2-project, 1-project, and CI-only (`enable_sandbox_project = false`) topologies without forks.
+- Additive IAM prevents Terraform from overwriting existing customer bindings.
 
 ## Enforcement
 
-- `deploy/01-landing-zone/{apis,iam,network,finops,outputs}.tf`
-- `deploy/02-factory-runtime/{lite-vm,ha-gke}/`
-- `deploy/03-hub-bootstrap/{stage-release-kit.sh,bootstrap-hub-project.sh}`
+- `deploy/01-landing-zone/`
+- `deploy/02-factory-runtime/lite-vm/`
+- `deploy/03-hub-bootstrap/stage-release-kit.sh`
+- `deploy/03-hub-bootstrap/bootstrap-hub-project.sh`
+- `scripts/lib/prereqs_generator.py`
 - `tests/stage01_terraform/test_iam_and_boundaries.py`
+- `tests/stage01_terraform/test_enterprise_prereqs_and_docs_parity.py`

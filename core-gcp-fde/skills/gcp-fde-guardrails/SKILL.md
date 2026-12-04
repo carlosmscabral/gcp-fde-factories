@@ -29,9 +29,9 @@ description: Core Google Cloud FDE factory guardrails overriding periodic sweeps
 - Never register DEV, HML, or PRD Service Accounts in the Scion Hub.
 - source: https://cloud.google.com/iam/docs/best-practices-service-accounts
 
-## Rule 5 — Respect Hard FinOps Bounds
-- If the Inference Project budget guard revokes `vertexInferencePredict`, halt all retries immediately and escalate to the customer operator.
-- source: https://cloud.google.com/billing/docs/how-to/budgets-programmatic-notifications
+## Rule 5 — Respect Hard FinOps Token Budgets
+- If native Scion project token budgets (`limits.token_budgets`) pause or suspend runs (`LIMITS_EXCEEDED`), halt retries immediately and escalate to the customer operator.
+- source: https://github.com/GoogleCloudPlatform/scion
 
 ## Rule 6 — Read Root `AGENTS.md` and Protect Container Trust Boundaries
 - Read root `AGENTS.md` and `.factory/` before editing code, even when running Claude Code with `--setting-sources user`.
@@ -39,8 +39,8 @@ description: Core Google Cloud FDE factory guardrails overriding periodic sweeps
 - If a repository tracks files with Git LFS, run `git lfs push origin <branch>` before `git push` because `core.hooksPath` is neutralized at `/dev/null`.
 - source: https://agents.md/
 
-## Rule 7 — Anchor Every Code Task to a Work Item and Label Child Agents
-- Before dispatching `developer`, `architect`, `test-engineer`, `deployer`, or `eval-tester` for any code change, anchor the work to a tracking work-item ID:
+## Rule 7 — Recommended Convention: Anchor Code Tasks to a Work Item and Label Child Agents
+- When per-PR cost attribution is enabled, anchor code tasks to a tracking work-item ID before dispatching `developer`, `architect`, `test-engineer`, `deployer`, or `eval-tester`:
   - If woken by External Delta Watcher (`factory:ready`), use `issue-<N>`.
   - If woken via Scion Web Chat on a repository with GitHub Issues enabled, create a concise tracking Issue first (or require the user to cite `#N`) before spawning implementation agents. Never apply `factory:ready` to Coordinator self-created tracking Issues so External Delta Watcher does not double-dispatch them.
   - If a repository has no issue tracker or `gh issue create` is denied, use a deterministic `work_id` (`wave-<W>-<K>` or `pr-<M>` once opened).

@@ -1,87 +1,54 @@
-# ADR-026: Native Scion Token Budgets, Active Model Rate-Card Parity, and Estimated-Only FinOps
+# ADR-026: Native Scion Token Budgets, Active Rate-Card Parity, and Estimated-Only Per-PR FinOps
 
-- **Status:** Accepted
+- **Status:** Accepted (consolidates tokenomics from former ADR-021, per-PR cost estimation from ADR-023, and deferred roadmap note from ADR-024)
 - **Date:** 2026-12-04
-- **Invariants:** [INV-18](../INVARIANTS.md#inv-18-zero-silent-403-runtime-audit-and-predefined-observability-iam), [INV-21](../INVARIANTS.md#inv-21-upstream-first-finops-tokenomics-and-scheduled-out-of-band-janitor), [INV-22](../INVARIANTS.md#inv-22-work-item-anchoring-deterministic-agent-labels-and-per-pr-unit-economics), [INV-23](../INVARIANTS.md#inv-23-opt-in-bigquery-analytical-plane-split-sa-writer-zero-pii-and-idempotent-merge), [INV-25](../INVARIANTS.md#inv-25-declarative-scion-native-token-budgets-rate-card-parity-and-estimated-only-finops)
-- **Amends:** [ADR-021](ADR-021-upstream-first-tokenomics-and-scheduled-janitor.md), [ADR-023](ADR-023-work-item-anchoring-and-pr-tokenomics.md), [ADR-024](ADR-024-bigquery-analytical-plane.md)
+- **Invariants:** [INV-18](../INVARIANTS.md#inv-18-zero-silent-403-runtime-audit-and-predefined-observability-iam), [INV-25](../INVARIANTS.md#inv-25-declarative-scion-native-token-budgets-rate-card-parity-and-estimated-only-finops)
 
 ## Context
 
-`gcp-fde-factories` previously paired Stage 01 Cloud Billing Budget Alerts (`70%` and `90%` Pub/Sub notifications in `deploy/01-landing-zone/finops.tf`) with an optional BigQuery billing reconciliation view (`v_billing_reconciled_pr_cost`, retired alongside the Wave 1A deferral of BigQuery in [ADR-024](ADR-024-bigquery-analytical-plane.md)).
-Live deployments exposed three operational problems with that design:
-
-1. **No real-time enforcement and high Org Policy friction:** Cloud Billing Budget Alerts lag actual spend by hours and take no automated stop action. The alert topic also required `pubsub.googleapis.com`, `billingbudgets.googleapis.com`, and `billing-budget-alert@system.gserviceaccount.com` IAM bindings that clashed with Domain Restricted Sharing (`constraints/iam.allowedPolicyMemberDomains`).
-2. **Over-attribution on shared inference projects:** `v_billing_reconciled_pr_cost` allocated all daily Vertex AI spend on `inference_project_id` across factory work items. If non-Scion workloads run in the same inference project on the same day, the view attributes unrelated spend to factory PRs. Native per-principal cost attribution from Vertex AI and Gemini Agent Platform is a safer foundation for future invoiced USD reconciliation.
-3. **Rate-card drift and unconfigured native Scion budgets:** `core-gcp-fde/data/model-pricing.yaml` still listed legacy models instead of the active GA models pinned in `compat.yaml`. Meanwhile, pinned Scion `v0.4.0-preview.5` (`ff5fe2d0`) already ships native project-scoped token budgets (`tokenomics.token_budgets`) with real-time enforcement, UTC window resets, and admin break-glass overrides.
-
-Under the Upstream-First Design Gate, we inspected the pinned `scion v0.4.0-preview.5` binary.
-Upstream Scion exposes `llm_tokens_per_project_day` and `llm_tokens_per_project_month` over `/api/v1/admin/limits`, `/api/v1/admin/limits/{id}/entitlements`, `/api/v1/admin/entitlements/{id}` (with `If-Match` optimistic concurrency), and `/api/v1/projects/{id}/usage/budgets`, plus `usageUnmeasuredPolicy` (`allow` or `deny`) on `scion project settings set`.
-Upstream Scion `v0.4.0-preview.5` does not provide a `scion budget` CLI subcommand yet.
+Cloud Billing Budget Pub/Sub alerts lag actual Vertex AI spend by hours, take no automated stop action, and clash with Domain Restricted Sharing (`constraints/iam.allowedPolicyMemberDomains`).
+Meanwhile, pinned Scion `v0.4.0-preview.5` natively ships real-time project-scoped token budgets (`tokenomics.token_budgets`) and canonical Track 1 usage ledgers (`scion usage --by agent,model --json` plus `scion --format json list --deleted`).
+Operators need real-time declarative token caps, zero-token per-PR estimated cost visibility in Git, and honest pricing disclosures without maintaining custom Cloud Billing IAM revokers or an active BigQuery data warehouse during pilots.
 
 ## Decision
 
-1. **Declare project-scoped Scion native token budgets in `factory.yaml` and onboarding (`INV-25`):**
-   - `schemas/factory.schema.json` adds an optional `limits.token_budgets` object (`object` or `null`) with `project_daily_tokens` (`integer 0..1,000,000,000,000` or `null`), `project_monthly_tokens` (`integer 0..1,000,000,000,000` or `null`), `action` (`pause_new`, `suspend_and_pause`, or `notify_only`), and `unmeasured_harness_policy` (`allow` or `deny`).
-   - Value `0` or `null` represents an unlimited cap. Removing the `token_budgets` block or setting `token_budgets: null` declaratively clears any previously enforced project-scoped caps back to `0` on the next Stage 03 apply when `SCION_HUB_TOKEN` is present.
-   - Repository scaffolds (`packs/generic/repo-scaffold/.factory/factory.yaml`, `packs/adk/repo-scaffold/.factory/factory.yaml`, `packs/gecx/repo-scaffold/.factory/factory.yaml`) ship `action: notify_only` by default so fresh clones alert before pausing runs until the PO calibrates caps. `scripts/lib/onboard_factory_v2.py` suggests preset-scaled defaults during `/grill-me` (`25,000,000` daily and `300,000,000` monthly tokens with `action: pause_new` for `lean`, or `50,000,000` daily and `600,000,000` monthly for `full`).
-   - Live qualification (`Q-05` and `Q-06`) confirmed that Scion counts `summable_tokens` (`input + output + cache_read + cache_write`) into `/usage/budgets` `consumed` (`43,564` measured identically across both endpoints in `Q-06`). A full `BM-GENERIC-01` cross-vendor PR review cycle in `Q-05` consumed `841,095` Claude summable tokens, so `25M/day` covers roughly `25` to `30` review cycles per day. Because `antigravity-vertex` (`agy 1.5.20`) emits `calls_only` (`null` tokens), keep `unmeasured_harness_policy: allow` when Gemini harnesses are active.
-   - On Day-2 re-onboarding, `scripts/lib/onboard_factory_v2.py` preserves pre-ADR unlimited configs (without injecting caps), treats omitted cap keys as `0` (matching the parser), and protects custom Day-2 values against preset changes unless the PO enters explicit new values.
-   - `/grill-me` (`core-gcp-fde/data/grill-questions.yaml`), `core-gcp-fde/skills/factory-onboard/SKILL.md`, `scripts/lib/onboard_tui.py`, and Blueprint Summary (`scripts/lib/onboard_summary.py`, `scripts/lib/onboard_summary_md.py`) present the preset suggestion. They allow `0` (unlimited) and show the `00:00 UTC` (`21:00 BRT`) reset schedule. They also state that all USD figures are public Vertex AI list-price estimates only and are not Cloud Billing invoices.
+1. **Declare and reconcile native Scion project token budgets (`limits.token_budgets`):**
+   - `schemas/factory.schema.json` supports optional `limits.token_budgets` (`project_daily_tokens`, `project_monthly_tokens`, `action: pause_new|suspend_and_pause|notify_only`, `unmeasured_harness_policy: allow|deny`, where `0` or `null` means unlimited).
+   - Repo scaffolds default to `action: notify_only`. `/grill-me` suggests preset-scaled defaults (`25M/day` and `300M/month` for `lean`, `50M/day` and `600M/month` for `full`), preserves custom or unlimited Day-2 values, and discloses the `00:00 UTC` (`21:00 BRT`) reset schedule.
+   - Stage 03 (`deploy/03-hub-bootstrap/lib/hub_token_budgets.sh`) reconciles system-seeded `llm_tokens_per_project_day`, `llm_tokens_per_project_month`, and `usageUnmeasuredPolicy` idempotently onto the target project UUID on dedicated and shared Hubs with `If-Match` retry on HTTP `412`/`428`, `/usage/budgets` readback, and fail-closed `INV-18` HTTP `403` diagnostics (overridable with `--allow-missing-project-limits`).
+   - `fde-factory doctor --mode post-hub` (`scripts/lib/doctor_hub_budgets.py`) verifies `tokenomics.usage_ledger` and `tokenomics.token_budgets` readiness.
+2. **Keep Stage 01 FinOps lean with zero Cloud Billing Budget Pub/Sub alerts:**
+   - Stage 01 (`deploy/01-landing-zone/finops.tf`) provisions only the `sandbox_staging` GCS bucket, CMEK binding, and lifecycle rules, with Terraform `removed { lifecycle { destroy = false } }` blocks for clean upgrade handover of retired billing budgets and alert topics.
+   - Stage 01 never deploys custom billing-triggered IAM revocation services or Pub/Sub billing alert topics, keeping `constraints/iam.allowedPolicyMemberDomains` compatible by design.
+3. **Provide zero-token per-PR estimated cost summaries with L0 rate-card parity:**
+   - `core-gcp-fde/data/model-pricing.yaml` maintains verified public Vertex AI Global list prices for every active model pinned in root `compat.yaml` plus auxiliary harness models (`claude-haiku-4-5`, `Q06-F1`), enforced by an L0 parity test in `tests/kaizen/test_kaizen_unit_economics.py`.
+   - `scripts/lib/pr_cost_estimate.py` consolidates rate-card matching (exact keys, aliases, effort-tier suffixes `-low`/`-medium`/`-high`, and version/date suffixes while rejecting unrelated SKU siblings like `-lite` or `-image`), deterministic `agent_id` join against `scion list --deleted` (`server.hub.soft_delete_retention 168h`), honest `null` preservation for `calls_only` or unpriced models, and Markdown PR comment rendering carrying `<!-- scion-factory -->` (`INV-19`).
+   - `core-gcp-fde/scripts/pr_unit_economics.py` and `core-gcp-fde/scripts/kaizen_collect.py` stamp every USD estimate with `pricing_basis: "public_list_estimate_not_invoice"`. Work-item anchoring (`--label work_item=`/`work_phase=`, formerly `INV-22`) is documented as an optional recommended convention for per-PR attribution and never blocks Verdicts or pull requests.
 
-2. **Reconcile project-scoped token budgets idempotently and fail-closed during Stage 03 `apply`:**
-   - `deploy/03-hub-bootstrap/lib/hub_project_parser.py` normalizes `limits.token_budgets` for unified `.factory/factory.yaml`, rejecting booleans, floats, and out-of-range values.
-   - `deploy/03-hub-bootstrap/lib/hub_token_budgets.sh` reconciles `usageUnmeasuredPolicy` via `scion project settings set` (`project:update` scope) and reconciles the system-seeded `llm_tokens_per_project_day` and `llm_tokens_per_project_month` entitlements via `hub_api_request` using `subjectType: "system_default"` and `scopeType: "project"` scoped strictly to the target project UUID.
-   - Stage 03 never creates reserved `llm_tokens_per_project_*` limit definitions client-side so it cannot race or shadow Hub system seeding. Instead, it polls `GET /api/v1/admin/limits` briefly after enabling `tokenomics.token_budgets`.
-   - Reconciliation runs on both dedicated (`existing_hub: false`) and shared (`existing_hub: true`) Hubs without mutating sibling factories.
-   - Updates validate Hub-returned IDs and RFC3339 `updatedAt` timestamps, send `If-Match: "<updatedAt>"`, and retry once on HTTP `412` or `428` (re-creating via `POST` if the entitlement disappeared concurrently).
-   - Reconciliation fails closed (`exit 1`) whenever active caps (`> 0`), `unmeasured_harness_policy: deny`, or clearing a stale positive cap cannot be enforced (including unset `SCION_HUB_TOKEN`, HTTP `403` missing `quota:read`/`quota:create`/`quota:update`, or missing seeded definitions), unless the operator explicitly passes `--allow-missing-project-limits` (`INV-18`).
-   - After reconciliation, Stage 03 reads back `GET /api/v1/projects/{id}/usage/budgets` and prints active states, reset timestamps, and a `TOKEN BUDGETS: ENFORCED|UNLIMITED|UNMANAGED|NOT ENFORCED (override)` banner.
-   - `fde-factory doctor --mode post-hub --hub <HUB_URL>` verifies `tokenomics.usage_ledger` and `tokenomics.token_budgets` experiments and probes `/api/v1/admin/limits` when `SCION_HUB_TOKEN` is set.
-   - Day-2 operators can grant temporary break-glass capacity via `POST /api/v1/projects/{id}/usage/budgets/{budgetId}:override` or wait for automatic reset at `00:00 UTC` (`21:00 BRT` prior day).
+## Deferred Roadmap: BigQuery Analytical Plane (`ADR-024`)
 
-3. **Simplify Stage 01 to estimated-only FinOps (`ADR-021`, `ADR-024` amendment):**
-   - Stage 01 removes `google_billing_budget.inference_budget`, `google_pubsub_topic.budget_alerts`, `pubsub.googleapis.com`, `billingbudgets.googleapis.com`, `billing_account_id`, `monthly_budget_usd`, `enable_budget_pubsub_topic`, and the `budget_pubsub_topic` output.
-   - `deploy/01-landing-zone/finops.tf` keeps the `sandbox_staging` GCS bucket, CMEK binding, and lifecycle rules intact.
-   - Wave 1A subsequently deferred the entire Stage 01 BigQuery analytical plane (`ADR-024`) to the future roadmap, removing all BigQuery resources, tables, views, and `bigquery_*` variables from Stage 01.
-   - `fde-factory prereqs` and `fde-factory doctor` remove Billing Budget, Pub/Sub Admin, and BigQuery prerequisites and mark `constraints/iam.allowedPolicyMemberDomains` compatible by design.
-
-4. **Refresh the Vertex AI rate card and lock L0 parity with `compat.yaml` (`INV-25`):**
-   - `core-gcp-fde/data/model-pricing.yaml` lists verified public Vertex AI Global list prices for all seven active GA models pinned across `compat.yaml` (`gemini-4-hydrogen`, `gemini-4-neon`, `gemini-4-carbon`, `claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-opus-5-5`, `claude-fable-5-1`) plus the active `claude-haiku-4-5` harness auxiliary model observed live in `Q-05` and `Q-06` (`Q06-F1`).
-   - `scripts/lib/pr_cost_estimate.py` extends suffix matching to accept effort-tier suffixes (`-low`, `-medium`, `-high`) with optional date/version suffixes while rejecting unrelated SKU siblings (`-lite`, `-image`).
-   - `tests/kaizen/test_kaizen_unit_economics.py` enforces a permanent L0 parity gate checking that every model ID in root `compat.yaml` resolves through `lookup_model_rates()`.
-
-## Upgrade Note for Existing Terraform Deployments
-
-`deploy/01-landing-zone/finops.tf` includes Terraform `removed` blocks with `lifecycle { destroy = false }` (`required_version >= 1.7.0`) for `google_billing_budget.inference_budget` and `google_pubsub_topic.budget_alerts`.
-When an existing deployment runs `terraform apply`, Terraform removes both resources from state without calling `billing.budgets.delete` and without deleting customer Finance alerts or alert topics.
-If an operator uses an older Terraform state tool, run `terraform state rm 'google_billing_budget.inference_budget' 'google_pubsub_topic.budget_alerts'` before `terraform plan`.
-Remove retired variables (`billing_account_id`, `monthly_budget_usd`, `enable_budget_pubsub_topic`, `enable_bigquery_analytics`, `bigquery_*`, `billing_export_*`, `enable_kaizen_gcp_obs`) from local `.tfvars` files before running `terraform plan`.
-This cleanup causes zero downtime for running Scion Hubs or agents.
+Wave 1A deferred the optional Stage 01 BigQuery analytical warehouse (`ADR-024`, `INV-23`) to the future roadmap and removed all BigQuery Terraform resources, `bigquery_writer` SA, `factoryAnalyticsWriter` custom role, and exporters from the active catalog.
+Git JSON artifacts (`.factory/kaizen/` snapshots and proposals) plus per-PR estimated cost Markdown comments remain the single System of Record.
+If future multi-factory scale justifies reintroducing a BigQuery analytical plane, the implementation must keep five guardrails: opt-in Stage 01 toggle (`enable_bigquery_analytics = false`), additive IAM with a dedicated no-delete `bigquery_writer` SA never registered on Scion Hub, Zero-PII date-partitioned core tables with estimated-only views, free batch loads plus partition-bounded idempotent `MERGE` (zero paid streaming `insertAll`), and full `prereqs`/`doctor` parity.
 
 ## Consequences
 
-- Teams gain native real-time token enforcement (`pause_new`, `suspend_and_pause`, or `notify_only`) managed declaratively in Git without leaving `gcp-fde-factories`.
-- Stage 01 drops two GCP APIs, two admin roles (`Pub/Sub Admin`, `Billing Budgets Admin`), and the DRS Org Policy exception previously required by Billing Budget Pub/Sub alerts.
-- USD figures stay honest across PR comments, Kaizen snapshots, and Blueprint Summaries. Every surface reports public Vertex AI list-price estimates only until Vertex AI and Gemini Agent Platform provide native per-principal cost attribution.
+- Teams enforce real-time token caps declaratively in Git without leaving `gcp-fde-factories` and without DRS Org Policy friction.
 - Any future model bump in `compat.yaml` fails CI at L0 until `core-gcp-fde/data/model-pricing.yaml` updates its public rate entry.
+- Active pilots carry zero BigQuery APIs, zero Billing Budget Pub/Sub topics, and zero extra warehouse SAs while preserving honest per-PR estimated cost visibility.
 
 ## Enforcement
 
 - `core-gcp-fde/data/model-pricing.yaml`
+- `core-gcp-fde/scripts/pr_unit_economics.py`
 - `scripts/lib/pr_cost_estimate.py`
+- `scripts/lib/kaizen_usage.py`
+- `scripts/lib/doctor_hub_budgets.py`
 - `schemas/factory.schema.json`
-- `core-gcp-fde/data/grill-questions.yaml`
-- `core-gcp-fde/skills/factory-onboard/SKILL.md`
-- `scripts/lib/onboard_factory_v2.py`
-- `scripts/lib/onboard_questions.py`
-- `scripts/lib/onboard_summary.py`
-- `scripts/lib/onboard_summary_md.py`
-- `scripts/lib/onboard_tui.py`
 - `deploy/03-hub-bootstrap/lib/hub_project_parser.py`
 - `deploy/03-hub-bootstrap/lib/hub_token_budgets.sh`
-- `deploy/03-hub-bootstrap/lib/hub_lifecycle.sh`
+- `deploy/03-hub-bootstrap/lib/hub_reconcile.sh`
 - `deploy/01-landing-zone/finops.tf`
-- `deploy/01-landing-zone/apis.tf`
 - `tests/kaizen/test_kaizen_unit_economics.py`
 - `tests/onboarding/test_onboarding_tui_and_previews.py`
 - `tests/stage03_bootstrap/test_token_budgets_reconcile.py`

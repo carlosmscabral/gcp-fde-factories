@@ -1,6 +1,6 @@
 # Especificação Formal — Motor Kaizen Closed-Loop (`v0.3.0`) e Onboarding Dinâmico Brownfield (`v0.4.0`)
 
-**Status:** Histórica — Implementada e qualificada live (`HC-01`–`HC-16`). Parcialmente substituída por [ADR-017](../adr/ADR-017-coordinator-sa-delegation-and-sandbox-builder-isolation.md) a [ADR-022](../adr/ADR-022-tiered-qualification-matrix-and-shift-left-ci.md).
+**Status:** Histórica — Implementada e qualificada live (`HC-01`–`HC-16`). Parcialmente substituída por [ADR-003](../adr/ADR-003-zero-pii-custom-roles-and-split-sa-isolation.md), [ADR-019](../adr/ADR-019-wave2-unified-factory-yaml-and-multifactory-hub.md) e [ADR-022](../adr/ADR-022-tiered-qualification-matrix-and-shift-left-ci.md).
 **Data:** 24/11/2026 (BRT)
 **Baseline Original:** `packs/gecx v0.2.0`, `scion v0.4.0-preview.3`, `scion-frontiers/agent-team@08faf48`
 **Escopo:** Evolução de `core-gcp-fde/` (Camada 1), `packs/gecx/` e `packs/adk/` (Camada 2) e Overlay `.factory/` (Camada 3), sem alterações na Camada 0 (`vendor/agent-team/` e `vendor/agents-cli/`).
@@ -12,7 +12,7 @@
 | :--- | :--- | :--- |
 | **§3.2 Tier B (`--gcp-obs-json`)** | Atualizada | `kaizen_collect.py` suporta coleta live Tier B via `--inference-project`, `--sandbox-project` e `--gcp-obs-window-hours`. |
 | **§3.6 Cadência (`weekly-kaizen`)** | Substituída | [ADR-007](../adr/ADR-007-closed-loop-zero-token-kaizen-engine.md) atualizado para `daily-kaizen` (`0 0 * * * America/Sao_Paulo`, `00:00 BRT`). |
-| **§4.3 `Dockerfile.customer`** | Substituída | [ADR-015](../adr/ADR-015-cognitive-brownfield-adaptation-and-contract-validators.md) e [ADR-020](../adr/ADR-020-wave1-container-cve-lockdown-and-strict-dockerfile-gate.md) (linter estrito de 4 regras, verify `--network=none` e wrapper PID 1). |
+| **§4.3 `Dockerfile.customer`** | Substituída | [ADR-019](../adr/ADR-019-wave2-unified-factory-yaml-and-multifactory-hub.md) (linter estrito de 4 regras, verify `--network=none` e wrapper PID 1). |
 | **§4.5 `/grill-me` (Express / Completa)** | Substituída | [ADR-019](../adr/ADR-019-wave2-unified-factory-yaml-and-multifactory-hub.md) (entrevista unificada de 2 blocos / 8 perguntas e preset padrão `lean` de 5 papéis). |
 | **§4.6 Layout `.factory/` (v1 overlay)** | Substituída | [ADR-019](../adr/ADR-019-wave2-unified-factory-yaml-and-multifactory-hub.md) (`.factory/[<prefix>/]factory.yaml` v2 unificado com `schemas/factory.schema.json`; par v1 mantido via shim de compatibilidade). |
 

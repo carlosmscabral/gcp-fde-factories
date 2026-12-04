@@ -92,14 +92,9 @@ export default defineConfig({
           ],
         },
         {
-          label: 'Bloco II · Dominando o Scion',
+          label: 'Bloco II · Scion: Ponteiros & Deltas FDE',
           items: [
-            { label: 'Arquitetura Interna do Scion', slug: 'scion/arquitetura' },
-            { label: 'Projeto vs. Repositório & Escopos', slug: 'scion/projetos-e-repos' },
-            { label: 'Agentes, Templates, Skills & CLI', slug: 'scion/agentes-templates-skills' },
-            { label: 'Anatomia de Um Agente (Raio-X)', slug: 'scion/anatomia-do-agente' },
-            { label: 'Interfaces, Estados & Primitivas', slug: 'scion/interfaces-e-primitivas' },
-            { label: 'Harnesses, Modelos & Docker', slug: 'scion/harnesses-modelos-docker' },
+            { label: 'Mapa Rápido do Scion & Deltas FDE', slug: 'scion/mapa-e-deltas' },
           ],
         },
         {
