@@ -8,7 +8,7 @@ description: Native google-agents-cli (adk_python) Dockerfile-first ADK 2.15+ la
 ## 1. Native `google-agents-cli` (`adk_python`) Container Contract (ADR-014)
 - Standardize every greenfield ADK project on the native `google-agents-cli` (`adk_python`) layout (`app/`, `agents-cli-manifest.yaml`, `pyproject.toml`, root `Dockerfile` running `uvicorn app.fast_api_app:app` under non-root `USER appuser`).
 - Follow the mounted upstream `google-agents-cli-*` skills (`workflow`, `scaffold`, `adk-code`, `eval`, `deploy`, `publish`, `observability`) as the primary reference.
-- Keep `app/agent.py` as a thin composition root (`<= 250` lines) lazily exporting `root_agent` and `app = App(root_agent=root_agent, name="app")`, with prompts in `app/prompts.py`, config in `app/config.py`, and tools in `app/tools.py`.
+- Keep `app/agent.py` as a thin composition root lazily exporting `root_agent` and `app = App(root_agent=root_agent, name="app")`, with prompts in `app/prompts.py`, config in `app/config.py`, and tools in `app/tools.py`.
 - Keep `agents-cli-manifest.yaml` aligned with `app/config.py` (`agent_directory: "app"`, `app_name: "app"`, matching `root_agent_name`) so `/apps/app`, `/a2a/app`, and `adk eval app` resolve consistently.
 - Preserve `app/fast_api_app.py` and `app/app_utils/{a2a.py,services.py,reasoning_engine_adapter.py}` so one container serves ADK HTTP, dynamic A2A (`/a2a/app/.well-known/agent-card.json` with v0.3 JSON-RPC compat), and Agent Engine Playground (`/api/reasoning_engine`) without static `agent.json`.
 - Omit `deployment/terraform/` from agent repositories because Stage 01 Landing Zone (`deploy/01-landing-zone/`) owns VPC, zero-PII Custom Roles, split SAs, and FinOps budgets.
