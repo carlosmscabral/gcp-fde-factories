@@ -19,6 +19,8 @@
 2. Attach an explicit `source:` field (public URL or reproducible `canaries/` test) to every normative domain rule added under `packs/*/skills/`.
 3. Never commit floating `@main`, `@HEAD`, or unpinned skill URIs. Update `skills.lock` and `compat.yaml` together in planned upgrade windows.
 4. Any Python script copied into `/opt/*` in a pack `Dockerfile` must guard `Path(__file__).resolve().parents` depth, pass a `--help` smoke check during `docker build`, and pass a shallow-directory subprocess unit test.
+5. Never hardcode model IDs or pack version strings inside code, presets, or repo scaffolds (`INV-09`). Read tier aliases and `pack_version` from `compat.yaml` and confirm any architectural trade-off with the owner before encoding defaults.
+6. Every secret or token reader (Secret Manager or environment variable) must strip surrounding whitespace, reject embedded CR/LF characters, and pass error messages through secret redaction before logging or returning HTTP responses (`Q05-F2`). When fixing a secret-handling bug, audit all sibling adapters in the same PR.
 
 ## Documentation, Dry-Run, and README Sync Gate
 
@@ -27,7 +29,7 @@ For every major feature, ADR, schema update, CLI flag, or Terraform/IAM/SA chang
 1. Audit and update affected READMEs and examples: root `README.md`, `deploy/README.md`, `core-gcp-fde/README.md`, `packs/*/README.md`, `schemas/README.md`, and `deploy/01-landing-zone/example.tfvars`.
 2. Audit and update affected guides under `docs/`: `docs/adr/` + `docs/adr/README.md`, `docs/INVARIANTS.md`, `docs/CUSTOMER_LANDING_ZONE_REQUIREMENTS.md`, `docs/PLATFORM_HUB_SETUP.md`, `docs/AGENT_AUTHORING_AND_OPERATIONS.md`, `docs/HANDS_ON_WALKTHROUGH.md`, `docs/UPGRADE_AND_MAINTENANCE.md`, `docs/HILLCLIMBING_CHARTER.md`, and `docs/gcp-factory-architectures.html`.
 3. When APIs, IAM roles, Service Accounts, Org Policies, or optional Terraform toggles change, verify dry-run, prerequisite, and diagnostic parity across `fde-factory prereqs` (`scripts/lib/tf_prereqs_parser.py`, `prereqs_generator.py`, `prereqs_tfvars.py`, `gcp_org_policies.py`), `fde-factory doctor` (`scripts/lib/doctor_gcp.py`), and `factory-onboard` previews for both disabled and enabled configurations.
-4. Sync every affected page under `docs-site/src/content/docs/`, verify the site with `astro check` and `astro build`, and run `scripts/sanitize-public-check.py`.
+4. Sync every affected page under `docs-site/src/content/docs/` (including hand-written `index.mdx` and `referencia/guias-e-adrs.mdx`, locked by `tests/catalog_governance/test_docs_parity_guard.py`), verify the site with `astro check` and `astro build`, and run `scripts/sanitize-public-check.py`.
 
 ## Verification Gates
 
@@ -38,3 +40,4 @@ For every major feature, ADR, schema update, CLI flag, or Terraform/IAM/SA chang
 5. Keep `AGENTS.md`, `CLAUDE.md`, and `GEMINI.md` byte-identical inside `packs/*/repo-scaffold/`.
 6. After editing `scripts/lib/hillclimbing_*` or `docs/*.html`, run `scripts/render-hillclimbing-report.py --check` (regenerate with `scripts/render-hillclimbing-report.py`), verify inline JS with `node --check`, inspect headless Chrome screenshots at `1440px` and `390px`, and rebuild `docs-site/`.
 7. Run `scripts/sanitize-public-check.py` before committing any edit to `docs/hillclimbing-runs.jsonl`, docs, or tests.
+8. When adding or modifying optional Stage 01 Terraform outputs, add an L0 producer-to-consumer test passing realistic `landing-zone-outputs.json` directly through `fde-factory doctor` without mocking `check_iam_inventory` (`Q05-F1`). Avoid stacked PRs on this squash-merge repository because `docs.yml` runs only against `main`.
