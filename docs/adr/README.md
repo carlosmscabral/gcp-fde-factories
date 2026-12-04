@@ -33,6 +33,7 @@ flowchart TB
   ADR023["ADR-023<br/>Work-Item Anchor & PR Tokenomics"]
   ADR024["ADR-024<br/>Opt-In BigQuery Analytical Plane"]
   ADR025["ADR-025<br/>Cross-Model Review Premise"]
+  ADR026["ADR-026<br/>Native Token Budgets & Est. FinOps"]
 
   ADR001 --> ADR004
   ADR001 --> ADR008
@@ -75,6 +76,9 @@ flowchart TB
   ADR023 --> ADR024
   ADR006 --> ADR025
   ADR022 --> ADR025
+  ADR021 --> ADR026
+  ADR023 --> ADR026
+  ADR024 --> ADR026
 ```
 
 ## Decision Index
@@ -106,6 +110,7 @@ flowchart TB
 | [ADR-023](ADR-023-work-item-anchoring-and-pr-tokenomics.md) | Mandatory Work-Item Anchoring and Upstream-First Per-PR Tokenomics | Accepted (amends ADR-005, ADR-007, ADR-021) | INV-11, INV-19, INV-21, INV-22 | `core-gcp-fde/skills/gcp-fde-guardrails/SKILL.md`, `scripts/lib/kaizen_usage.py`, `scripts/lib/kaizen_unit_economics.py`, `schemas/kaizen-snapshot.schema.json` |
 | [ADR-024](ADR-024-bigquery-analytical-plane.md) | Opt-In BigQuery Analytical Plane for Longitudinal Tokenomics, Evals/Test Analytics, and Multi-Factory Governance | Accepted (amends ADR-002, ADR-003, ADR-005, ADR-007, ADR-023) | INV-02, INV-03, INV-04, INV-11, INV-15, INV-22, INV-23 | `deploy/01-landing-zone/bigquery_analytics.tf`, `scripts/lib/bq_sink.py`, `core-gcp-fde/scripts/bq_export.py` |
 | [ADR-025](ADR-025-cross-model-review-premise.md) | Cross-Vendor Default Bias, Zero-Hardcode Tiers, and Fail-Closed Model-Family Gate | Accepted (amends ADR-006) | INV-09, INV-10, INV-24 | `scripts/lib/model_family.py`, `scripts/lib/model_routing.py`, `scripts/lib/doctor_claude.py`, `core-gcp-fde/scripts/factory_onboard.py` |
+| [ADR-026](ADR-026-native-scion-token-budgets-and-estimated-finops.md) | Native Scion Token Budgets, Active Model Rate-Card Parity, and Estimated-Only FinOps | Accepted (amends ADR-021, ADR-023, ADR-024) | INV-18, INV-21, INV-22, INV-23, INV-25 | `core-gcp-fde/data/model-pricing.yaml`, `deploy/03-hub-bootstrap/lib/hub_token_budgets.sh`, `schemas/factory.schema.json`, `deploy/01-landing-zone/finops.tf` |
 
 ## Canonical Terminology Glossary
 

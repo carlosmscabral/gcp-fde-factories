@@ -80,7 +80,7 @@ def render_access_request_markdown(plan: dict[str, Any]) -> str:
     lines.extend([
         "",
         "### Bootstrap Executor Roles by Stage",
-        "- **Stage 01 (`01-landing-zone`, Platform / SecOps):** Temporary project `Owner`, or `Project IAM Admin` + `Service Account Admin` + `Role Administrator` + `Service Usage Admin` + `Compute Network Admin` + `Artifact Registry Admin` + `Storage Admin` + `Pub/Sub Admin` + `Billing Budgets Admin`.",
+        "- **Stage 01 (`01-landing-zone`, Platform / SecOps):** Temporary project `Owner`, or `Project IAM Admin` + `Service Account Admin` + `Role Administrator` + `Service Usage Admin` + `Compute Network Admin` + `Artifact Registry Admin` + `Storage Admin`.",
         "- **Stage 02 (`02-factory-runtime`, Platform):** `Compute Admin` (plus `Cloud Run Admin` / `Cloud Scheduler Admin` when `enable_delta_watcher` or `enable_scheduled_janitor` is enabled).",
         "- **Stage 03 (`03-hub-bootstrap`, Customer Operator):** Hub Admin + `roles/iam.serviceAccountUser` on assignable SAs (`factory_operator_members`) + `roles/cloudbuild.builds.editor` (when using `--mode rebuild`).",
         "",
@@ -119,17 +119,15 @@ def render_access_request_markdown(plan: dict[str, Any]) -> str:
             "",
             "### BigQuery Analytical Plane (Opt-In, ADR-024)",
             f"- **Dataset & Location:** `{projects['hub']}.{bq_plan['dataset_id']}` in `{bq_plan['location']}` (honors `constraints/gcp.resourceLocations`).",
-            f"- **Additive Dataset IAM (`INV-02`, `INV-23`):** `{bq_plan['writer_sa_account_id']}@{projects['hub']}.iam.gserviceaccount.com` holds `roles/bigquery.dataEditor`, `roles/bigquery.jobUser`, and `roles/serviceusage.serviceUsageConsumer`. Agent SAs (`worker`, `coordinator`, `deployer`, `eval`, `janitor`) hold zero BigQuery write permissions.",
+            f"- **Additive Dataset IAM (`INV-02`, `INV-23`):** `{bq_plan['writer_sa_account_id']}@{projects['hub']}.iam.gserviceaccount.com` holds `{bq_plan['writer_custom_role_id']}` (no delete) on the 4 core tables, `roles/bigquery.dataEditor` strictly on `{bq_plan['staging_dataset_id']}`, `roles/bigquery.jobUser`, and `roles/serviceusage.serviceUsageConsumer`. Agent SAs (`worker`, `coordinator`, `deployer`, `eval`, `janitor`) hold zero BigQuery write permissions.",
             f"- **Cross-Project `kaizen_viewer` & PO Viewers:** `analytics_viewer_members` receive `roles/bigquery.dataViewer` and `roles/bigquery.jobUser`. When `enable_kaizen_gcp_obs = true`, `kaizen_viewer` receives `roles/bigquery.dataViewer`, `roles/bigquery.jobUser`, and `roles/serviceusage.serviceUsageConsumer` on `hub_project_id`.",
             f"- **CMEK & VPC-SC:** Optional `bigquery_kms_key_name` grants `{bq_plan['cmek_service_agent_role']}` to the BigQuery service agent and requires `constraints/gcp.restrictCmekCryptoKeyProjects` alignment. {bq_plan['vpc_sc_guidance']}",
         ])
 
     if any(finops.values()):
         lines.extend(["", "## 3. FinOps & Licensing"])
-        if finops["tpm_quota_guidance"]:
-            lines.append("- **Vertex AI TPM Quotas:** Set explicit per-model TPM quotas on `inference_project_id` and review Stage 01 `monthly_budget_usd` (70% and 90% alerts). Real-time caps run in Scion per ADR-021.")
-        if finops["budget_pubsub_drs_override"]:
-            lines.append("- **DRS Budget Pub/Sub Fallback:** `enable_budget_pubsub_topic = false` selected so `iam.allowedPolicyMemberDomains` blocks no Billing Budget apply.")
+        if finops.get("native_token_budgets_guidance") or finops.get("tpm_quota_guidance"):
+            lines.append("- **Native Scion Token Budgets & FinOps (`ADR-021`, `ADR-026`):** Real-time run caps (`default_max_*`) and project token budgets (`limits.token_budgets`) run natively in Scion without Stage 01 Cloud Billing Budgets or Billing Account IAM. USD figures reported in PR comments, Kaizen snapshots, and BigQuery are public-list estimates only (`public_list_estimate_not_invoice`). Customer FinOps retains Billing Account USD budget governance and optional Vertex AI TPM quotas on `inference_project_id`.")
         if finops["model_garden_partner_opt_in"]:
             lines.append(
                 f"- **Vertex AI Model Garden Partner Opt-In (Recommended `cross-vendor`):** Customer must enable Anthropic Claude in Model Garden on `{projects['inference']}` and allow `constraints/vertexai.allowedModels` (`publishers/anthropic/models/*`) plus `constraints/vertexai.allowedPartnerModelFeatures`. Verify live at zero token cost via `fde-factory doctor --mode pre-hub --inference-project {projects['inference']}`. If partner models are prohibited, switch explicitly to `diversity_profile: cross-model` (1P Vertex AI Gemini `extra-large` vs `medium`, zero hardcoded model IDs)."

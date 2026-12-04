@@ -1,6 +1,6 @@
-# CFO USD billing budget alerts targeting the Inference Project and ephemeral staging bucket.
-# Budget thresholds notify Finance/Platform teams at 70% and 90% of var.monthly_budget_usd.
-# Real-time run and token cost enforcement is delegated natively to Scion (agent_limits and Tokenomics, ADR-021).
+# Ephemeral staging bucket with 1-day auto-delete lifecycle and least-privilege staging IAM.
+# Real-time run and token cost enforcement runs natively in Scion (default_max_* and tokenomics.token_budgets, ADR-021/ADR-026).
+# Cloud Billing Budgets stay under customer FinOps governance on the Billing Account instead of Stage 01 Terraform (ADR-026).
 # Places the staging bucket on sandbox_project_id by default, or on hub_project_id when enable_sandbox_project=false.
 
 locals {
@@ -23,58 +23,10 @@ resource "google_kms_crypto_key_iam_member" "staging_bucket_kms" {
   member        = "serviceAccount:${data.google_storage_project_service_account.staging_gcs_account[0].email_address}"
 }
 
-data "google_project" "inference" {
-  project_id = var.inference_project_id
-}
-
 data "google_project" "sandbox" {
   count = var.enable_sandbox_project ? 1 : 0
 
   project_id = var.sandbox_project_id
-}
-
-resource "google_pubsub_topic" "budget_alerts" {
-  project = var.hub_project_id
-  name    = "${var.name_prefix}-budget-alerts"
-
-  depends_on = [google_project_service.enabled]
-}
-
-resource "google_billing_budget" "inference_budget" {
-  provider        = google-beta
-  billing_account = var.billing_account_id
-  display_name    = "${var.name_prefix}-inference-${var.inference_project_id}"
-
-  budget_filter {
-    projects = ["projects/${data.google_project.inference.number}"]
-  }
-
-  amount {
-    specified_amount {
-      currency_code = "USD"
-      units         = tostring(var.monthly_budget_usd)
-    }
-  }
-
-  threshold_rules {
-    threshold_percent = 0.70
-  }
-
-  threshold_rules {
-    threshold_percent = 0.90
-  }
-
-  # Attach Pub/Sub only when Domain Restricted Sharing permits billing-budget-alert@system.gserviceaccount.com (HC-04 F2, HC-05 F1).
-  dynamic "all_updates_rule" {
-    for_each = var.enable_budget_pubsub_topic ? [1] : []
-    content {
-      pubsub_topic                   = google_pubsub_topic.budget_alerts.id
-      schema_version                 = "1.0"
-      disable_default_iam_recipients = false
-    }
-  }
-
-  depends_on = [google_project_service.enabled]
 }
 
 resource "google_storage_bucket" "sandbox_staging" {
@@ -212,4 +164,21 @@ resource "google_storage_bucket_iam_member" "ces_service_agent_staging" {
   }
 
   depends_on = [google_project_service_identity.ces_service_agent]
+}
+
+# Hand over pre-ADR-026 Cloud Billing Budgets and alert topics to customer FinOps without destroying them or requiring billing.budgets.delete.
+removed {
+  from = google_billing_budget.inference_budget
+
+  lifecycle {
+    destroy = false
+  }
+}
+
+removed {
+  from = google_pubsub_topic.budget_alerts
+
+  lifecycle {
+    destroy = false
+  }
 }

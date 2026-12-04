@@ -4,18 +4,16 @@
 # Hardened per cross-vendor adversarial review (H1-H3, M1-M6, L1-L7):
 # - Table-level custom role factoryAnalyticsWriter (zero tables.delete / tables.update on core tables).
 # - Dedicated staging dataset with 1-hour automatic table expiration for ephemeral MERGE staging tables.
-# - Views disable deletion_protection so opt-out and billing view toggles never wedge Terraform destroy.
+# - Views disable deletion_protection so opt-out toggles never wedge Terraform destroy.
+# - Cost columns store public-list estimates only (not Cloud Billing invoices) per ADR-026.
 
 locals {
-  bigquery_effective_location   = length(trimspace(var.bigquery_location)) > 0 ? trimspace(var.bigquery_location) : var.region
-  bigquery_kms_key_clean        = trimspace(var.bigquery_kms_key_name)
-  bigquery_kms_location         = local.bigquery_kms_key_clean != "" ? element(split("/", local.bigquery_kms_key_clean), 3) : ""
-  bigquery_billing_fqn_clean    = trimspace(var.billing_export_table_fqn)
-  bigquery_billing_parts        = local.bigquery_billing_fqn_clean != "" ? split(".", local.bigquery_billing_fqn_clean) : []
-  bigquery_partition_ttl_ms     = var.bigquery_partition_expiration_days > 0 ? var.bigquery_partition_expiration_days * 86400000 : null
-  bigquery_cmek_enabled         = var.enable_bigquery_analytics && length(local.bigquery_kms_key_clean) > 0
-  bigquery_billing_view_enabled = var.enable_bigquery_analytics && length(local.bigquery_billing_fqn_clean) > 0
-  bigquery_staging_dataset_id   = "${var.bigquery_dataset_id}_staging"
+  bigquery_effective_location = length(trimspace(var.bigquery_location)) > 0 ? trimspace(var.bigquery_location) : var.region
+  bigquery_kms_key_clean      = trimspace(var.bigquery_kms_key_name)
+  bigquery_kms_location       = local.bigquery_kms_key_clean != "" ? element(split("/", local.bigquery_kms_key_clean), 3) : ""
+  bigquery_partition_ttl_ms   = var.bigquery_partition_expiration_days > 0 ? var.bigquery_partition_expiration_days * 86400000 : null
+  bigquery_cmek_enabled       = var.enable_bigquery_analytics && length(local.bigquery_kms_key_clean) > 0
+  bigquery_staging_dataset_id = "${var.bigquery_dataset_id}_staging"
 
   # Only human user:/group: operators receive TokenCreator on analytics_writer (never serviceAccount:, L7).
   bigquery_writer_operators = (
@@ -692,120 +690,4 @@ resource "google_bigquery_table" "v_flaky_tests_30d" {
   depends_on = [
     google_bigquery_table.eval_and_test_cases,
   ]
-}
-
-resource "google_bigquery_table" "v_billing_reconciled_pr_cost" {
-  count = local.bigquery_billing_view_enabled ? 1 : 0
-
-  project             = var.hub_project_id
-  dataset_id          = google_bigquery_dataset.factory_analytics[0].dataset_id
-  table_id            = "v_billing_reconciled_pr_cost"
-  description         = "Allocates daily net invoiced Vertex AI and partner model spend (currency-normalized, partition-pruned, including overhead) to work items."
-  deletion_protection = false
-
-  lifecycle {
-    precondition {
-      condition     = trimspace(var.billing_export_location) == "" || upper(trimspace(var.billing_export_location)) == upper(local.bigquery_effective_location)
-      error_message = "bigquery_location must equal billing_export_location (for example US or EU) when billing_export_table_fqn is set (ADR-024 H3)."
-    }
-  }
-
-  view {
-    use_legacy_sql = false
-    query          = <<-SQL
-      WITH daily_ue AS (
-        SELECT
-          snapshot_date,
-          hub_project_id,
-          inference_project_id,
-          repo_slug,
-          pack,
-          record_type,
-          work_item,
-          pr_numbers,
-          estimated_cost_usd,
-          model_calls,
-          SUM(COALESCE(estimated_cost_usd, NUMERIC '0')) OVER (
-            PARTITION BY snapshot_date, inference_project_id
-          ) AS day_est_cost_total,
-          SUM(model_calls) OVER (
-            PARTITION BY snapshot_date, inference_project_id
-          ) AS day_calls_total
-        FROM `${var.hub_project_id}.${google_bigquery_dataset.factory_analytics[0].dataset_id}.unit_economics_work_items`
-        WHERE inference_project_id IS NOT NULL
-      ),
-      daily_billing AS (
-        SELECT
-          DATE(usage_start_time) AS usage_date,
-          project.id AS inference_project_id,
-          ANY_VALUE(currency) AS billing_currency,
-          SUM(cost) + SUM(IFNULL((SELECT SUM(c.amount) FROM UNNEST(credits) AS c), 0)) AS daily_invoiced_vertex_ccy,
-          SUM(SAFE_DIVIDE(cost + IFNULL((SELECT SUM(c.amount) FROM UNNEST(credits) AS c), 0), NULLIF(currency_conversion_rate, 0))) AS daily_invoiced_vertex_usd
-        FROM `${local.bigquery_billing_fqn_clean}`
-        WHERE usage_start_time >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 400 DAY)
-          AND project.id IN (
-            SELECT DISTINCT inference_project_id
-            FROM `${var.hub_project_id}.${google_bigquery_dataset.factory_analytics[0].dataset_id}.unit_economics_work_items`
-            WHERE inference_project_id IS NOT NULL
-          )
-          AND (
-            LOWER(service.description) LIKE '%vertex ai%'
-            OR service.id = 'C7E2-9256-1C43'
-            OR LOWER(service.description) LIKE '%anthropic%'
-            OR LOWER(sku.description) LIKE '%claude%'
-          )
-        GROUP BY usage_date, inference_project_id
-      )
-      SELECT
-        u.snapshot_date,
-        u.hub_project_id,
-        u.inference_project_id,
-        u.repo_slug,
-        u.pack,
-        u.record_type,
-        u.work_item,
-        u.pr_numbers,
-        u.estimated_cost_usd,
-        CASE
-          WHEN u.day_est_cost_total > 0 THEN 'estimated_cost_share'
-          ELSE 'model_calls_share'
-        END AS allocation_basis,
-        CASE
-          WHEN u.day_est_cost_total > 0 THEN SAFE_DIVIDE(CAST(COALESCE(u.estimated_cost_usd, NUMERIC '0') AS FLOAT64), CAST(u.day_est_cost_total AS FLOAT64))
-          ELSE SAFE_DIVIDE(CAST(u.model_calls AS FLOAT64), CAST(u.day_calls_total AS FLOAT64))
-        END AS allocation_share,
-        b.billing_currency,
-        b.daily_invoiced_vertex_ccy,
-        b.daily_invoiced_vertex_usd,
-        ROUND(
-          b.daily_invoiced_vertex_usd * CASE
-            WHEN u.day_est_cost_total > 0 THEN SAFE_DIVIDE(CAST(COALESCE(u.estimated_cost_usd, NUMERIC '0') AS FLOAT64), CAST(u.day_est_cost_total AS FLOAT64))
-            ELSE SAFE_DIVIDE(CAST(u.model_calls AS FLOAT64), CAST(u.day_calls_total AS FLOAT64))
-          END,
-          6
-        ) AS reconciled_invoiced_usd
-      FROM daily_ue u
-      INNER JOIN daily_billing b
-        ON u.snapshot_date = b.usage_date
-       AND u.inference_project_id = b.inference_project_id
-    SQL
-  }
-
-  depends_on = [
-    google_bigquery_table.unit_economics_work_items,
-  ]
-}
-
-# Optional Authorized View binding on customer Cloud Billing Export dataset so POs never need raw billing table access (H3).
-resource "google_bigquery_dataset_access" "billing_reconciled_authorized_view" {
-  count = local.bigquery_billing_view_enabled && var.enable_billing_export_authorized_view ? 1 : 0
-
-  project    = local.bigquery_billing_parts[0]
-  dataset_id = local.bigquery_billing_parts[1]
-
-  view {
-    project_id = var.hub_project_id
-    dataset_id = google_bigquery_dataset.factory_analytics[0].dataset_id
-    table_id   = google_bigquery_table.v_billing_reconciled_pr_cost[0].table_id
-  }
 }

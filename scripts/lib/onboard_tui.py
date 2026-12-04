@@ -13,6 +13,7 @@ from scripts.lib.io_utils import load_json
 from scripts.lib.model_family import claude_enablement_guidance
 from scripts.lib.model_routing import RECOMMENDED_DIVERSITY_PROFILE, build_default_harnesses_and_routing
 from scripts.lib.onboard_emitter import emit_layer3_overlay
+from scripts.lib.onboard_factory_v2 import default_token_budgets
 from scripts.lib.onboard_git_ops import open_onboarding_pr
 from scripts.lib.onboard_preview import render_diff_preview, sanitize_terminal_text, summarize_diff_stats, supports_ansi_color
 from scripts.lib.onboard_questions import build_draft_profile
@@ -30,7 +31,6 @@ def _stderr_output(msg: str) -> None:
     """Writes interactive TUI prose to stderr so stdout remains clean for --json pipes (M9)."""
     print(msg, file=sys.stderr)
 
-
 def _stderr_input(prompt: str) -> str:
     """Writes prompt to stderr and reads one line from stdin, raising EOFError at EOF (M9)."""
     sys.stderr.write(prompt)
@@ -40,16 +40,13 @@ def _stderr_input(prompt: str) -> str:
         raise EOFError()
     return line.rstrip("\r\n")
 
-
 def load_wizard_schema_choices(schema_path: pathlib.Path | None = None) -> dict[str, tuple[str, ...]]:
     """Derives allowed autonomy and deploy_target enums directly from factory.schema.json (M6)."""
     target = schema_path or (pathlib.Path(__file__).resolve().parents[2] / "schemas" / "factory.schema.json")
     props = (load_json(target).get("properties") or {}) if target.is_file() else {}
     autonomy = tuple(str(x) for x in ((props.get("autonomy") or {}).get("enum") or ("supervised", "standard")))
     deploy_all = tuple(str(x) for x in ((props.get("deploy_target") or {}).get("enum") or ("cloud-run", "gke", "agent-engine", "ces", "custom", "none")))
-    deploy_generic = tuple(x for x in deploy_all if x not in ("agent-engine", "ces"))
-    return {"autonomy": autonomy, "deploy_target_all": deploy_all, "deploy_target_generic": deploy_generic}
-
+    return {"autonomy": autonomy, "deploy_target_all": deploy_all, "deploy_target_generic": tuple(x for x in deploy_all if x not in ("agent-engine", "ces"))}
 
 def bind_reviewed_hazard_digests(profile: dict[str, Any], reviewed_digests: list[str]) -> dict[str, Any]:
     """Returns a profile copy binding exact reviewed path@sha256 hazard digests to prevent TOCTOU races (H5)."""
@@ -58,14 +55,9 @@ def bind_reviewed_hazard_digests(profile: dict[str, Any], reviewed_digests: list
     updated["acknowledged_workspace_hazards"] = sorted(set(existing + [str(d) for d in reviewed_digests if d]))
     return updated
 
-
 def _prompt_value(
-    label: str,
-    default: str,
-    *,
-    choices: tuple[str, ...] | None = None,
-    input_fn: Callable[[str], str] = _stderr_input,
-    output_fn: Callable[[str], None] = _stderr_output,
+    label: str, default: str, *, choices: tuple[str, ...] | None = None,
+    input_fn: Callable[[str], str] = _stderr_input, output_fn: Callable[[str], None] = _stderr_output,
 ) -> str:
     """Prompts until receiving an allowed value or returns default safely on EOF."""
     hint = f" ({'/'.join(choices)})" if choices else ""
@@ -147,6 +139,30 @@ def _apply_diversity_choice(
     return None
 
 
+def _prompt_nonneg_int(label: str, default: int, input_fn: Callable[[str], str], output_fn: Callable[[str], None]) -> int:
+    """Prompts for a non-negative integer token budget where 0 means unlimited (ADR-026)."""
+    while True:
+        raw = _prompt_value(label, str(default), input_fn=input_fn, output_fn=output_fn)
+        if raw.isdigit():
+            return int(raw)
+        output_fn("Enter a non-negative integer (use 0 for unlimited).")
+
+def _apply_token_budgets_choice(
+    draft: dict[str, Any], *, auto_yes: bool, input_fn: Callable[[str], str], output_fn: Callable[[str], None],
+) -> bool:
+    """Collects project-scoped Scion native token budgets and discloses estimated-only USD metrics (ADR-026)."""
+    limits = dict(draft.get("limits") or {})
+    tb = dict(limits.get("token_budgets") or default_token_budgets(str((draft.get("roster") or {}).get("preset") or "lean")))
+    if not auto_yes:
+        output_fn("FinOps note (ADR-026): USD figures in PR comments, Kaizen, and BigQuery are public Vertex AI list-price estimates only (not Cloud Billing invoices).")
+        tb["project_daily_tokens"] = _prompt_nonneg_int("Project daily token budget (0=unlimited, resets 21:00 BRT)", int(tb.get("project_daily_tokens") or 0), input_fn, output_fn)
+        tb["project_monthly_tokens"] = _prompt_nonneg_int("Project monthly token budget (0=unlimited, resets 1st 00:00 UTC / 21:00 BRT)", int(tb.get("project_monthly_tokens") or 0), input_fn, output_fn)
+        tb["action"] = _prompt_value("Token budget action on exhaustion", str(tb.get("action") or "pause_new"), choices=("pause_new", "suspend_and_pause", "notify_only"), input_fn=input_fn, output_fn=output_fn) if (tb["project_daily_tokens"] > 0 or tb["project_monthly_tokens"] > 0) else "notify_only"
+    limits["token_budgets"] = tb
+    draft["limits"] = limits
+    return not auto_yes
+
+
 def run_onboarding_wizard(
     repo_dir: pathlib.Path, *, pack: str | None = None, roster_preset: str = "lean",
     toolchain_manifest: pathlib.Path | None = None, pack_image: str = "", schema_path: pathlib.Path | None = None,
@@ -183,10 +199,9 @@ def run_onboarding_wizard(
         cmds["test"] = _prompt_value("Test command", str(cmds.get("test") or "pytest -q"), input_fn=input_fn, output_fn=output_fn)
         cmds["build"] = _prompt_value("Build command (optional)", str(cmds.get("build") or ""), input_fn=input_fn, output_fn=output_fn)
         draft["commands"] = cmds
-
+    explicit_tb = _apply_token_budgets_choice(draft, auto_yes=auto_yes, input_fn=input_fn, output_fn=output_fn)
     default_mission = mission or f"Autonomous software factory for {draft['slug']}."
     draft["mission"] = default_mission if auto_yes else _prompt_value("Factory mission", default_mission, input_fn=input_fn, output_fn=output_fn)
-
     approver = confirmed_by
     if not approver:
         if auto_yes:
@@ -204,14 +219,12 @@ def run_onboarding_wizard(
         else:
             return {"status": "aborted", "reason": "invalid_confirmed_by"}
     draft["confirmed_by"] = approver
-
-    output_fn(sanitize_terminal_text(render_blueprint_markdown(build_blueprint_summary(draft, repo_dir=repo_dir, replace_existing=replace_existing)).rstrip("\n")))
+    output_fn(sanitize_terminal_text(render_blueprint_markdown(build_blueprint_summary(draft, repo_dir=repo_dir, replace_existing=replace_existing, explicit_token_budgets=explicit_tb)).rstrip("\n")))
     effective_pack_image = pack_image
     needs_df = bool((draft.get("missing_binaries") or draft.get("heavy_test_binaries")) and not (draft.get("toolchain") or {}).get("dockerfile"))
     if needs_df and not effective_pack_image and not auto_yes:
         effective_pack_image = _prompt_value("Digest-pinned --pack-image (@sha256:...) for Layer-3 Dockerfile", "", input_fn=input_fn, output_fn=output_fn)
-    dry_report = emit_layer3_overlay(repo_dir, draft, effective_pack_image, schema_path, force_knowledge=force_knowledge, dry_run=True, replace_existing=replace_existing)
-
+    dry_report = emit_layer3_overlay(repo_dir, draft, effective_pack_image, schema_path, force_knowledge=force_knowledge, dry_run=True, replace_existing=replace_existing, explicit_token_budgets=explicit_tb)
     if auto_yes:
         output_fn(render_diff_preview(dry_report, color=color).rstrip("\n"))
         if dry_report.get("blocking_hazards"):
@@ -221,10 +234,9 @@ def run_onboarding_wizard(
         decision, reviewed_digests = confirm_interactive_emit(dry_report, color=color, allow_pr=True, default_pr=open_pr, input_fn=input_fn, output_fn=output_fn)
         if decision == "abort":
             return {"status": "aborted", "dry_run": dry_report}
-
     final_profile = bind_reviewed_hazard_digests(draft, reviewed_digests) if reviewed_digests else draft
     # Keep acknowledge_hazards=False so emitter re-hashes hazards and fails closed on TOCTOU changes (H5).
-    result = emit_layer3_overlay(repo_dir, final_profile, effective_pack_image, schema_path, force_knowledge=force_knowledge, dry_run=False, acknowledge_hazards=False, replace_existing=replace_existing)
+    result = emit_layer3_overlay(repo_dir, final_profile, effective_pack_image, schema_path, force_knowledge=force_knowledge, dry_run=False, acknowledge_hazards=False, replace_existing=replace_existing, explicit_token_budgets=explicit_tb)
     status = "applied"
     if decision == "pr":
         base_branch = str((final_profile.get("git_flow") or {}).get("base_branch") or "main")

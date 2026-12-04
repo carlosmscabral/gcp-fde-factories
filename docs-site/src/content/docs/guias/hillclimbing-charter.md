@@ -75,9 +75,9 @@ With functional plumbing stabilized across `HC-01`–`HC-16` (`ADR-022` supersed
 
 ---
 
-## 7. Program Ledger (`HC-01`–`HC-16` & `Q-01`–`Q-05`)
+## 7. Program Ledger (`HC-01`–`HC-16` & `Q-01`–`Q-06`)
 
-All 21 qualification campaigns remain queryable in `docs/hillclimbing-runs.jsonl` and rendered in [`docs/hillclimbing-dashboard.html`](/gcp-fde-factories/interactive/hillclimbing-dashboard.html):
+All 22 qualification campaigns remain queryable in `docs/hillclimbing-runs.jsonl` and rendered in [`docs/hillclimbing-dashboard.html`](/gcp-fde-factories/interactive/hillclimbing-dashboard.html):
 
 | Round Group | Release | Primary Scope Verified | End-of-Round Teardown |
 | :--- | :--- | :--- | :--- |
@@ -93,6 +93,7 @@ All 21 qualification campaigns remain queryable in `docs/hillclimbing-runs.jsonl
 | `Q-2026-12-03-03` | `cupim v0.8.0+q03` | Issue #30 opt-in BigQuery Analytical Plane (`ADR-024`, `INV-23`): Stage 01 + 0 drift, double-ingestion idempotency (0 duplicate `MERGE` keys), `kaizen_viewer` views, `6/6` Split-SA `403` probes, `S6` + `INV-18` with `Q03-F1`..`Q03-F3` fixed (audit now counts status code `7`) | `$0` residual |
 | `Q-2026-12-03-04` | `cupim v0.8.0+q04` | L0–L3 full matrix on 2 parallel topologies: `S1`–`S6` all re-qualified with the fixed `INV-18` audit, `BM-ADK-01` (Pass@1, 1.6 min) and `BM-GENERIC-01` (Pass@1, 14.6 min), BigQuery track + live CI WIF export, `Q04-A-F1`..`F4` and `Q04-B-F1`..`F5` fixed, `Q04-B-F3` open | `$0` residual |
 | `Q-2026-12-04-05` | `cupim v0.8.0+q05` | Live `ADR-025` cross-vendor matrix (`S1`–`S6` 6/6 `FRESH`) on 2 topologies sharing a persistent Claude Inference project. `BM-GENERIC-01` (18.8 min) and `BM-ADK-01` (7.05 min) passed Pass@1 with Gemini authors and Claude Opus 5.5 reviewers. Zero hardcoded model IDs, `$0` Claude `doctor` probes, `INV-18` `0` denials, and `Q05-F1`..`Q05-F3` fixed | `$0` residual |
+| `Q-2026-12-04-06` | `cupim v0.8.0+q06` | Live `ADR-026` (`L2`) native Scion token budgets and estimated-only FinOps on `<q06-hub>` + `<shared-inf>` (`S1` + `S6`, `6/6` `FRESH`). Verified Stage 01 without Billing Budgets (`90` resources, `0` diff, retired billing view HTTP `404`), Hub system seeding (`5 -> 13`), fail-closed `H1` + `If-Match` update + `M1` declarative clear, sibling isolation (`consumed=0`), empirical `/usage/budgets` metering (`consumed=43564 == summable_tokens`), 2x idempotent BigQuery `MERGE`, `doctor --mode post-hub`, `INV-18` `0` denials, and `Q06-F1` (`claude-haiku-4-5` auxiliary pricing) fixed | `$0` residual |
 
 ---
 

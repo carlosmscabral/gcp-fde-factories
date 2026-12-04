@@ -252,8 +252,8 @@ def test_doctor_fails_closed_on_untested_scion_version_and_reports_gcp_org_polic
             return 0, json.dumps({"formatVersion": 2, "status": "warn"}), ""
         if "auth" in cmd and "list" in cmd:
             return 0, "operator@example.com\n", ""
-        if "iam.allowedPolicyMemberDomains" in cmd:
-            return 0, json.dumps({"listPolicy": {"allowedValues": ["C012345"]}}), ""
+        if "gcp.restrictNonCmekServices" in cmd:
+            return 0, json.dumps({"listPolicy": {"deniedValues": ["storage.googleapis.com"]}}), ""
         if "org-policies" in cmd:
             return 0, json.dumps({}), ""
         return 0, "", ""
@@ -268,8 +268,9 @@ def test_doctor_fails_closed_on_untested_scion_version_and_reports_gcp_org_polic
     by_name = {c["name"]: c for c in report["checks"]}
     assert by_name["scion_version"]["status"] == "fail"
     assert by_name["gcp_auth"]["status"] == "pass"
-    assert by_name["org_policy:iam.allowedPolicyMemberDomains"]["status"] == "warn"
-    assert "enable_budget_pubsub_topic = false" in by_name["org_policy:iam.allowedPolicyMemberDomains"]["detail"]
+    assert by_name["org_policy:gcp.restrictNonCmekServices"]["status"] == "warn"
+    assert "staging_bucket_kms_key_name" in by_name["org_policy:gcp.restrictNonCmekServices"]["detail"]
+    assert by_name["org_policy:iam.allowedPolicyMemberDomains"]["status"] == "pass"
 
 
 def test_cli_doctor_json_and_check_entrypoint(capsys: Any, tmp_path: pathlib.Path) -> None:

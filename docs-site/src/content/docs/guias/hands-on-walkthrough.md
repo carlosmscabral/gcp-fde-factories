@@ -3,7 +3,7 @@ title: "Hands-On Walkthrough (Zero → Teardown $0)"
 description: "Roteiro prático fim a fim para packs generic, adk e gecx pareado com scripts/hands-on-walkthrough.sh."
 editUrl: "https://github.com/carlosmscabral/gcp-fde-factories/edit/main/docs/HANDS_ON_WALKTHROUGH.md"
 ---
-**Versão:** `v0.8.0+q05` (`cupim · HC-16 & Q-01–Q-05 · 6/6 FRESH`) · **Scion Pinado:** `v0.4.0-preview.5`
+**Versão:** `v0.8.0+q06` (`cupim · HC-16 & Q-01–Q-06 · 6/6 FRESH`) · **Scion Pinado:** `v0.4.0-preview.5`
 **Audiência:** FDEs e engenheiros Google Cloud executando o fluxo completo de `packs/gecx`, `packs/adk` ou `packs/generic` (`sw-*`) do zero até o teardown a `$0`, sem passos ocultos.
 
 ---
@@ -114,8 +114,7 @@ Use `/tmp/prereqs/stage01.suggested.tfvars` (ou copie [deploy/01-landing-zone/ex
 - **Exceção CI-only / `deploy_target: none` sem Sandbox:** `enable_sandbox_project = false` e `enable_gecx_sandbox_roles = false` (omite SAs de Sandbox e move o staging bucket para `hub_project_id`)
 - **GitHub Actions WIF keyless:** `enable_github_wif = true` e `github_repository = "org/repo"` *(observação: no Stage 01 atual, o WIF só é provisionado quando `enable_sandbox_project = true`)*
 - **Scheduled Out-of-Band Janitor (`ADR-021`):** `enable_scheduled_janitor = true` no Stage 01 e Stage 02 `lite-vm` para varredura horária automática em Cloud Run v2 Job
-- **Org Policy Domain Restricted Sharing (DRS):** se `billing-budget-alert@system.gserviceaccount.com` for bloqueada, defina `enable_budget_pubsub_topic = false` (`HC-04 F2`)
-- **Plano Analítico BigQuery opt-in (`ADR-024`, `INV-23`):** `enable_bigquery_analytics = true` (padrão `false`) cria no `hub_project_id` o dataset `factory_analytics` (time travel de 7 dias), o dataset `factory_analytics_staging` (TTL de 1 h), 4 tabelas particionadas, 3 views e a SA escritora `<name_prefix>-bq-writer@`. Liste os POs em `analytics_viewer_members`. Em laboratório efêmero, defina também **`bigquery_force_destroy = true`** para o teardown a `$0` não travar em `deletion_protection`.
+- **Plano Analítico BigQuery opt-in (`ADR-024`, `ADR-026`, `INV-23`):** `enable_bigquery_analytics = true` (padrão `false`) cria no `hub_project_id` o dataset `factory_analytics` (time travel de 7 dias), o dataset `factory_analytics_staging` (TTL de 1 h), 4 tabelas particionadas, 2 views (`v_po_weekly_summary` e `v_flaky_tests_30d`, USD estimado em preço público de lista) e a SA escritora `<name_prefix>-bq-writer@`. Liste os POs em `analytics_viewer_members`. Em laboratório efêmero, defina também **`bigquery_force_destroy = true`** para o teardown a `$0` não travar em `deletion_protection`.
 
 ```bash
 export GOOGLE_OAUTH_ACCESS_TOKEN="$(gcloud --configuration=<CONFIG> auth print-access-token)"
@@ -282,7 +281,7 @@ gh variable set FACTORY_BQ_PROJECT --repo owner/repo --body "<HUB_PROJECT_ID>"
 gh variable set FACTORY_BQ_DATASET --repo owner/repo --body "factory_analytics"
 gh variable set FACTORY_BQ_WRITER_SA_EMAIL --repo owner/repo --body "<prefix>-bq-writer@<HUB_PROJECT_ID>.iam.gserviceaccount.com"
 
-# 2. Confira dataset, TTL do staging, CMEK, Split-SA (dataset + IAM do projeto) e a view de billing (read-only)
+# 2. Confira dataset, TTL do staging, CMEK e Split-SA (dataset + IAM do projeto) em modo read-only
 fde-factory doctor --mode post-hub --landing-zone /tmp/landing-zone-outputs.json --repo /caminho/do/repo-cliente
 
 # 3. (Operador) Pre-visualize linhas sanitizadas e o MERGE sem rede, dentro da imagem runtime por digest

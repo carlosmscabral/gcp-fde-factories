@@ -32,6 +32,7 @@ __all__ = [
     "build_unified_factory_yaml",
     "check_v2_readiness",
     "compute_harness_config_prefix",
+    "default_token_budgets",
     "merge_factory_v2_config",
     "plan_optional_v2_knowledge_files",
     "render_surgical_agents_block",
@@ -47,6 +48,23 @@ DEFAULT_FACTORY_LIMITS: dict[str, Any] = {
     "default_max_model_calls": 150,
     "auto_suspend_idle": True,
 }
+
+
+def default_token_budgets(roster_preset: str = "lean") -> dict[str, Any]:
+    """Returns preset-scaled Scion native token budget defaults for onboarding suggestions (ADR-026)."""
+    if str(roster_preset or "lean").strip().lower() == "full":
+        return {
+            "project_daily_tokens": 50_000_000,
+            "project_monthly_tokens": 600_000_000,
+            "action": "pause_new",
+            "unmeasured_harness_policy": "allow",
+        }
+    return {
+        "project_daily_tokens": 25_000_000,
+        "project_monthly_tokens": 300_000_000,
+        "action": "pause_new",
+        "unmeasured_harness_policy": "allow",
+    }
 
 DEFAULT_FACTORY_KAIZEN: dict[str, Any] = {
     "enabled": True,
@@ -126,6 +144,55 @@ def _merge_section_preserving_day2(
     return merged
 
 
+def _merge_token_budgets_preserving_day2(
+    *,
+    is_day2: bool,
+    existing_tb: dict[str, Any],
+    profile_tb: dict[str, Any],
+    tb_explicit: bool,
+    roster_preset: str,
+    preserved_notes: list[str],
+) -> dict[str, Any] | None:
+    """Merges limits.token_budgets with parser semantics (missing=0) without silently injecting or clobbering Day-2 caps."""
+    if not existing_tb and not profile_tb:
+        return None
+    if is_day2 and not existing_tb and not tb_explicit:
+        # Preserve pre-ADR unlimited factories on Day-2 re-onboarding unless the PO explicitly opted into caps.
+        preserved_notes.append(
+            "limits.token_budgets: kept pre-ADR unlimited config (omitted) instead of injecting preset defaults"
+        )
+        return None
+
+    parser_defaults: dict[str, Any] = {
+        "project_daily_tokens": 0,
+        "project_monthly_tokens": 0,
+        "action": "pause_new",
+        "unmeasured_harness_policy": "allow",
+    }
+    preset_defaults = default_token_budgets(roster_preset)
+    all_preset_vals = {
+        k: {default_token_budgets("lean")[k], default_token_budgets("full")[k]}
+        for k in parser_defaults
+    }
+    merged: dict[str, Any] = {}
+    for k, parser_def in parser_defaults.items():
+        if tb_explicit and k in profile_tb:
+            merged[k] = profile_tb[k]
+        elif existing_tb:
+            base_val = existing_tb.get(k, parser_def)
+            if k in profile_tb and profile_tb[k] not in all_preset_vals[k]:
+                merged[k] = profile_tb[k]
+            else:
+                merged[k] = base_val
+                if k in profile_tb and base_val != profile_tb[k]:
+                    preserved_notes.append(
+                        f"limits.token_budgets.{k}: kept Day-2 '{base_val}' over draft default '{profile_tb[k]}'"
+                    )
+        else:
+            merged[k] = profile_tb.get(k, preset_defaults[k])
+    return merged
+
+
 def merge_factory_v2_config(
     repo: pathlib.Path | None,
     profile: dict[str, Any],
@@ -137,6 +204,7 @@ def merge_factory_v2_config(
     tester_df_rel: str | None = None,
     replace_existing: bool = False,
     strict_routing: bool = True,
+    explicit_token_budgets: bool = False,
 ) -> tuple[dict[str, Any], str, list[str], list[str]]:
     """Computes the exact merged v2 factory.yaml shared by both `summary` sign-off and `emit` (H3, M6, L12).
 
@@ -179,6 +247,24 @@ def merge_factory_v2_config(
     merged_limits = _merge_section_preserving_day2(
         "limits", DEFAULT_FACTORY_LIMITS, existing_limits, profile_limits, preserved_notes
     )
+    # Preserve Day-2 project token budgets without silently injecting caps into pre-ADR repos or clobbering partial edits (ADR-026).
+    existing_tb = existing_limits.get("token_budgets") if isinstance(existing_limits.get("token_budgets"), dict) else {}
+    profile_tb = profile_limits.get("token_budgets") if isinstance(profile_limits.get("token_budgets"), dict) else {}
+    roster_preset = str(
+        ((profile.get("roster") or {}).get("preset"))
+        or ((existing.get("roster") or {}).get("preset"))
+        or "lean"
+    )
+    merged_tb = _merge_token_budgets_preserving_day2(
+        is_day2=bool(existing),
+        existing_tb=existing_tb,
+        profile_tb=profile_tb,
+        tb_explicit=explicit_token_budgets,
+        roster_preset=roster_preset,
+        preserved_notes=preserved_notes,
+    )
+    if merged_tb is not None:
+        merged_limits["token_budgets"] = merged_tb
 
     diversity_profile = str(profile.get("diversity_profile") or "cross-model")
     existing_h = existing.get("harnesses") if isinstance(existing.get("harnesses"), dict) else {}
@@ -318,6 +404,7 @@ def build_unified_factory_yaml(
     tester_df_rel: str | None,
     factory_schema_path: pathlib.Path,
     replace_existing: bool = False,
+    explicit_token_budgets: bool = False,
 ) -> tuple[dict[str, Any], str]:
     """Builds and validates consolidated .factory/[<prefix>/]factory.yaml preserving Day-2 overrides (M6, H3)."""
     unified, coordinator_name, _, _ = merge_factory_v2_config(
@@ -330,6 +417,7 @@ def build_unified_factory_yaml(
         tester_df_rel=tester_df_rel,
         replace_existing=replace_existing,
         strict_routing=True,
+        explicit_token_budgets=explicit_token_budgets,
     )
     if factory_schema_path.is_file():
         errs = validate_against_schema(unified, factory_schema_path)

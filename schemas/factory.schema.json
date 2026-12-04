@@ -85,7 +85,26 @@
         "default_max_duration": { "type": "string", "pattern": "^[0-9]+(m|h)$" },
         "default_max_turns": { "type": "integer", "minimum": 10, "maximum": 200 },
         "default_max_model_calls": { "type": "integer", "minimum": 10, "maximum": 500 },
-        "auto_suspend_idle": { "type": "boolean" }
+        "auto_suspend_idle": { "type": "boolean" },
+        "token_budgets": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "description": "Project-scoped Scion native token budgets reconciled during Stage 03 apply (ADR-026). Set 0, null, or omit to clear enforced caps back to unlimited.",
+          "properties": {
+            "project_daily_tokens": { "type": ["integer", "null"], "minimum": 0, "maximum": 1000000000000 },
+            "project_monthly_tokens": { "type": ["integer", "null"], "minimum": 0, "maximum": 1000000000000 },
+            "action": {
+              "type": "string",
+              "enum": ["pause_new", "suspend_and_pause", "notify_only"],
+              "default": "pause_new"
+            },
+            "unmeasured_harness_policy": {
+              "type": "string",
+              "enum": ["allow", "deny"],
+              "default": "allow"
+            }
+          }
+        }
       }
     },
     "git_flow": {
@@ -313,12 +332,6 @@
           "items": { "type": "string", "pattern": "^(user|group|serviceAccount|domain):[^\\s<>]+$" },
           "default": []
         },
-        "billing_export_table_fqn": {
-          "type": "string",
-          "pattern": "^(|(?:[a-z0-9.-]+:)?[a-z0-9-]+\\.[A-Za-z0-9_]+\\.[A-Za-z0-9_]+)$",
-          "default": ""
-        },
-        "billing_export_location": { "type": "string", "pattern": "^[A-Za-z0-9-]{0,32}$", "default": "" },
         "force_destroy": { "type": "boolean", "default": false }
       }
     },

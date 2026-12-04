@@ -7,7 +7,7 @@
 > [!TIP]
 > **Separação de Documentos e Ferramentas:** Este guia é a **especificação canônica** de APIs, Service Accounts, Custom Roles, Org Policies e FinOps. Para o catálogo empírico de sintomas e troubleshooting (`HC-01` a `HC-16`), consulte [deploy/ENTERPRISE_PREREQUISITES.md](../deploy/ENTERPRISE_PREREQUISITES.md). Para gerar um pedido de acesso mínimo sob medida e `stage01.suggested.tfvars` a partir do seu perfil `/grill-me`, execute `fde-factory prereqs --profile <draft.yaml> --out-dir ./prereqs` e audite os projetos com `fde-factory doctor`.
 >
-> **Walkthrough Interativo de Arquitetura GCP:** Abra [gcp-factory-architectures.html](gcp-factory-architectures.html) no navegador para inspecionar passo a passo **onde roda o Scion Hub, o Runtime Broker e os containers/pods de harness**, filtrar **Scion Core vs. Inovações FDE vs. GCP** e comparar as 4 visões (**0 · Scion Core + FDE X-Ray**, **1 · 2-Project Lite VM (CI-Only)**, **2 · 3-Project Lite VM + Sandbox** e **3 · 3-Project Enterprise HA GKE**).
+> **Walkthrough Interativo de Arquitetura GCP:** Abra [gcp-factory-architectures.html](gcp-factory-architectures.html) no navegador para inspecionar passo a passo **onde roda o Scion Hub, o Runtime Broker e os containers/pods de harness**, filtrar **Scion Core vs. Inovações FDE vs. GCP** e comparar as 5 visões (**0 · Scion Core + FDE X-Ray**, **1 · 2-Project Lite VM (CI-Only)**, **2 · 3-Project Lite VM + Sandbox**, **3 · 3-Project Enterprise HA GKE** e **4 · FinOps & BigQuery (ADR-023/24)**).
 
 ---
 
@@ -44,7 +44,7 @@ flowchart TB
     end
 
     subgraph INF["Inference Project (inference_project_id)"]
-        VTX["Vertex AI Models<br/>(SA: prefix-worker)<br/>TPM Quotas + Budget Alert 70/90%"]
+        VTX["Vertex AI Models<br/>(SA: prefix-worker)<br/>TPM Quotas + Scion Token Budgets"]
         KZ["Opcional: prefix-kaizen<br/>(Monitoring/Logging Viewer)"]
     end
 
@@ -80,8 +80,8 @@ Ambientes superiores (**DEV / HML / PRD**) **nunca** recebem Service Accounts re
 
 | Projeto Alvo | APIs Obrigatórias | Motivo Técnico |
 | :--- | :--- | :--- |
-| **Hub (`hub_project_id`)** | `compute`, `oslogin`, `run`, `iap`, `artifactregistry`, `secretmanager`, `cloudbuild`, `storage`, `pubsub`, `billingbudgets`, `iam`, `policytroubleshooter`, `cloudresourcemanager`, `iamcredentials`, `logging`, `monitoring`, `cloudtrace`, `telemetry`, `apphub` *(+ `container` se `enable_gke_api=true`, + `cloudscheduler` se `enable_delta_watcher=true`, + `bigquery` se `enable_bigquery_analytics=true`)* — fonte única: `deploy/01-landing-zone/apis.tf` | VM/GKE, IAP SSH (`oslogin` é obrigatório com `enable-oslogin=TRUE`), `policytroubleshooter` (obrigatório em `gcp_iam_check_mode=enforce`), Artifact Registry, Cloud Build + staging bucket fallback, telemetria nativa GCP, App Hub, alertas FinOps e plano analítico BigQuery opt-in (`ADR-024`). |
-| **Inferência (`inference_project_id`)** | `aiplatform`, `serviceusage`, `logging`, `monitoring`, `billingbudgets` | Chamadas Vertex AI (Gemini 1P e Claude opt-in no Model Garden), cotas TPM e orçamento dedicado. |
+| **Hub (`hub_project_id`)** | `compute`, `oslogin`, `run`, `iap`, `artifactregistry`, `secretmanager`, `cloudbuild`, `storage`, `iam`, `policytroubleshooter`, `cloudresourcemanager`, `iamcredentials`, `logging`, `monitoring`, `cloudtrace`, `telemetry`, `apphub` *(+ `container` se `enable_gke_api=true`, + `cloudscheduler` se `enable_delta_watcher=true`, + `bigquery` se `enable_bigquery_analytics=true`)* — fonte única: `deploy/01-landing-zone/apis.tf` | VM/GKE, IAP SSH (`oslogin` é obrigatório com `enable-oslogin=TRUE`), `policytroubleshooter` (obrigatório em `gcp_iam_check_mode=enforce`), Artifact Registry, Cloud Build + staging bucket fallback, telemetria nativa GCP, App Hub e plano analítico BigQuery opt-in (`ADR-024`, `ADR-026`). |
+| **Inferência (`inference_project_id`)** | `aiplatform`, `serviceusage`, `logging`, `monitoring` | Chamadas Vertex AI (Gemini 1P e Claude opt-in no Model Garden) e observabilidade de inferência. |
 | **Sandbox (`sandbox_project_id`, se `enable_sandbox_project=true`)** | **Base:** `aiplatform`, `storage`, `serviceusage`, `iamcredentials`, `logging`, `apphub`, `agentregistry` • **Se `enable_gecx_sandbox_roles=true`:** `ces`, `texttospeech` • **Se `enable_adk_sandbox_roles=true`:** `discoveryengine`, `run`, `cloudbuild`, `artifactregistry`, `telemetry`, `cloudtrace`, `monitoring` • **Se `enable_generic_sandbox_roles=true`:** `run`, `cloudbuild`, `artifactregistry` • **Se `enable_scheduled_janitor=true`:** `run`, `cloudscheduler` | Apps efêmeros CES (`[CI]`), áudio sintético (`BidiRunSession`), Vertex AI Agent Engine (`reasoningEngines`), registro Gemini Enterprise (`discoveryengine`), Agent Registry / App Hub, serviços e builds efêmeros (`[CI]`), telemetria OTLP e Janitor agendado. |
 
 ---
@@ -182,7 +182,7 @@ A arquitetura proíbe chaves estáticas JSON de Service Account. O Scion Hub emi
 | `constraints/gcp.restrictServiceUsage` | Bloqueia APIs da Seção 3 (`ces`, `discoveryengine`, `aiplatform`, `texttospeech`, `oslogin`, `iap`, `iamcredentials`). | Liberar apenas as APIs da Seção 3 nos projetos da fábrica. | Não aplicável (APIs obrigatórias). |
 | `constraints/gcp.resourceLocations` | Bloqueia CES multi-region `us`, bucket `US` ou endpoints Vertex AI `global`. | Permitir `in:us-locations` e `global` nos projetos de Inferência e Sandbox. | Ajustar `harnesses.vertex_gemini_location` / `vertex_claude_region` para região aprovada (`us`/`eu`/`us-east5`). |
 | `constraints/iam.disableCrossProjectServiceAccountUsage` | Bloqueia acoplar SA de outro projeto em Cloud Run ou Vertex AI Agent Engine. | Isentar apenas o Folder da fábrica para vínculos customizados entre projetos. | Compatível desde a `ADR-013` no ADK (`adk-runtime@` no Sandbox). Manter **topologia de 3 projetos** ou usar **1 projeto** se necessário. |
-| `constraints/iam.allowedPolicyMemberDomains` | Bloqueia contas externas no IAM/Hub e `billing-budget-alert@system.gserviceaccount.com` no Pub/Sub do Budget (`HC-04 F2`). | **Evite relaxar.** Conceda identidades do domínio do cliente aos FDEs ou defina `enable_budget_pubsub_topic = false`. | Operação 100% por principal do cliente + alertas de e-mail e cotas TPM. |
+| `constraints/iam.allowedPolicyMemberDomains` | Bloqueia contas externas ao domínio do cliente no IAM/Hub. | **Compatível por design (`ADR-026`).** Conceda identidades do domínio do cliente aos FDEs em `factory_operator_members` e `analytics_viewer_members` (o Stage 01 não cria vínculos de Billing Budget Pub/Sub). | Operação 100% por principal do domínio do cliente + token budgets nativos do Scion. |
 | `constraints/iam.workloadIdentityPoolProviders` | Bloqueia provedor OIDC `https://token.actions.githubusercontent.com`. | Liberar o issuer GitHub do cliente no Sandbox com `attribute_condition` travada em `owner/repo`. | Runner CI self-hosted dentro do GCP do cliente. |
 | `constraints/compute.trustedImageProjects` | Bloqueia `ubuntu-os-cloud/ubuntu-2204-lts` na `lite-vm`. | Liberar `projects/ubuntu-os-cloud` no projeto do Hub. | Passar a Golden Image corporativa em `var.boot_image`. |
 | `constraints/cloudbuild.allowedWorkerPools` | Bloqueia `gcloud builds submit` no pool padrão. | Autorizar pool privado corporativo no Hub. | Usar `--mode mirror` ou definir `options.pool.name`. |
@@ -215,20 +215,20 @@ done
 
 ---
 
-## 7. Controles de FinOps Upstream-First (`ADR-021`) e Limites Honestos
+## 7. Controles de FinOps Upstream-First (`ADR-021`, `ADR-026`) e Limites Honestos
 
 > [!NOTE]
-> Os controles abaixo estabelecem exposição máxima calculável (`Cota TPM x latência do Cloud Billing`) e não garantem teto instantâneo zero risco. Qualquer estimativa de custo de referência considera exclusivamente preços públicos de tabela do Google Cloud e não cobre descontos ou acordos comerciais específicos do cliente.
+> Todos os valores em USD exibidos no Blueprint Summary, comentários de PR, snapshots Kaizen e plano analítico BigQuery são **estimativas calculadas com preços públicos de lista da Vertex AI (`core-gcp-fde/data/model-pricing.yaml`)** — nunca substituem a fatura do Cloud Billing nem refletem descontos contratuais do cliente (`ADR-026`, `INV-25`).
 
-Seguindo `ADR-001` e `ADR-021`, o repositório adota um modelo de FinOps em **2 camadas** sem duplicar controles nativos do Scion upstream:
+Seguindo `ADR-001`, `ADR-021` e `ADR-026`, o repositório utiliza controles **100% nativos do Scion** sem Cloud Billing Budgets artificiais nem reconciliação heurística de fatura:
 
-1. **Camada 1 — Limites e Tokenomics em Tempo Real (Nativo no Scion + Cotas Vertex AI):**
-   - **Projeto de Inferência dedicado** + **cotas explícitas de TPM** por modelo na Vertex AI (freio físico em tempo real).
-   - **Limites determinísticos no Scion Hub:** `default_max_duration=2h`, `default_max_turns=60`, `default_max_model_calls=150` (validado em `HC-04 M5.6` com `exitCode=10`) e `server.hub.auto_suspend_idle=true`.
-   - **Telemetria Track 1 nativa (`tokenomics.usage_ledger`):** o Stage 03 habilita o ledger de uso nativo quando suportado pelo Hub (`Scion v0.4.0-preview.5+`) e o `kaizen_collect.py` coleta `scion usage --since 7d --by model --json` diretamente no snapshot diário (`hub_metrics.tokenomics_usage`).
-2. **Camada 2 — Alertas CFO em USD (`finops.tf`) + Sandbox Janitor Agendado Opcional (`ADR-021`):**
-   - **Budget Alert 70% / 90% + Tópico Pub/Sub (`finops.tf`):** o Stage 01 cria o orçamento mensal em USD e publica alertas no tópico `<name_prefix>-budget-alerts` para Finance/Platform. Por decisão formal (`ADR-021`), o Stage 01 **não** implanta revogação automática de IAM orientada a Billing (latência de 15–60 min torna a revogação tardia e arrisca derrubar cargas legítimas).
-   - **Scheduled Out-of-Band Sandbox Janitor (`enable_scheduled_janitor = true`, padrão `false`):** opcionalmente provisiona um **Cloud Run v2 Job + Cloud Scheduler horário** no `sandbox_project_id` rodando imagem digest-pinada (`@sha256:`) sob a SA `sandbox_janitor` (que continua **fora do Scion Hub**, preservando `INV-04`) para limpar apps `[CI]` e serviços `factory_ci=true` órfãos mesmo quando runners de CI falham antes do `if: always()`.
+1. **Camada 1 — Freio Real-Time em Tokens (Nativo no Scion Hub):**
+   - **Limites por agente:** `default_max_duration=2h`, `default_max_turns=60`, `default_max_model_calls=150` (validado em `HC-04 M5.6` com `exitCode=10`) e `server.hub.auto_suspend_idle=true`.
+   - **Token Budgets por projeto (`limits.token_budgets`, `ADR-026`):** o PO define no `/grill-me` (partindo de `25M/dia` e `300M/mês` no preset `lean`, `50M/dia` e `600M/mês` no `full`, ou `0` ilimitado) e o Stage 03 reconcilia `llm_tokens_per_project_day`, `llm_tokens_per_project_month` (`action`: `pause_new`, `suspend_and_pause` ou `notify_only`) e `usageUnmeasuredPolicy` diretamente no Scion Hub. As janelas reiniciam automaticamente às `00:00 UTC` (**`21:00 BRT`** do dia anterior), com suporte a `:override` administrativo de emergência.
+   - **Telemetria Track 1 nativa (`tokenomics.usage_ledger`):** o Stage 03 habilita o ledger e o `kaizen_collect.py` coleta `scion usage --by agent,model --json` + tabela pública atualizada (`core-gcp-fde/data/model-pricing.yaml` com gate L0 de paridade contra `compat.yaml`).
+2. **Camada 2 — Visão Histórica Estimada (BigQuery Opt-In) + Sandbox Janitor Agendado (`ADR-021`, `ADR-024`, `ADR-026`):**
+   - **BigQuery Analítico (`enable_bigquery_analytics = true`, padrão `false`):** armazena histórico estimado em USD e qualidade de 12 meses (`4` tabelas particionadas + `2` views: `v_po_weekly_summary` e `v_flaky_tests_30d`), sem depender de exportação de billing ou alocação heurística em projetos compartilhados.
+   - **Scheduled Out-of-Band Sandbox Janitor (`enable_scheduled_janitor = true`, padrão `false`):** provisiona um **Cloud Run v2 Job + Cloud Scheduler horário** no `sandbox_project_id` sob `sandbox_janitor` (fora do Scion Hub, `INV-04`) para limpar apps `[CI]` e serviços `factory_ci=true` órfãos.
 
 ---
 
@@ -244,7 +244,7 @@ Seguindo `ADR-001` e `ADR-021`, o repositório adota um modelo de FinOps em **2 
 
 - [ ] Auditoria read-only de Organization Policies (`gcloud org-policies list`) e VPC-SC executada nos projetos alvo.
 - [ ] Projetos alvo criados e vinculados ao Billing Account (3, 2, 1 projeto ou exceção `enable_sandbox_project = false` para CI-only).
-- [ ] `01-landing-zone` aplicado pela Plataforma/SecOps (com `enable_gecx_sandbox_roles`, `enable_adk_sandbox_roles`, `enable_generic_sandbox_roles`, `enable_github_wif`, `enable_kaizen_gcp_obs` e `enable_budget_pubsub_topic` conforme o pack e Org Policies) e `landing-zone-outputs.json` exportado.
+- [ ] `01-landing-zone` aplicado pela Plataforma/SecOps (com `enable_gecx_sandbox_roles`, `enable_adk_sandbox_roles`, `enable_generic_sandbox_roles`, `enable_github_wif`, `enable_kaizen_gcp_obs` e `enable_bigquery_analytics` conforme o pack e Org Policies) e `landing-zone-outputs.json` exportado.
 - [ ] Grupo de operadores incluído em `factory_operator_members` e principal do cliente definido como dono do `coordinator`.
 - [ ] Perfil de diversidade escolhido (`cross-model` padrão 1P Gemini ou `cross-vendor` com aceite manual de Claude no Model Garden) e cotas TPM configuradas.
 - [ ] Repositório GitHub com branch protection em `main`, WIF configurado (`GCP_WIF_PROVIDER`), imagem digest pinada (`<PACK>_RUNTIME_IMAGE_DIGEST`) e labels `eval-change-approved` / `no-verdict-approved` criadas.

@@ -44,11 +44,17 @@ def _on_boundary(unit: dict, pt: list[int | float]) -> bool:
 
 @pytest.mark.regression("ARCH-HTML")
 def test_architecture_html_structure_geometry_origins_and_didactic_fields() -> None:
-    """Validates all 4 topologies, exact-match origin diversity, containment, orthogonal wires, and slides."""
+    """Validates all 5 topologies, exact-match origin diversity, containment, orthogonal wires, and slides."""
     html = ARCH_HTML.read_text(encoding="utf-8")
     topologies = _extract_topologies(html)
 
-    assert [t["id"] for t in topologies] == ["scion-xray", "setup-1", "setup-2", "setup-3"]
+    assert [t["id"] for t in topologies] == [
+        "scion-xray",
+        "setup-1",
+        "setup-2",
+        "setup-3",
+        "analytics-finops",
+    ]
 
     for topo in topologies:
         tid = topo["id"]
@@ -148,6 +154,16 @@ def test_architecture_html_dynamic_iac_parity_accessibility_and_offline_hygiene(
     ha_gke_vars = (REPO_ROOT / "deploy" / "02-factory-runtime" / "ha-gke" / "variables.tf").read_text(encoding="utf-8")
     assert "scion-filestore-rwx" in ha_gke_vars and "scion-filestore-rwx" in html
     assert "in_cluster_hub_tls_required" in html
+    bq_tf = (REPO_ROOT / "deploy" / "01-landing-zone" / "bigquery_analytics.tf").read_text(encoding="utf-8")
+    for token in (
+        "factoryAnalyticsWriter",
+        "unit_economics_work_items",
+        "v_po_weekly_summary",
+        "v_flaky_tests_30d",
+    ):
+        assert token in bq_tf and token in html, f"Expected ADR-024 token {token} in architecture HTML"
+    assert "limits.token_budgets" in html and "ADR-026" in html
+    assert '"bigquery":{' in html, "Expected official bigquery product icon in ICONS"
 
     # Guard against previously observed IaC drift, false security minimization, and external font leaks.
     for forbidden in (
@@ -160,6 +176,8 @@ def test_architecture_html_dynamic_iac_parity_accessibility_and_offline_hygiene(
         "fonts.googleapis.com",
         "<prefix>-sbx-images",
         'role="img"',
+        "v_billing_reconciled_pr_cost",
+        "70%/90%",
     ):
         assert forbidden not in html, f"Forbidden stale or defective pattern in HTML: {forbidden}"
 

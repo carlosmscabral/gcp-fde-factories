@@ -28,8 +28,9 @@ validate_hub_url_for_api() {
 
 hub_api_request() {
   # Executes an authenticated Hub REST call with timeout, zero argv token exposure (L1), and HTTP status capture (M8).
+  # Optional 4th argument passes one extra HTTP header (for example If-Match for optimistic concurrency, ADR-026).
   # Sets HUB_HTTP_STATUS and HUB_HTTP_BODY in the caller scope.
-  local method="$1" path="$2" body="${3:-}"
+  local method="$1" path="$2" body="${3:-}" extra_header="${4:-}"
   validate_hub_url_for_api "$HUB_URL" || return 1
   if [[ -z "${SCION_HUB_TOKEN:-}" ]]; then
     echo "ERROR: SCION_HUB_TOKEN is required for Hub REST request ${method} ${path}." >&2
@@ -53,6 +54,9 @@ hub_api_request() {
   )
   if [[ "$method" == "GET" ]]; then
     curl_args+=(--retry 2 --retry-delay 1)
+  fi
+  if [[ -n "$extra_header" ]]; then
+    curl_args+=(-H "$extra_header")
   fi
   if [[ -n "$body" ]]; then
     body_file="$(mktemp)"

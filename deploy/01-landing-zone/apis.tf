@@ -14,8 +14,6 @@ locals {
       "secretmanager.googleapis.com",
       "cloudbuild.googleapis.com",
       "storage.googleapis.com",
-      "pubsub.googleapis.com",
-      "billingbudgets.googleapis.com",
       "iam.googleapis.com",
       "policytroubleshooter.googleapis.com",
       "cloudresourcemanager.googleapis.com",
@@ -36,7 +34,6 @@ locals {
     "serviceusage.googleapis.com",
     "logging.googleapis.com",
     "monitoring.googleapis.com",
-    "billingbudgets.googleapis.com",
   ]
 
   sandbox_apis = var.enable_sandbox_project ? concat(

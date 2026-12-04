@@ -69,6 +69,13 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "default_max_turns": 60,
         "default_max_model_calls": 150,
         "auto_suspend_idle": True,
+        "token_budgets": {
+            "configured": False,
+            "project_daily_tokens": 0,
+            "project_monthly_tokens": 0,
+            "action": "pause_new",
+            "unmeasured_harness_policy": "allow",
+        },
     },
     "exclude_skills": [],
     "overlay_skills": [],
@@ -237,11 +244,53 @@ def parse_hub_project(
         raise ValueError(f"Invalid diversity_profile '{diversity}' in {cfg_path}.")
 
     raw_limits = raw.get("limits") if isinstance(raw.get("limits"), dict) else {}
+    raw_tb_field = raw_limits.get("token_budgets")
+    if raw_tb_field is not None and not isinstance(raw_tb_field, dict):
+        raise ValueError(f"Invalid limits.token_budgets in {cfg_path}. Expected mapping or null.")
+    raw_tb = raw_tb_field if isinstance(raw_tb_field, dict) else None
+    if raw_tb is not None:
+        max_cap = 1_000_000_000_000
+        daily_raw = raw_tb.get("project_daily_tokens")
+        monthly_raw = raw_tb.get("project_monthly_tokens")
+        for field_name, raw_val in (("project_daily_tokens", daily_raw), ("project_monthly_tokens", monthly_raw)):
+            if raw_val is not None and (isinstance(raw_val, bool) or not isinstance(raw_val, int)):
+                raise ValueError(f"Invalid limits.token_budgets.{field_name} in {cfg_path}. Use an integer >= 0 or null.")
+        daily_val = 0 if daily_raw is None else daily_raw
+        monthly_val = 0 if monthly_raw is None else monthly_raw
+        if daily_val < 0 or monthly_val < 0 or daily_val > max_cap or monthly_val > max_cap:
+            raise ValueError(f"Invalid limits.token_budgets cap range in {cfg_path}. Allowed range is 0..{max_cap}.")
+        if daily_val > 0 and monthly_val > 0 and monthly_val < daily_val:
+            print(
+                f"WARNING: {cfg_path} sets project_monthly_tokens ({monthly_val}) lower than project_daily_tokens ({daily_val}).",
+                file=sys.stderr,
+            )
+        tb_action = str(raw_tb.get("action") or "pause_new")
+        if tb_action not in ("pause_new", "suspend_and_pause", "notify_only"):
+            raise ValueError(f"Invalid limits.token_budgets.action '{tb_action}' in {cfg_path}.")
+        tb_unmeasured = str(raw_tb.get("unmeasured_harness_policy") or "allow")
+        if tb_unmeasured not in ("allow", "deny"):
+            raise ValueError(f"Invalid limits.token_budgets.unmeasured_harness_policy '{tb_unmeasured}' in {cfg_path}.")
+        token_budgets = {
+            "configured": True,
+            "project_daily_tokens": daily_val,
+            "project_monthly_tokens": monthly_val,
+            "action": tb_action,
+            "unmeasured_harness_policy": tb_unmeasured,
+        }
+    else:
+        token_budgets = {
+            "configured": False,
+            "project_daily_tokens": 0,
+            "project_monthly_tokens": 0,
+            "action": "pause_new",
+            "unmeasured_harness_policy": "allow",
+        }
     limits = {
         "default_max_duration": str(raw_limits.get("default_max_duration") or "2h"),
         "default_max_turns": int(raw_limits.get("default_max_turns") or 60),
         "default_max_model_calls": int(raw_limits.get("default_max_model_calls") or 150),
         "auto_suspend_idle": bool(raw_limits.get("auto_suspend_idle", True)),
+        "token_budgets": token_budgets,
     }
 
     overlays: list[dict[str, str]] = []

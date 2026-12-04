@@ -440,7 +440,7 @@ def test_kaizen_collects_native_scion_tokenomics_usage_and_validates(tmp_path: p
             return 0, json.dumps({
                 "window": "7d",
                 "totals": {"inputTokens": 45000, "outputTokens": 12000, "apiCalls": 18},
-                "rows": [{"model": "gemini-2.5-pro", "inputTokens": 45000, "outputTokens": 12000}],
+                "rows": [{"model": "gemini-4-neon-high", "inputTokens": 45000, "outputTokens": 12000}],
             }), ""
         if cmd[:4] == ["scion", "--format", "json", "list"]:
             return 0, "[]", ""

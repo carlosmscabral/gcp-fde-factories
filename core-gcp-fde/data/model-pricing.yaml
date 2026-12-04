@@ -1,56 +1,91 @@
-# Configurable public Google Cloud Vertex AI list-price rate card (ADR-023).
-# Figures reflect standard public list prices per 1,000,000 tokens (standard context tier <=200K input).
+# Configurable public Google Cloud Vertex AI list-price rate card (ADR-023, ADR-026).
+# Figures reflect public Global endpoint list prices per 1,000,000 tokens (standard context tier <=200K input).
 # Every USD figure derived from this table MUST carry pricing_basis: "public_list_estimate_not_invoice".
-# Unlisted, preview, or long-context (>200K) models return null or partial USD instead of fabricating 0.00.
+# Unlisted, preview, long-context (>200K), or unmapped effort variants (-xhigh, -max, -minimal) return null or partial USD.
+# Cache read discounts follow public Vertex AI tiers (Gemini 4: 95% off = 5%. Haiku 5.5: 10%. Sonnet/Opus 5.5: 5%. Fable 5.1: 2.5%).
 # Operators can override or extend this table via --pricing-file without modifying the catalog.
 schema_version: "1"
 pricing_basis: "public_list_estimate_not_invoice"
 currency: "USD"
 unit: "per_1m_tokens"
-effective_date: "2026-12-03"
+effective_date: "2026-12-04"
 source_url: "https://cloud.google.com/vertex-ai/generative-ai/pricing"
 disclaimer: >-
-  Estimated from public Google Cloud Vertex AI list prices only (standard <=200K context tier).
-  Long-context prompts (>200K input tokens) may incur higher public list tiers. Figures are not
-  a Cloud Billing invoice and exclude commercial agreements, committed-use discounts, and regional taxes.
+  Estimated from public Google Cloud Vertex AI Global list prices only (standard <=200K context tier).
+  Long-context prompts (>200K input tokens) and regional endpoints may incur higher public list rates.
+  Figures are not a Cloud Billing invoice and exclude commercial agreements, committed-use discounts, and taxes.
 
 # Optional explicit exact-name aliases mapping model IDs to a key in models below.
 aliases: {}
 
 models:
-  gemini-2.5-pro:
-    # Gemini context caching bills storage per hour rather than per-token cache_write.
-    input: 1.25
-    output: 10.00
-    cache_read: 0.125
-    as_of: "2026-12-03"
+  gemini-4-hydrogen:
+    # Effort suffixes (-low, -medium) resolve to this base SKU. Gemini context caching bills storage per hour.
+    input: 1.50
+    output: 7.50
+    cache_read: 0.075
+    as_of: "2026-12-04"
     source: "https://cloud.google.com/vertex-ai/generative-ai/pricing"
     long_context_note: "Standard <=200K tier. Prompts >200K bill at higher public list rates."
-  gemini-2.5-flash:
-    input: 0.30
-    output: 2.50
-    cache_read: 0.03
-    as_of: "2026-12-03"
-    source: "https://cloud.google.com/vertex-ai/generative-ai/pricing"
-  gemini-2.5-flash-lite:
-    input: 0.10
-    output: 0.40
-    cache_read: 0.01
-    as_of: "2026-12-03"
-    source: "https://cloud.google.com/vertex-ai/generative-ai/pricing"
-  claude-opus-4-5:
-    input: 5.00
-    output: 25.00
-    cache_read: 0.50
-    cache_write: 6.25
-    cache_write_1h: 10.00
-    as_of: "2026-12-03"
-    source: "https://cloud.google.com/vertex-ai/generative-ai/pricing"
-  claude-sonnet-4-5:
+  gemini-4-neon:
+    # Effort suffixes (-medium, -high) resolve to this base SKU. Gemini context caching bills storage per hour.
     input: 3.00
     output: 15.00
-    cache_read: 0.30
-    cache_write: 3.75
-    cache_write_1h: 6.00
-    as_of: "2026-12-03"
+    cache_read: 0.15
+    as_of: "2026-12-04"
     source: "https://cloud.google.com/vertex-ai/generative-ai/pricing"
+    long_context_note: "Standard <=200K tier. Prompts >200K bill at higher public list rates."
+  gemini-4-carbon:
+    # Standard post-introductory public Vertex AI Global rate (effective after 2026-11-30).
+    input: 4.00
+    output: 20.00
+    cache_read: 0.20
+    as_of: "2026-12-04"
+    source: "https://cloud.google.com/vertex-ai/generative-ai/pricing"
+    long_context_note: "Standard <=200K tier. Prompts >200K bill at higher public list rates."
+  claude-haiku-4-5:
+    # Active Claude Code harness auxiliary model observed live in Q-05 and Q-06 (for example claude-haiku-4-5-20251001).
+    input: 1.00
+    output: 5.00
+    cache_read: 0.10
+    cache_write: 1.25
+    cache_write_1h: 2.00
+    as_of: "2026-12-04"
+    source: "https://cloud.google.com/vertex-ai/generative-ai/pricing"
+    long_context_note: "Standard <=200K tier. Regional Vertex AI endpoints carry a 10% premium."
+  claude-haiku-5-5:
+    input: 0.10
+    output: 0.50
+    cache_read: 0.01
+    cache_write: 0.125
+    cache_write_1h: 0.20
+    as_of: "2026-12-04"
+    source: "https://cloud.google.com/vertex-ai/generative-ai/pricing"
+    long_context_note: "Standard <=200K tier. Regional Vertex AI endpoints carry a 10% premium."
+  claude-sonnet-5-5:
+    input: 2.00
+    output: 10.00
+    cache_read: 0.10
+    cache_write: 2.50
+    cache_write_1h: 4.00
+    as_of: "2026-12-04"
+    source: "https://cloud.google.com/vertex-ai/generative-ai/pricing"
+    long_context_note: "Standard <=200K tier. Regional Vertex AI endpoints carry a 10% premium."
+  claude-opus-5-5:
+    input: 4.00
+    output: 20.00
+    cache_read: 0.20
+    cache_write: 5.00
+    cache_write_1h: 8.00
+    as_of: "2026-12-04"
+    source: "https://cloud.google.com/vertex-ai/generative-ai/pricing"
+    long_context_note: "Standard <=200K tier. Regional Vertex AI endpoints carry a 10% premium."
+  claude-fable-5-1:
+    # Public Vertex AI table publishes 5-minute cache write only (no 1-hour tier), so 1h cache rows report partial USD.
+    input: 10.00
+    output: 50.00
+    cache_read: 0.25
+    cache_write: 12.50
+    as_of: "2026-12-04"
+    source: "https://cloud.google.com/vertex-ai/generative-ai/pricing"
+    long_context_note: "Standard <=200K tier. Regional Vertex AI endpoints carry a 10% premium."

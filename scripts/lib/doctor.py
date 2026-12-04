@@ -19,6 +19,7 @@ from scripts.lib.budget_engine import check_workarounds_ttl
 from scripts.lib.compat_checks import check_cross_pack_compat_parity
 from scripts.lib.doctor_delta import compute_shared_hub_delta
 from scripts.lib.doctor_gcp import HttpGetFn, HttpPostFn, RunFn, check_post_hub_readiness, check_pre_hub_readiness, lz_obj, lz_val, make_check
+from scripts.lib.doctor_hub_budgets import check_hub_token_budgets_readiness
 from scripts.lib.doctor_probes import is_remote_hub_local_docker_only_fail
 from scripts.lib.io_utils import load_json, load_yaml
 from scripts.lib.lock_verifier import verify_skills_lock
@@ -216,6 +217,9 @@ def run_doctor(
                 if http_post_fn is not None:
                     http_kw["http_post_fn"] = http_post_fn
                 checks.extend(check_post_hub_readiness(landing_zone, plan, gcloud_config=gcloud_config, run_fn=run_fn, **http_kw))
+                if hub_url:
+                    resolved_scion = scion_bin or (shutil.which("scion") or "")
+                    checks.extend(check_hub_token_budgets_readiness(resolved_scion, hub_url, profile=profile, run_fn=run_fn, http_get_fn=http_get_fn))
             except ValueError as exc:
                 checks.append(make_check("post_hub_input", "fail", str(exc)))
     elif resolved_mode == "delta":

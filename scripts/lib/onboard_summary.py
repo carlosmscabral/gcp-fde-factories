@@ -146,6 +146,7 @@ def build_blueprint_summary(
     repo_dir: pathlib.Path | None = None,
     pack_manifest: pathlib.Path | None = None,
     replace_existing: bool = False,
+    explicit_token_budgets: bool = False,
 ) -> dict[str, Any]:
     """Builds a structured Factory Blueprint Summary matching the exact v2 merge used by `emit` (H3, M6, L7-L9, L12)."""
     validation_warnings: list[str] = []
@@ -168,6 +169,7 @@ def build_blueprint_summary(
             conv_dir_rel=conv_dir_rel,
             replace_existing=replace_existing,
             strict_routing=False,
+            explicit_token_budgets=explicit_token_budgets,
         )
         validation_warnings.extend(routing_errs)
         # Validate schema readiness proactively so invalid drafts surface warnings before PO sign-off (L9).
@@ -209,6 +211,34 @@ def build_blueprint_summary(
 
     limits = {**DEFAULT_LIMITS, **(effective.get("limits") if isinstance(effective.get("limits"), dict) else {})}
     limits["auto_suspend_idle"] = _safe_bool(limits.get("auto_suspend_idle"), default=True)
+    raw_tb = limits.get("token_budgets") if isinstance(limits.get("token_budgets"), dict) else None
+    token_budgets_summary = (
+        {
+            "configured": True,
+            "project_daily_tokens": (
+                None
+                if raw_tb.get("project_daily_tokens") is None
+                else _safe_int(raw_tb.get("project_daily_tokens"), 0, "limits.token_budgets.project_daily_tokens", validation_warnings)
+            ),
+            "project_monthly_tokens": (
+                None
+                if raw_tb.get("project_monthly_tokens") is None
+                else _safe_int(raw_tb.get("project_monthly_tokens"), 0, "limits.token_budgets.project_monthly_tokens", validation_warnings)
+            ),
+            "action": str(raw_tb.get("action") or "pause_new"),
+            "unmeasured_harness_policy": str(raw_tb.get("unmeasured_harness_policy") or "allow"),
+            "reset_window": "00:00 UTC (21:00 BRT)",
+        }
+        if raw_tb is not None
+        else {
+            "configured": False,
+            "project_daily_tokens": 0,
+            "project_monthly_tokens": 0,
+            "action": "pause_new",
+            "unmeasured_harness_policy": "allow",
+            "reset_window": "00:00 UTC (21:00 BRT)",
+        }
+    )
     mono = effective.get("monorepo") if isinstance(effective.get("monorepo"), dict) else {}
     mono_enabled = _safe_bool(mono.get("enabled"), default=False)
     coord_prefix = str(mono.get("agent_prefix") or pack_prefix) if mono_enabled else pack_prefix
@@ -278,11 +308,12 @@ def build_blueprint_summary(
             planned_outputs.append(f"{factory_dir_rel}/knowledge/{fname}")
 
     existing_hub = _safe_bool(effective.get("existing_hub"), default=False)
-    # Reflect Stage 03 fail-closed per-project limit enforcement vs Hub-inherited auto_suspend_idle (L7).
+    # Reflect Stage 03 per-project limit and token budget enforcement vs Hub-inherited auto_suspend_idle (L7, ADR-026).
     shared_hub_warning = (
         "existing_hub=true preserves Hub-global settings so sibling factories stay intact. "
-        "Stage 03 enforces default_max_duration, default_max_turns, and default_max_model_calls per project (fail-closed; "
-        "override with --allow-missing-project-limits). auto_suspend_idle and lifecycle.* experiments are inherited from Phase A platform-init."
+        "Stage 03 enforces default_max_duration, default_max_turns, default_max_model_calls, and project-scoped "
+        "limits.token_budgets on this project only (fail-closed; requires SCION_HUB_TOKEN with quota:read/create/update "
+        "or --allow-missing-project-limits override). auto_suspend_idle and lifecycle.* experiments stay inherited from Phase A platform-init."
         if existing_hub
         else None
     )
@@ -294,6 +325,8 @@ def build_blueprint_summary(
         "hub.artifact_archive",
         "lifecycle.never_suspend",
         "hub.admin_managed_brokers",
+        "tokenomics.usage_ledger",
+        "tokenomics.token_budgets",
     ]
     # On shared Hubs, lifecycle.idle_suspend is managed once by Phase A platform-init rather than per-factory limits (L7).
     if existing_hub or limits.get("auto_suspend_idle", True):
@@ -359,6 +392,11 @@ def build_blueprint_summary(
         },
         "cost_and_limits": {
             "limits": limits,
+            "token_budgets": token_budgets_summary,
+            "usd_pricing_disclosure": (
+                "All USD figures in PR comments, Kaizen snapshots, and BigQuery analytics are public Vertex AI "
+                "list-price estimates only and are not Cloud Billing invoices (ADR-026)."
+            ),
             "shared_hub_limits_warning": shared_hub_warning,
             "kaizen": kaizen,
             "intake": intake_cfg,

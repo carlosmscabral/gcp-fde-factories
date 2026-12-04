@@ -153,7 +153,7 @@ def test_wizard_guides_claude_enablement_and_clean_1p_fallback(tmp_path) -> None
     # 2. Choosing cross-vendor after confirming Claude is enabled writes claude-vertex reviewer with zero hardcoded IDs.
     ans_cv = iter([
         "generic", "lean", "cross-vendor", "y", "demo-cv", "standard", "none",
-        "ruff check .", "pytest -q", "", "Ship verified APIs.", "Ana Silva <ana@example.com>", "y",
+        "ruff check .", "pytest -q", "", "", "", "", "Ship verified APIs.", "Ana Silva <ana@example.com>", "y",
     ])
     res_cv = run_onboarding_wizard(repo, color=False, input_fn=lambda _p: next(ans_cv), output_fn=lambda _m: None)
     assert res_cv["status"] == "applied"

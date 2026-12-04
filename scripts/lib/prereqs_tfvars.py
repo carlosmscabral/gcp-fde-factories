@@ -162,8 +162,6 @@ def render_stage01_tfvars(plan: dict[str, Any]) -> str:
         f'region                 = "{ident["region"]}"',
         f'zone                   = "{ident["zone"]}"',
         f'name_prefix            = "{ident["name_prefix"]}"',
-        'billing_account_id     = "<BILLING_ACCOUNT_ID>"',
-        "monthly_budget_usd     = 200",
         f'create_custom_vpc      = {_hcl_bool(flags["create_custom_vpc"])}',
         *(['existing_subnet_self_link = "<SHARED_VPC_SUBNET_SELF_LINK>"'] if not flags["create_custom_vpc"] else []),
         'factory_operator_members = ["group:<CUSTOMER_OPERATORS_GROUP>@<CUSTOMER_DOMAIN>"]',
@@ -179,7 +177,6 @@ def render_stage01_tfvars(plan: dict[str, Any]) -> str:
         *([f'delta_watcher_token_secret_id = "{flags["delta_watcher_token_secret_id"]}"'] if flags["enable_delta_watcher"] else []),
         *([f'delta_watcher_bucket_kms_key_name = "{dw_kms}"'] if flags["enable_delta_watcher"] and dw_kms else []),
         f'enable_scheduled_janitor     = {_hcl_bool(flags["enable_scheduled_janitor"])}',
-        f'enable_budget_pubsub_topic   = {_hcl_bool(flags["enable_budget_pubsub_topic"])}',
         f'staging_bucket_location      = "{flags["staging_bucket_location"]}"',
         *([f'staging_bucket_kms_key_name  = "{flags["staging_bucket_kms_key_name"]}"'] if flags["staging_bucket_kms_key_name"] else []),
     ]

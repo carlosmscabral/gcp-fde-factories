@@ -146,6 +146,7 @@ def emit_layer3_overlay(
     dry_run: bool = False,
     acknowledge_hazards: bool = False,
     replace_existing: bool = False,
+    explicit_token_budgets: bool = False,
 ) -> dict[str, Any]:
     """Pre-validates security hazards, paths, and symlinks, then emits or previews Layer 3 files.
 
@@ -224,6 +225,7 @@ def emit_layer3_overlay(
             tester_df_rel=tester_df_rel,
             factory_schema_path=effective_schema,
             replace_existing=replace_existing,
+            explicit_token_budgets=explicit_token_budgets,
         )
         kp_plan = plan_optional_v2_knowledge_files(
             repo,

@@ -71,16 +71,18 @@ def test_bigquery_terraform_opt_in_additive_iam_split_sa_and_schema_parity() -> 
         assert f"google_service_account.{forbidden_principal}" not in bq_tf
     assert "analytics_writer" not in strip_hcl_comments(load_tf_tree(LZ_DIR, "iam*.tf"))
 
-    # M2 CMEK dependency, H3 Authorized View, M1 WHERE TRUE before QUALIFY, M3 same_commit_flips, M6 billing guards.
+    # M2 CMEK dependency, M1 WHERE TRUE before QUALIFY, M3 same_commit_flips, and ADR-026 billing view removal.
     assert "google_kms_crypto_key_iam_member.bigquery_cmek" in ds_blocks["factory_analytics"]
-    assert "google_bigquery_dataset_access" in bq_tf and "billing_reconciled_authorized_view" in bq_tf
+    assert "v_billing_reconciled_pr_cost" not in bq_tf
+    assert "billing_reconciled_authorized_view" not in bq_tf
+    assert "billing_export_table_fqn" not in vars_tf
     assert "WHERE TRUE" in bq_tf
     assert "same_commit_flips" in bq_tf
-    assert "currency_conversion_rate" in bq_tf and "INTERVAL 400 DAY" in bq_tf and "unattributed_overhead" in bq_tf
 
     tf_tables = {name: body for _, name, body in iter_blocks(bq_tf, "resource", "google_bigquery_table")}
-    for view_name in ("v_po_weekly_summary", "v_flaky_tests_30d", "v_billing_reconciled_pr_cost"):
+    for view_name in ("v_po_weekly_summary", "v_flaky_tests_30d"):
         assert "deletion_protection = false" in tf_tables[view_name], f"View {view_name} must set deletion_protection=false (M2)"
+    assert "v_billing_reconciled_pr_cost" not in tf_tables
 
     # H2: optional server-side query usage caps stay disabled by default and gate on explicit MiB values.
     quota_blocks = {name: body for _, name, body in iter_blocks(bq_tf, "resource", "google_service_usage_consumer_quota_override")}
@@ -118,10 +120,10 @@ def test_prereqs_and_tfvars_parity_bigquery_disabled_vs_enabled(tmp_path: pathli
     assert all(p["constraint"] != "gcp.restrictCmekCryptoKeyProjects" for p in plan_no_cmek["org_policies"])
     assert any(r["role_id"] == "factoryAnalyticsWriter" for r in plan_no_cmek["custom_roles"])
 
-    # With CMEK enforced + domain-scoped billing project (L6), restrictCmekCryptoKeyProjects fires and tfvars stay valid (M8).
+    # With CMEK enforced (L6), restrictCmekCryptoKeyProjects fires and tfvars stay valid (M8).
     cmek_probe = {"checks": [{"name": "org_policy:hub-1:gcp.restrictNonCmekServices", "status": "warn", "detail": "Enforced on hub-1."}]}
     plan_on = generate_prereqs_plan(
-        REPO_ROOT, {**base_prof, "analytics": {"enabled": True, "billing_export_table_fqn": "example.com:bill-proj.billing.gcp_billing_export_v1_01"}},
+        REPO_ROOT, {**base_prof, "analytics": {"enabled": True}},
         github_repo="acme/bq-demo", live_probe=cmek_probe,
     )
     assert any(p["constraint"] == "gcp.restrictCmekCryptoKeyProjects" for p in plan_on["org_policies"])
@@ -156,7 +158,7 @@ def test_doctor_pre_post_and_delta_bigquery_parity(tmp_path: pathlib.Path) -> No
     prof = tmp_path / "bq-prof.yaml"
     prof.write_text(
         "schema_version: '2'\nslug: bq-svc\npack: generic\nmode: ci-only\ndeploy_target: none\n"
-        "analytics:\n  enabled: true\n  location: US\n  billing_export_table_fqn: bill-proj-01.billing.gcp_billing_export_v1_01\n",
+        "analytics:\n  enabled: true\n  location: US\n",
         encoding="utf-8",
     )
     seen_perms: list[str] = []
@@ -217,8 +219,9 @@ def test_doctor_pre_post_and_delta_bigquery_parity(tmp_path: pathlib.Path) -> No
 
     rep_post = run_doctor(REPO_ROOT, mode="post-hub", landing_zone_path=lz, profile_path=prof, scion_bin=str(fake_scion), run_fn=fake_run, http_get_fn=ok_get, http_post_fn=fake_post)
     by_post = {c["name"]: c for c in rep_post["checks"]}
-    for chk in ("post_hub_bq_outputs", "post_hub_bq_dataset", "post_hub_bq_split_sa", "post_hub_bq_staging_dataset", "post_hub_bq_quota_advisory", "post_hub_bq_billing_view"):
+    for chk in ("post_hub_bq_outputs", "post_hub_bq_dataset", "post_hub_bq_split_sa", "post_hub_bq_staging_dataset", "post_hub_bq_quota_advisory"):
         assert by_post[chk]["status"] == "pass", f"{chk}: {by_post[chk]}"
+    assert "post_hub_bq_billing_view" not in by_post
 
     # Negative Split-SA via project-level IAM on -hub@ SA must FAIL (M8)!
     rep_proj_leak = run_doctor(
@@ -243,7 +246,7 @@ def test_doctor_pre_post_and_delta_bigquery_parity(tmp_path: pathlib.Path) -> No
     lz_off.write_text(json.dumps({"hub_project_id": {"value": "hub-p1"}, "inference_project_id": {"value": "inf-p1"}, "bigquery_analytics": {"value": {"enabled": False}}}), encoding="utf-8")
     rep_delta = run_doctor(REPO_ROOT, mode="delta", landing_zone_path=lz_off, profile_path=prof, scion_bin=str(fake_scion), run_fn=fake_run)
     inc_tf = rep_delta["shared_hub_delta"]["incremental_tfvars"]
-    assert "enable_bigquery_analytics = true" in inc_tf and 'bigquery_location = "US"' in inc_tf and "bill-proj-01.billing.gcp_billing_export_v1_01" in inc_tf
+    assert "enable_bigquery_analytics = true" in inc_tf and 'bigquery_location = "US"' in inc_tf and "billing_export_table_fqn" not in inc_tf
 
 
 @pytest.mark.regression("ADR024-M4")
