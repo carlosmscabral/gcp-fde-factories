@@ -47,7 +47,6 @@ O **Scion** é uma plataforma open-source de orquestração que resolve exatamen
 - Cada agente recebe apenas as **credenciais mínimas** da sua função — nunca a sua credencial pessoal de administrador.
 - Você acompanha, conversa, aprova decisões e revisa documentos pela **Web UI** ou pelo **CLI (`scion`)** sem precisar deixar seu laptop ligado.
 
-![Scion e gcp-fde-factories — Visão de Alto Nível](assets/01_what_is_scion_and_factories.png)
 
 ### Os 4 Conceitos Básicos do Scion (Guarde Só Estes por Enquanto)
 
@@ -86,7 +85,6 @@ Veja lado a lado o que cada camada entrega:
 
 Antes de entrar nos comandos, vale visualizar **a história completa no tempo** — desde o instante em que você tem um repositório até a fábrica entregar Pull Requests com segurança.
 
-![Linha do Tempo — Tipos de Hub e Scion Nativo vs. gcp-fde-factories](assets/02_lifecycle_timeline_native_vs_fde.png)
 
 ### Momento 0 — Ponto de Partida (Brownfield ou Greenfield)
 Você tem um repositório Git no GitHub, GitLab ou Azure DevOps — pode ser um sistema existente com anos de código e regras em `AGENTS.md`/`CLAUDE.md` (*brownfield*, como nossa `loja-pagamentos`), ou um repositório novo (*greenfield*). O importante é: **a fábrica se adapta ao repositório**, sem sobrescrever arquivos legados.
@@ -96,7 +94,7 @@ No Scion `v0.4`, **todo comando passa por um Hub**. Você escolhe 1 entre 3 modo
 
 1. **Workstation (Local — 1 pessoa):** você roda `scion server start` no seu laptop (Docker/OrbStack + SQLite local). Ótimo para estudar o Scion ou testar um template em 5 minutos sem nuvem.
 2. **Single-node Hosted (`lite-vm` — nosso padrão ágil):** 1 Shielded VM privada no GCP (sem IP público, acesso via IAP) + SQLite em disco. Apesar de simples e barata, **uma única VM hospeda várias fábricas ao mesmo tempo** (validada com 5 repositórios simultâneos em `HC-09`).
-3. **HA Hosted (`ha-gke` — escala corporativa):** múltiplas réplicas no GKE atrás de Load Balancer + Cloud SQL Postgres + Filestore NFS. Indicado quando dezenas de times compartilham a mesma plataforma com exigência de alta disponibilidade.
+3. **HA Hosted (GKE upstream do Scion — escala corporativa):** múltiplas réplicas no GKE atrás de Load Balancer + Cloud SQL Postgres + Filestore NFS (usando diretamente o stack Helm/Terraform upstream do Scion referenciado em `deploy/README.md`). Indicado quando dezenas de times compartilham a mesma plataforma com exigência de alta disponibilidade.
 
 ### Momento 2 — Criar Projetos e Fábricas: Scion Nativo vs. Nosso Setup
 
@@ -123,7 +121,6 @@ Agora que o mapa geral está claro, vamos abrir o capô do **Scion `v0.4.0-previ
 
 A regra arquitetural mais importante do Scion é a separação total entre **quem coordena** (o Hub) e **quem executa código** (o Runtime Broker + Containers). O servidor do Hub **nunca** executa código do seu repositório.
 
-![Arquitetura Interna do Scion v0.4 — Control Plane vs. Execução](assets/scion_architecture_and_comms.png)
 
 ### As 4 Peças na Prática
 
@@ -153,7 +150,6 @@ Uma das maiores fontes de confusão para quem começa no Scion é achar que **"P
 - **Repositório Git:** vive no GitHub/GitLab/Azure DevOps e guarda código-fonte e histórico de commits.
 - **Projeto no Scion:** é a **unidade de isolamento dentro do Hub**. Cada projeto tem seu próprio slug (ex.: `loja-pagamentos`), seu UUID, seus segredos (`GITHUB_TOKEN`), suas Service Accounts, suas variáveis de ambiente, seus limites de custo (`default_max_*`) e sua árvore de agentes.
 
-![Projeto no Scion vs. Repositório Git, Workspaces e Cascata de Escopos](assets/03_projects_repos_and_scopes.png)
 
 ### 5.1 Os 3 Relacionamentos Reais Entre Repositório, Projeto e Hub
 
@@ -173,7 +169,6 @@ Uma das maiores fontes de confusão para quem começa no Scion é achar que **"P
 
 Entender **onde cada configuração mora** evita 90% dos sustos em Hubs compartilhados — principalmente a diferença entre o que vale para o **Hub inteiro** e o que é isolado **por Projeto**.
 
-![Global vs. Por Projeto: O Que Compartilhar e Por Que Isolar Agentes Vivos](assets/09_scopes_and_cross_project_sharing.png)
 
 | Escopo | O Que Deve Ficar Aqui | Quem Configura / Quando | Impacto em Outros Projetos |
 | :--- | :--- | :--- | :--- |
@@ -262,7 +257,6 @@ scion message --project loja-notificacoes @notif-coordinator \
 
 Como você ensina um agente a trabalhar do jeito do seu time? No Scion, isso nasce da combinação de **Template** (o cargo) + **Skills** (procedimentos reutilizáveis) + **Task/Brief** (a missão específica).
 
-![Templates, Skills das 4 Origens e Controle via CLI & tmux](assets/04_agents_templates_skills_cli.png)
 
 ### 6.1 Anatomia de Um Template (Exemplo Real Simplificado)
 
@@ -307,7 +301,6 @@ Quando o Runtime Broker sobe o container, ele grava as skills fisicamente em:
 
 ### 6.3 O Que Existe no Disco Dentro do Container (Anatomia do Filesystem)
 
-![Anatomia do Filesystem no Scion — Isolamento por Container](assets/scion_filesystem_anatomy.png)
 
 Quatro regras práticas do filesystem para nunca perder trabalho:
 1. **`.scion/` é somente leitura (`RO`)** dentro do container, e `.scion/agents/` é mascarado com `tmpfs` vazio — um agente **nunca** enxerga arquivos de outro agente. Por isso nossos arquivos editáveis ficam em `.factory/`.
@@ -363,7 +356,6 @@ scion delete dev-pix --preserve-branch # sem --preserve-branch, o branch local e
 
 Agora que você já viu como disparar e gerenciar um agente (`scion start dev-pix`), vamos **abrir o container `dev-pix` no meio** para responder cinco perguntas concretas: *de onde vem a imagem oficial? O que acontece no boot antes do modelo receber o primeiro token? Quais arquivos/diretórios o agente lê? Que tools e skills já vêm de fábrica dentro dele — e como chegam lá?*
 
-![Anatomia Completa de Um Agente Scion — Imagens Upstream, Boot PID 1, Leitura e Skills Nativas](assets/07_agent_anatomy_xray.png)
 
 ### 7.1 De Onde Vêm as Imagens Formais do Upstream (`GoogleCloudPlatform/scion`)
 
@@ -444,7 +436,6 @@ O binário do Scion carrega essas 10 skills embutidas (`embed.FS`). Na hora de s
 
 Você não precisa viver no terminal para acompanhar sua fábrica. O Scion `v0.4` traz uma **Web UI completa** com atualização em tempo real (SSE) e primitivas feitas sob medida para trabalho assíncrono humano + agentes.
 
-![Mockup do Scion Web Dashboard, Estados Phase × Activity e Acesso IAP](assets/scion_web_dashboard_map.png)
 
 ### 8.1 As 3 Visões da Web UI (e Como Acessar Sem IP Público)
 
@@ -503,7 +494,6 @@ Quando `Phase = running`, o `Activity` mostra o estado cognitivo exato:
 
 Em vez de misturar aprovações importantes no meio de centenas de linhas de chat, o Scion oferece primitivas estruturadas:
 
-![Primitivas Nativas do Hub — Decisions, Artifacts e Gatilhos 0-Token](assets/scion_artifacts_and_decisions.png)
 
 **1. Native Decisions (decisões clicáveis e auditáveis):**
 ```bash
@@ -540,7 +530,6 @@ scion artifact publish .design/adr-001.md --version-of scion://artifact/5f1c2d3e
 
 No Scion, **Template** diz *o que o agente deve fazer*, enquanto **Harness Config** diz *qual motor de IA, qual imagem Docker e quais credenciais Vertex AI ele vai usar*.
 
-![Harness Configs, Roteamento de Modelos Vertex AI e Pilha Docker em 3 Camadas](assets/05_harnesses_models_and_images.png)
 
 ### 9.1 Harness vs. Harness Config (`config.yaml` Anotado)
 
@@ -581,7 +570,6 @@ Você pode ajustar **qualquer papel** livremente em `.factory/factory.yaml` (ou 
 
 Antes de ver como nossa plataforma adiciona ferramentas específicas de um repositório, vale separar claramente **o que o Scion faz "normalmente"**, **o que ele já oferece nativamente para customização manual** e **o que o `gcp-fde-factories` automatiza em cima disso**.
 
-![Como Customizamos Harnesses: Scion Nativo vs. Pipeline gcp-fde-factories](assets/08_custom_harness_pipeline.png)
 
 #### A. Como é a operação "normal" do Scion (zero build)
 No uso padrão do Scion open-source, você **não compila nenhuma imagem Docker**:
@@ -847,7 +835,6 @@ Exporte `SCION_HUB_TOKEN` sem gravar no histórico do shell (`set +o history; ex
 
 Agora que você domina o Scion e o fluxo com AI Coding Agent, aqui está o mapa estrutural completo do que existe dentro deste repositório — começando do alto nível e descendo até a operação do Dia 2.
 
-![Arquitetura em 4 Camadas, Packs lean vs. full e Motor Kaizen Closed-Loop](assets/scion_template_anatomy.png)
 
 ### 12.1 Visão de Alto Nível: 4 Camadas, 3 Packs e Topologias GCP
 
@@ -947,7 +934,6 @@ scion start i42-rework-1 -t sw-developer --role baseline \
 
 Fábricas de software degradam se falhas repetidas de CI, retrabalho de revisão e erros de ferramenta não forem eliminados na raiz — mas deixar um LLM lendo logs o dia inteiro queima cota e gera PRs barulhentos. Por isso nosso motor **Kaizen Closed-Loop** (`ADR-007`, `INV-11`) separa **coleta determinística (0 tokens)**, **diagnóstico governado em `--role baseline`** e **verificação automática com critério de rollback no ciclo seguinte**.
 
-![Uma Noite do Kaizen Analyst na loja-pagamentos — Loop Fechado 00:00 BRT](assets/10_kaizen_closed_loop_walkthrough.png)
 
 Abaixo está uma **noite completa de operação real** do `kaizen-analyst` no nosso exemplo fictício **`loja-pagamentos`**, cobrindo praticamente todos os mecanismos da engine:
 

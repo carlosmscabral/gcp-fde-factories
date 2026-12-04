@@ -1,6 +1,6 @@
 # Customer GECX Repository Rules (Canonical Source)
 
-NOTE: Keep `AGENTS.md`, `CLAUDE.md`, and `GEMINI.md` byte-identical. CI blocks any PR where these three files diverge.
+NOTE: `CLAUDE.md` and `GEMINI.md` import this file via `@AGENTS.md`. Edit `AGENTS.md` as the single source of truth.
 
 ## 1. Repository Boundaries
 - Edit application code under `cxas_app/` and synthetic tests under `evals/`.

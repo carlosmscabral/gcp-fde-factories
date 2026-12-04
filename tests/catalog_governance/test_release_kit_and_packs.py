@@ -235,7 +235,7 @@ def test_bootstrap_schedules_weekly_kaizen_by_default_and_enforces_claude_model_
     assert placeholder_fail.returncode != 0
     assert "placeholder image" in placeholder_fail.stderr
 
-    # 1. Default apply with real harness image: schedules daily-kaizen, syncs global harness-config, sets max_model_calls.
+    # 1. Default apply with real harness image: kaizen stays opt-in (default disabled, B-9), syncs global harness-config, sets max_model_calls.
     log_file.write_text("", encoding="utf-8")
     res = subprocess.run(
         [
@@ -253,8 +253,8 @@ def test_bootstrap_schedules_weekly_kaizen_by_default_and_enforces_claude_model_
     )
     assert res.returncode == 0, res.stderr
     calls = log_file.read_text(encoding="utf-8")
-    assert "schedule list --show recurring --hub" in calls
-    assert "schedule create-recurring --name daily-kaizen --cron 0 0 * * * --time-zone America/Sao_Paulo --type message --agent coordinator --wake" in calls
+    assert "schedule create-recurring" not in calls
+    assert "kaizen.enabled=false" in res.stdout
     assert "default_agent_role" not in calls  # read-only in Scion v0.4 server-config API (dbUnwrittenLayer1Paths)
     assert "default_max_model_calls 150" in calls
     assert "hub experiments enable lifecycle.idle_suspend --hub" in calls
@@ -407,10 +407,10 @@ def test_template_pack_out_of_tree_check_and_release_kit(tmp_path: pathlib.Path)
 
 @pytest.mark.parametrize("scaffold", SCAFFOLD_DIRS, ids=lambda p: p.parent.name)
 def test_repo_scaffold_agents_claude_gemini_parity(scaffold: pathlib.Path) -> None:
-    """Confirms AGENTS.md, CLAUDE.md, and GEMINI.md are byte-identical in every pack repo-scaffold (D-22)."""
-    agents = (scaffold / "AGENTS.md").read_bytes()
-    assert (scaffold / "CLAUDE.md").read_bytes() == agents
-    assert (scaffold / "GEMINI.md").read_bytes() == agents
+    """Confirms CLAUDE.md and GEMINI.md import AGENTS.md via @AGENTS.md in every pack repo-scaffold (W0-5)."""
+    assert (scaffold / "AGENTS.md").is_file()
+    assert (scaffold / "CLAUDE.md").read_text(encoding="utf-8").strip() == "@AGENTS.md"
+    assert (scaffold / "GEMINI.md").read_text(encoding="utf-8").strip() == "@AGENTS.md"
 
 
 def test_cli_contract_snapshot_covers_all_required_cxas_1_11_flags() -> None:

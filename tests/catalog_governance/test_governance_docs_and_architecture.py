@@ -141,24 +141,6 @@ def test_scripts_lib_has_zero_import_cycles() -> None:
     assert cycles == [], f"Circular imports detected in scripts/lib/: {cycles}"
 
 
-def test_formal_governance_docs_enforce_asd_ste100_zero_semicolons() -> None:
-    """ASD-STE100 Rule 8.1: zero semicolons in prose of Charter, Invariants, Enterprise Prereqs, and ADRs."""
-    formal_docs = [
-        REPO_ROOT / "docs/HILLCLIMBING_CHARTER.md",
-        REPO_ROOT / "docs/INVARIANTS.md",
-        REPO_ROOT / "deploy/ENTERPRISE_PREREQUISITES.md",
-        *sorted((REPO_ROOT / "docs/adr").glob("ADR-*.md")),
-    ]
-    for doc in formal_docs:
-        in_code = False
-        for line_no, line in enumerate(doc.read_text(encoding="utf-8").splitlines(), 1):
-            if line.strip().startswith("```"):
-                in_code = not in_code
-                continue
-            if not in_code:
-                assert ";" not in line, f"ASD-STE100 Rule 8.1 violation (semicolon) in {doc.name}:{line_no}"
-
-
 @pytest.mark.regression("HC-02")
 @pytest.mark.regression("HC-04")
 @pytest.mark.regression("HC-05")

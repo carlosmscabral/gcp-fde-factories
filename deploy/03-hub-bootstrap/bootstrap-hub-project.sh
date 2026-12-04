@@ -29,6 +29,7 @@ source "${SCRIPT_DIR}/lib/hub_lifecycle.sh"
 ACTION="${1:-}"
 KIT_DIR=""
 LANDING_ZONE_JSON=""
+STAGE02_OUTPUTS_JSON="${STAGE02_OUTPUTS_JSON:-}"
 HUB_URL=""
 PROJECT_SLUG=""
 TARGET_REPO=""
@@ -62,7 +63,7 @@ usage() {
   cat <<'EOF'
 Usage: bootstrap-hub-project.sh <platform-init|preflight|plan|backup|apply|rollback|overlay-sync> \
   --kit <release-kit-dir> --hub <https-or-loopback-url> \
-  [--landing-zone <landing-zone-outputs.json>] [--repo <target-repo-dir>] [--config <.factory/[<prefix>/]factory.yaml>] \
+  [--landing-zone <landing-zone-outputs.json>] [--stage02-outputs <stage02-outputs.json>] [--repo <target-repo-dir>] [--config <.factory/[<prefix>/]factory.yaml>] \
   [--project <slug>] [--broker <broker-id>] [--backup-dir <dir>] [--gcloud-config <name>] \
   [--skip-customer-image-build] [--allow-hub-customer-image-build] [--allow-hub-experiment-enable] [--allow-missing-project-limits] \
   [--harness-image-antigravity <digest-or-registry-ref>] [--harness-image-claude <digest-or-registry-ref>] \
@@ -82,6 +83,7 @@ while [[ $# -gt 0 ]]; do
     --hub) require_flag_val "$@"; HUB_URL="$2"; shift 2 ;;
     --project) require_flag_val "$@"; PROJECT_SLUG="$2"; shift 2 ;;
     --landing-zone) require_flag_val "$@"; LANDING_ZONE_JSON="$2"; shift 2 ;;
+    --stage02-outputs) require_flag_val "$@"; STAGE02_OUTPUTS_JSON="$2"; shift 2 ;;
     --repo) require_flag_val "$@"; TARGET_REPO="$2"; shift 2 ;;
     --config) require_flag_val "$@"; CONFIG_PATH="$2"; shift 2 ;;
     --gcloud-config) require_flag_val "$@"; GCLOUD_CONFIG="$2"; shift 2 ;;
@@ -104,6 +106,9 @@ done
 KIT_DIR="$(cd "$KIT_DIR" && pwd)"
 if [[ -n "$LANDING_ZONE_JSON" && -f "$LANDING_ZONE_JSON" ]]; then
   LANDING_ZONE_JSON="$(cd "$(dirname "$LANDING_ZONE_JSON")" && pwd)/$(basename "$LANDING_ZONE_JSON")"
+fi
+if [[ -n "$STAGE02_OUTPUTS_JSON" && -f "$STAGE02_OUTPUTS_JSON" ]]; then
+  STAGE02_OUTPUTS_JSON="$(cd "$(dirname "$STAGE02_OUTPUTS_JSON")" && pwd)/$(basename "$STAGE02_OUTPUTS_JSON")"
 fi
 if [[ -n "$BACKUP_DIR" ]]; then mkdir -p "$BACKUP_DIR"; BACKUP_DIR="$(cd "$BACKUP_DIR" && pwd)"; fi
 if [[ -n "$CONFIG_PATH" && -z "$TARGET_REPO" ]]; then echo "ERROR: --config requires --repo <target-repo-dir>." >&2; exit 2; fi
@@ -142,7 +147,7 @@ parse_repo_cfg() {
     python3 "$SCRIPT_DIR/parse_hub_project.py" --repo "$TARGET_REPO" --expected-pack "$pack_name" "${cfg_args[@]}"
   else
     cat <<'JSON'
-{"schema_version":"1","slug":"","config_rel_path":".factory/hub-project.yaml","coordinator_brief_rel":".factory/coordinator-bootstrap-brief.md","pack":"","mode":"sandbox-direct","deploy_target":"","existing_hub":false,"diversity_profile":"cross-model","limits":{"default_max_duration":"2h","default_max_turns":60,"default_max_model_calls":150,"auto_suspend_idle":true,"token_budgets":{"configured":false,"project_daily_tokens":0,"project_monthly_tokens":0,"action":"pause_new","unmeasured_harness_policy":"allow"}},"exclude_skills":[],"overlay_skills":[],"kaizen":{"enabled":true,"schedule_cron":"0 0 * * *","time_zone":"America/Sao_Paulo","coordinator_agent":"coordinator","enable_gcp_obs":false},"harnesses":{"default":"antigravity-vertex","claude_model_garden_enabled":false,"vertex_gemini_location":"global","vertex_claude_region":"global"},"model_routing":{},"monorepo":{"enabled":false,"subdir":"","agent_prefix":""},"roster":{"preset":"lean","enabled_roles":[],"disabled_roles":[],"max_wip":3,"reviewer_replicas":1},"toolchain":{"dockerfile":"","tester_dockerfile":"","verify_binaries":[],"pinned_image":""},"intake":{"enabled":false,"provider":"github","max_concurrent_issues":2,"scope_label":"","release_label":"factory:ready","hold_label":"factory:hold","cadence_cron":"*/5 * * * *","time_zone":"America/Sao_Paulo","paused":false}}
+{"schema_version":"1","slug":"","config_rel_path":".factory/hub-project.yaml","coordinator_brief_rel":".factory/coordinator-bootstrap-brief.md","pack":"","mode":"sandbox-direct","deploy_target":"","existing_hub":false,"diversity_profile":"cross-model","limits":{"default_max_duration":"2h","default_max_turns":60,"default_max_model_calls":150,"auto_suspend_idle":true,"token_budgets":{"configured":false,"project_daily_tokens":0,"project_monthly_tokens":0,"action":"pause_new","unmeasured_harness_policy":"allow"}},"exclude_skills":[],"overlay_skills":[],"kaizen":{"enabled":false,"schedule_cron":"0 0 * * *","time_zone":"America/Sao_Paulo","coordinator_agent":"coordinator","enable_gcp_obs":false},"harnesses":{"default":"antigravity-vertex","claude_model_garden_enabled":false,"vertex_gemini_location":"global","vertex_claude_region":"global"},"model_routing":{},"monorepo":{"enabled":false,"subdir":"","agent_prefix":""},"roster":{"preset":"lean","enabled_roles":[],"disabled_roles":[],"max_wip":3,"reviewer_replicas":1},"toolchain":{"dockerfile":"","tester_dockerfile":"","verify_binaries":[],"pinned_image":""},"intake":{"enabled":false,"provider":"github","max_concurrent_issues":2,"scope_label":"","release_label":"factory:ready","hold_label":"factory:hold","cadence_cron":"*/5 * * * *","time_zone":"America/Sao_Paulo","paused":false}}
 JSON
   fi
 }

@@ -3,7 +3,7 @@
 # or CES/GECX permissions. Enabled strictly when both enable_sandbox_project and enable_generic_sandbox_roles are true.
 
 resource "google_project_iam_custom_role" "generic_sandbox_deployer" {
-  count = var.enable_sandbox_project && var.enable_generic_sandbox_roles ? 1 : 0
+  count = var.enable_sandbox_project && local.enable_generic_sandbox_roles ? 1 : 0
 
   project     = var.sandbox_project_id
   role_id     = "genericSandboxDeployer"
@@ -27,7 +27,7 @@ resource "google_project_iam_custom_role" "generic_sandbox_deployer" {
 }
 
 resource "google_project_iam_custom_role" "generic_sandbox_evaluator" {
-  count = var.enable_sandbox_project && var.enable_generic_sandbox_roles ? 1 : 0
+  count = var.enable_sandbox_project && local.enable_generic_sandbox_roles ? 1 : 0
 
   project     = var.sandbox_project_id
   role_id     = "genericSandboxEvaluator"
@@ -43,7 +43,7 @@ resource "google_project_iam_custom_role" "generic_sandbox_evaluator" {
 }
 
 resource "google_project_iam_custom_role" "generic_sandbox_janitor" {
-  count = var.enable_sandbox_project && var.enable_generic_sandbox_roles ? 1 : 0
+  count = var.enable_sandbox_project && local.enable_generic_sandbox_roles ? 1 : 0
 
   project     = var.sandbox_project_id
   role_id     = "genericSandboxJanitor"
@@ -59,7 +59,7 @@ resource "google_project_iam_custom_role" "generic_sandbox_janitor" {
 }
 
 resource "google_project_iam_member" "deployer_generic_custom_role" {
-  count = var.enable_sandbox_project && var.enable_generic_sandbox_roles ? 1 : 0
+  count = var.enable_sandbox_project && local.enable_generic_sandbox_roles ? 1 : 0
 
   project = var.sandbox_project_id
   role    = google_project_iam_custom_role.generic_sandbox_deployer[0].id
@@ -67,7 +67,7 @@ resource "google_project_iam_member" "deployer_generic_custom_role" {
 }
 
 resource "google_project_iam_member" "evaluator_generic_custom_role" {
-  count = var.enable_sandbox_project && var.enable_generic_sandbox_roles ? 1 : 0
+  count = var.enable_sandbox_project && local.enable_generic_sandbox_roles ? 1 : 0
 
   project = var.sandbox_project_id
   role    = google_project_iam_custom_role.generic_sandbox_evaluator[0].id
@@ -75,7 +75,7 @@ resource "google_project_iam_member" "evaluator_generic_custom_role" {
 }
 
 resource "google_project_iam_member" "janitor_generic_custom_role" {
-  count = var.enable_sandbox_project && var.enable_generic_sandbox_roles ? 1 : 0
+  count = var.enable_sandbox_project && local.enable_generic_sandbox_roles ? 1 : 0
 
   project = var.sandbox_project_id
   role    = google_project_iam_custom_role.generic_sandbox_janitor[0].id

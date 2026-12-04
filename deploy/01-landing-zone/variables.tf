@@ -120,32 +120,24 @@ variable "factory_operator_members" {
   default     = []
 }
 
-variable "enable_gecx_sandbox_roles" {
-  description = "If true (backward-compatible default for packs/gecx), enables CES and TTS APIs and provisions explicit non-wildcard GECX Sandbox custom roles. Set false for packs/adk and packs/generic (automated by fde-factory prereqs)."
-  type        = bool
-  default     = true
+variable "packs" {
+  description = "Target factory packs enabled on this Landing Zone (subset of gecx, adk, generic; use [] when enable_sandbox_project = false). Required with no default so non-GECX deployments never inherit CES roles or APIs by omission (B-8)."
+  type        = list(string)
+
+  validation {
+    condition     = alltrue([for p in var.packs : contains(["gecx", "adk", "generic"], p)])
+    error_message = "Every entry in packs must be one of: gecx, adk, generic."
+  }
 }
 
-variable "enable_adk_sandbox_roles" {
-  description = "If true, enables Discovery Engine and Cloud Run APIs and adds explicit non-wildcard ADK Agent Engine, Cloud Run, and Gemini Enterprise Sandbox custom roles."
-  type        = bool
-  default     = false
-}
-
-variable "enable_generic_sandbox_roles" {
-  description = "If true (with enable_sandbox_project=true), enables narrow non-wildcard Cloud Run and Cloud Build Sandbox custom roles for packs/generic without ADK or CES permissions."
-  type        = bool
-  default     = false
+locals {
+  enable_gecx_sandbox_roles    = contains(var.packs, "gecx")
+  enable_adk_sandbox_roles     = contains(var.packs, "adk")
+  enable_generic_sandbox_roles = contains(var.packs, "generic")
 }
 
 variable "enable_agent_engine_re_ar_reader" {
   description = "If true, grants roles/artifactregistry.reader on hub_project_id to the sandbox Reasoning Engine service agent (gcp-sa-aiplatform-re) once materialized."
-  type        = bool
-  default     = false
-}
-
-variable "enable_gke_api" {
-  description = "If true, enables container.googleapis.com on hub_project_id for the HA GKE runtime profile."
   type        = bool
   default     = false
 }

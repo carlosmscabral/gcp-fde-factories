@@ -22,7 +22,7 @@ Steps (safe, read/build-focused local and GCP verification steps):
   1  Validate pack schemas, SHA-40 skills.lock, Layer 0+1+2 context budget, and clean-room sanitizer
   2  Run the full offline unit test suite (anti-forgery Verdict, Kaizen, Brownfield, ADK/GE, Generic, IAM)
   3  Build a self-contained offline Release Kit and inspect generated templates and skills
-  4  Validate all 3 Terraform deployment stages (01-landing-zone, lite-vm, ha-gke)
+  4  Validate Terraform deployment stages (01-landing-zone, lite-vm)
   5  Verify CLI and API contract canaries against pinned snapshots (GECX, ADK, Scion)
   6  Inspect live Hub VM health over IAP SSH (requires --hub-project and --hub-vm)
 EOF
@@ -90,9 +90,9 @@ step_3() {
 
 step_4() {
   pause_step "STEP 4: Validate 3-Stage Repeatable Terraform" \
-    "Confirms Stage 01 (Landing Zone) and Stage 02 (lite-vm + ha-gke) HCL syntax and variable contracts are valid."
+    "Confirms Stage 01 (Landing Zone) and Stage 02 (lite-vm) HCL syntax and variable contracts are valid."
   command -v terraform >/dev/null 2>&1 || { echo "ERROR: terraform is required for Step 4." >&2; exit 1; }
-  for tfdir in deploy/01-landing-zone deploy/02-factory-runtime/lite-vm deploy/02-factory-runtime/ha-gke; do
+  for tfdir in deploy/01-landing-zone deploy/02-factory-runtime/lite-vm; do
     echo "--- terraform validate: $tfdir ---"
     terraform -chdir="$REPO_ROOT/$tfdir" init -backend=false -input=false -no-color >/dev/null
     terraform -chdir="$REPO_ROOT/$tfdir" validate -no-color

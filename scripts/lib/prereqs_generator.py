@@ -162,10 +162,14 @@ def generate_prereqs_plan(
         analytics_cfg, enable_override=enable_bigquery_analytics, clean_region=clean_region,
         eff_prefix=eff_prefix, kaizen_obs_enabled=kaizen_obs_enabled, probe=probe,
     )
+    gecx_on = enable_sandbox and pack == "gecx"
+    adk_on = enable_sandbox and pack == "adk"
+    generic_on = enable_sandbox and pack == "generic" and deploy_target != "none"
+    enabled_packs = [p for p, on in (("gecx", gecx_on), ("adk", adk_on), ("generic", generic_on)) if on]
     flags: dict[str, Any] = {
-        "enable_sandbox_project": enable_sandbox, "enable_gecx_sandbox_roles": enable_sandbox and pack == "gecx",
-        "enable_adk_sandbox_roles": enable_sandbox and pack == "adk", "enable_generic_sandbox_roles": enable_sandbox and pack == "generic" and deploy_target != "none",
-        "enable_gke_api": eff_runtime == "ha-gke", "enable_kaizen_gcp_obs": kaizen_obs_enabled,
+        "enable_sandbox_project": enable_sandbox, "packs": enabled_packs,
+        "enable_gecx_sandbox_roles": gecx_on, "enable_adk_sandbox_roles": adk_on, "enable_generic_sandbox_roles": generic_on,
+        "enable_kaizen_gcp_obs": kaizen_obs_enabled,
         "enable_github_wif": bool(wif_req and enable_sandbox), "enable_delta_watcher": dw_enabled,
         "enable_scheduled_janitor": bool(eff_janitor_req and enable_sandbox),
         "enable_agent_engine_re_ar_reader": False, "create_custom_vpc": create_custom_vpc, **bq_flags,

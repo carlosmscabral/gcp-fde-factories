@@ -352,10 +352,35 @@ apply_hub_global_governance() {
   local max_dur="$1" max_turns="$2" max_calls="$3" auto_susp="$4"
   # Note: default_agent_role is read-only through the Scion v0.4 server-config API
   # (dbUnwrittenLayer1Paths) and is enforced per template and via Stage 02 settings.yaml.
-  # Use gcp_iam_deny_unknown_policy=fail-open (while keeping gcp_iam_check_mode=enforce) so
-  # project-scoped Hub SAs pass Policy Troubleshooter Allow checks without org-level denyReviewer (HC-01 F17b).
+  # Resolve gcp_iam_deny_unknown_policy from Stage 02 output or explicit env without silently
+  # downgrading an active fail-closed Hub posture to fail-open (B-1, HC-01 F17b).
+  local s02_deny_policy="" env_deny_policy="${GCP_IAM_DENY_UNKNOWN_POLICY:-}" resolved_deny_policy="" current_hub_policy=""
+  if [[ -n "${STAGE02_OUTPUTS_JSON:-}" ]]; then
+    if [[ ! -f "$STAGE02_OUTPUTS_JSON" ]]; then
+      echo "ERROR: --stage02-outputs file not found: ${STAGE02_OUTPUTS_JSON}" >&2
+      return 1
+    fi
+    s02_deny_policy="$(jq -r '.gcp_iam_deny_unknown_policy.value // .gcp_iam_deny_unknown_policy // empty' "$STAGE02_OUTPUTS_JSON")"
+  fi
+  if [[ -n "$s02_deny_policy" && -n "$env_deny_policy" && "$s02_deny_policy" != "$env_deny_policy" ]]; then
+    echo "ERROR: Conflicting gcp_iam_deny_unknown_policy: Stage 02 outputs declare '${s02_deny_policy}' while GCP_IAM_DENY_UNKNOWN_POLICY='${env_deny_policy}' (B-1 fail-closed)." >&2
+    return 1
+  fi
+  resolved_deny_policy="${s02_deny_policy:-$env_deny_policy}"
+  if [[ -z "$resolved_deny_policy" ]]; then
+    current_hub_policy="$(scion hub settings get server.hub.gcp_iam_deny_unknown_policy --hub "$HUB_URL" 2>/dev/null | tr -d '"\r\n ' || true)"
+    if [[ "$current_hub_policy" == "fail-closed" || "$current_hub_policy" == *"fail-closed"* ]]; then
+      resolved_deny_policy="fail-closed"
+    else
+      resolved_deny_policy="fail-open"
+    fi
+  fi
+  if [[ "$resolved_deny_policy" != "fail-open" && "$resolved_deny_policy" != "fail-closed" ]]; then
+    echo "ERROR: Invalid gcp_iam_deny_unknown_policy '${resolved_deny_policy}'. Expected fail-open or fail-closed." >&2
+    return 1
+  fi
   scion hub settings set server.hub.gcp_iam_check_mode enforce --hub "$HUB_URL"
-  scion hub settings set server.hub.gcp_iam_deny_unknown_policy "${GCP_IAM_DENY_UNKNOWN_POLICY:-fail-open}" --hub "$HUB_URL"
+  scion hub settings set server.hub.gcp_iam_deny_unknown_policy "$resolved_deny_policy" --hub "$HUB_URL"
   scion hub settings set default_gcp_identity_mode block --hub "$HUB_URL"
   scion hub settings set default_max_duration "$max_dur" --hub "$HUB_URL"
   scion hub settings set default_max_turns "$max_turns" --hub "$HUB_URL"

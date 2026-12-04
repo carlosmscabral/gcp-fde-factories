@@ -121,7 +121,7 @@ def _stage_writes(repo_root: pathlib.Path, snapshot: dict[str, Any], changed: se
 
     if "scion" in changed:
         sc = snapshot["scion"]
-        for rel, has_sha in (("deploy/02-factory-runtime/lite-vm/variables.tf", True), ("deploy/02-factory-runtime/ha-gke/variables.tf", False)):
+        for rel, has_sha in (("deploy/02-factory-runtime/lite-vm/variables.tf", True),):
             tf_path = repo_root / rel
             if tf_path.is_file():
                 writes.append((tf_path, patch_tf_scion_vars(tf_path.read_text(encoding="utf-8"), str(sc["tag"]), str(sc["binary_sha256"]).lower(), has_sha=has_sha).encode("utf-8"), rel))

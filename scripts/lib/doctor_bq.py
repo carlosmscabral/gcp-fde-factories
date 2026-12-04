@@ -21,7 +21,7 @@ from scripts.lib.doctor_probes import (
 BQ_FORBIDDEN_AGENT_SUFFIXES = (
     "-worker@", "-coordinator@", "-deployer@", "-eval@", "-janitor@",
     "-hub@", "-kaizen@", "-adk-runtime@", "-delta-watcher@", "-dw-invoker@",
-    "-jan-invoker@", "-builder@", "-sbx-builder@", "-iap-proxy@", "-gke-node@",
+    "-jan-invoker@", "-builder@", "-sbx-builder@", "-iap-proxy@",
 )
 
 BQ_WRITE_ROLES = frozenset({

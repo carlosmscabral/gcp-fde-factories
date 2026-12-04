@@ -1,8 +1,4 @@
 <p align="center">
-  <img src="docs/assets/hero_banner.png" alt="gcp-fde-factories — Reusable Autonomous Software Factories on Google Cloud Scion" width="100%" />
-</p>
-
-<p align="center">
   <a href="https://carlosmscabral.github.io/gcp-fde-factories/"><img src="https://img.shields.io/badge/Docs_Site-Starlight_Live-1A73E8?style=for-the-badge&logo=astro&logoColor=white" alt="Docs Site" /></a>
   <a href="docs/AGENT_AUTHORING_AND_OPERATIONS.md"><img src="https://img.shields.io/badge/Guia_Didático-0_→_100_(12_Caps)-1E8E3E?style=for-the-badge&logo=bookstack&logoColor=white" alt="Guia Didático" /></a>
   <img src="https://img.shields.io/badge/Scion-v0.4.0--preview.5-4285F4?style=for-the-badge&logo=googlecloud&logoColor=white" alt="Scion v0.4.0-preview.5" />
@@ -37,12 +33,6 @@
 - **Guided onboarding without hand-written YAML:** `/grill-me` interview via AI Coding Agent backed by 3 fully offline packs (`generic`, `adk`, `gecx`).
 - **Zero-Key Split-SA security:** no static keys, strict separation between roles, and `DEV / HML / PRD` excluded from the Hub.
 - **Quality, per-PR FinOps, and continuous improvement:** anti-forgery `Verdict Gate` in CI, mandatory work-item anchoring (`INV-22`) with upstream-first per-PR Tokenomics attribution (`pr_unit_economics.py`, 0 tokens), `External Delta Watcher` (`0` tokens while polling), and daily `Kaizen` at `00:00 BRT`.
-
-<p align="center">
-  <a href="docs/AGENT_AUTHORING_AND_OPERATIONS.md#capítulo-1--o-que-é-o-scion-em-3-minutos-sem-jargão">
-    <img src="docs/assets/01_what_is_scion_and_factories.png" alt="Scion + gcp-fde-factories — High-Level Overview" width="96%" />
-  </a>
-</p>
 
 ### Where to Start
 
@@ -90,7 +80,7 @@ Follow the skill core-gcp-fde/skills/factory-onboard/SKILL.md to configure an au
 3. **HARD GATE — Blueprint Summary & free adjustment loop:** before writing a single byte to your repository, the agent stops and displays the consolidated **Blueprint Summary** (roles, models, cost limits, skills, emitted files, and Scion platform defaults). You can adjust anything before approving — the agent proceeds only after explicit human sign-off (`confirmed_by`).
 4. **Validated PR (`fail-closed`) with diff preview:** emits one unified `.factory/[<prefix>/]factory.yaml`, a surgical `<= 6 KB` block in `AGENTS.md` plus an `@AGENTS.md` bridge in `CLAUDE.md`, supports rendered diff previews (`emit --dry-run --preview` or TUI `factory_onboard.py wizard`), runs unified validation, and opens the PR without overwriting legacy repository conventions.
 5. **Merge → Supervised standby (`1 Hub → N Factories`):**
-   - **Phase A (1× per organization or environment):** Terraform provisions the Landing Zone + private Hub (`lite-vm` or `ha-gke`) and locks global governance (see [docs/PLATFORM_HUB_SETUP.md](docs/PLATFORM_HUB_SETUP.md)).
+   - **Phase A (1× per organization or environment):** Terraform provisions the Landing Zone + private Hub (`lite-vm`, or the upstream Scion GKE stack) and locks global governance (see [docs/PLATFORM_HUB_SETUP.md](docs/PLATFORM_HUB_SETUP.md)).
    - **Phase B (N× on the same Hub):** after the PR merges, the repository reconciles onto the Hub (even from Dockerless workstations), receives per-project cost caps, and starts the Coordinator in **supervised standby** — waiting for `"Approved, start Wave-1"` or a `factory:ready` issue.
 
 <details>
@@ -137,14 +127,6 @@ Once the onboarding PR lands on `main` and the Coordinator enters standby on the
 
 <details>
 <summary><strong>See Day-2 views: Scion Web UI &amp; Closed-Loop Kaizen</strong></summary>
-
-<p align="center">
-  <img src="docs/assets/scion_web_dashboard_map.png" alt="Scion Web UI Map — Projects, Agents, Decisions, and Artifacts" width="96%" />
-</p>
-
-<p align="center">
-  <img src="docs/assets/10_kaizen_closed_loop_walkthrough.png" alt="Daily Closed-Loop Kaizen at 00:00 BRT" width="96%" />
-</p>
 
 </details>
 

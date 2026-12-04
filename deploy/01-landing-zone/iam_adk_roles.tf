@@ -3,7 +3,7 @@
 # --- Optional Multi-Pack ADK + Gemini Enterprise Sandbox Custom Roles (Explicit, Zero Wildcards) ---
 
 resource "google_project_iam_custom_role" "adk_sandbox_deployer" {
-  count = var.enable_sandbox_project && var.enable_adk_sandbox_roles ? 1 : 0
+  count = var.enable_sandbox_project && local.enable_adk_sandbox_roles ? 1 : 0
 
   project     = var.sandbox_project_id
   role_id     = "adkSandboxDeployer"
@@ -42,7 +42,7 @@ resource "google_project_iam_custom_role" "adk_sandbox_deployer" {
 }
 
 resource "google_project_iam_custom_role" "adk_sandbox_evaluator" {
-  count = var.enable_sandbox_project && var.enable_adk_sandbox_roles ? 1 : 0
+  count = var.enable_sandbox_project && local.enable_adk_sandbox_roles ? 1 : 0
 
   project     = var.sandbox_project_id
   role_id     = "adkSandboxEvaluator"
@@ -63,7 +63,7 @@ resource "google_project_iam_custom_role" "adk_sandbox_evaluator" {
 }
 
 resource "google_project_iam_custom_role" "adk_sandbox_janitor" {
-  count = var.enable_sandbox_project && var.enable_adk_sandbox_roles ? 1 : 0
+  count = var.enable_sandbox_project && local.enable_adk_sandbox_roles ? 1 : 0
 
   project     = var.sandbox_project_id
   role_id     = "adkSandboxJanitor"
@@ -86,7 +86,7 @@ resource "google_project_iam_custom_role" "adk_sandbox_janitor" {
 }
 
 resource "google_project_iam_member" "deployer_adk_custom_role" {
-  count = var.enable_sandbox_project && var.enable_adk_sandbox_roles ? 1 : 0
+  count = var.enable_sandbox_project && local.enable_adk_sandbox_roles ? 1 : 0
 
   project = var.sandbox_project_id
   role    = google_project_iam_custom_role.adk_sandbox_deployer[0].id
@@ -96,7 +96,7 @@ resource "google_project_iam_member" "deployer_adk_custom_role" {
 # Allow ADK/Generic Sandbox Deployer to submit PR Dockerfile builds strictly inside sandbox_project_id
 # via sandbox_builder (zero write rights in hub_project_id, costela H3) and attach runtime SAs (HC-01 F29).
 resource "google_service_account_iam_member" "deployer_builder_act_as" {
-  count = var.enable_sandbox_project && (var.enable_adk_sandbox_roles || var.enable_generic_sandbox_roles) ? 1 : 0
+  count = var.enable_sandbox_project && (local.enable_adk_sandbox_roles || local.enable_generic_sandbox_roles) ? 1 : 0
 
   service_account_id = google_service_account.sandbox_builder[0].name
   role               = "roles/iam.serviceAccountUser"
@@ -105,7 +105,7 @@ resource "google_service_account_iam_member" "deployer_builder_act_as" {
 
 # Predefined Logging Viewer on disposable Sandbox so deployer can inspect build and runtime logs without chasing granular log perms.
 resource "google_project_iam_member" "deployer_sandbox_logging_viewer" {
-  count = var.enable_sandbox_project && (var.enable_adk_sandbox_roles || var.enable_generic_sandbox_roles) ? 1 : 0
+  count = var.enable_sandbox_project && (local.enable_adk_sandbox_roles || local.enable_generic_sandbox_roles) ? 1 : 0
 
   project = var.sandbox_project_id
   role    = "roles/logging.viewer"
@@ -113,7 +113,7 @@ resource "google_project_iam_member" "deployer_sandbox_logging_viewer" {
 }
 
 resource "google_project_iam_member" "deployer_sandbox_cloudbuild_editor" {
-  count = var.enable_sandbox_project && (var.enable_adk_sandbox_roles || var.enable_generic_sandbox_roles) ? 1 : 0
+  count = var.enable_sandbox_project && (local.enable_adk_sandbox_roles || local.enable_generic_sandbox_roles) ? 1 : 0
 
   project = var.sandbox_project_id
   role    = "roles/cloudbuild.builds.editor"
@@ -121,7 +121,7 @@ resource "google_project_iam_member" "deployer_sandbox_cloudbuild_editor" {
 }
 
 resource "google_service_account_iam_member" "deployer_worker_act_as" {
-  count = var.enable_sandbox_project && var.enable_adk_sandbox_roles ? 1 : 0
+  count = var.enable_sandbox_project && local.enable_adk_sandbox_roles ? 1 : 0
 
   service_account_id = google_service_account.worker.name
   role               = "roles/iam.serviceAccountUser"
@@ -133,7 +133,7 @@ resource "google_service_account_iam_member" "deployer_worker_act_as" {
 # while holding predict-only rights on inference_project_id and session/telemetry-only rights (zero engine lifecycle or IAM mutations) on sandbox_project_id.
 
 resource "google_project_iam_custom_role" "adk_sandbox_runtime" {
-  count = var.enable_sandbox_project && var.enable_adk_sandbox_roles ? 1 : 0
+  count = var.enable_sandbox_project && local.enable_adk_sandbox_roles ? 1 : 0
 
   project     = var.sandbox_project_id
   role_id     = "adkSandboxRuntime"

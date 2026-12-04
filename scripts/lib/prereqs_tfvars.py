@@ -128,10 +128,6 @@ def render_stage01_delta_tfvars(plan: dict[str, Any]) -> str:
     ]
     for flag in (
         "enable_sandbox_project",
-        "enable_gecx_sandbox_roles",
-        "enable_adk_sandbox_roles",
-        "enable_generic_sandbox_roles",
-        "enable_gke_api",
         "enable_kaizen_gcp_obs",
         "enable_github_wif",
         "enable_delta_watcher",
@@ -139,6 +135,8 @@ def render_stage01_delta_tfvars(plan: dict[str, Any]) -> str:
     ):
         if flags.get(flag):
             lines.append(f"{flag} = true")
+    for target_pack in flags.get("packs") or []:
+        lines.append(f'# Ensure "{target_pack}" is included in Stage 01 packs = [...] on the shared Hub.')
     if flags.get("enable_delta_watcher") and flags.get("delta_watcher_token_secret_id"):
         lines.append(f'delta_watcher_token_secret_id = "{flags["delta_watcher_token_secret_id"]}"')
     lines.extend(render_bq_stage01_tfvars_lines(flags, delta=True))
@@ -165,11 +163,8 @@ def render_stage01_tfvars(plan: dict[str, Any]) -> str:
         f'create_custom_vpc      = {_hcl_bool(flags["create_custom_vpc"])}',
         *(['existing_subnet_self_link = "<SHARED_VPC_SUBNET_SELF_LINK>"'] if not flags["create_custom_vpc"] else []),
         'factory_operator_members = ["group:<CUSTOMER_OPERATORS_GROUP>@<CUSTOMER_DOMAIN>"]',
-        "# Explicit pack role toggles (always set enable_gecx_sandbox_roles = false for adk/generic)",
-        f'enable_gecx_sandbox_roles    = {_hcl_bool(flags["enable_gecx_sandbox_roles"])}',
-        f'enable_adk_sandbox_roles     = {_hcl_bool(flags["enable_adk_sandbox_roles"])}',
-        f'enable_generic_sandbox_roles = {_hcl_bool(flags["enable_generic_sandbox_roles"])}',
-        f'enable_gke_api               = {_hcl_bool(flags["enable_gke_api"])}',
+        "# Explicit target packs (required with no default in variables.tf, B-8)",
+        f'packs                        = [{", ".join(f"{chr(34)}{p}{chr(34)}" for p in (flags.get("packs") or []))}]',
         f'enable_kaizen_gcp_obs        = {_hcl_bool(flags["enable_kaizen_gcp_obs"])}',
         f'enable_github_wif            = {_hcl_bool(flags["enable_github_wif"])}',
         *([f'github_repository            = "{flags["github_repository"]}"'] if flags["enable_github_wif"] else []),
@@ -185,48 +180,42 @@ def render_stage01_tfvars(plan: dict[str, Any]) -> str:
 
 
 def render_stage02_tfvars(plan: dict[str, Any]) -> str:
-    """Renders complete Stage 02 `lite-vm` or `ha-gke` starter variables matching Stage 01."""
+    """Renders complete Stage 02 `lite-vm` starter variables matching Stage 01."""
     ident, flags, probe, proj = plan["identity"], plan["stage01_toggles"], plan["probe_overrides"], plan["identity"]["projects"]
     req_set = set(plan.get("stage02_required_variables") or [])
     lines = [
         f'# Suggested Stage 02 ({ident["runtime"]}) runtime variables for {sanitize_comment(ident["slug"])}',
         f'hub_project_id        = "{proj["hub"]}"',
         f'region                = "{ident["region"]}"',
-        *([f'zone                  = "{ident["zone"]}"'] if ident["runtime"] == "lite-vm" else []),
+        f'zone                  = "{ident["zone"]}"',
         f'name_prefix           = "{ident["name_prefix"]}"',
         'subnet_self_link      = "<FROM_STAGE01:subnet_self_link>"',
         'hub_sa_email          = "<FROM_STAGE01:hub_sa_email>"',
         'artifact_registry_url = "<FROM_STAGE01:artifact_registry_url>"',
         f'enable_delta_watcher  = {_hcl_bool(flags["enable_delta_watcher"])}',
     ]
-    if ident["runtime"] == "lite-vm":
-        if flags["enable_delta_watcher"]:
-            lines.extend([
-                'delta_watcher_image            = "<DIGEST_PINNED_DELTA_WATCHER_IMAGE>"',
-                'delta_watcher_sa_email         = "<FROM_STAGE01:delta_watcher_sa_email>"',
-                'delta_watcher_invoker_sa_email = "<FROM_STAGE01:delta_watcher_invoker_sa_email>"',
-                'delta_watcher_state_bucket     = "<FROM_STAGE01:delta_watcher_state_bucket>"',
-                f'delta_watcher_tracker_repo     = "{flags["github_repository"]}"',
-                f'delta_watcher_token_secret_id  = "{flags["delta_watcher_token_secret_id"]}"',
-            ])
-        lines.append(f'enable_scheduled_janitor = {_hcl_bool(flags["enable_scheduled_janitor"])}')
-        if flags["enable_scheduled_janitor"]:
-            lines.extend([
-                f'sandbox_project_id               = "{proj["sandbox"] or "<FROM_STAGE01:sandbox_project_id>"}"',
-                'sandbox_janitor_sa_email         = "<FROM_STAGE01:sandbox_janitor_sa_email>"',
-                'sandbox_janitor_invoker_sa_email = "<FROM_STAGE01:sandbox_janitor_invoker_sa_email>"',
-                f'scheduled_janitor_pack           = "{ident["pack"]}"',
-                'scheduled_janitor_image          = "<DIGEST_PINNED_PACK_RUNTIME_IMAGE>"',
-            ])
-        if probe.get("trusted_img_enforced"):
-            lines.append('boot_image                  = "<CORPORATE_GOLDEN_IMAGE>"')
-        if probe.get("cmek_enforced"):
-            lines.append('boot_disk_kms_key_self_link = "<KMS_KEY_SELF_LINK>"')
-    elif ident["runtime"] == "ha-gke":
+    if flags["enable_delta_watcher"]:
         lines.extend([
-            'iap_proxy_sa_email = "<FROM_STAGE01:iap_proxy_sa_email>"',
-            'iap_domain         = "<CUSTOMER_IAP_DOMAIN>"',
+            'delta_watcher_image            = "<DIGEST_PINNED_DELTA_WATCHER_IMAGE>"',
+            'delta_watcher_sa_email         = "<FROM_STAGE01:delta_watcher_sa_email>"',
+            'delta_watcher_invoker_sa_email = "<FROM_STAGE01:delta_watcher_invoker_sa_email>"',
+            'delta_watcher_state_bucket     = "<FROM_STAGE01:delta_watcher_state_bucket>"',
+            f'delta_watcher_tracker_repo     = "{flags["github_repository"]}"',
+            f'delta_watcher_token_secret_id  = "{flags["delta_watcher_token_secret_id"]}"',
         ])
+    lines.append(f'enable_scheduled_janitor = {_hcl_bool(flags["enable_scheduled_janitor"])}')
+    if flags["enable_scheduled_janitor"]:
+        lines.extend([
+            f'sandbox_project_id               = "{proj["sandbox"] or "<FROM_STAGE01:sandbox_project_id>"}"',
+            'sandbox_janitor_sa_email         = "<FROM_STAGE01:sandbox_janitor_sa_email>"',
+            'sandbox_janitor_invoker_sa_email = "<FROM_STAGE01:sandbox_janitor_invoker_sa_email>"',
+            f'scheduled_janitor_pack           = "{ident["pack"]}"',
+            'scheduled_janitor_image          = "<DIGEST_PINNED_PACK_RUNTIME_IMAGE>"',
+        ])
+    if probe.get("trusted_img_enforced"):
+        lines.append('boot_image                  = "<CORPORATE_GOLDEN_IMAGE>"')
+    if probe.get("cmek_enforced"):
+        lines.append('boot_disk_kms_key_self_link = "<KMS_KEY_SELF_LINK>"')
     emitted = {ln.split("=", 1)[0].strip() for ln in lines if "=" in ln and not ln.lstrip().startswith("#")}
     for req_var in sorted(req_set - emitted):
         lines.append(f'{req_var} = "<REQUIRED_FROM_STAGE01_OR_OPERATOR>"')

@@ -81,7 +81,7 @@ def build_hub_project_overlay(
         "exclude_skills": list(existing_hub.get("exclude_skills") or []),
         "overlay_skills": preserved_overlays,
         "kaizen": {
-            "enabled": bool(profile.get("kaizen_enabled", True)),
+            "enabled": bool(profile.get("kaizen_enabled", False)),
             "schedule_cron": profile.get("kaizen_schedule_cron", "0 0 * * *"),
             "time_zone": profile.get("kaizen_time_zone", "America/Sao_Paulo"),
             "coordinator_agent": coordinator_name,

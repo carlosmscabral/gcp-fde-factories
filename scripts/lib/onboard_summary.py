@@ -248,7 +248,7 @@ def build_blueprint_summary(
         "coordinator_agent": str(merged_coord or raw_kaizen.get("coordinator_agent") or f"{coord_prefix}-coordinator"),
         **raw_kaizen,
     }
-    kaizen["enabled"] = _safe_bool(kaizen.get("enabled"), default=True)
+    kaizen["enabled"] = _safe_bool(kaizen.get("enabled"), default=False)
     kaizen["enable_gcp_obs"] = _safe_bool(kaizen.get("enable_gcp_obs"), default=False)
 
     roster = effective.get("roster") if isinstance(effective.get("roster"), dict) else {}

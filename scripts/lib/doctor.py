@@ -207,7 +207,7 @@ def run_doctor(
             checks.append(make_check("post_hub_profile", "fail", "post-hub mode requires --profile or a single factory config under --repo."))
         else:
             try:
-                eff_rt = runtime or ("ha-gke" if lz_val(landing_zone, "gke_node_sa_email") else None)
+                eff_rt = runtime or "lite-vm"
                 eff_jan = True if lz_val(landing_zone, "sandbox_janitor_invoker_sa_email") else None
                 eff_bq = enable_bigquery_analytics if enable_bigquery_analytics is not None else (True if lz_obj(landing_zone, "bigquery_analytics").get("enabled") else None)
                 plan = generate_prereqs_plan(repo_root, profile, runtime=eff_rt, hub_project_id=lz_val(landing_zone, "hub_project_id"), inference_project_id=lz_val(landing_zone, "inference_project_id"), sandbox_project_id=lz_val(landing_zone, "sandbox_project_id"), enable_scheduled_janitor=eff_jan, enable_github_wif=enable_github_wif, enable_bigquery_analytics=eff_bq, github_repo=github_repo, strict_project_ids=False)

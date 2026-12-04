@@ -153,8 +153,9 @@ def render_compact_prereqs_lines(plan: dict[str, Any]) -> list[str]:
     ident, flags, apis = plan["identity"], plan["stage01_toggles"], plan["apis_by_project"]
     roles = ", ".join(r["role_id"] for r in plan["custom_roles"])
     default_note = " (defaults: runtime=lite-vm, janitor=off)" if ident.get("using_default_runtime_and_janitor") else ""
+    packs_hcl = "[" + ", ".join(f'"{p}"' for p in (flags.get("packs") or [])) + "]"
     lines = [
-        f"- **Topology & Toggles{default_note}:** `{ident['topology']}` (`enable_sandbox_project={str(flags['enable_sandbox_project']).lower()}`, `enable_gecx_sandbox_roles={str(flags['enable_gecx_sandbox_roles']).lower()}`, `enable_adk_sandbox_roles={str(flags['enable_adk_sandbox_roles']).lower()}`, `enable_generic_sandbox_roles={str(flags['enable_generic_sandbox_roles']).lower()}`)",
+        f"- **Topology & Toggles{default_note}:** `{ident['topology']}` (`enable_sandbox_project={str(flags['enable_sandbox_project']).lower()}`, `packs={packs_hcl}`)",
         f"- **Least-Privilege IAM Footprint:** `{len(plan['service_accounts'])}` SAs | `{len(plan['custom_roles'])}` Custom Roles ({roles}) | `{len(plan['org_policies'])}` Org Policies tracked",
         f"- **API Footprint:** hub `{len(apis['hub'])}` | inference `{len(apis['inference'])}` | sandbox `{len(apis['sandbox'])}`",
         f"- **Conditional Opt-Ins:** `enable_github_wif={str(flags['enable_github_wif']).lower()}` | `enable_delta_watcher={str(flags['enable_delta_watcher']).lower()}` | `enable_scheduled_janitor={str(flags['enable_scheduled_janitor']).lower()}` | `enable_kaizen_gcp_obs={str(flags['enable_kaizen_gcp_obs']).lower()}`" + (

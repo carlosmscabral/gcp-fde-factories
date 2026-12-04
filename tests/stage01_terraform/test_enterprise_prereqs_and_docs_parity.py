@@ -54,7 +54,7 @@ def _assert_readonly_gcloud_commands(commands: list[list[str]]) -> None:
 def test_terraform_catalog_prereqs_and_docs_parity() -> None:
     """Verifies every Stage 01 API, SA, Custom Role table count, and Stage 02 var parity against docs."""
     cat = parse_terraform_catalog(REPO_ROOT)
-    assert len(cat["service_accounts"]) == 16
+    assert len(cat["service_accounts"]) == 15
     assert len(cat["custom_roles"]) == 13
 
     req_doc = (REPO_ROOT / "docs" / "CUSTOMER_LANDING_ZONE_REQUIREMENTS.md").read_text(encoding="utf-8")
@@ -73,7 +73,7 @@ def test_terraform_catalog_prereqs_and_docs_parity() -> None:
         plan = generate_prereqs_plan(
             REPO_ROOT,
             {"pack": pack, "mode": "sandbox-direct", "deploy_target": deploy_target, "kaizen": {"enable_gcp_obs": True}, "intake": {"enabled": True, "provider": "github"}},
-            runtime="ha-gke",
+            runtime="lite-vm",
             enable_scheduled_janitor=True,
             enable_bigquery_analytics=True,
         )
@@ -133,15 +133,10 @@ def test_contrasting_prereqs_and_existing_hub_protection(tmp_path: pathlib.Path)
     written = write_prereqs_bundle(full_plan, tmp_path / "fresh")
     assert len(written) == 3
     s01 = (tmp_path / "fresh" / "stage01.suggested.tfvars").read_text(encoding="utf-8")
-    assert "enable_gecx_sandbox_roles    = false" in s01
+    assert 'packs                        = ["adk"]' in s01
     s02_lite = (tmp_path / "fresh" / "stage02.suggested.tfvars").read_text(encoding="utf-8")
     for key in (*full_plan["stage02_required_variables"], "name_prefix", "region", "zone", "delta_watcher_image", "scheduled_janitor_image"):
         assert f"{key} " in s02_lite or f"{key}=" in s02_lite
-
-    ha_plan = generate_prereqs_plan(REPO_ROOT, full_profile, runtime="ha-gke", github_repo="acme/agent-repo")
-    s02_gke = render_stage02_tfvars(ha_plan)
-    for key in (*ha_plan["stage02_required_variables"], "iap_proxy_sa_email", "iap_domain", "name_prefix", "region"):
-        assert key in s02_gke
 
     full_md = render_access_request_markdown(full_plan)
     assert ";" not in full_md
@@ -160,7 +155,7 @@ def test_contrasting_prereqs_and_existing_hub_protection(tmp_path: pathlib.Path)
         assert "= false" not in txt
         assert "name_prefix =" not in txt
         assert "github_repository =" not in txt
-        assert "enable_adk_sandbox_roles = true" in txt
+        assert 'Ensure "adk" is included in Stage 01 packs' in txt
 
     summary = build_blueprint_summary(full_profile)
     assert "(defaults: runtime=lite-vm, janitor=off)" in "\n".join(summary["gcp_prerequisites"]["compact_lines"])
@@ -227,15 +222,15 @@ def test_doctor_modes_a_b_c_read_only_h3_h6_m5_m9(tmp_path: pathlib.Path) -> Non
     assert by_1p["org_policy_profile_dependent"]["status"] == "skip"
     assert not any("disableCrossProjectServiceAccountUsage" in k for k in by_1p)
 
-    # Mode B (M2 null JSON + M6 HA-GKE inference + H6 self-hosted CI skipping post_hub_wif).
+    # Mode B (M2 null JSON + H6 self-hosted CI skipping post_hub_wif).
     lz_path = tmp_path / "lz.json"
     lz_path.write_text(json.dumps({
         "hub_project_id": {"value": "hub-proj-01"}, "inference_project_id": {"value": "inf-proj-01"},
         "sandbox_project_id": {"value": "sbx-proj-01"}, "name_prefix": {"value": "fac-01"},
-        "github_wif_provider_name": {"value": None}, "gke_node_sa_email": {"value": "fac-01-gke-node@hub-proj-01.iam.gserviceaccount.com"},
+        "github_wif_provider_name": {"value": None},
     }), encoding="utf-8")
     prof_b = tmp_path / "b.yaml"
-    prof_b.write_text("schema_version: '2'\nslug: b-gke\npack: generic\nmode: sandbox-direct\ndeploy_target: cloud-run\nci:\n  provider: self-hosted\n", encoding="utf-8")
+    prof_b.write_text("schema_version: '2'\nslug: b-lite\npack: generic\nmode: sandbox-direct\ndeploy_target: cloud-run\nci:\n  provider: self-hosted\n", encoding="utf-8")
 
     def fake_mode_b(cmd: list[str]) -> tuple[int, str, str]:
         recorded_cmds.append(cmd)
@@ -252,12 +247,12 @@ def test_doctor_modes_a_b_c_read_only_h3_h6_m5_m9(tmp_path: pathlib.Path) -> Non
                 "storage.googleapis.com", "pubsub.googleapis.com", "billingbudgets.googleapis.com", "iam.googleapis.com",
                 "policytroubleshooter.googleapis.com", "cloudresourcemanager.googleapis.com", "iamcredentials.googleapis.com",
                 "logging.googleapis.com", "monitoring.googleapis.com", "cloudtrace.googleapis.com", "telemetry.googleapis.com",
-                "apphub.googleapis.com", "aiplatform.googleapis.com", "serviceusage.googleapis.com", "container.googleapis.com", "agentregistry.googleapis.com",
+                "apphub.googleapis.com", "aiplatform.googleapis.com", "serviceusage.googleapis.com", "agentregistry.googleapis.com",
             ]), ""
         if "service-accounts" in cmd:
             return 0, "\n".join([
                 "fac-01-hub@hub-proj-01.iam.gserviceaccount.com", "fac-01-iap@hub-proj-01.iam.gserviceaccount.com",
-                "fac-01-builder@hub-proj-01.iam.gserviceaccount.com", "fac-01-gke-node@hub-proj-01.iam.gserviceaccount.com",
+                "fac-01-builder@hub-proj-01.iam.gserviceaccount.com",
                 "fac-01-coordinator@inf-proj-01.iam.gserviceaccount.com", "fac-01-worker@inf-proj-01.iam.gserviceaccount.com",
                 "fac-01-deployer@sbx-proj-01.iam.gserviceaccount.com", "fac-01-eval@sbx-proj-01.iam.gserviceaccount.com",
                 "fac-01-janitor@sbx-proj-01.iam.gserviceaccount.com", "fac-01-sbx-builder@sbx-proj-01.iam.gserviceaccount.com",

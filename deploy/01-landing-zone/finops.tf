@@ -118,7 +118,7 @@ resource "google_storage_bucket_iam_member" "builder_staging_bucket_view" {
 }
 
 resource "google_storage_bucket_iam_member" "sandbox_builder_staging_rw" {
-  count = var.enable_sandbox_project && (var.enable_adk_sandbox_roles || var.enable_generic_sandbox_roles) ? 1 : 0
+  count = var.enable_sandbox_project && (local.enable_adk_sandbox_roles || local.enable_generic_sandbox_roles) ? 1 : 0
 
   bucket = google_storage_bucket.sandbox_staging.name
   role   = "roles/storage.objectAdmin"
@@ -130,7 +130,7 @@ resource "google_storage_bucket_iam_member" "sandbox_builder_staging_rw" {
 }
 
 resource "google_storage_bucket_iam_member" "sandbox_builder_staging_bucket_view" {
-  count = var.enable_sandbox_project && (var.enable_adk_sandbox_roles || var.enable_generic_sandbox_roles) ? 1 : 0
+  count = var.enable_sandbox_project && (local.enable_adk_sandbox_roles || local.enable_generic_sandbox_roles) ? 1 : 0
 
   bucket = google_storage_bucket.sandbox_staging.name
   role   = "roles/storage.bucketViewer"
@@ -144,7 +144,7 @@ resource "google_storage_bucket_iam_member" "sandbox_builder_staging_bucket_view
 # Explicitly materialize the CES Service Agent on brand-new projects before binding staging IAM (HC-01 F3).
 resource "google_project_service_identity" "ces_service_agent" {
   provider = google-beta
-  count    = var.enable_sandbox_project && var.enable_gecx_sandbox_roles ? 1 : 0
+  count    = var.enable_sandbox_project && local.enable_gecx_sandbox_roles ? 1 : 0
 
   project = var.sandbox_project_id
   service = "ces.googleapis.com"
@@ -153,7 +153,7 @@ resource "google_project_service_identity" "ces_service_agent" {
 }
 
 resource "google_storage_bucket_iam_member" "ces_service_agent_staging" {
-  count = var.enable_sandbox_project && var.enable_gecx_sandbox_roles ? 1 : 0
+  count = var.enable_sandbox_project && local.enable_gecx_sandbox_roles ? 1 : 0
 
   bucket = google_storage_bucket.sandbox_staging.name
   role   = "roles/storage.objectUser"

@@ -16,7 +16,7 @@ import yaml
 from scripts.lib.release_kit import build_release_kit
 from tests.helpers.paths import REPO_ROOT
 
-SCION_CONTRACT = REPO_ROOT / "canaries/scion/scion_v0.4.0-preview.3_cli_contract.json"
+SCION_CONTRACT = REPO_ROOT / "canaries/scion/scion_v0.4.0-preview.5_cli_contract.json"
 
 
 def _load_parse_hub_project():
@@ -546,8 +546,9 @@ exit 0
 def test_h1_h2_h3_m7_stage03_contract_fail_closed_idempotency_and_core_version(tmp_path: pathlib.Path) -> None:
     """Locks in H1 (CLI contract flags), H2 (fail-closed list), H3 (v0.5.0 non-regression & disabled coord), and M7."""
     contract = json.loads(SCION_CONTRACT.read_text(encoding="utf-8"))
-    allowed_start = set(contract["start_flags"]) | set(contract["global_flags"])
-    allowed_list = set(contract["list_flags"]) | set(contract["global_flags"])
+    subcmds = contract["subcommands"]
+    allowed_start = set(subcmds["start"]) | set(subcmds["root"])
+    allowed_list = set(subcmds["list"]) | set(subcmds["root"])
 
     kit_dir = tmp_path / "generic-kit"
     manifest = build_release_kit(REPO_ROOT, REPO_ROOT / "packs/generic", kit_dir)
@@ -969,3 +970,66 @@ def test_q02_overlay_skill_re_import_soft_delete_retention_and_baseline_role(tmp
     for pack in ("generic", "adk", "gecx"):
         delta = (REPO_ROOT / "packs" / pack / "templates" / "coordinator" / "delta.md").read_text(encoding="utf-8")
         assert "--role baseline" in delta and "--label work_item=" in delta
+
+
+@pytest.mark.regression("WAVE0-B1-B9")
+def test_wave0_b1_deny_unknown_policy_no_silent_downgrade_and_b9_kaizen_opt_in(tmp_path: pathlib.Path) -> None:
+    """Locks B-1 (Stage 03 preserves fail-closed and rejects conflicts) and B-9 (kaizen.enabled defaults false)."""
+    mod = _load_parse_hub_project()
+    default_cfg = mod.parse_hub_project(tmp_path, expected_pack="generic")
+    assert default_cfg["kaizen"]["enabled"] is False
+
+    kit_dir = tmp_path / "kit"
+    build_release_kit(REPO_ROOT, REPO_ROOT / "packs/generic", kit_dir)
+    bootstrap = kit_dir / "bootstrap" / "bootstrap-hub-project.sh"
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    log_file = tmp_path / "scion.log"
+    fake_scion = bin_dir / "scion"
+    fake_scion.write_text(
+        f"""#!/usr/bin/env bash
+echo "$*" >> "{log_file}"
+if [[ "$1" == "version" ]]; then echo "scion v0.4.0-preview.5"; exit 0; fi
+if [[ "$1 $2 $3" == "hub settings get" && "$4" == "server.hub.gcp_iam_deny_unknown_policy" ]]; then
+  echo "${{FAKE_HUB_DENY_POLICY:-}}"
+  exit 0
+fi
+if [[ "$1 $2 $3" == "hub experiments list" ]]; then echo "[]"; exit 0; fi
+exit 0
+""",
+        encoding="utf-8",
+    )
+    fake_scion.chmod(fake_scion.stat().st_mode | stat.S_IEXEC)
+
+    base_env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"}
+    base_env.pop("GCP_IAM_DENY_UNKNOWN_POLICY", None)
+    base_env.pop("STAGE02_OUTPUTS_JSON", None)
+
+    s02 = tmp_path / "stage02-outputs.json"
+    s02.write_text(json.dumps({"gcp_iam_deny_unknown_policy": {"value": "fail-closed"}}), encoding="utf-8")
+
+    # 1. Stage 02 fail-closed output flows cleanly into Stage 03 platform-init.
+    r1 = subprocess.run(
+        [str(bootstrap), "platform-init", "--kit", str(kit_dir), "--hub", "http://127.0.0.1:8080", "--stage02-outputs", str(s02)],
+        env=base_env, capture_output=True, text=True, check=False,
+    )
+    assert r1.returncode == 0, r1.stderr
+    assert "hub settings set server.hub.gcp_iam_deny_unknown_policy fail-closed --hub" in log_file.read_text(encoding="utf-8")
+
+    # 2. Conflicting Stage 02 (fail-closed) and env (fail-open) must fail closed.
+    r2 = subprocess.run(
+        [str(bootstrap), "platform-init", "--kit", str(kit_dir), "--hub", "http://127.0.0.1:8080", "--stage02-outputs", str(s02)],
+        env={**base_env, "GCP_IAM_DENY_UNKNOWN_POLICY": "fail-open"}, capture_output=True, text=True, check=False,
+    )
+    assert r2.returncode != 0
+    assert "Conflicting gcp_iam_deny_unknown_policy" in r2.stderr
+
+    # 3. Without --stage02-outputs or env, an active fail-closed Hub is preserved instead of downgraded.
+    log_file.write_text("", encoding="utf-8")
+    r3 = subprocess.run(
+        [str(bootstrap), "platform-init", "--kit", str(kit_dir), "--hub", "http://127.0.0.1:8080"],
+        env={**base_env, "FAKE_HUB_DENY_POLICY": "fail-closed"}, capture_output=True, text=True, check=False,
+    )
+    assert r3.returncode == 0, r3.stderr
+    assert "hub settings set server.hub.gcp_iam_deny_unknown_policy fail-closed --hub" in log_file.read_text(encoding="utf-8")

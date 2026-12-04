@@ -7,6 +7,7 @@
     "sync-assets": "node scripts/sync-assets.mjs",
     "sync-guide": "node scripts/sync-guide.mjs",
     "predev": "node scripts/sync-assets.mjs && node scripts/sync-guide.mjs",
+    "precheck": "node scripts/sync-assets.mjs && node scripts/sync-guide.mjs",
     "prebuild": "node scripts/sync-assets.mjs && node scripts/sync-guide.mjs",
     "dev": "astro dev",
     "start": "astro dev",

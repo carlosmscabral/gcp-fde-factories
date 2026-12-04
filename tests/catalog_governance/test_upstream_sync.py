@@ -41,7 +41,6 @@ def _copy_sync_fixture(tmp_path: pathlib.Path) -> pathlib.Path:
             shutil.copy2(p, dst)
     for tf_rel in (
         pathlib.Path("deploy/02-factory-runtime/lite-vm/variables.tf"),
-        pathlib.Path("deploy/02-factory-runtime/ha-gke/variables.tf"),
     ):
         (root / tf_rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(REPO_ROOT / tf_rel, root / tf_rel)

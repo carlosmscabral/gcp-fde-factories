@@ -244,7 +244,7 @@
         }
       }
     },
-    "kaizen_enabled": { "type": "boolean", "default": true },
+    "kaizen_enabled": { "type": "boolean", "default": false },
     "kaizen_schedule_cron": { "type": "string", "default": "0 0 * * *" },
     "kaizen_time_zone": { "type": "string", "default": "America/Sao_Paulo" },
     "intake": {

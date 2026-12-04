@@ -22,12 +22,10 @@ factory_operator_members = [
   "group:gecx-factory-operators@example.com",
 ]
 
-# Pack Sandbox role toggles (IMPORTANT: enable_gecx_sandbox_roles defaults to true in variables.tf).
-# For packs/adk or packs/generic, explicitly set enable_gecx_sandbox_roles = false to avoid creating CES roles/APIs.
-enable_sandbox_project       = true
-enable_gecx_sandbox_roles    = true
-enable_adk_sandbox_roles     = false
-enable_generic_sandbox_roles = false
+# Explicit target packs (required with no default — prevents non-GECX projects from inheriting CES roles/APIs).
+# Valid entries: "gecx", "adk", "generic". Use [] when enable_sandbox_project = false (CI-only / deploy_target: none).
+enable_sandbox_project = true
+packs                  = ["gecx"]
 
 # Optional extras (GitHub WIF requires enable_sandbox_project = true).
 enable_github_wif     = false

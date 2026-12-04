@@ -106,7 +106,7 @@ resource "google_artifact_registry_repository" "scion_images" {
 # Dedicated disposable Sandbox container registry for autonomous PR builds (costela H3).
 # Isolates untrusted PR container pushes inside sandbox_project_id so deployer never writes to Hub AR.
 resource "google_artifact_registry_repository" "sandbox_images" {
-  count = var.enable_sandbox_project && (var.enable_adk_sandbox_roles || var.enable_generic_sandbox_roles) ? 1 : 0
+  count = var.enable_sandbox_project && (local.enable_adk_sandbox_roles || local.enable_generic_sandbox_roles) ? 1 : 0
 
   project       = var.sandbox_project_id
   location      = var.region

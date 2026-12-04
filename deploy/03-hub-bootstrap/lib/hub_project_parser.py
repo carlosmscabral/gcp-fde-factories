@@ -80,7 +80,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "exclude_skills": [],
     "overlay_skills": [],
     "kaizen": {
-        "enabled": True,
+        "enabled": False,
         "schedule_cron": "0 0 * * *",
         "time_zone": "America/Sao_Paulo",
         "coordinator_agent": "coordinator",
@@ -302,7 +302,7 @@ def parse_hub_project(
 
     raw_kz = raw.get("kaizen") if isinstance(raw.get("kaizen"), dict) else {}
     kaizen = {
-        "enabled": bool(raw_kz.get("enabled", True)),
+        "enabled": bool(raw_kz.get("enabled", False)),
         "schedule_cron": str(raw_kz.get("schedule_cron") or "0 0 * * *"),
         "time_zone": str(raw_kz.get("time_zone") or "America/Sao_Paulo"),
         "coordinator_agent": str(raw_kz.get("coordinator_agent") or "coordinator"),

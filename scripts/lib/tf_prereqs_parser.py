@@ -13,7 +13,7 @@ _VAR_BLOCK_RE = re.compile(r'^variable\s+"([^"]+)"\s*\{', re.M)
 _RES_BLOCK_RE = re.compile(r'^resource\s+"(google_service_account|google_project_iam_custom_role)"\s+"([^"]+)"\s*\{', re.M)
 _LOCAL_LIST_RE = re.compile(r'^\s*([a-z0-9_]+)\s*=\s*\[(.*?)\]', re.M | re.S)
 _QUOTED_STR_RE = re.compile(r'"([^"]*)"')
-_TOKEN_RE = re.compile(r'\s*(?:(\|\||&&|[()!])|(length\s*\(\s*trimspace\s*\(\s*var\.([a-z0-9_]+)\s*\)\s*\)\s*>\s*0)|(var\.([a-z0-9_]+))|([01]))')
+_TOKEN_RE = re.compile(r'\s*(?:(\|\||&&|[()!])|(length\s*\(\s*trimspace\s*\(\s*var\.([a-z0-9_]+)\s*\)\s*\)\s*>\s*0)|((?:var|local)\.([a-z0-9_]+))|([01]))')
 
 
 def _extract_braced_body(text: str, open_brace_idx: int) -> tuple[str, int]:
@@ -159,7 +159,7 @@ def _parse_apis_file(path: pathlib.Path) -> dict[str, dict[str, Any]]:
         base = list(dict.fromkeys(_QUOTED_STR_RE.findall(base_m.group(1)))) if base_m else []
         conds = [
             {"flag": cm.group(1), "apis": _QUOTED_STR_RE.findall(cm.group(2))}
-            for cm in re.finditer(r"var\.([a-z0-9_]+)\s*\?\s*\[([^\]]+)\]\s*:\s*\[\]", chunk, re.S)
+            for cm in re.finditer(r"(?:var|local)\.([a-z0-9_]+)\s*\?\s*\[([^\]]+)\]\s*:\s*\[\]", chunk, re.S)
         ]
         parsed[key] = {"base": base, "conditional": conds}
     return parsed
@@ -234,7 +234,7 @@ def parse_terraform_catalog(repo_root: pathlib.Path) -> dict[str, Any]:
                 custom_roles.append({"resource_name": res_name, "tf_file": tf_path.name, "project_var": project_var, "role_id": role_m.group(1) if role_m else res_name, "title": title_m.group(1) if title_m else "", "description": desc_m.group(1) if desc_m else "", "count_expr": count_expr, "permissions": perms, "permission_count": len(perms)})
     return {
         "stage01_variables": _parse_variables_file(stage01_dir / "variables.tf"),
-        "stage02_variables": {"lite-vm": _parse_variables_file(stage02_dir / "lite-vm" / "variables.tf"), "ha-gke": _parse_variables_file(stage02_dir / "ha-gke" / "variables.tf")},
+        "stage02_variables": {"lite-vm": _parse_variables_file(stage02_dir / "lite-vm" / "variables.tf")},
         "apis": _parse_apis_file(stage01_dir / "apis.tf"),
         "service_accounts": service_accounts,
         "custom_roles": custom_roles,

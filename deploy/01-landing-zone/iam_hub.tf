@@ -1,7 +1,7 @@
 # Scion Hub server IAM, sandbox builder and GKE node SAs, operator actAs, and Artifact Registry pull bindings.
 
 resource "google_service_account" "sandbox_builder" {
-  count = var.enable_sandbox_project && (var.enable_adk_sandbox_roles || var.enable_generic_sandbox_roles) ? 1 : 0
+  count = var.enable_sandbox_project && (local.enable_adk_sandbox_roles || local.enable_generic_sandbox_roles) ? 1 : 0
 
   project      = var.sandbox_project_id
   account_id   = "${var.name_prefix}-sbx-builder"
@@ -11,7 +11,7 @@ resource "google_service_account" "sandbox_builder" {
 }
 
 resource "google_artifact_registry_repository_iam_member" "sandbox_builder_ar_writer" {
-  count = var.enable_sandbox_project && (var.enable_adk_sandbox_roles || var.enable_generic_sandbox_roles) ? 1 : 0
+  count = var.enable_sandbox_project && (local.enable_adk_sandbox_roles || local.enable_generic_sandbox_roles) ? 1 : 0
 
   project    = var.sandbox_project_id
   location   = var.region
@@ -21,7 +21,7 @@ resource "google_artifact_registry_repository_iam_member" "sandbox_builder_ar_wr
 }
 
 resource "google_project_iam_member" "sandbox_builder_logging" {
-  count = var.enable_sandbox_project && (var.enable_adk_sandbox_roles || var.enable_generic_sandbox_roles) ? 1 : 0
+  count = var.enable_sandbox_project && (local.enable_adk_sandbox_roles || local.enable_generic_sandbox_roles) ? 1 : 0
 
   project = var.sandbox_project_id
   role    = "roles/logging.logWriter"
@@ -29,7 +29,7 @@ resource "google_project_iam_member" "sandbox_builder_logging" {
 }
 
 resource "google_project_iam_member" "sandbox_builder_usage" {
-  count = var.enable_sandbox_project && (var.enable_adk_sandbox_roles || var.enable_generic_sandbox_roles) ? 1 : 0
+  count = var.enable_sandbox_project && (local.enable_adk_sandbox_roles || local.enable_generic_sandbox_roles) ? 1 : 0
 
   project = var.sandbox_project_id
   role    = "roles/serviceusage.serviceUsageConsumer"
@@ -37,7 +37,7 @@ resource "google_project_iam_member" "sandbox_builder_usage" {
 }
 
 resource "google_artifact_registry_repository_iam_member" "deployer_sandbox_ar_reader" {
-  count = var.enable_sandbox_project && (var.enable_adk_sandbox_roles || var.enable_generic_sandbox_roles) ? 1 : 0
+  count = var.enable_sandbox_project && (local.enable_adk_sandbox_roles || local.enable_generic_sandbox_roles) ? 1 : 0
 
   project    = var.sandbox_project_id
   location   = var.region
@@ -49,7 +49,7 @@ resource "google_artifact_registry_repository_iam_member" "deployer_sandbox_ar_r
 # Read-only cross-project AR bindings so sandbox_builder pulls pack base images from Hub AR
 # (with zero write access on Hub AR) and Hub/GKE brokers pull built customer images from Sandbox AR (Wave 2 C1).
 resource "google_artifact_registry_repository_iam_member" "sandbox_builder_hub_ar_reader" {
-  count = var.enable_sandbox_project && (var.enable_adk_sandbox_roles || var.enable_generic_sandbox_roles) ? 1 : 0
+  count = var.enable_sandbox_project && (local.enable_adk_sandbox_roles || local.enable_generic_sandbox_roles) ? 1 : 0
 
   project    = var.hub_project_id
   location   = var.region
@@ -59,23 +59,13 @@ resource "google_artifact_registry_repository_iam_member" "sandbox_builder_hub_a
 }
 
 resource "google_artifact_registry_repository_iam_member" "hub_sa_sandbox_ar_reader" {
-  count = var.enable_sandbox_project && (var.enable_adk_sandbox_roles || var.enable_generic_sandbox_roles) ? 1 : 0
+  count = var.enable_sandbox_project && (local.enable_adk_sandbox_roles || local.enable_generic_sandbox_roles) ? 1 : 0
 
   project    = var.sandbox_project_id
   location   = var.region
   repository = google_artifact_registry_repository.sandbox_images[0].repository_id
   role       = "roles/artifactregistry.reader"
   member     = "serviceAccount:${google_service_account.scion_hub.email}"
-}
-
-resource "google_artifact_registry_repository_iam_member" "gke_node_sandbox_ar_reader" {
-  count = var.enable_gke_api && var.enable_sandbox_project && (var.enable_adk_sandbox_roles || var.enable_generic_sandbox_roles) ? 1 : 0
-
-  project    = var.sandbox_project_id
-  location   = var.region
-  repository = google_artifact_registry_repository.sandbox_images[0].repository_id
-  role       = "roles/artifactregistry.reader"
-  member     = "serviceAccount:${google_service_account.gke_node[0].email}"
 }
 
 resource "google_project_iam_member" "builder_logging" {
@@ -88,34 +78,6 @@ resource "google_project_iam_member" "builder_storage_viewer" {
   project = var.hub_project_id
   role    = "roles/storage.objectViewer"
   member  = "serviceAccount:${google_service_account.release_builder.email}"
-}
-
-# Dedicated least-privilege GKE node SA when enable_gke_api is true (HC-02 F4).
-# Prevents 403 ImagePullBackOff on hardened projects where the Compute Engine default SA lacks roles/editor.
-resource "google_service_account" "gke_node" {
-  count = var.enable_gke_api ? 1 : 0
-
-  project      = var.hub_project_id
-  account_id   = "${var.name_prefix}-gke-node"
-  display_name = "Scion GKE Node Pool Runtime (Least Privilege)"
-
-  depends_on = [google_project_service.enabled]
-}
-
-resource "google_project_iam_member" "gke_node_default" {
-  count = var.enable_gke_api ? 1 : 0
-
-  project = var.hub_project_id
-  role    = "roles/container.defaultNodeServiceAccount"
-  member  = "serviceAccount:${google_service_account.gke_node[0].email}"
-}
-
-resource "google_project_iam_member" "gke_node_ar_reader" {
-  count = var.enable_gke_api ? 1 : 0
-
-  project = var.hub_project_id
-  role    = "roles/artifactregistry.reader"
-  member  = "serviceAccount:${google_service_account.gke_node[0].email}"
 }
 
 # --- Scion Hub Server IAM (required by gcp_iam_check_mode=enforce + assign SA minting) ---

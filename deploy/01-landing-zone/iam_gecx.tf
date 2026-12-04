@@ -3,7 +3,7 @@
 # --- Custom IAM Roles on Sandbox Project ---
 
 resource "google_project_iam_custom_role" "gecx_sandbox_deployer" {
-  count = var.enable_sandbox_project && var.enable_gecx_sandbox_roles ? 1 : 0
+  count = var.enable_sandbox_project && local.enable_gecx_sandbox_roles ? 1 : 0
 
   project     = var.sandbox_project_id
   role_id     = "gecxSandboxDeployer"
@@ -15,7 +15,7 @@ resource "google_project_iam_custom_role" "gecx_sandbox_deployer" {
 }
 
 resource "google_project_iam_custom_role" "gecx_sandbox_evaluator" {
-  count = var.enable_sandbox_project && var.enable_gecx_sandbox_roles ? 1 : 0
+  count = var.enable_sandbox_project && local.enable_gecx_sandbox_roles ? 1 : 0
 
   project     = var.sandbox_project_id
   role_id     = "gecxSandboxEvaluator"
@@ -27,7 +27,7 @@ resource "google_project_iam_custom_role" "gecx_sandbox_evaluator" {
 }
 
 resource "google_project_iam_custom_role" "gecx_sandbox_janitor" {
-  count = var.enable_sandbox_project && var.enable_gecx_sandbox_roles ? 1 : 0
+  count = var.enable_sandbox_project && local.enable_gecx_sandbox_roles ? 1 : 0
 
   project     = var.sandbox_project_id
   role_id     = "gecxSandboxJanitor"
@@ -53,7 +53,7 @@ resource "google_project_iam_custom_role" "gecx_sandbox_janitor" {
 # Materialize Sandbox Cloud Run and Vertex AI service agents so ADK/Generic/Scheduled-Janitor containers pull from Hub Artifact Registry.
 resource "google_project_service_identity" "sandbox_cloudrun_agent" {
   provider = google-beta
-  count    = var.enable_sandbox_project && (var.enable_adk_sandbox_roles || var.enable_generic_sandbox_roles || var.enable_scheduled_janitor) ? 1 : 0
+  count    = var.enable_sandbox_project && (local.enable_adk_sandbox_roles || local.enable_generic_sandbox_roles || var.enable_scheduled_janitor) ? 1 : 0
 
   project = var.sandbox_project_id
   service = "run.googleapis.com"
@@ -62,7 +62,7 @@ resource "google_project_service_identity" "sandbox_cloudrun_agent" {
 }
 
 resource "google_project_iam_member" "sandbox_cloudrun_ar_reader" {
-  count = var.enable_sandbox_project && (var.enable_adk_sandbox_roles || var.enable_generic_sandbox_roles || var.enable_scheduled_janitor) ? 1 : 0
+  count = var.enable_sandbox_project && (local.enable_adk_sandbox_roles || local.enable_generic_sandbox_roles || var.enable_scheduled_janitor) ? 1 : 0
 
   project = var.hub_project_id
   role    = "roles/artifactregistry.reader"
@@ -73,7 +73,7 @@ resource "google_project_iam_member" "sandbox_cloudrun_ar_reader" {
 
 resource "google_project_service_identity" "sandbox_aiplatform_agent" {
   provider = google-beta
-  count    = var.enable_sandbox_project && var.enable_adk_sandbox_roles ? 1 : 0
+  count    = var.enable_sandbox_project && local.enable_adk_sandbox_roles ? 1 : 0
 
   project = var.sandbox_project_id
   service = "aiplatform.googleapis.com"
@@ -82,7 +82,7 @@ resource "google_project_service_identity" "sandbox_aiplatform_agent" {
 }
 
 resource "google_project_iam_member" "sandbox_aiplatform_ar_reader" {
-  count = var.enable_sandbox_project && var.enable_adk_sandbox_roles ? 1 : 0
+  count = var.enable_sandbox_project && local.enable_adk_sandbox_roles ? 1 : 0
 
   project = var.hub_project_id
   role    = "roles/artifactregistry.reader"
@@ -95,7 +95,7 @@ resource "google_project_iam_member" "sandbox_aiplatform_ar_reader" {
 # Without these bindings, the first call makes service-agent-manager add both roles mid-request.
 # Q-01 and Q-04 saw that race fail the first Agent Engine deploy with code 13 on a new Sandbox.
 resource "google_project_iam_member" "sandbox_aiplatform_service_agent_role" {
-  count = var.enable_sandbox_project && var.enable_adk_sandbox_roles ? 1 : 0
+  count = var.enable_sandbox_project && local.enable_adk_sandbox_roles ? 1 : 0
 
   project = var.sandbox_project_id
   role    = "roles/aiplatform.serviceAgent"
@@ -105,7 +105,7 @@ resource "google_project_iam_member" "sandbox_aiplatform_service_agent_role" {
 }
 
 resource "google_project_iam_member" "sandbox_reasoning_engine_service_agent_role" {
-  count = var.enable_sandbox_project && var.enable_adk_sandbox_roles ? 1 : 0
+  count = var.enable_sandbox_project && local.enable_adk_sandbox_roles ? 1 : 0
 
   project = var.sandbox_project_id
   role    = "roles/aiplatform.reasoningEngineServiceAgent"
@@ -117,7 +117,7 @@ resource "google_project_iam_member" "sandbox_reasoning_engine_service_agent_rol
 # Materialize the Discovery Engine service identity so immediate GE App creation succeeds on new projects (HC-10 F6, L10).
 resource "google_project_service_identity" "sandbox_discoveryengine_agent" {
   provider = google-beta
-  count    = var.enable_sandbox_project && (var.enable_adk_sandbox_roles || var.enable_gecx_sandbox_roles) ? 1 : 0
+  count    = var.enable_sandbox_project && (local.enable_adk_sandbox_roles || local.enable_gecx_sandbox_roles) ? 1 : 0
 
   project = var.sandbox_project_id
   service = "discoveryengine.googleapis.com"
@@ -129,7 +129,7 @@ resource "google_project_service_identity" "sandbox_discoveryengine_agent" {
 # Grants Vertex AI Reasoning Engine Service Agent (gcp-sa-aiplatform-re), Vertex AI Service Agent
 # (gcp-sa-aiplatform), and adk_runtime read rights on PR images in sandbox_images on Attempt 1.
 resource "google_artifact_registry_repository_iam_member" "sandbox_agent_engine_re_sandbox_ar_reader" {
-  count = var.enable_sandbox_project && var.enable_adk_sandbox_roles ? 1 : 0
+  count = var.enable_sandbox_project && local.enable_adk_sandbox_roles ? 1 : 0
 
   project    = var.sandbox_project_id
   location   = var.region
@@ -141,7 +141,7 @@ resource "google_artifact_registry_repository_iam_member" "sandbox_agent_engine_
 }
 
 resource "google_artifact_registry_repository_iam_member" "sandbox_aiplatform_sandbox_ar_reader" {
-  count = var.enable_sandbox_project && var.enable_adk_sandbox_roles ? 1 : 0
+  count = var.enable_sandbox_project && local.enable_adk_sandbox_roles ? 1 : 0
 
   project    = var.sandbox_project_id
   location   = var.region
@@ -153,7 +153,7 @@ resource "google_artifact_registry_repository_iam_member" "sandbox_aiplatform_sa
 }
 
 resource "google_artifact_registry_repository_iam_member" "adk_runtime_sandbox_ar_reader" {
-  count = var.enable_sandbox_project && var.enable_adk_sandbox_roles ? 1 : 0
+  count = var.enable_sandbox_project && local.enable_adk_sandbox_roles ? 1 : 0
 
   project    = var.sandbox_project_id
   location   = var.region
@@ -164,7 +164,7 @@ resource "google_artifact_registry_repository_iam_member" "adk_runtime_sandbox_a
 
 # Optional cross-project binding on hub_project_id for legacy deployments pulling PR images from Hub AR.
 resource "google_project_iam_member" "sandbox_agent_engine_re_ar_reader" {
-  count = var.enable_sandbox_project && var.enable_adk_sandbox_roles && var.enable_agent_engine_re_ar_reader ? 1 : 0
+  count = var.enable_sandbox_project && local.enable_adk_sandbox_roles && var.enable_agent_engine_re_ar_reader ? 1 : 0
 
   project = var.hub_project_id
   role    = "roles/artifactregistry.reader"
@@ -175,7 +175,7 @@ resource "google_project_iam_member" "sandbox_agent_engine_re_ar_reader" {
 # --- Sandbox Project Split IAM ---
 
 resource "google_project_iam_member" "deployer_custom_role" {
-  count = var.enable_sandbox_project && var.enable_gecx_sandbox_roles ? 1 : 0
+  count = var.enable_sandbox_project && local.enable_gecx_sandbox_roles ? 1 : 0
 
   project = var.sandbox_project_id
   role    = google_project_iam_custom_role.gecx_sandbox_deployer[0].id
@@ -191,7 +191,7 @@ resource "google_project_iam_member" "deployer_service_usage" {
 }
 
 resource "google_project_iam_member" "evaluator_custom_role" {
-  count = var.enable_sandbox_project && var.enable_gecx_sandbox_roles ? 1 : 0
+  count = var.enable_sandbox_project && local.enable_gecx_sandbox_roles ? 1 : 0
 
   project = var.sandbox_project_id
   role    = google_project_iam_custom_role.gecx_sandbox_evaluator[0].id
@@ -215,7 +215,7 @@ resource "google_project_iam_member" "evaluator_service_usage" {
 }
 
 resource "google_project_iam_member" "janitor_custom_role" {
-  count = var.enable_sandbox_project && var.enable_gecx_sandbox_roles ? 1 : 0
+  count = var.enable_sandbox_project && local.enable_gecx_sandbox_roles ? 1 : 0
 
   project = var.sandbox_project_id
   role    = google_project_iam_custom_role.gecx_sandbox_janitor[0].id
