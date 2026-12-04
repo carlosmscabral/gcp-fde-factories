@@ -91,8 +91,8 @@ const REFERENCE_DOCS = [
   {
     slug: 'guias/platform-hub-setup',
     sourceRel: 'docs/PLATFORM_HUB_SETUP.md',
-    title: 'Platform Hub Setup (1 Hub → N Factories)',
-    description: 'Separação Phase A (platform-init 1x) vs. Phase B (apply Nx) e isolamento entre múltiplas fábricas no mesmo Hub.',
+    title: 'Platform Hub Setup (1 Hub → N Factories) [EN]',
+    description: 'Phase A (platform-init 1x) vs. Phase B (apply Nx) separation and multi-factory isolation on a shared Scion Hub.',
   },
   {
     slug: 'guias/landing-zone-requirements',
@@ -103,38 +103,38 @@ const REFERENCE_DOCS = [
   {
     slug: 'guias/enterprise-prerequisites',
     sourceRel: 'deploy/ENTERPRISE_PREREQUISITES.md',
-    title: 'Enterprise Prerequisites Checklist',
-    description: 'Checklist pré-deploy de Org Policies, CMEK, Shared VPC, WIF e cotas Vertex AI.',
+    title: 'Enterprise Prerequisites Checklist [EN]',
+    description: 'Pre-deploy checklist for GCP Org Policies, CMEK, Shared VPC, WIF, and Vertex AI quotas.',
   },
   {
     slug: 'guias/invariantes',
     sourceRel: 'docs/INVARIANTS.md',
-    title: 'Invariantes Arquiteturais',
-    description: 'Registro completo de invariantes arquiteturais rastreados a ADRs, código e testes automatizados.',
+    title: 'Architectural Invariants (12 Active) [EN]',
+    description: 'Machine-enforced platform invariants traced to active ADRs, enforcement code, and automated domain tests.',
   },
   {
     slug: 'guias/hillclimbing-charter',
     sourceRel: 'docs/HILLCLIMBING_CHARTER.md',
-    title: 'Hillclimbing Qualification Charter',
-    description: 'Carta de qualificação E2E live no GCP, scorecard e disciplina de teardown até $0.',
+    title: 'Hillclimbing Qualification Charter [EN]',
+    description: 'Live GCP E2E qualification charter, S1–S6 freshness matrix rules, and $0 teardown discipline.',
   },
   {
     slug: 'guias/qualification-status',
     sourceRel: 'docs/QUALIFICATION_STATUS.md',
-    title: 'Status de Qualificação Live (S1–S6)',
-    description: 'Matriz de frescor S1–S6 e histórico Schema v2 (Q-*) gerado deterministicamente do ledger.',
+    title: 'Live Qualification Status (S1–S6) [EN]',
+    description: 'S1–S6 capability freshness matrix and Schema v2 (Q-*) campaign history rendered from docs/hillclimbing-runs.jsonl.',
   },
   {
     slug: 'guias/upgrade-and-maintenance',
     sourceRel: 'docs/UPGRADE_AND_MAINTENANCE.md',
-    title: 'Upgrades, Workarounds & Destilação',
-    description: 'Sincronização semanal de upstreams, gate de promoção em 2 etapas, TTL de workarounds e destilação de campo.',
+    title: 'Upgrades, Upstream Bump & Distillation [EN]',
+    description: 'Weekly upstream drift watch, fde-factory bump workflow, two-stage promotion gate, and field distillation.',
   },
   {
     slug: 'guias/adrs',
     sourceRel: 'docs/adr/README.md',
-    title: 'Índice de Architecture Decision Records (ADRs)',
-    description: 'Mapa de dependências, terminologia canônica e índice completo dos ADRs do projeto.',
+    title: 'Architecture Decision Records (12 Active ADRs) [EN]',
+    description: 'Dependency graph, canonical terminology glossary, consolidated lineage, and index of the 12 active ADRs.',
   },
 ];
 
