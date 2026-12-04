@@ -162,7 +162,7 @@ def render_blueprint_markdown(summary: dict[str, Any]) -> str:
     tb_unmeasured = _strip_unsafe_chars(tb.get("unmeasured_harness_policy") or "allow")
     tb_reset = _strip_unsafe_chars(tb.get("reset_window") or "00:00 UTC (21:00 BRT)")
     usd_note = cl.get("usd_pricing_disclosure") or (
-        "All USD figures in PR comments, Kaizen snapshots, and BigQuery analytics are public Vertex AI list-price estimates only and are not Cloud Billing invoices (ADR-026)."
+        "All USD figures in PR comments and Kaizen snapshots are public Vertex AI list-price estimates only and are not Cloud Billing invoices (ADR-026)."
     )
 
     lines.extend([

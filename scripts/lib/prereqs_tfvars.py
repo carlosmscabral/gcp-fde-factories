@@ -9,8 +9,6 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from scripts.lib.prereqs_bq import render_bq_stage01_tfvars_lines, validate_bq_settings
-
 _GITHUB_ORIGIN_RE = re.compile(
     r"^(?:https?://(?:[^@/\s]+@)?|ssh://git@|git@)github\.com(?::\d+)?[:/]([A-Za-z0-9._-]+)/([A-Za-z0-9._-]+?)(?:\.git)?/?$",
     re.IGNORECASE,
@@ -128,7 +126,6 @@ def render_stage01_delta_tfvars(plan: dict[str, Any]) -> str:
     ]
     for flag in (
         "enable_sandbox_project",
-        "enable_kaizen_gcp_obs",
         "enable_github_wif",
         "enable_delta_watcher",
         "enable_scheduled_janitor",
@@ -139,7 +136,6 @@ def render_stage01_delta_tfvars(plan: dict[str, Any]) -> str:
         lines.append(f'# Ensure "{target_pack}" is included in Stage 01 packs = [...] on the shared Hub.')
     if flags.get("enable_delta_watcher") and flags.get("delta_watcher_token_secret_id"):
         lines.append(f'delta_watcher_token_secret_id = "{flags["delta_watcher_token_secret_id"]}"')
-    lines.extend(render_bq_stage01_tfvars_lines(flags, delta=True))
     if flags.get("enable_github_wif"):
         lines.append(f'# Append "{flags["github_repository"]}" to github_repositories on the shared Hub WIF pool.')
     return "\n".join(lines) + "\n"
@@ -165,7 +161,6 @@ def render_stage01_tfvars(plan: dict[str, Any]) -> str:
         'factory_operator_members = ["group:<CUSTOMER_OPERATORS_GROUP>@<CUSTOMER_DOMAIN>"]',
         "# Explicit target packs (required with no default in variables.tf, B-8)",
         f'packs                        = [{", ".join(f"{chr(34)}{p}{chr(34)}" for p in (flags.get("packs") or []))}]',
-        f'enable_kaizen_gcp_obs        = {_hcl_bool(flags["enable_kaizen_gcp_obs"])}',
         f'enable_github_wif            = {_hcl_bool(flags["enable_github_wif"])}',
         *([f'github_repository            = "{flags["github_repository"]}"'] if flags["enable_github_wif"] else []),
         f'enable_delta_watcher         = {_hcl_bool(flags["enable_delta_watcher"])}',
@@ -175,7 +170,6 @@ def render_stage01_tfvars(plan: dict[str, Any]) -> str:
         f'staging_bucket_location      = "{flags["staging_bucket_location"]}"',
         *([f'staging_bucket_kms_key_name  = "{flags["staging_bucket_kms_key_name"]}"'] if flags["staging_bucket_kms_key_name"] else []),
     ]
-    lines.extend(render_bq_stage01_tfvars_lines(flags, delta=False))
     return "\n".join(lines) + "\n"
 
 

@@ -29,7 +29,6 @@ for cand in (str(REPO_ROOT), "/opt/gcp-fde"):
         sys.path.insert(0, cand)
 
 from scripts.lib.io_utils import sha256_tree
-from scripts.lib.kaizen_unit_economics_format import sanitize_verdict_optional_fields
 from scripts.lib.schema_validator import validate_against_schema
 
 ALL_GATES = (
@@ -54,8 +53,8 @@ def _default_verdict_schema() -> pathlib.Path:
 
 
 def _read_diversity_default(repo: pathlib.Path) -> str:
-    """Reads diversity_profile from .factory/hub-project.yaml, defaulting to cross-model."""
-    cfg_path = repo / ".factory" / "hub-project.yaml"
+    """Reads diversity_profile from .factory/factory.yaml, defaulting to cross-model."""
+    cfg_path = repo / ".factory" / "factory.yaml"
     if cfg_path.is_file():
         try:
             data = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
@@ -152,8 +151,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--repo-dir", required=True, type=pathlib.Path)
     p.add_argument("--app-rel-dir", required=True, help="Relative path to cxas_app/<AppName>.")
     p.add_argument("--pr-number", required=True, type=int)
-    p.add_argument("--issue-number", type=int, default=None, help="Optional tracking GitHub Issue number (ADR-023).")
-    p.add_argument("--tokenomics-summary-json", type=pathlib.Path, default=None, help="Optional Verdict tokenomics_summary JSON.")
+    p.add_argument("--issue-number", type=int, default=None, help="Optional tracking GitHub Issue number.")
     p.add_argument("--commit-sha", required=True)
     p.add_argument("--diversity-profile", default="", choices=["", "cross-vendor", "cross-model", "single-family"])
     p.add_argument("--sandbox-project", default="")
@@ -196,14 +194,9 @@ def _write_and_exit(
         "verdict": verdict,
         "created_at_utc": dt.datetime.now(dt.timezone.utc).isoformat().replace("+00:00", "Z"),
     }
-    opt_fields, opt_warnings = sanitize_verdict_optional_fields(
-        getattr(args, "issue_number", None),
-        getattr(args, "tokenomics_summary_json", None),
-        pr_number=args.pr_number,
-    )
-    for warn in opt_warnings:
-        print(f"WARNING: {warn}", file=sys.stderr)
-    payload.update(opt_fields)
+    issue_num = getattr(args, "issue_number", None)
+    if isinstance(issue_num, int) and not isinstance(issue_num, bool) and issue_num >= 1:
+        payload["issue_number"] = issue_num
     if args.verdict_schema.is_file():
         schema_errs = validate_against_schema(payload, args.verdict_schema)
         if schema_errs:

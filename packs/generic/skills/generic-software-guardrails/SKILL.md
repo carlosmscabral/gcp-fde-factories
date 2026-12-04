@@ -6,16 +6,16 @@ description: Operational guardrails for packs/generic (sw-*) factories covering 
 # Generic Software Guardrails (`packs/generic`)
 
 ## 1. Knowledge Plane and Brownfield Boundaries
-- Read `.factory/[<prefix>/]factory.yaml` (or legacy `.factory/factory-profile.yaml`), root `AGENTS.md`, and any linked Knowledge Plane docs before starting implementation or review.
+- Read `.factory/[<prefix>/]factory.yaml`, root `AGENTS.md`, and any linked Knowledge Plane docs before starting implementation or review.
 - Keep pre-existing repository AI files (`CLAUDE.md`, `GEMINI.md`, `.cursorrules`) and legacy CI jobs intact without destructive rewrites.
-- When `monorepo.enabled` is true in `.factory/[<prefix>/]factory.yaml` (or legacy `.factory/hub-project.yaml`), restrict code changes, tests, and builds to `monorepo.subdir` unless a cross-package contract explicitly requires shared edits.
+- When `monorepo.enabled` is true in `.factory/[<prefix>/]factory.yaml`, restrict code changes, tests, and builds to `monorepo.subdir` unless a cross-package contract explicitly requires shared edits.
 - Run `python3 /opt/gcp-fde/factory_onboard.py validate --repo .` (with `--config .factory/<prefix>/factory.yaml` in multi-factory repos) whenever `.factory/` config, `AGENTS.md`, or linked documentation changes.
 - source: https://github.com/scion-frontiers/agent-team
 
 ## 2. Container Toolchain and Deploy Target Discipline
 - Add repository-specific language runtimes (Node, pnpm, Go, Rust, Java, Nx, Playwright) strictly through `.factory/Dockerfile.customer` or `.factory/Dockerfile.customer-tester` layered on the digest-pinned `generic-runtime` image.
 - Validate custom Dockerfiles with `python3 /opt/gcp-fde/factory_onboard.py validate-dockerfile --dockerfile .factory/Dockerfile.customer`.
-- Respect `deploy_target` in `.factory/[<prefix>/]factory.yaml` (or legacy `.factory/hub-project.yaml`):
+- Respect `deploy_target` in `.factory/[<prefix>/]factory.yaml`:
   - When `deploy_target` is `none` (library, CLI, or static package), never invoke cloud deploy commands or spawn `sw-generic-deployer`.
   - When `deploy_target` is `cloud-run`, `gke`, or `custom` under `sandbox-direct`, route all Sandbox deployments strictly to `sw-generic-deployer` with `[CI]` ephemeral naming.
 - source: https://cloud.google.com/architecture/framework/operational-excellence

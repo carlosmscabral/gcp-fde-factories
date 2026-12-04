@@ -34,7 +34,7 @@ Run shift-left CI (`L0`–`L1`) and live GCP qualification campaigns (`L2`–`L3
 
 ## 3. Tiered Qualification Gates (`L0`–`L3` & `S1`–`S6`)
 
-1. **Select target suites using the Freshness Matrix (`S1`–`S6`):** Inspect `docs/hillclimbing-dashboard.html` (or `compute_coverage_freshness` in `scripts/lib/hillclimbing_matrix.py`) before spending cloud quota:
+1. **Select target suites using the Freshness Matrix (`S1`–`S6`):** Inspect `docs/QUALIFICATION_STATUS.md` (or `compute_coverage_freshness` in `scripts/lib/hillclimbing_matrix.py`) before spending cloud quota:
    - **`L1` (`./scripts/ci-l1-smoke.sh --all`, `$0`):** Validates live `scion` CLI contracts against `compat.yaml` and builds/probes all hardened Docker containers (`base`, `generic`, `adk`, `gecx`, `delta-watcher`).
    - **`L2` (Feature PR Merge):** Qualify only the affected `S1`–`S6` suites on ephemeral GCP projects and record unexecuted suites as `NOT_RUN` with an explicit `reason`.
    - **`L3` (Release Cut / Scion Bump):** Re-qualify every `STALE` suite across `S1`–`S6` (`S1` Generic/No-Sandbox, `S2` ADK/Agent Engine, `S3` GECX/CES, `S4` HA GKE/WI, `S5` Delta Watcher/Kaizen, `S6` Security 403/PT) and capture Phase 2 `quality_metrics` (`pass@1`, first-pass Verdict rate, review rounds).
@@ -53,7 +53,7 @@ Run shift-left CI (`L0`–`L1`) and live GCP qualification campaigns (`L2`–`L3
 
 ## 5. Ledger v2, Dashboard, Tag & GitHub Release
 
-1. Append a `schema_version: "2"` run entry validated by `schemas/qualification-run.schema.json` (and enforced by `load_ledger`) to `docs/hillclimbing-runs.jsonl` using `executed_suites_count` and `not_run_suites_count`. Keep `HC-01`–`HC-16` v1 entries immutable, and record any skipped, partial, or failed suite with an explicit `reason`. Then regenerate `docs/hillclimbing-dashboard.html` via `.venv/bin/python scripts/render-hillclimbing-report.py` and verify `--check`.
+1. Append a `schema_version: "2"` run entry validated by `schemas/qualification-run.schema.json` (and enforced by `load_ledger`) to `docs/hillclimbing-runs.jsonl` using `executed_suites_count` and `not_run_suites_count`. Record any skipped, partial, or failed suite with an explicit `reason`. Then regenerate `docs/QUALIFICATION_STATUS.md` via `.venv/bin/python scripts/render-hillclimbing-report.py` and verify `--check`.
 2. Rebuild `docs-site/` (`node scripts/sync-guide.mjs`, `node scripts/sync-assets.mjs`, `node --test scripts/*.test.mjs`, `./node_modules/.bin/astro check`, `./node_modules/.bin/astro build`).
 3. Run the complete offline matrix: `4/4` `./build.sh --check`, `./build.sh --test --cov`, `./scripts/ci-l1-smoke.sh --live-scion`, `3/3` canaries, `terraform fmt -check -recursive deploy/` + `terraform validate`, `.venv/bin/python scripts/sanitize-public-check.py`, `.venv/bin/python scripts/render-hillclimbing-report.py --check`, and `bash -n` on all `.sh` files.
 4. Use single-quoted heredocs (`git commit -F - <<'EOF'`) and single-quoted tag messages (`git tag -a <tag> -m '... $0 ...'`) so `$0` never expands in Bash.

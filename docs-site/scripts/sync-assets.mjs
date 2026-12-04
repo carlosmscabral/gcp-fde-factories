@@ -27,7 +27,7 @@ const pngCount = copyMatching(path.join(docsDir, 'assets'), publicAssetsDir, (n)
 const htmlCount = copyMatching(
   docsDir,
   publicInteractiveDir,
-  (n) => n === 'gcp-factory-architectures.html' || n === 'hillclimbing-dashboard.html',
+  (n) => n === 'gcp-factory-architectures.html',
 );
 
 console.log(`[sync-assets] Synced ${pngCount} PNG assets and ${htmlCount} interactive HTML pages.`);

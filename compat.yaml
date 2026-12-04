@@ -1,5 +1,5 @@
-# Closed compatibility matrix governing tested upstream versions (default pack: gecx).
-# Pack-specific matrices live under packs/<pack>/compat.yaml and take precedence during builds.
+# Single-source-of-truth compatibility matrix governing all tested upstream versions and packs.
+# Release Kits materialize a pack-scoped compat.yaml from this file automatically.
 # bootstrap-hub-project.sh rejects any Hub whose scion version is not in scion.tested.
 schema_version: '1'
 pack: gecx
@@ -32,9 +32,7 @@ models:
   antigravity_fast: gemini-4-hydrogen-medium
   claude_default: claude-opus-5-5
   claude_fast: claude-sonnet-5-5
-  # Pinned copy of the upstream Scion harness-config model_aliases (identical in
-  # v0.4.0-preview.4 and v0.4.0-preview.5). The cross-model gate resolves tier aliases
-  # through this table, and the L1 canary compares it with the pinned binary (ADR-025).
+  # Pinned copy of the upstream Scion harness-config model_aliases (verified by L1 canary, ADR-025).
   tier_aliases:
     antigravity:
       small: gemini-4-hydrogen-low
@@ -47,10 +45,63 @@ models:
       large: claude-opus-5-5
       extra-large: claude-fable-5-1
 canary:
-  run_id: Q-2026-12-04-05
+  run_id: Q-2026-12-04-06
   date_brt: '2026-12-04'
-  notes: Live GCP qualification Q-05 (Ledger v2, scion v0.4.0-preview.5, ADR-025)
-    verified live cross-vendor reviews (Gemini 4 Neon + Claude Opus 5.5) on shared
-    persistent Inference, S3 GECX CES v1beta + GOLDEN 1/1 + Q04-A-F1 + Janitor 0,
-    S4 HA GKE 1.36.4 WI/Filestore CSI, S6 18/18 403 & PT + INV-18 0 denials, and
-    $0 teardown (6/6 suites FRESH).
+  notes: Live GCP qualification Q-06 (scion v0.4.0-preview.5, ADR-026) verified S1 + S6 with 6/6 suites FRESH and $0 teardown.
+packs:
+  gecx:
+    pack_version: 0.8.0
+    toolchain:
+      cxas_scrapi:
+        pip_version: 1.11.0
+        repository: GoogleCloudPlatform/cxas-scrapi
+        skill_commit: f55e877638dfc07879aad4082abc35c34f18359c
+        license: Apache-2.0
+    images:
+      gecx-runtime: us-central1-docker.pkg.dev/REPLACE_HUB_PROJECT/factory-images/gecx-runtime@sha256:730282ce9892339455780aaefb68c7d53cc9daa7bb2e9ea0d146e1626510ec1b
+    canary:
+      run_id: Q-2026-12-04-05
+      date_brt: '2026-12-04'
+      notes: Live GCP qualification Q-05 verified S3 CES v1beta runSession + GOLDEN evaluationRuns, 403 boundaries, verify-verdict, Janitor 0, and $0 teardown.
+  adk:
+    pack_version: 0.8.0
+    toolchain:
+      google_adk:
+        pip_version: 2.15.0
+        repository: google/adk-python
+        skill_commit: 802db43abdc6344096967e8ad24ba5e4ae64836b
+        license: Apache-2.0
+      google_agents_cli:
+        pip_version: 1.16.0
+        repository: google/agents-cli
+        skill_commit: ea7a3c9003d11514c5ba5a46a7ceaffb333e5b76
+        license: Apache-2.0
+    images:
+      adk-runtime: us-central1-docker.pkg.dev/REPLACE_HUB_PROJECT/factory-images/adk-runtime@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    canary:
+      run_id: Q-2026-12-04-05
+      date_brt: '2026-12-04'
+      notes: Live GCP qualification Q-05 verified cross-vendor BM-ADK-01 Pass@1, Agent Engine remote smoke, Agent Registry, Verdict PASS, Janitor 0, and $0 teardown.
+  generic:
+    pack_version: 0.8.0
+    toolchain:
+      core_base:
+        pip_version: 0.8.0
+        repository: scion-frontiers/agent-team
+        skill_commit: 94e41614c8a679b4e59b1967f7a5c53229506556
+        license: Apache-2.0
+    images:
+      generic-runtime: us-central1-docker.pkg.dev/REPLACE_HUB_PROJECT/factory-images/generic-runtime@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    canary:
+      run_id: Q-2026-12-04-06
+      date_brt: '2026-12-04'
+      notes: Live GCP qualification Q-06 verified S1 + S6 token budgets and Q-05 verified cross-vendor BM-GENERIC-01 Pass@1 with $0 teardown.
+  example-pack:
+    pack_version: 0.1.0
+    toolchain: {}
+    images:
+      example-pack-runtime: us-central1-docker.pkg.dev/REPLACE_HUB_PROJECT/factory-images/example-pack-runtime@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    canary:
+      run_id: template-pack-skeleton-2026-11-24
+      date_brt: '2026-11-24'
+      notes: Starter skeleton only. Replace before deploying a real domain pack.

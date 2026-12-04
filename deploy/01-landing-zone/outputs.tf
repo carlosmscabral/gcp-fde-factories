@@ -99,10 +99,6 @@ output "sandbox_staging_bucket" {
   value = google_storage_bucket.sandbox_staging.name
 }
 
-output "kaizen_viewer_sa_email" {
-  value = var.enable_kaizen_gcp_obs ? google_service_account.kaizen_viewer[0].email : null
-}
-
 output "github_wif_provider_name" {
   description = "Full Workload Identity Provider resource name for GitHub Actions GCP_WIF_PROVIDER variable."
   value       = var.enable_sandbox_project && var.enable_github_wif ? google_iam_workload_identity_pool_provider.github_oidc[0].name : null
@@ -136,18 +132,6 @@ output "adk_sandbox_roles_enabled" {
 output "generic_sandbox_roles_enabled" {
   description = "True when Stage 01 provisioned Generic Cloud Run Sandbox custom roles and APIs."
   value       = var.enable_sandbox_project && local.enable_generic_sandbox_roles
-}
-
-output "bigquery_analytics" {
-  description = "Opt-in BigQuery Analytical Plane coordinates and dedicated Zero-PII writer Service Account (ADR-024)."
-  value = {
-    enabled            = var.enable_bigquery_analytics
-    project_id         = var.enable_bigquery_analytics ? var.hub_project_id : null
-    dataset_id         = var.enable_bigquery_analytics ? google_bigquery_dataset.factory_analytics[0].dataset_id : null
-    staging_dataset_id = var.enable_bigquery_analytics ? google_bigquery_dataset.factory_analytics_staging[0].dataset_id : null
-    location           = var.enable_bigquery_analytics ? google_bigquery_dataset.factory_analytics[0].location : null
-    writer_sa_email    = var.enable_bigquery_analytics ? google_service_account.analytics_writer[0].email : null
-  }
 }
 
 output "inference_predict_role_id" {

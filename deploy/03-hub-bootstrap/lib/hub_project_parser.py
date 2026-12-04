@@ -1,4 +1,4 @@
-"""Validated YAML parser for Wave 2 factory.yaml and legacy v1 hub-project.yaml overlays.
+"""Validated YAML parser for unified .factory/[<prefix>/]factory.yaml overlays (schema_version 2).
 
 Resolves schemas offline inside catalog repos, Release Kits, and runtime containers while
 enforcing pack matching, symlink/path-traversal guards, and fail-closed Claude opt-in.
@@ -56,9 +56,9 @@ def read_scion_project_id(settings_path: pathlib.Path) -> str:
 
 
 DEFAULT_CONFIG: dict[str, Any] = {
-    "schema_version": "1",
+    "schema_version": "2",
     "slug": "",
-    "config_rel_path": ".factory/hub-project.yaml",
+    "config_rel_path": ".factory/factory.yaml",
     "coordinator_brief_rel": ".factory/coordinator-bootstrap-brief.md",
     "pack": "",
     "mode": "sandbox-direct",
@@ -80,11 +80,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "exclude_skills": [],
     "overlay_skills": [],
     "kaizen": {
-        "enabled": False,
+        "enabled": True,
         "schedule_cron": "0 0 * * *",
         "time_zone": "America/Sao_Paulo",
         "coordinator_agent": "coordinator",
-        "enable_gcp_obs": False,
     },
     "harnesses": {
         "default": "antigravity-vertex",
@@ -151,7 +150,7 @@ def _validate_schema(raw: dict[str, Any], schema_filename: str, *, require_valid
 
 
 def _resolve_config_path(repo: pathlib.Path, explicit_config: pathlib.Path | None = None) -> pathlib.Path | None:
-    """Resolves explicit --config -> .factory/factory.yaml -> legacy .factory/hub-project.yaml safely inside repo."""
+    """Resolves explicit --config or .factory/factory.yaml safely inside repo and rejects legacy v1 files."""
     if explicit_config is not None:
         candidate = explicit_config if explicit_config.is_absolute() else (repo / explicit_config)
         resolved = candidate.resolve()
@@ -163,15 +162,20 @@ def _resolve_config_path(repo: pathlib.Path, explicit_config: pathlib.Path | Non
             raise ValueError(f"Declared --config file does not exist: '{resolved}'")
         return resolved
 
-    for rel in (".factory/factory.yaml", ".factory/hub-project.yaml"):
-        cand = repo / rel
-        if cand.is_file():
-            resolved = cand.resolve()
-            try:
-                resolved.relative_to(repo)
-            except ValueError as exc:
-                raise ValueError(f"Factory config path escapes repository root: '{rel}'") from exc
-            return resolved
+    cand = repo / ".factory" / "factory.yaml"
+    if cand.is_file():
+        resolved = cand.resolve()
+        try:
+            resolved.relative_to(repo)
+        except ValueError as exc:
+            raise ValueError("Factory config path escapes repository root: '.factory/factory.yaml'") from exc
+        return resolved
+
+    if (repo / ".factory" / "hub-project.yaml").is_file():
+        raise ValueError(
+            "Legacy .factory/hub-project.yaml (schema_version 1) is no longer supported. "
+            "Migrate to unified .factory/factory.yaml (schema_version 2) via `fde-factory onboard`."
+        )
     return None
 
 
@@ -209,7 +213,7 @@ def parse_hub_project(
     expected_pack: str = "",
     config_path: pathlib.Path | None = None,
 ) -> dict[str, Any]:
-    """Loads and validates .factory/[<prefix>/]factory.yaml or legacy .factory/hub-project.yaml."""
+    """Loads and validates unified .factory/[<prefix>/]factory.yaml (schema_version 2)."""
     repo = repo_dir.resolve()
     cfg_path = _resolve_config_path(repo, config_path)
     if cfg_path is None:
@@ -219,17 +223,20 @@ def parse_hub_project(
     if not isinstance(raw, dict):
         raise ValueError(f"{cfg_path} must contain a YAML mapping.")
 
-    schema_ver = str(raw.get("schema_version") or "1")
-    is_v2 = schema_ver == "2"
-    _validate_schema(raw, "factory.schema.json" if is_v2 else "hub-project.schema.json", require_validator=is_v2)
-    if is_v2:
-        for base in (SCRIPT_DIR.parent, REPO_ROOT, pathlib.Path("/opt/gcp-fde")):
-            if (base / "scripts" / "lib" / "onboard_validator.py").is_file() and str(base) not in sys.path:
-                sys.path.insert(0, str(base))
-        from scripts.lib.onboard_validator import validate_confirmed_by
-        cb_errs = validate_confirmed_by(raw)
-        if cb_errs:
-            raise ValueError(f"{cfg_path}: " + " | ".join(cb_errs))
+    schema_ver = str(raw.get("schema_version") or "")
+    if schema_ver != "2":
+        raise ValueError(
+            f"{cfg_path} declares unsupported schema_version '{schema_ver or 'missing'}'. "
+            "Only schema_version '2' (.factory/factory.yaml) is supported."
+        )
+    _validate_schema(raw, "factory.schema.json", require_validator=True)
+    for base in (SCRIPT_DIR.parent, REPO_ROOT, pathlib.Path("/opt/gcp-fde")):
+        if (base / "scripts" / "lib" / "onboard_validator.py").is_file() and str(base) not in sys.path:
+            sys.path.insert(0, str(base))
+    from scripts.lib.onboard_validator import validate_confirmed_by
+    cb_errs = validate_confirmed_by(raw)
+    if cb_errs:
+        raise ValueError(f"{cfg_path}: " + " | ".join(cb_errs))
 
     pack = str(raw.get("pack") or "")
     if expected_pack and pack and pack != expected_pack:
@@ -302,11 +309,10 @@ def parse_hub_project(
 
     raw_kz = raw.get("kaizen") if isinstance(raw.get("kaizen"), dict) else {}
     kaizen = {
-        "enabled": bool(raw_kz.get("enabled", False)),
+        "enabled": bool(raw_kz.get("enabled", True)),
         "schedule_cron": str(raw_kz.get("schedule_cron") or "0 0 * * *"),
         "time_zone": str(raw_kz.get("time_zone") or "America/Sao_Paulo"),
         "coordinator_agent": str(raw_kz.get("coordinator_agent") or "coordinator"),
-        "enable_gcp_obs": bool(raw_kz.get("enable_gcp_obs", False)),
     }
 
     raw_h = raw.get("harnesses") if isinstance(raw.get("harnesses"), dict) else {}
@@ -344,14 +350,14 @@ def parse_hub_project(
     }
 
     raw_roster = raw.get("roster") if isinstance(raw.get("roster"), dict) else {}
-    preset = str(raw_roster.get("preset") or ("lean" if is_v2 else "full"))
+    preset = str(raw_roster.get("preset") or "lean")
     enabled_roles = [str(r) for r in (raw_roster.get("enabled_roles") or [])]
     disabled_roles = [
         str(d["role"] if isinstance(d, dict) else d)
         for d in (raw_roster.get("disabled_roles") or [])
     ]
     # Under lean preset, ALWAYS disable optional SEP roles not explicitly opted into enabled_roles (M3).
-    if is_v2 and preset == "lean":
+    if preset == "lean":
         disabled_roles = sorted((set(ALL_OPTIONAL_ROLES) - set(enabled_roles)) | set(disabled_roles))
     roster = {
         "preset": preset,
@@ -367,11 +373,9 @@ def parse_hub_project(
     if routing_errors:
         raise ValueError(f"{cfg_path}: " + " | ".join(routing_errors))
 
-    # Only wire Stage 03 automatic Dockerfile build/pin for Wave 2 (schema_version == '2') so legacy v1 repos stay intact (M4).
-    raw_tc = raw.get("toolchain") if (is_v2 and isinstance(raw.get("toolchain"), dict)) else {}
-    raw_bf = raw.get("brownfield") if isinstance(raw.get("brownfield"), dict) else {}
-    df_rel = _resolve_repo_rel_file(repo, str(raw_tc.get("dockerfile") or ""), "toolchain.dockerfile") if is_v2 else ""
-    tester_df_rel = _resolve_repo_rel_file(repo, str(raw_tc.get("tester_dockerfile") or ""), "toolchain.tester_dockerfile") if is_v2 else ""
+    raw_tc = raw.get("toolchain") if isinstance(raw.get("toolchain"), dict) else {}
+    df_rel = _resolve_repo_rel_file(repo, str(raw_tc.get("dockerfile") or ""), "toolchain.dockerfile")
+    tester_df_rel = _resolve_repo_rel_file(repo, str(raw_tc.get("tester_dockerfile") or ""), "toolchain.tester_dockerfile")
     toolchain = {
         "dockerfile": df_rel,
         "tester_dockerfile": tester_df_rel,
@@ -400,7 +404,7 @@ def parse_hub_project(
 
     cfg_rel = cfg_path.relative_to(repo).as_posix()
     brief_rel = (cfg_path.parent / "coordinator-bootstrap-brief.md").relative_to(repo).as_posix()
-    existing_hub = bool(raw.get("existing_hub", False)) if is_v2 else bool(raw_bf.get("existing_hub", False))
+    existing_hub = bool(raw.get("existing_hub", False))
     return {
         "schema_version": schema_ver,
         "slug": str(raw.get("slug") or ""),

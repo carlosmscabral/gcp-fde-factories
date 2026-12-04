@@ -1,6 +1,7 @@
 # Contract 3 & 5 server-side anti-forgery PR verification workflow for packs/generic (sw-*).
 # Splits untrusted PR code execution (Job 1: --network none, persist-credentials: false, no credentials file)
 # from PR Verdict provenance verification and PR-bound `if: always()` REST Janitor teardown (Job 2).
+# All Python checks run inside the customer's pinned runtime image (/opt/gcp-fde/ci_verdict_checks.py).
 name: Generic Software Anti-Forgery Verdict Gate
 
 on:
@@ -30,48 +31,6 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Block unapproved verification profile, workflow, or evals/ edits without independent maintainer label
-        env:
-          BASE_SHA: "${{ github.event.pull_request.base.sha }}"
-          PR_HEAD_SHA: "${{ github.event.pull_request.head.sha }}"
-          PR_LABELS: "${{ join(github.event.pull_request.labels.*.name, ',') }}"
-          PR_NUM: "${{ github.event.pull_request.number }}"
-          PR_AUTHOR: "${{ github.event.pull_request.user.login }}"
-          GH_TOKEN: "${{ github.token }}"
-        run: |
-          CHANGED="$(git diff --no-renames --name-only "$BASE_SHA" "$PR_HEAD_SHA")"
-          if grep -Eq '(^|.*/)(evals/|\.factory/(.+/)?(factory-profile|hub-project|factory)\.yaml$|\.factory/(.+/)?Dockerfile\.customer|\.github/workflows/)' <<< "$CHANGED"; then
-            if ! tr ',' '\n' <<< "$PR_LABELS" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | grep -qx 'eval-change-approved'; then
-              echo "::error::PR modifies evals/, .factory/ verification profile, customer Dockerfile, or workflows without human label 'eval-change-approved'."
-              exit 1
-            fi
-            python3 - <<'PY'
-          import json, os, sys, urllib.request
-          repo, pr, author, tok = os.environ["GITHUB_REPOSITORY"], os.environ["PR_NUM"], os.environ["PR_AUTHOR"].lower(), os.environ["GH_TOKEN"]
-          hdrs = {"Authorization": f"Bearer {tok}", "Accept": "application/vnd.github+json"}
-          actor = None
-          for page in range(1, 6):
-              req = urllib.request.Request(f"https://api.github.com/repos/{repo}/issues/{pr}/events?per_page=100&page={page}", headers=hdrs)
-              with urllib.request.urlopen(req, timeout=20) as r:
-                  events = json.loads(r.read().decode("utf-8"))
-              for ev in events:
-                  if ev.get("event") == "labeled" and (ev.get("label") or {}).get("name") == "eval-change-approved":
-                      actor = ev.get("actor") or {}
-              if len(events) < 100:
-                  break
-          login = str((actor or {}).get("login") or "")
-          if not login or (actor or {}).get("type") != "User" or login.endswith("[bot]") or login.lower() == author:
-              print(f"::error::Label 'eval-change-approved' must be applied by an independent human maintainer (got '{login}').", file=sys.stderr)
-              sys.exit(1)
-          perm_req = urllib.request.Request(f"https://api.github.com/repos/{repo}/collaborators/{login}/permission", headers=hdrs)
-          with urllib.request.urlopen(perm_req, timeout=20) as pr_resp:
-              perm = json.loads(pr_resp.read().decode("utf-8")).get("permission", "")
-          if perm not in ("admin", "maintain"):
-              print(f"::error::Labeler '{login}' holds '{perm}' permission (requires admin or maintain).", file=sys.stderr)
-              sys.exit(1)
-          PY
-          fi
-
       - name: Fail closed if digest-pinned generic runtime image is missing
         run: |
           if [[ -z "$GENERIC_RUNTIME_IMAGE" || "$GENERIC_RUNTIME_IMAGE" != *"@sha256:"* ]]; then
@@ -79,7 +38,7 @@ jobs:
             exit 1
           fi
 
-      - name: Pull pinned runtime image before running untrusted PR code (no credential file written)
+      - name: Authenticate to Evaluator SA via WIF to pull runtime image (no credentials file written)
         if: env.WIF_PROVIDER != '' && env.EVALUATOR_SA != ''
         id: auth-pull
         uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
@@ -89,49 +48,56 @@ jobs:
           token_format: access_token
           create_credentials_file: false
 
-      - name: Run isolated server-side Level 1 gate (--network none, read-only workspace, zero cloud credentials)
+      - name: Pull digest-pinned generic runtime image before running untrusted PR code
         env:
           PULL_TOKEN: "${{ steps.auth-pull.outputs.access_token }}"
-          BASE_SHA: "${{ github.event.pull_request.base.sha }}"
-          PR_HEAD_SHA: "${{ github.event.pull_request.head.sha }}"
-          PR_LABELS: "${{ join(github.event.pull_request.labels.*.name, ',') }}"
-          FACTORY_CONFIG: "${{ vars.GENERIC_FACTORY_CONFIG }}"
         run: |
           if [[ -n "$PULL_TOKEN" ]]; then
             REG="${GENERIC_RUNTIME_IMAGE%%/*}"
             printf '%s' "$PULL_TOKEN" | docker login -u oauth2accesstoken --password-stdin "https://${REG}" >/dev/null
             docker pull "$GENERIC_RUNTIME_IMAGE" >/dev/null
             docker logout "https://${REG}" >/dev/null || true
+          else
+            docker pull "$GENERIC_RUNTIME_IMAGE" >/dev/null
           fi
-          CFG_PATH="$FACTORY_CONFIG"
-          if [[ -z "$CFG_PATH" ]]; then
-            for cand in ".factory/factory.yaml" ".factory/factory-profile.yaml"; do
-              if git cat-file -e "${BASE_SHA}:${cand}" 2>/dev/null; then
-                CFG_PATH="$cand"
-                break
-              fi
-            done
-          fi
-          BASE_REF_ARGS=(--base-ref "$BASE_SHA")
-          if [[ -z "$CFG_PATH" ]] || ! git cat-file -e "${BASE_SHA}:${CFG_PATH}" 2>/dev/null; then
-            if tr ',' '\n' <<< "$PR_LABELS" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | grep -qx 'eval-change-approved'; then
-              BASE_REF_ARGS=()
-              if [[ -z "$CFG_PATH" ]]; then
-                for cand in ".factory/factory.yaml" ".factory/factory-profile.yaml"; do
-                  if git cat-file -e "${PR_HEAD_SHA}:${cand}" 2>/dev/null; then
-                    CFG_PATH="$cand"
-                    break
-                  fi
-                done
-              fi
-            else
-              echo "::error::Base branch lacks ${CFG_PATH:-.factory/factory.yaml}. Add label 'eval-change-approved' for initial onboarding PR."
+
+      - name: Block unapproved factory config, workflow, or evals/ edits without independent maintainer label
+        env:
+          BASE_SHA: "${{ github.event.pull_request.base.sha }}"
+          PR_HEAD_SHA: "${{ github.event.pull_request.head.sha }}"
+          PR_LABELS: "${{ join(github.event.pull_request.labels.*.name, ',') }}"
+          PR_NUM: "${{ github.event.pull_request.number }}"
+          PR_AUTHOR: "${{ github.event.pull_request.user.login }}"
+          GH_TOKEN: "${{ github.token }}"
+        run: |
+          CHANGED="$(git diff --no-renames --name-only "$BASE_SHA" "$PR_HEAD_SHA")"
+          if grep -Eq '(^|.*/)(evals/|\.factory/(.+/)?factory\.yaml$|\.factory/(.+/)?Dockerfile\.customer|\.github/workflows/)' <<< "$CHANGED"; then
+            if ! tr ',' '\n' <<< "$PR_LABELS" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | grep -qx 'eval-change-approved'; then
+              echo "::error::PR modifies evals/, .factory/factory.yaml, customer Dockerfile, or workflows without human label 'eval-change-approved'."
               exit 1
             fi
+            docker run --rm --entrypoint "" --user "$(id -u):$(id -g)" \
+              -e GH_TOKEN -e GITHUB_REPOSITORY -e PR_NUM -e PR_AUTHOR \
+              "$GENERIC_RUNTIME_IMAGE" \
+              python3 /opt/gcp-fde/ci_verdict_checks.py verify-label --label eval-change-approved
           fi
-          CFG_ARGS=()
-          if [[ -n "$CFG_PATH" ]]; then
-            CFG_ARGS=(--config "$CFG_PATH")
+
+      - name: Run isolated server-side Level 1 gate (--network none, read-only workspace, zero cloud credentials)
+        env:
+          BASE_SHA: "${{ github.event.pull_request.base.sha }}"
+          PR_HEAD_SHA: "${{ github.event.pull_request.head.sha }}"
+          PR_LABELS: "${{ join(github.event.pull_request.labels.*.name, ',') }}"
+          FACTORY_CONFIG: "${{ vars.GENERIC_FACTORY_CONFIG }}"
+        run: |
+          CFG_PATH="${FACTORY_CONFIG:-.factory/factory.yaml}"
+          BASE_REF_ARGS=(--base-ref "$BASE_SHA")
+          if ! git cat-file -e "${BASE_SHA}:${CFG_PATH}" 2>/dev/null; then
+            if tr ',' '\n' <<< "$PR_LABELS" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | grep -qx 'eval-change-approved'; then
+              BASE_REF_ARGS=()
+            else
+              echo "::error::Base branch lacks ${CFG_PATH}. Add label 'eval-change-approved' for initial onboarding PR."
+              exit 1
+            fi
           fi
           docker run --rm --network none --entrypoint "" --user "$(id -u):$(id -g)" \
             -v "$PWD:/workspace:ro" -w /tmp -e HOME=/tmp/home \
@@ -142,7 +108,7 @@ jobs:
                 --repo /tmp/work \
                 --level 1 \
                 "$@"
-            ' -- "${CFG_ARGS[@]}" "${BASE_REF_ARGS[@]}"
+            ' -- --config "$CFG_PATH" "${BASE_REF_ARGS[@]}"
 
   verify-verdict:
     needs: l1-offline-gate
@@ -178,9 +144,21 @@ jobs:
           token_format: access_token
           create_credentials_file: false
 
+      - name: Pull digest-pinned generic runtime image
+        env:
+          PULL_TOKEN: "${{ steps.auth-eval.outputs.access_token }}"
+        run: |
+          if [[ -n "$PULL_TOKEN" ]]; then
+            REG="${GENERIC_RUNTIME_IMAGE%%/*}"
+            printf '%s' "$PULL_TOKEN" | docker login -u oauth2accesstoken --password-stdin "https://${REG}" >/dev/null
+            docker pull "$GENERIC_RUNTIME_IMAGE" >/dev/null
+            docker logout "https://${REG}" >/dev/null || true
+          else
+            docker pull "$GENERIC_RUNTIME_IMAGE" >/dev/null
+          fi
+
       - name: Inspect PR diff, validate deploy_target fail-closed, and verify docs-only label provenance
         env:
-          EVAL_ACCESS_TOKEN: "${{ steps.auth-eval.outputs.access_token }}"
           BASE_SHA: "${{ github.event.pull_request.base.sha }}"
           PR_HEAD_SHA: "${{ github.event.pull_request.head.sha }}"
           PR_LABELS: "${{ join(github.event.pull_request.labels.*.name, ',') }}"
@@ -189,40 +167,18 @@ jobs:
           GH_TOKEN: "${{ github.token }}"
           FACTORY_CONFIG: "${{ vars.GENERIC_FACTORY_CONFIG }}"
         run: |
-          if [[ -n "$EVAL_ACCESS_TOKEN" ]]; then
-            REG="${GENERIC_RUNTIME_IMAGE%%/*}"
-            printf '%s' "$EVAL_ACCESS_TOKEN" | docker login -u oauth2accesstoken --password-stdin "https://${REG}" >/dev/null
-            docker pull "$GENERIC_RUNTIME_IMAGE" >/dev/null
-            docker logout "https://${REG}" >/dev/null || true
-          fi
           CHANGED="$(git diff --no-renames --name-only "$BASE_SHA" "$PR_HEAD_SHA")"
           NON_DOCS="$(grep -Ev '^(README\.md|CHANGELOG\.md|docs/.*|\.factory/verdicts/.*)$' <<< "$CHANGED" || true)"
+          CFG_PATH="${FACTORY_CONFIG:-.factory/factory.yaml}"
           PROFILE_REF="$BASE_SHA"
-          CFG_PATH="$FACTORY_CONFIG"
-          if [[ -z "$CFG_PATH" ]]; then
-            for cand in ".factory/factory.yaml" ".factory/factory-profile.yaml"; do
-              if git cat-file -e "${BASE_SHA}:${cand}" 2>/dev/null; then
-                CFG_PATH="$cand"
-                break
-              fi
-            done
-          fi
-          if [[ -z "$CFG_PATH" ]] || ! git cat-file -e "${BASE_SHA}:${CFG_PATH}" 2>/dev/null; then
+          if ! git cat-file -e "${BASE_SHA}:${CFG_PATH}" 2>/dev/null; then
             PROFILE_REF="$PR_HEAD_SHA"
-            if [[ -z "$CFG_PATH" ]]; then
-              for cand in ".factory/factory.yaml" ".factory/factory-profile.yaml"; do
-                if git cat-file -e "${PR_HEAD_SHA}:${cand}" 2>/dev/null; then
-                  CFG_PATH="$cand"
-                  break
-                fi
-              done
-            fi
           fi
-          if [[ -z "$CFG_PATH" ]]; then
-            echo "::error::Could not locate .factory/factory.yaml or .factory/factory-profile.yaml (set vars.GENERIC_FACTORY_CONFIG for monorepos)."
+          if ! git cat-file -e "${PROFILE_REF}:${CFG_PATH}" 2>/dev/null; then
+            echo "::error::Could not locate ${CFG_PATH} (set vars.GENERIC_FACTORY_CONFIG for monorepos)."
             exit 1
           fi
-          DEPLOY_TARGET="$(git show "${PROFILE_REF}:${CFG_PATH}" | docker run --rm -i --network none --entrypoint "" "$GENERIC_RUNTIME_IMAGE" python3 -c 'import re, sys, yaml; d = yaml.safe_load(sys.stdin.read()); assert isinstance(d, dict); t = str(d.get("deploy_target") or "none").strip(); assert re.fullmatch(r"(none|cloud-run|custom|gke)", t), f"Invalid deploy_target: {t!r}"; print(t)')"
+          DEPLOY_TARGET="$(git show "${PROFILE_REF}:${CFG_PATH}" | docker run --rm -i --network none --entrypoint "" "$GENERIC_RUNTIME_IMAGE" python3 /opt/gcp-fde/ci_verdict_checks.py read-deploy-target)"
           if [[ ! "$DEPLOY_TARGET" =~ ^(none|cloud-run|custom|gke)$ ]]; then
             echo "::error::Invalid deploy_target '${DEPLOY_TARGET}' in ${PROFILE_REF}:${CFG_PATH}."
             exit 1
@@ -253,31 +209,10 @@ jobs:
               echo "::error::Missing required PR Verdict '${VERDICT_FILE}' (add label 'no-verdict-approved' for docs-only PRs)."
               exit 1
             fi
-            python3 - <<'PY'
-          import json, os, sys, urllib.request
-          repo, pr, author, tok = os.environ["GITHUB_REPOSITORY"], os.environ["PR_NUM"], os.environ["PR_AUTHOR"].lower(), os.environ["GH_TOKEN"]
-          hdrs = {"Authorization": f"Bearer {tok}", "Accept": "application/vnd.github+json"}
-          actor = None
-          for page in range(1, 6):
-              req = urllib.request.Request(f"https://api.github.com/repos/{repo}/issues/{pr}/events?per_page=100&page={page}", headers=hdrs)
-              with urllib.request.urlopen(req, timeout=20) as r:
-                  events = json.loads(r.read().decode("utf-8"))
-              for ev in events:
-                  if ev.get("event") == "labeled" and (ev.get("label") or {}).get("name") == "no-verdict-approved":
-                      actor = ev.get("actor") or {}
-              if len(events) < 100:
-                  break
-          login = str((actor or {}).get("login") or "")
-          if not login or (actor or {}).get("type") != "User" or login.endswith("[bot]") or login.lower() == author:
-              print(f"::error::Label 'no-verdict-approved' must be applied by an independent human maintainer (got '{login}').", file=sys.stderr)
-              sys.exit(1)
-          perm_req = urllib.request.Request(f"https://api.github.com/repos/{repo}/collaborators/{login}/permission", headers=hdrs)
-          with urllib.request.urlopen(perm_req, timeout=20) as pr_resp:
-              perm = json.loads(pr_resp.read().decode("utf-8")).get("permission", "")
-          if perm not in ("admin", "maintain"):
-              print(f"::error::Labeler '{login}' holds '{perm}' permission (requires admin or maintain).", file=sys.stderr)
-              sys.exit(1)
-          PY
+            docker run --rm --entrypoint "" --user "$(id -u):$(id -g)" \
+              -e GH_TOKEN -e GITHUB_REPOSITORY -e PR_NUM -e PR_AUTHOR \
+              "$GENERIC_RUNTIME_IMAGE" \
+              python3 /opt/gcp-fde/ci_verdict_checks.py verify-label --label no-verdict-approved
             echo "SKIP_VERDICT=true" >> "$GITHUB_ENV"
           fi
 
@@ -342,56 +277,6 @@ jobs:
                 --evals-dir evals \
                 "${EXTRA_ARGS[@]}"
             '
-
-      - name: Authenticate to BigQuery analytics_writer SA via WIF (optional, ADR-024)
-        if: env.SKIP_VERDICT != 'true' && env.WIF_PROVIDER != '' && vars.FACTORY_BQ_PROJECT != '' && vars.FACTORY_BQ_DATASET != '' && vars.FACTORY_BQ_WRITER_SA_EMAIL != ''
-        id: auth-bq
-        timeout-minutes: 5
-        continue-on-error: true
-        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
-        with:
-          workload_identity_provider: "${{ env.WIF_PROVIDER }}"
-          service_account: "${{ vars.FACTORY_BQ_WRITER_SA_EMAIL }}"
-          token_format: access_token
-          create_credentials_file: false
-
-      - name: Export verified PR Verdict to BigQuery (optional, non-blocking, ADR-024)
-        if: env.SKIP_VERDICT != 'true' && vars.FACTORY_BQ_PROJECT != '' && vars.FACTORY_BQ_DATASET != '' && vars.FACTORY_BQ_WRITER_SA_EMAIL != ''
-        timeout-minutes: 5
-        continue-on-error: true
-        env:
-          GCP_ACCESS_TOKEN: "${{ steps.auth-bq.outputs.access_token }}"
-          AUTH_OUTCOME: "${{ steps.auth-bq.outcome }}"
-          FACTORY_BQ_PROJECT: "${{ vars.FACTORY_BQ_PROJECT }}"
-          FACTORY_BQ_DATASET: "${{ vars.FACTORY_BQ_DATASET }}"
-        run: |
-          if [[ "${AUTH_OUTCOME}" != "success" || -z "${GCP_ACCESS_TOKEN:-}" ]]; then
-            echo "::warning title=BigQuery export::WIF authentication to FACTORY_BQ_WRITER_SA_EMAIL failed (non-blocking, INV-18)."
-            echo "- BigQuery Analytical Export: skipped (WIF auth failed)." >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          set +e
-          BQ_OUT=$(docker run --rm --entrypoint "" --user "$(id -u):$(id -g)" \
-            -v "/tmp/verdict-check:/verdict:ro" \
-            -e GCP_ACCESS_TOKEN -e FACTORY_BQ_PROJECT -e FACTORY_BQ_DATASET -e GITHUB_REPOSITORY -e GITHUB_RUN_ATTEMPT \
-            "$GENERIC_RUNTIME_IMAGE" \
-            python3 /opt/gcp-fde/bq_export.py \
-              --verdict /verdict/verdict.json \
-              --pack generic \
-              --repo-slug "$GITHUB_REPOSITORY" \
-              --run-attempt "${GITHUB_RUN_ATTEMPT:-1}" \
-              --bq-project "$FACTORY_BQ_PROJECT" \
-              --bq-dataset "$FACTORY_BQ_DATASET" \
-              --strict-bq 2>&1)
-          BQ_RC=$?
-          set -e
-          if [[ "$BQ_RC" -ne 0 ]]; then
-            echo "::warning title=BigQuery export::Non-blocking export failed (rc=${BQ_RC}). Check runtime image digest and WIF IAM."
-            echo "- BigQuery Analytical Export: warning (rc=${BQ_RC}, non-blocking)." >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "- BigQuery Analytical Export: exported PR verdict to \`${FACTORY_BQ_PROJECT}.${FACTORY_BQ_DATASET}\`." >> "$GITHUB_STEP_SUMMARY"
-          fi
-          printf '%s\n' "$BQ_OUT"
 
       - name: Authenticate to Janitor SA for always() sandbox teardown
         if: always() && (env.DEPLOY_TARGET == 'cloud-run' || env.RUN_CUSTOM_E2E == 'true') && env.WIF_PROVIDER != '' && env.JANITOR_SA != '' && env.SANDBOX_PROJECT != ''

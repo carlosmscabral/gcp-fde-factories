@@ -25,7 +25,6 @@ locals {
       "apphub.googleapis.com",
     ],
     var.enable_delta_watcher ? ["cloudscheduler.googleapis.com"] : [],
-    var.enable_bigquery_analytics ? ["bigquery.googleapis.com"] : [],
   )
 
   inference_apis = [

@@ -36,8 +36,8 @@ from lib.hub_project_parser import (  # noqa: E402
 )
 
 def main(argv: list[str] | None = None) -> int:
-    """CLI entrypoint parsing factory.yaml/hub-project.yaml, linting Dockerfiles, checking skills, or rendering harnesses."""
-    parser = argparse.ArgumentParser(description="Parse .factory/[<prefix>/]factory.yaml or legacy hub-project.yaml.")
+    """CLI entrypoint parsing factory.yaml, linting Dockerfiles, checking skills, or rendering harnesses."""
+    parser = argparse.ArgumentParser(description="Parse .factory/[<prefix>/]factory.yaml (schema_version 2).")
     parser.add_argument("--repo", type=pathlib.Path)
     parser.add_argument("--config", type=pathlib.Path, default=None)
     parser.add_argument("--expected-pack", default="")

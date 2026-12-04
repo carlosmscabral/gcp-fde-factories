@@ -66,18 +66,20 @@ _PACK_VERSION_RE = re.compile(r'^\s*pack_version\s*:\s*["\']?([0-9]+\.[0-9]+\.[0
 
 
 def default_pack_version(pack: str, repo_root: pathlib.Path | None = None) -> str:
-    """Reads the current pack_version from compat.yaml without requiring PyYAML (Q05-F3)."""
+    """Reads the current pack_version from root compat.yaml without requiring PyYAML (Q05-F3)."""
     parents = pathlib.Path(__file__).resolve().parents
     inferred_root = parents[2] if len(parents) > 2 else parents[-1]
     roots = [repo_root] if repo_root else [inferred_root]
-    candidates: list[pathlib.Path] = []
-    for root in roots:
-        candidates.append(root / "packs" / pack / "compat.yaml")
-        candidates.append(root / "compat.yaml")
+    candidates: list[pathlib.Path] = [root / "compat.yaml" for root in roots]
     candidates.append(pathlib.Path("/opt/gcp-fde/compat.yaml"))
+    pack_block_re = re.compile(
+        rf"^\s{{2}}{re.escape(pack)}:\s*\n(?:\s{{4}}.*\n)*?\s{{4}}pack_version\s*:\s*[\"']?([0-9]+\.[0-9]+\.[0-9]+)[\"']?",
+        re.MULTILINE,
+    )
     for path in candidates:
         if path.is_file():
-            match = _PACK_VERSION_RE.search(path.read_text(encoding="utf-8", errors="ignore"))
+            raw = path.read_text(encoding="utf-8", errors="ignore")
+            match = pack_block_re.search(raw) or _PACK_VERSION_RE.search(raw)
             if match:
                 return match.group(1)
     return PACK_DEFAULT_VERSIONS.get(pack, "0.8.0")

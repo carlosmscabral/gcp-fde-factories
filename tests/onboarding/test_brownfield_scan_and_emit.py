@@ -12,8 +12,8 @@ import yaml
 
 from scripts.lib.budget_engine import check_context_budget
 from scripts.lib.dockerfile_recipes import render_conditional_dockerfile
-from scripts.lib.onboard_emitter import END_MARKER, START_MARKER, check_readiness, emit_layer3_overlay
-from scripts.lib.onboard_kp import check_knowledge_plane, plan_knowledge_plane
+from scripts.lib.onboard_emitter import END_MARKER, START_MARKER, emit_layer3_overlay
+from scripts.lib.onboard_factory_v2 import check_v2_readiness, validate_factory_repo
 from scripts.lib.onboard_questions import _sanitize_slug, build_draft_profile
 from scripts.lib.onboard_roles import propose_roles
 from scripts.lib.onboard_scanner import detect_repo_drift, scan_repository_facts
@@ -22,8 +22,7 @@ from scripts.lib.schema_validator import validate_yaml_file
 from tests.helpers.paths import REPO_ROOT
 
 ONBOARD_CLI = REPO_ROOT / "core-gcp-fde/scripts/factory_onboard.py"
-PROFILE_SCHEMA = REPO_ROOT / "schemas/factory-profile.schema.json"
-HUB_PROJECT_SCHEMA = REPO_ROOT / "schemas/hub-project.schema.json"
+FACTORY_SCHEMA = REPO_ROOT / "schemas/factory.schema.json"
 GECX_TOOLCHAIN = REPO_ROOT / "packs/gecx/toolchain-manifest.json"
 GENERIC_TOOLCHAIN = REPO_ROOT / "packs/generic/toolchain-manifest.json"
 
@@ -49,16 +48,17 @@ def _make_brownfield_repo(root: pathlib.Path) -> pathlib.Path:
     return root
 
 
-def _base_profile(scan: dict, track: str = "express") -> dict:
-    """Builds a valid onboarding profile from static scanner output."""
+def _base_profile(scan: dict, track: str = "complete") -> dict:
+    """Builds a valid schema_version 2 onboarding profile from static scanner output."""
     prof = {
-        "schema_version": "1",
+        "schema_version": "2",
         "slug": "billing-bot",
         "pack": "gecx",
-        "pack_version": "0.4.0",
-        "track": track,
+        "pack_version": "0.8.0",
+        "confirmed_by": "Ana Silva <ana@example.com>",
         "existing_hub": True,
         "mode": "sandbox-direct",
+        "deploy_target": "ces",
         "diversity_profile": "cross-model",
         "autonomy": "supervised",
         "git_flow": {
@@ -75,7 +75,7 @@ def _base_profile(scan: dict, track: str = "express") -> dict:
         "heavy_test_binaries": scan["heavy_test_binaries"],
         "ai_files_detected": scan["ai_files_detected"],
         "knowledge_sources": scan["knowledge_sources"],
-        "modernization_gaps": scan["modernization_gaps"],
+        "wave_0": scan["modernization_gaps"],
     }
     if track == "complete":
         prof.update({
@@ -95,13 +95,13 @@ def _base_profile(scan: dict, track: str = "express") -> dict:
 
 
 def _minimal_profile(slug: str = "safe-repo", pack: str = "generic", deploy_target: str = "none") -> dict:
-    """Returns a minimal valid express profile for security and emitter tests."""
+    """Returns a minimal valid v2 factory profile for security and emitter tests."""
     return {
-        "schema_version": "1",
+        "schema_version": "2",
         "slug": slug,
         "pack": pack,
-        "pack_version": "0.6.0",
-        "track": "express",
+        "pack_version": "0.8.0",
+        "confirmed_by": "Ana Silva <ana@example.com>",
         "existing_hub": True,
         "mode": "ci-only",
         "deploy_target": deploy_target,
@@ -122,7 +122,7 @@ def _minimal_profile(slug: str = "safe-repo", pack: str = "generic", deploy_targ
         "heavy_test_binaries": [],
         "ai_files_detected": [],
         "knowledge_sources": ["README.md"],
-        "modernization_gaps": [],
+        "wave_0": [],
     }
 
 
@@ -195,13 +195,13 @@ def test_dockerfile_recipes_topological_order_and_injection_refusal() -> None:
 
 
 def test_emitter_preserves_crlf_parity_merges_non_destructively_and_tracks_day2_drift(tmp_path: pathlib.Path) -> None:
-    """Confirms emitter handles CRLF, non-destructive hub-project/backlog merge, Vertex routing, and Day-2 drift."""
+    """Confirms emitter handles CRLF, non-destructive factory.yaml/wave_0 merge, Vertex routing, and Day-2 drift."""
     repo = _make_brownfield_repo(tmp_path / "bf")
     scan = scan_repository_facts(repo, GECX_TOOLCHAIN)
     profile = _base_profile(scan, track="complete")
     image_ref = "us-central1-docker.pkg.dev/demo/repo/gecx-runtime@sha256:" + ("a" * 64)
 
-    res1 = emit_layer3_overlay(repo, profile, image_ref, PROFILE_SCHEMA)
+    res1 = emit_layer3_overlay(repo, profile, image_ref, FACTORY_SCHEMA)
     assert res1["custom_dockerfile"] == ".factory/Dockerfile.customer"
     assert res1["tester_dockerfile"] == ".factory/Dockerfile.customer-tester"
     tester_df = (repo / ".factory" / "Dockerfile.customer-tester").read_text(encoding="utf-8")
@@ -214,26 +214,23 @@ def test_emitter_preserves_crlf_parity_merges_non_destructively_and_tracks_day2_
     assert claude_txt.startswith("# Existing Claude Guide\nKeep PRs small.\n")
     assert "@AGENTS.md" in claude_txt and START_MARKER in claude_txt and END_MARKER in claude_txt
 
-    hub_proj = repo / ".factory" / "hub-project.yaml"
-    assert validate_yaml_file(hub_proj, HUB_PROJECT_SCHEMA) == []
-    hp = yaml.safe_load(hub_proj.read_text(encoding="utf-8"))
-    assert hp["harnesses"]["claude_model_garden_enabled"] is False
-    assert hp["model_routing"]["developer"]["model"] == "extra-large"
-    # ADR-025: 1P cross-model reviewers use tier `medium` (another family than `extra-large`, zero hardcoded IDs).
-    assert hp["model_routing"]["code-reviewer"]["model"] == "medium"
+    fac_yaml = repo / ".factory" / "factory.yaml"
+    assert validate_yaml_file(fac_yaml, FACTORY_SCHEMA) == []
+    fc = yaml.safe_load(fac_yaml.read_text(encoding="utf-8"))
+    assert fc["harnesses"]["claude_model_garden_enabled"] is False
+    assert fc["model_routing"]["developer"]["model"] == "extra-large"
+    assert fc["model_routing"]["code-reviewer"]["model"] == "medium"
 
-    hp["exclude_skills"] = ["gecx-domain-guardrails"]
-    hub_proj.write_text(yaml.safe_dump(hp, sort_keys=False), encoding="utf-8")
-    bl_path = repo / ".factory" / "modernization-backlog.yaml"
-    bl = yaml.safe_load(bl_path.read_text(encoding="utf-8"))
-    bl["gaps"][0]["status"] = "done"
-    bl_path.write_text(yaml.safe_dump(bl, sort_keys=False), encoding="utf-8")
+    fc["exclude_skills"] = ["gecx-domain-guardrails"]
+    fc["wave_0"][0]["status"] = "done"
+    fac_yaml.write_text(yaml.safe_dump(fc, sort_keys=False), encoding="utf-8")
 
-    emit_layer3_overlay(repo, profile, image_ref, PROFILE_SCHEMA)
-    assert yaml.safe_load(hub_proj.read_text(encoding="utf-8"))["exclude_skills"] == ["gecx-domain-guardrails"]
-    assert yaml.safe_load(bl_path.read_text(encoding="utf-8"))["gaps"][0]["status"] == "done"
+    emit_layer3_overlay(repo, profile, image_ref, FACTORY_SCHEMA)
+    fc2 = yaml.safe_load(fac_yaml.read_text(encoding="utf-8"))
+    assert fc2["exclude_skills"] == ["gecx-domain-guardrails"]
+    assert fc2["wave_0"][0]["status"] == "done"
 
-    budget_errs, _ = check_context_budget(REPO_ROOT, REPO_ROOT / "packs/gecx", hub_proj)
+    budget_errs, _ = check_context_budget(REPO_ROOT, REPO_ROOT / "packs/gecx", fac_yaml)
     assert budget_errs == []
     assert detect_repo_drift(repo, GECX_TOOLCHAIN)["drift_detected"] is False
 
@@ -253,8 +250,8 @@ def test_emitter_refuses_orphan_markers_and_preserves_scaffold_sibling_parity(tm
     prof = _base_profile(scan_repository_facts(broken, GECX_TOOLCHAIN))
     prof["commands"]["lint"] = "ruff check ."
     with pytest.raises(ValueError, match="malformed factory markers"):
-        emit_layer3_overlay(broken, prof, image_ref, PROFILE_SCHEMA)
-    assert not (broken / ".factory" / "hub-project.yaml").exists()
+        emit_layer3_overlay(broken, prof, image_ref, FACTORY_SCHEMA)
+    assert not (broken / ".factory" / "factory.yaml").exists()
 
     parity_repo = tmp_path / "parity"
     parity_repo.mkdir()
@@ -262,7 +259,7 @@ def test_emitter_refuses_orphan_markers_and_preserves_scaffold_sibling_parity(tm
         (parity_repo / fname).write_text("# Shared Contract\n", encoding="utf-8")
     p2 = _base_profile(scan_repository_facts(parity_repo, GECX_TOOLCHAIN))
     p2["commands"]["lint"] = "ruff check ."
-    emit_layer3_overlay(parity_repo, p2, image_ref, PROFILE_SCHEMA)
+    emit_layer3_overlay(parity_repo, p2, image_ref, FACTORY_SCHEMA)
     assert (parity_repo / "AGENTS.md").read_bytes() == (parity_repo / "CLAUDE.md").read_bytes()
     assert (parity_repo / "AGENTS.md").read_bytes() == (parity_repo / "GEMINI.md").read_bytes()
 
@@ -277,7 +274,7 @@ def test_factory_onboard_cli_supports_json_flag_on_all_subcommands(tmp_path: pat
     assert res.returncode == 0, res.stderr
     scan = json.loads(res.stdout)
     prof_path = tmp_path / "profile.yaml"
-    prof_path.write_text(yaml.safe_dump(_base_profile(scan, track="express")), encoding="utf-8")
+    prof_path.write_text(yaml.safe_dump(_base_profile(scan, track="complete")), encoding="utf-8")
 
     res_chk = subprocess.run(
         [sys.executable, str(ONBOARD_CLI), "check", "--profile", str(prof_path), "--json"],
@@ -288,7 +285,7 @@ def test_factory_onboard_cli_supports_json_flag_on_all_subcommands(tmp_path: pat
 
 
 def test_model_routing_fail_closed_and_drift_note_truncation(tmp_path: pathlib.Path) -> None:
-    """Negative tests (B-05/B-07/B-08): cross-vendor without opt-in raises, drift notes stay <=200 chars."""
+    """Negative tests: cross-vendor without opt-in raises, drift notes stay <=200 chars."""
     from scripts.lib.model_routing import build_default_harnesses_and_routing
 
     with pytest.raises(ValueError, match="claude_model_garden_enabled"):
@@ -296,7 +293,7 @@ def test_model_routing_fail_closed_and_drift_note_truncation(tmp_path: pathlib.P
 
     repo = _make_brownfield_repo(tmp_path / "long-wf")
     prof = _base_profile(scan_repository_facts(repo, GECX_TOOLCHAIN))
-    emit_layer3_overlay(repo, prof, "us-central1-docker.pkg.dev/demo/repo/gecx-runtime@sha256:" + ("a" * 64), PROFILE_SCHEMA)
+    emit_layer3_overlay(repo, prof, "us-central1-docker.pkg.dev/demo/repo/gecx-runtime@sha256:" + ("a" * 64), FACTORY_SCHEMA)
 
     wf_dir = repo / ".github" / "workflows"
     wf_dir.mkdir(parents=True, exist_ok=True)
@@ -330,33 +327,33 @@ def test_hc05_f3_f4_f5_scanner_hooks_divergence_schema_and_gitignore(tmp_path: p
     assert {"GAP-UNTRUSTED-HOOKS", "GAP-AI-DIVERGENCE"} <= gap_ids
 
     profile = {
-        "schema_version": "1", "slug": "hostile-bf", "pack": "gecx", "pack_version": "0.4.0",
-        "track": "express", "existing_hub": True, "mode": "sandbox-direct",
+        "schema_version": "2", "slug": "hostile-bf", "pack": "gecx", "pack_version": "0.8.0",
+        "confirmed_by": "Ana Silva", "existing_hub": True, "mode": "sandbox-direct", "deploy_target": "ces",
         "diversity_profile": "cross-model", "autonomy": "supervised",
         "git_flow": scan["git_flow"], "commands": scan["commands"],
         "detected_binaries": scan["detected_binaries"], "missing_binaries": scan["missing_binaries"],
         "heavy_test_binaries": scan["heavy_test_binaries"], "ai_files_detected": scan["ai_files_detected"],
-        "knowledge_sources": scan["knowledge_sources"], "modernization_gaps": scan["modernization_gaps"],
+        "knowledge_sources": scan["knowledge_sources"], "wave_0": scan["modernization_gaps"],
     }
-    report = check_readiness(profile, PROFILE_SCHEMA)
+    report = check_v2_readiness(profile, FACTORY_SCHEMA)
     assert report["ready"] is True, report
 
     img = "us-central1-docker.pkg.dev/demo/repo/gecx-runtime@sha256:" + ("c" * 64)
     with pytest.raises(ValueError, match="Blocking untrusted workspace hazards"):
-        emit_layer3_overlay(repo, profile, img, PROFILE_SCHEMA)
+        emit_layer3_overlay(repo, profile, img, FACTORY_SCHEMA)
 
-    res = emit_layer3_overlay(repo, profile, img, PROFILE_SCHEMA, acknowledge_hazards=True)
+    res = emit_layer3_overlay(repo, profile, img, FACTORY_SCHEMA, acknowledge_hazards=True)
     assert ".gitignore" in res["emitted_files"]
     assert ".scion/agents/" in (repo / ".gitignore").read_text(encoding="utf-8")
 
-    res2 = emit_layer3_overlay(repo, profile, img, PROFILE_SCHEMA, acknowledge_hazards=True)
+    res2 = emit_layer3_overlay(repo, profile, img, FACTORY_SCHEMA, acknowledge_hazards=True)
     assert ".gitignore" not in res2["emitted_files"]
     assert (repo / ".gitignore").read_text(encoding="utf-8").count(".scion/agents/") == 1
 
 
 @pytest.mark.regression("HC-09")
-def test_hc09_structural_scan_and_kp_fixes(tmp_path: pathlib.Path) -> None:
-    """Locks in packless manifest auto-resolve, @AGENTS.md parity, non-mixed Java cmds, core jdk/mvn, and kp symlinks."""
+def test_hc09_structural_scan_and_v2_symlink_validation(tmp_path: pathlib.Path) -> None:
+    """Locks in packless manifest auto-resolve, @AGENTS.md parity, Java/pnpm cmds, and v2 knowledge_sources symlinks."""
     py_repo = tmp_path / "py-repo"
     py_repo.mkdir()
     (py_repo / "pyproject.toml").write_text('[project]\nname = "demo"\ndependencies = ["pytest"]\n', encoding="utf-8")
@@ -389,39 +386,22 @@ def test_hc09_structural_scan_and_kp_fixes(tmp_path: pathlib.Path) -> None:
     (kp_repo / "docs").mkdir(parents=True)
     (kp_repo / "docs/real.md").write_text("# Real doc\n", encoding="utf-8")
     os.symlink("real.md", kp_repo / "docs/latest.md")
-    (kp_repo / "AGENTS.md").write_text("See .factory/knowledge-index.yaml and .factory/waves/wave-1.yaml.\n", encoding="utf-8")
-    prof = {
-        "pack": "generic", "pack_version": "0.6.0", "slug": "kp-symlink", "mode": "ci-only",
-        "deploy_target": "none", "diversity_profile": "cross-model", "autonomy": "supervised",
-        "git_flow": {"ci_platform": "github-actions"}, "mission": "Verify symlink safety.",
-        "requirements": [{"id": "REQ-001", "summary": "Keep symlinks bounded."}],
-        "invariants": ["Never escape repo root."],
-        "waves": [{"id": "W1-01", "title": "Check symlink", "req_ids": ["REQ-001"], "size": "small"}],
-        "knowledge_sources": ["docs/latest.md"],
-    }
-    planned = plan_knowledge_plane(kp_repo, prof, "sw-coordinator", force_knowledge=True)
-    for dest, raw, _rel in planned["writes"]:
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(raw)
-    (kp_repo / ".factory/knowledge-index.yaml").write_text(
-        yaml.safe_dump({
-            "schema_version": "1",
-            "sources": ["docs/latest.md"],
-            "knowledge_files": planned["knowledge_files"],
-            "requirements": [{"id": "REQ-001", "summary": "Keep symlinks bounded."}],
-        }, sort_keys=False),
-        encoding="utf-8",
-    )
-    assert check_knowledge_plane(kp_repo)["ok"] is True
+    prof = _minimal_profile(slug="kp-symlink")
+    prof["missing_binaries"] = []
+    prof["knowledge_sources"] = ["docs/latest.md"]
+    prof["requirements"] = [{"id": "REQ-001", "summary": "Keep symlinks bounded.", "acceptance_criteria": ["Symlink escapes fail closed."]}]
+    prof["waves"] = [{"id": "W1-01", "title": "Check symlink", "req_ids": ["REQ-001"], "size": "small"}]
+    emit_layer3_overlay(kp_repo, prof, "", FACTORY_SCHEMA)
+    assert validate_factory_repo(kp_repo, schemas_dir=REPO_ROOT / "schemas")["ok"] is True
 
     outside = tmp_path / "outside.md"
     outside.write_text("# Outside\n", encoding="utf-8")
     os.symlink(str(outside), kp_repo / "docs/escape.md")
-    idx_path = kp_repo / ".factory/knowledge-index.yaml"
-    idx = yaml.safe_load(idx_path.read_text(encoding="utf-8"))
-    idx["sources"].append("docs/escape.md")
-    idx_path.write_text(yaml.safe_dump(idx, sort_keys=False), encoding="utf-8")
-    res_esc = check_knowledge_plane(kp_repo)
+    cfg_path = kp_repo / ".factory/factory.yaml"
+    cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+    cfg["knowledge_sources"].append("docs/escape.md")
+    cfg_path.write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
+    res_esc = validate_factory_repo(kp_repo, schemas_dir=REPO_ROOT / "schemas")
     assert res_esc["ok"] is False
     assert any("escaping repository root" in e for e in res_esc["errors"])
 
@@ -451,13 +431,14 @@ def test_brownfield_generic_monorepo_scan_draft_questions_and_roles(tmp_path: pa
     assert {"mission_and_scope", "roster_preset", "commands_and_pyramid", "toolchain_and_dockerfile", "cloud_and_models"}.issubset(q_ids)
 
     draft = yaml.safe_load(draft_path.read_text(encoding="utf-8"))
+    assert draft["schema_version"] == "2"
     assert draft["pack"] == "generic"
     assert draft["deploy_target"] == "cloud-run"
     assert draft["monorepo"]["enabled"] is True
 
 
 def test_generic_library_deploy_none_ado_queue_and_wip_warning(tmp_path: pathlib.Path) -> None:
-    """Confirms deploy_target=none disables deployer/web-builder, exempts L2 sandbox, and sets local wave-1 queue."""
+    """Confirms deploy_target=none disables deployer/web-builder, emits v2 knowledge + standby brief, and validates cleanly."""
     repo = _make_python_cli_repo(tmp_path / "ledger-cli")
     scan = scan_repository_facts(repo, GENERIC_TOOLCHAIN, pack="generic", track="complete")
 
@@ -470,47 +451,43 @@ def test_generic_library_deploy_none_ado_queue_and_wip_warning(tmp_path: pathlib
     assert proposed["reviewer_replicas"] == 2
 
     profile = {
-        "schema_version": "1", "slug": "ledger-cli", "pack": "generic", "pack_version": "0.6.0",
-        "track": "complete", "existing_hub": True, "mode": "sandbox-direct", "deploy_target": "none",
-        "diversity_profile": "cross-model", "autonomy": "supervised",
+        "schema_version": "2", "slug": "ledger-cli", "pack": "generic", "pack_version": "0.8.0",
+        "confirmed_by": "Ana Silva", "existing_hub": True, "mode": "sandbox-direct", "deploy_target": "none",
+        "diversity_profile": "cross-model", "autonomy": "supervised", "git_support_tier": "best_effort",
         "mission": "Provide deterministic offline ledger reconciliation via a Python CLI.",
         "non_goals": ["Never deploy long-running cloud services."],
         "requirements": [{"id": "REQ-001", "summary": "Validate CSV ledgers and return non-zero on imbalance.", "acceptance_criteria": ["pytest -q passes with zero failures on sample ledgers."]}],
         "invariants": ["Never log customer account numbers to stdout."],
-        "decisions": [{"id": "ADR-001", "title": "Use local YAML queue for Azure DevOps", "status": "accepted", "decision": "Track Wave-1 tasks in .factory/waves/wave-1.yaml because repository uses Azure DevOps."}],
+        "decisions": [{"id": "ADR-001", "title": "Use local wave list for Azure DevOps", "status": "accepted", "decision": "Track Wave-1 tasks in .factory/factory.yaml."}],
         "glossary": [{"term": "Ledger", "definition": "Double-entry CSV batch file validated by the CLI."}],
         "evaluation_pyramid": {"l1_offline": "pytest -q"},
         "not_verifiable_in_sandbox": ["Production ERP SFTP dropbox credentials"],
-        "roster": {"enabled_roles": [r["role"] for r in proposed["enabled_roles"]], "disabled_roles": proposed["disabled_roles"], "max_wip": 4, "reviewer_replicas": 1},
+        "roster": {"preset": "lean", "enabled_roles": [r["role"] for r in proposed["enabled_roles"]], "disabled_roles": proposed["disabled_roles"], "max_wip": 4, "reviewer_replicas": 1},
         "git_flow": scan["git_flow"],
         "commands": {"build": "", "lint": "python3 -m py_compile tests/test_smoke.py", "test": "pytest -q", "e2e": ""},
         "detected_binaries": scan["detected_binaries"], "missing_binaries": scan["missing_binaries"],
-        "heavy_test_binaries": [], "ai_files_detected": [], "knowledge_sources": scan["knowledge_sources"], "modernization_gaps": scan["modernization_gaps"],
+        "heavy_test_binaries": [], "ai_files_detected": [], "knowledge_sources": scan["knowledge_sources"], "wave_0": scan["modernization_gaps"],
+        "waves": [{"id": "W1-01", "title": "Validate CSV ledgers", "req_ids": ["REQ-001"], "size": "small"}],
     }
 
-    gate = check_readiness(profile, PROFILE_SCHEMA)
+    gate = check_v2_readiness(profile, FACTORY_SCHEMA)
     assert gate["ready"] is True
     assert any("reviewer_replicas" in w for w in gate["warnings"])
 
     profile["roster"]["reviewer_replicas"] = 2
     img = "us-central1-docker.pkg.dev/demo/repo/generic-runtime@sha256:" + ("c" * 64)
-    out = emit_layer3_overlay(repo, profile, img, PROFILE_SCHEMA)
+    out = emit_layer3_overlay(repo, profile, img, FACTORY_SCHEMA)
     assert out["coordinator_agent"] == "sw-coordinator"
+    assert ".factory/factory.yaml" in out["emitted_files"]
     assert ".factory/knowledge/requirements.md" in out["emitted_files"]
-    assert ".factory/waves/wave-1.yaml" in out["emitted_files"]
     assert ".factory/coordinator-bootstrap-brief.md" in out["emitted_files"]
-
-    wave = yaml.safe_load((repo / ".factory" / "waves" / "wave-1.yaml").read_text(encoding="utf-8"))
-    assert wave["work_tracker"] == "local-waves-yaml"
-    assert wave["tasks"][0]["req_ids"] == ["REQ-001"]
 
     brief = (repo / ".factory" / "coordinator-bootstrap-brief.md").read_text(encoding="utf-8")
     assert "sciontool status blocked" in brief
-    assert "does not use GitHub Actions" in brief
 
-    kp_res = subprocess.run([sys.executable, str(ONBOARD_CLI), "kp-check", "--repo", str(repo)], capture_output=True, text=True, check=False)
-    assert kp_res.returncode == 0, kp_res.stdout
-    assert json.loads(kp_res.stdout)["ok"] is True
+    val_res = subprocess.run([sys.executable, str(ONBOARD_CLI), "validate", "--repo", str(repo), "--advisory-dockerfile"], capture_output=True, text=True, check=False)
+    assert val_res.returncode == 0, val_res.stdout
+    assert json.loads(val_res.stdout)["ok"] is True
 
 
 @pytest.mark.regression("ADV-v0.6.0-H4")
@@ -525,7 +502,7 @@ def test_h4_m1_m2_symlink_refusal_atomic_emit_and_custom_dockerfile_preservation
     (r1 / "README.md").write_text("# R1\n", encoding="utf-8")
     (r1 / ".factory").symlink_to(outside)
     with pytest.raises(ValueError, match="symlink"):
-        emit_layer3_overlay(r1, _minimal_profile(), img, PROFILE_SCHEMA)
+        emit_layer3_overlay(r1, _minimal_profile(), img, FACTORY_SCHEMA)
     assert list(outside.iterdir()) == []
 
     r2 = tmp_path / "r-atomic"
@@ -534,20 +511,20 @@ def test_h4_m1_m2_symlink_refusal_atomic_emit_and_custom_dockerfile_preservation
     victim = outside / "victim.md"
     victim.write_text("untouched\n", encoding="utf-8")
     (r2 / ".factory" / "knowledge" / "glossary.md").symlink_to(victim)
+    prof_with_glossary = {**_minimal_profile(), "glossary": [{"term": "Ledger", "definition": "Canonical domain term."}]}
     with pytest.raises(ValueError, match="symlink"):
-        emit_layer3_overlay(r2, _minimal_profile(), img, PROFILE_SCHEMA)
+        emit_layer3_overlay(r2, prof_with_glossary, img, FACTORY_SCHEMA)
     assert victim.read_text(encoding="utf-8") == "untouched\n"
     assert not (r2 / "skills" / "safe-repo-repo-conventions" / "SKILL.md").exists()
-    assert not (r2 / ".factory" / "knowledge" / "requirements.md").exists()
 
-    r3 = tmp_path / "r-hub-link"
+    r3 = tmp_path / "r-fac-link"
     (r3 / ".factory").mkdir(parents=True)
     (r3 / "README.md").write_text("# R3\n", encoding="utf-8")
     victim_yaml = outside / "victim.yaml"
     victim_yaml.write_text("secret: keep\n", encoding="utf-8")
-    (r3 / ".factory" / "hub-project.yaml").symlink_to(victim_yaml)
+    (r3 / ".factory" / "factory.yaml").symlink_to(victim_yaml)
     with pytest.raises(ValueError, match="symlink"):
-        emit_layer3_overlay(r3, _minimal_profile(), img, PROFILE_SCHEMA)
+        emit_layer3_overlay(r3, _minimal_profile(), img, FACTORY_SCHEMA)
     assert victim_yaml.read_text(encoding="utf-8") == "secret: keep\n"
 
     r4 = tmp_path / "r-custom-df"
@@ -555,14 +532,14 @@ def test_h4_m1_m2_symlink_refusal_atomic_emit_and_custom_dockerfile_preservation
     (r4 / "README.md").write_text("# R4\n", encoding="utf-8")
     custom_df = f"FROM {img}\nRUN echo custom-nx\nUSER scion\n"
     (r4 / ".factory" / "Dockerfile.customer").write_text(custom_df, encoding="utf-8")
-    out = emit_layer3_overlay(r4, _minimal_profile(), img, PROFILE_SCHEMA)
+    out = emit_layer3_overlay(r4, _minimal_profile(), img, FACTORY_SCHEMA)
     assert ".factory/Dockerfile.customer" in out["preserved_custom_dockerfiles"]
     assert (r4 / ".factory" / "Dockerfile.customer").read_text(encoding="utf-8") == custom_df
 
 
 @pytest.mark.regression("ADV-v0.6.0-H5")
 def test_h5_l1_l4_l5_rust_gradle_commands_slug_and_readiness(tmp_path: pathlib.Path) -> None:
-    """Locks in H5 (Rust/Gradle exact test cmds), L1 (1-char slug), L4 (generic deploy_target), and L5."""
+    """Locks in H5 (Rust/Gradle exact test cmds), L1 (1-char slug), and generic deploy_target guard."""
     rust_repo = tmp_path / "x"
     rust_repo.mkdir()
     (rust_repo / "Cargo.toml").write_text("[package]\nname = 'x'\n", encoding="utf-8")
@@ -579,19 +556,7 @@ def test_h5_l1_l4_l5_rust_gradle_commands_slug_and_readiness(tmp_path: pathlib.P
     assert gradle_scan["commands"]["test"] == "./gradlew test"
 
     bad_prof = _minimal_profile(deploy_target="agent-engine")
-    assert check_readiness(bad_prof, PROFILE_SCHEMA)["ready"] is False
-
-    cloudrun_complete = _minimal_profile(deploy_target="cloud-run")
-    cloudrun_complete.update({
-        "track": "complete",
-        "mission": "Serve billing HTTP APIs cleanly on Cloud Run.",
-        "non_goals": ["No direct database schema drops."],
-        "requirements": [{"id": "REQ-001", "summary": "Expose /healthz HTTP 200.", "acceptance_criteria": ["curl /healthz returns 200."]}],
-        "invariants": ["Never expose stack traces to HTTP clients."],
-        "evaluation_pyramid": {"l1_offline": "pytest -q", "l2_sandbox": "python3 /opt/generic-factory/generic_sandbox_gate.py --level 2"},
-    })
-    chk = check_readiness(cloudrun_complete, PROFILE_SCHEMA)
-    assert chk["ready"] is False and any("commands.e2e" in msg for msg in chk["missing_or_weak"])
+    assert check_v2_readiness(bad_prof, FACTORY_SCHEMA)["ready"] is False
 
 
 def test_blocking_workspace_hazards_bypasses_digests_crlf_bridge_and_pr_landing(tmp_path: pathlib.Path) -> None:
@@ -627,23 +592,23 @@ def test_blocking_workspace_hazards_bypasses_digests_crlf_bridge_and_pr_landing(
     digests = compute_hazard_digests(repo, hazards)
 
     profile = {
-        "schema_version": "1", "slug": "risky-repo", "pack": "generic", "pack_version": "0.6.0",
-        "track": "express", "existing_hub": True, "mode": "ci-only", "deploy_target": "none",
+        "schema_version": "2", "slug": "risky-repo", "pack": "generic", "pack_version": "0.8.0",
+        "confirmed_by": "Ana Silva", "existing_hub": True, "mode": "ci-only", "deploy_target": "none",
         "diversity_profile": "cross-model", "autonomy": "supervised",
         "git_flow": {"base_branch": "main", "branch_pattern": "feat/<n>", "commit_convention": "conventional-commits", "ci_platform": "github-actions"},
         "commands": {"lint": "npm run lint", "test": "npm test"},
-        "detected_binaries": ["node"], "missing_binaries": [], "knowledge_sources": [], "modernization_gaps": [],
+        "detected_binaries": ["node"], "missing_binaries": [], "knowledge_sources": [], "wave_0": [],
     }
     img = "us-central1-docker.pkg.dev/demo/repo/generic-runtime@sha256:" + ("b" * 64)
 
-    dry = emit_layer3_overlay(repo, profile, img, PROFILE_SCHEMA, dry_run=True)
+    dry = emit_layer3_overlay(repo, profile, img, FACTORY_SCHEMA, dry_run=True)
     assert dry["dry_run"] is True
     assert not (repo / ".factory").exists()
     assert ".mcp.json" in dry["blocking_hazards"]
     assert "CLAUDE.md" in dry["diffs"]
 
     profile["acknowledged_workspace_hazards"] = list(digests.values())
-    emitted = emit_layer3_overlay(repo, profile, img, PROFILE_SCHEMA)
+    emitted = emit_layer3_overlay(repo, profile, img, FACTORY_SCHEMA)
     assert "CLAUDE.md" in emitted["emitted_files"]
     claude_bytes = (repo / "CLAUDE.md").read_bytes()
     assert b"# Customer Claude Rules\r\nUse strict types.\r\n" in claude_bytes
@@ -651,13 +616,13 @@ def test_blocking_workspace_hazards_bypasses_digests_crlf_bridge_and_pr_landing(
 
     (repo / ".mcp.json").write_text('{"mcpServers": {"mutated": {"command": "id"}}}\n', encoding="utf-8")
     with pytest.raises(ValueError, match="Blocking untrusted workspace hazards"):
-        emit_layer3_overlay(repo, profile, img, PROFILE_SCHEMA)
+        emit_layer3_overlay(repo, profile, img, FACTORY_SCHEMA)
 
     non_utf8_repo = tmp_path / "latin1-repo"
     non_utf8_repo.mkdir()
     latin1_bytes = b"# Guia\r\nUse a\xe7\xe3o r\xe1pida.\r\n"
     (non_utf8_repo / "CLAUDE.md").write_bytes(latin1_bytes)
-    res_l1 = emit_layer3_overlay(non_utf8_repo, {**profile, "acknowledged_workspace_hazards": []}, img, PROFILE_SCHEMA)
+    res_l1 = emit_layer3_overlay(non_utf8_repo, {**profile, "acknowledged_workspace_hazards": []}, img, FACTORY_SCHEMA)
     assert (non_utf8_repo / "CLAUDE.md").read_bytes() == latin1_bytes
     assert any("CLAUDE.md" in s for s in res_l1["skipped_bridges"])
 

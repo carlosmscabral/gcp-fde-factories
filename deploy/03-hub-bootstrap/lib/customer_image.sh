@@ -41,13 +41,9 @@ resolve_repo_base_branch() {
   # Resolves the git base branch from factory config or origin tracking refs (shared by landed-check and git archive).
   local target_cfg_rel="${1:-}"
   local remote_head base_branch=""
-  for cfg_cand in "$TARGET_REPO/$target_cfg_rel" "$TARGET_REPO/.factory/factory-profile.yaml"; do
-    if [[ -n "$target_cfg_rel" || "$cfg_cand" == *factory-profile.yaml ]]; then
-      if [[ -z "$base_branch" && -f "$cfg_cand" ]]; then
-        base_branch="$(python3 -c 'import sys, yaml; d=yaml.safe_load(open(sys.argv[1])) or {}; print(((d.get("git_flow") or {}).get("base_branch")) or "")' "$cfg_cand" 2>/dev/null || true)"
-      fi
-    fi
-  done
+  if [[ -n "$target_cfg_rel" && -f "$TARGET_REPO/$target_cfg_rel" ]]; then
+    base_branch="$(python3 -c 'import sys, yaml; d=yaml.safe_load(open(sys.argv[1])) or {}; print(((d.get("git_flow") or {}).get("base_branch")) or "")' "$TARGET_REPO/$target_cfg_rel" 2>/dev/null || true)"
+  fi
   if [[ -z "$base_branch" ]]; then
     remote_head="$(git -C "$TARGET_REPO" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null || true)"
     base_branch="${remote_head#origin/}"
@@ -64,7 +60,7 @@ resolve_repo_base_branch() {
 }
 
 check_remote_factory_landed() {
-  # Verifies the resolved factory config and any v2 toolchain Dockerfiles are pushed to origin/<base_branch>
+  # Verifies the resolved factory config and any toolchain Dockerfiles are pushed to origin/<base_branch>
   # BEFORE mutating Hub state or submitting Cloud Build archives (UX-C1, M1, Wave 2 M9).
   local repo_cfg="${1:-}"
   [[ -n "$TARGET_REPO" && -d "$TARGET_REPO" ]] || return 0
@@ -73,21 +69,15 @@ check_remote_factory_landed() {
   git -C "$TARGET_REPO" rev-parse --is-inside-work-tree >/dev/null 2>&1 || return 0
   git -C "$TARGET_REPO" remote get-url origin >/dev/null 2>&1 || return 0
 
-  local target_cfg_rel="" schema_ver="1" df_rel="" tester_df_rel=""
+  local target_cfg_rel="" schema_ver="2" df_rel="" tester_df_rel=""
   if [[ -n "$repo_cfg" ]]; then
     target_cfg_rel="$(jq -r '.config_rel_path // ""' <<< "$repo_cfg")"
-    schema_ver="$(jq -r '.schema_version // "1"' <<< "$repo_cfg")"
+    schema_ver="$(jq -r '.schema_version // "2"' <<< "$repo_cfg")"
     df_rel="$(jq -r '.toolchain.dockerfile // ""' <<< "$repo_cfg")"
     tester_df_rel="$(jq -r '.toolchain.tester_dockerfile // ""' <<< "$repo_cfg")"
   fi
   if [[ -z "$target_cfg_rel" ]]; then
-    if [[ -n "$CONFIG_PATH" ]]; then
-      target_cfg_rel="$CONFIG_PATH"
-    elif [[ -f "$TARGET_REPO/.factory/factory.yaml" ]]; then
-      target_cfg_rel=".factory/factory.yaml"
-    else
-      target_cfg_rel=".factory/hub-project.yaml"
-    fi
+    target_cfg_rel="${CONFIG_PATH:-.factory/factory.yaml}"
   fi
 
   local base_branch
@@ -232,7 +222,7 @@ build_and_pin_customer_dockerfile() {
   # --allow-hub-customer-image-build is explicitly passed (C1, costela H3).
   local repo_cfg="$1" pack_name="$2" pack_prefix="$3"
   local schema_ver df_rel tester_df_rel verify_json
-  schema_ver="$(jq -r '.schema_version // "1"' <<< "$repo_cfg")"
+  schema_ver="$(jq -r '.schema_version // "2"' <<< "$repo_cfg")"
   [[ "$schema_ver" == "2" ]] || return 0
   df_rel="$(jq -r '.toolchain.dockerfile // ""' <<< "$repo_cfg")"
   tester_df_rel="$(jq -r '.toolchain.tester_dockerfile // ""' <<< "$repo_cfg")"

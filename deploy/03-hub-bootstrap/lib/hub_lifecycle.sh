@@ -394,14 +394,6 @@ do_apply() {
     else
       echo "SKIP Sandbox Deployer/Evaluator SA registration (mode=${mode}, deploy_target=${deploy_target:-default})."
     fi
-
-    # Register read-only Tier-B Kaizen Viewer SA on Hub when enable_gcp_obs is active (HC-04 F5).
-    local kz_gcp_obs kaizen_sa
-    kz_gcp_obs="$(jq -r '(.kaizen.enable_gcp_obs // false) | tostring' <<< "$repo_cfg")"
-    kaizen_sa="$(jq -r '.kaizen_viewer_sa_email.value // empty' "$LANDING_ZONE_JSON")"
-    if [[ "$kz_gcp_obs" == "true" && -n "$kaizen_sa" ]]; then
-      register_and_verify_sa "$kaizen_sa" "$inf_p" "kaizen-viewer"
-    fi
   fi
 
   # 5. Apply Hub-global security, FinOps, and telemetry settings ONLY on dedicated Hubs (existing_hub=false, H4).
@@ -472,7 +464,6 @@ do_apply() {
     "$(jq -re '.kaizen.schedule_cron' <<< "$repo_cfg")" \
     "$(jq -re '.kaizen.time_zone' <<< "$repo_cfg")" \
     "$(jq -re '.kaizen.coordinator_agent' <<< "$repo_cfg")" \
-    "$(jq -r '(.kaizen.enable_gcp_obs // false) | tostring' <<< "$repo_cfg")" \
     "$existing_hub" \
     "$mono_enabled"
   warn_adk_ge_license_preflight "$pack_name"

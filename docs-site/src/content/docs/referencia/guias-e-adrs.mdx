@@ -10,13 +10,13 @@ import { CardGrid, LinkCard } from '@astrojs/starlight/components';
 <CardGrid>
   <LinkCard
     title="Walkthrough Interativo de Arquiteturas GCP"
-    description="Tour visual passo a passo em 5 abas: 0 · Scion Core + FDE X-Ray, 1 · 2-Project Lite VM (CI-Only), 2 · 3-Project Lite VM + Sandbox, 3 · 3-Project Enterprise HA GKE e 4 · FinOps & BigQuery (ADR-023/24/26)."
+    description="Tour visual passo a passo em 5 abas: 0 · Scion Core + FDE X-Ray, 1 · 2-Project Lite VM (CI-Only), 2 · 3-Project Lite VM + Sandbox, 3 · 3-Project Enterprise HA GKE e 4 · FinOps & Token Budgets (ADR-023/26)."
     href="/gcp-fde-factories/interactive/gcp-factory-architectures.html"
   />
   <LinkCard
-    title="Dashboard de Qualificação & Matriz S1–S6 (HC-01–HC-16 & Q-01–Q-06)"
-    description="Pirâmide L0–L3, matriz de frescor 6/6 FRESH das suítes S1–S6, benchmarks Fase 2 (BM-ADK-01 & BM-GENERIC-01 Pass@1 cross-vendor Gemini + Claude Opus 5.5) e 22 campanhas live no GCP com teardown a $0."
-    href="/gcp-fde-factories/interactive/hillclimbing-dashboard.html"
+    title="Status de Qualificação & Matriz S1–S6 (Q-01–Q-06)"
+    description="Pirâmide L0–L3, matriz de frescor 6/6 FRESH das suítes S1–S6, benchmarks Fase 2 (BM-ADK-01 & BM-GENERIC-01 Pass@1 cross-vendor Gemini + Claude Opus 5.5) e 6 campanhas live v2 no GCP com teardown a $0."
+    href="/gcp-fde-factories/guias/qualification-status/"
   />
 </CardGrid>
 
@@ -26,7 +26,7 @@ import { CardGrid, LinkCard } from '@astrojs/starlight/components';
 | :--- | :--- |
 | [Hands-On Walkthrough (`HANDS_ON_WALKTHROUGH.md`)](https://github.com/carlosmscabral/gcp-fde-factories/blob/main/docs/HANDS_ON_WALKTHROUGH.md) | Comandos completos do zero ao teardown `$0` para `generic`, `adk` e `gecx`. |
 | [Platform Hub Setup (`PLATFORM_HUB_SETUP.md`)](https://github.com/carlosmscabral/gcp-fde-factories/blob/main/docs/PLATFORM_HUB_SETUP.md) | Separação **1 Hub → N Factories**: Phase A (`platform-init`, 1×) vs. Phase B (`apply`, N×). |
-| [Upgrades, Upstream Sync & Destilação (`UPGRADE_AND_MAINTENANCE.md`)](https://github.com/carlosmscabral/gcp-fde-factories/blob/main/docs/UPGRADE_AND_MAINTENANCE.md) | `fde-factory sync-upstreams`, Drift Watch semanal, promoção em 2 estágios (`L0`–`L3`) e destilação `[CATALOG-CANDIDATE]`. |
+| [Upgrades, Upstream Bump & Destilação (`UPGRADE_AND_MAINTENANCE.md`)](https://github.com/carlosmscabral/gcp-fde-factories/blob/main/docs/UPGRADE_AND_MAINTENANCE.md) | `fde-factory bump`, Drift Watch semanal (`09:00 BRT`), promoção em 2 estágios (`L0`–`L3`) e destilação `[CATALOG-CANDIDATE]`. |
 | [Landing Zone & Org Policies (`CUSTOMER_LANDING_ZONE_REQUIREMENTS.md`)](https://github.com/carlosmscabral/gcp-fde-factories/blob/main/docs/CUSTOMER_LANDING_ZONE_REQUIREMENTS.md) | Topologias 3/2/1 projetos, matriz de APIs, Service Accounts, Custom Roles e FinOps. |
 | [Enterprise GCP Prerequisites (`deploy/ENTERPRISE_PREREQUISITES.md`)](https://github.com/carlosmscabral/gcp-fde-factories/blob/main/deploy/ENTERPRISE_PREREQUISITES.md) | Checklist pré-voo de Org Policies (`DRS`, `requireShieldedVm`, `disableCrossProjectServiceAccountUsage`). |
 | [Guia Didático em Arquivo Único (`AGENT_AUTHORING_AND_OPERATIONS.md`)](https://github.com/carlosmscabral/gcp-fde-factories/blob/main/docs/AGENT_AUTHORING_AND_OPERATIONS.md) | Versão consolidada em um único Markdown (fonte sincronizada automaticamente com este site). |

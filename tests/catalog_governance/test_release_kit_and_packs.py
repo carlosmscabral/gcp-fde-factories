@@ -8,6 +8,7 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 
 import pytest
 import yaml
@@ -80,7 +81,7 @@ def test_release_kit_is_offline_prefix_isolated_and_composes_core_deltas(tmp_pat
     assert (out_dir / "scripts" / "verify-verdict.py").is_file()
     assert (out_dir / "deploy" / "01-landing-zone" / "iam.tf").is_file()
     assert (out_dir / "fde-skills" / "factory-onboard" / "SKILL.md").is_file()
-    assert (out_dir / "repo-scaffold" / ".factory" / "hub-project.yaml").is_file()
+    assert (out_dir / "repo-scaffold" / ".factory" / "factory.yaml").is_file()
 
     # Catalog-only scripts/lib modules must not be shipped inside customer Release Kits (C-19).
     assert not (out_dir / "scripts" / "lib" / "sanitizer.py").exists()
@@ -219,7 +220,8 @@ def test_bootstrap_schedules_weekly_kaizen_by_default_and_enforces_claude_model_
 
     fake_home = tmp_path / "home"
     fake_home.mkdir()
-    env = {**os.environ, "HOME": str(fake_home), "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}"}
+    py_bin = str(pathlib.Path(sys.executable).parent)
+    env = {**os.environ, "HOME": str(fake_home), "PATH": f"{bin_dir}:{py_bin}:{os.environ.get('PATH', '')}"}
     bootstrap = kit_dir / "bootstrap" / "bootstrap-hub-project.sh"
     real_agy_img = "us-central1-docker.pkg.dev/cust-hub/factory-images/gecx-antigravity-runtime@sha256:" + ("a" * 64)
     real_cld_img = "us-central1-docker.pkg.dev/cust-hub/factory-images/gecx-claude-runtime@sha256:" + ("b" * 64)
@@ -235,7 +237,7 @@ def test_bootstrap_schedules_weekly_kaizen_by_default_and_enforces_claude_model_
     assert placeholder_fail.returncode != 0
     assert "placeholder image" in placeholder_fail.stderr
 
-    # 1. Default apply with real harness image: kaizen stays opt-in (default disabled, B-9), syncs global harness-config, sets max_model_calls.
+    # 1. Default apply with real harness image: schedules daily-kaizen by default (W1-2a), syncs global harness-config, sets max_model_calls.
     log_file.write_text("", encoding="utf-8")
     res = subprocess.run(
         [
@@ -253,8 +255,7 @@ def test_bootstrap_schedules_weekly_kaizen_by_default_and_enforces_claude_model_
     )
     assert res.returncode == 0, res.stderr
     calls = log_file.read_text(encoding="utf-8")
-    assert "schedule create-recurring" not in calls
-    assert "kaizen.enabled=false" in res.stdout
+    assert "schedule create-recurring --name daily-kaizen" in calls
     assert "default_agent_role" not in calls  # read-only in Scion v0.4 server-config API (dbUnwrittenLayer1Paths)
     assert "default_max_model_calls 150" in calls
     assert "hub experiments enable lifecycle.idle_suspend --hub" in calls
@@ -285,13 +286,24 @@ def test_bootstrap_schedules_weekly_kaizen_by_default_and_enforces_claude_model_
     # 3. Negative test: cross-vendor repo with claude_model_garden_enabled=false must fail closed.
     bad_repo = tmp_path / "bad-repo"
     (bad_repo / ".factory").mkdir(parents=True)
-    (bad_repo / ".factory" / "hub-project.yaml").write_text(
+    (bad_repo / ".factory" / "factory.yaml").write_text(
         yaml.safe_dump({
-            "schema_version": "1",
+            "schema_version": "2",
+            "slug": "bad-repo",
             "pack": "gecx",
-            "pack_version": "0.4.0",
+            "pack_version": "0.8.0",
+            "confirmed_by": "Ana Silva",
             "mode": "sandbox-direct",
+            "deploy_target": "ces",
             "diversity_profile": "cross-vendor",
+            "autonomy": "standard",
+            "git_flow": {
+                "base_branch": "main",
+                "branch_pattern": "feat/<issue>-<slug>",
+                "commit_convention": "conventional-commits",
+                "ci_platform": "github-actions",
+            },
+            "commands": {"lint": "ruff check .", "test": "pytest -q"},
             "harnesses": {"default": "antigravity-vertex", "claude_model_garden_enabled": False},
             "limits": {"default_max_duration": "2h", "default_max_turns": 60, "auto_suspend_idle": True},
             "overlay_skills": [],
@@ -312,13 +324,24 @@ def test_bootstrap_schedules_weekly_kaizen_by_default_and_enforces_claude_model_
     log_file.write_text("", encoding="utf-8")
     opt_repo = tmp_path / "opt-repo"
     (opt_repo / ".factory").mkdir(parents=True)
-    (opt_repo / ".factory" / "hub-project.yaml").write_text(
+    (opt_repo / ".factory" / "factory.yaml").write_text(
         yaml.safe_dump({
-            "schema_version": "1",
+            "schema_version": "2",
+            "slug": "opt-repo",
             "pack": "gecx",
-            "pack_version": "0.4.0",
+            "pack_version": "0.8.0",
+            "confirmed_by": "Ana Silva",
             "mode": "sandbox-direct",
+            "deploy_target": "ces",
             "diversity_profile": "cross-vendor",
+            "autonomy": "standard",
+            "git_flow": {
+                "base_branch": "main",
+                "branch_pattern": "feat/<issue>-<slug>",
+                "commit_convention": "conventional-commits",
+                "ci_platform": "github-actions",
+            },
+            "commands": {"lint": "ruff check .", "test": "pytest -q"},
             "harnesses": {
                 "default": "antigravity-vertex",
                 "claude_model_garden_enabled": True,
@@ -356,13 +379,24 @@ def test_bootstrap_schedules_weekly_kaizen_by_default_and_enforces_claude_model_
     (col_repo / ".factory").mkdir(parents=True)
     (col_repo / "skills" / "gcp-fde-guardrails").mkdir(parents=True)
     (col_repo / "skills" / "gcp-fde-guardrails" / "SKILL.md").write_text("# colliding\n", encoding="utf-8")
-    (col_repo / ".factory" / "hub-project.yaml").write_text(
+    (col_repo / ".factory" / "factory.yaml").write_text(
         yaml.safe_dump({
-            "schema_version": "1",
+            "schema_version": "2",
+            "slug": "col-repo",
             "pack": "gecx",
-            "pack_version": "0.4.0",
+            "pack_version": "0.8.0",
+            "confirmed_by": "Ana Silva",
             "mode": "sandbox-direct",
+            "deploy_target": "ces",
             "diversity_profile": "cross-model",
+            "autonomy": "standard",
+            "git_flow": {
+                "base_branch": "main",
+                "branch_pattern": "feat/<issue>-<slug>",
+                "commit_convention": "conventional-commits",
+                "ci_platform": "github-actions",
+            },
+            "commands": {"lint": "ruff check .", "test": "pytest -q"},
             "limits": {"default_max_duration": "2h", "default_max_turns": 60, "auto_suspend_idle": True},
             "overlay_skills": [{"dir": "skills/gcp-fde-guardrails", "version": "1.0.0"}],
         }),
@@ -384,15 +418,14 @@ def test_template_pack_out_of_tree_check_and_release_kit(tmp_path: pathlib.Path)
     """Verifies HC04-F1: cloning packs/_template-pack out-of-tree passes run_check and build_release_kit."""
     pack_dir = tmp_path / "demo-pack"
     shutil.copytree(REPO_ROOT / "packs/_template-pack", pack_dir)
-    for fname in ("pack.yaml", "compat.yaml"):
-        fpath = pack_dir / fname
-        txt = fpath.read_text(encoding="utf-8")
-        txt = (
-            txt.replace("_template-pack", "demo-pack")
-            .replace("example-pack", "demo-pack")
-            .replace('prefix: "example"', 'prefix: "demo"')
-        )
-        fpath.write_text(txt, encoding="utf-8")
+    fpath = pack_dir / "pack.yaml"
+    txt = fpath.read_text(encoding="utf-8")
+    txt = (
+        txt.replace("_template-pack", "demo-pack")
+        .replace("example-pack", "demo-pack")
+        .replace('prefix: "example"', 'prefix: "demo"')
+    )
+    fpath.write_text(txt, encoding="utf-8")
 
     assert run_check(str(pack_dir)) == 0
     kit_out = tmp_path / "demo-kit"

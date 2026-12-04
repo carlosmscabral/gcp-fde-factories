@@ -33,7 +33,6 @@ test('sync-assets.mjs copies diagram PNGs and interactive HTML files into public
     cwd: docsSiteDir,
     encoding: 'utf8',
   });
-  assert.match(out, /\[sync-assets\] Synced \d+ PNG assets and 2 interactive HTML pages/);
+  assert.match(out, /\[sync-assets\] Synced \d+ PNG assets and 1 interactive HTML pages/);
   assert.ok(fs.existsSync(path.join(docsSiteDir, 'public', 'interactive', 'gcp-factory-architectures.html')));
-  assert.ok(fs.existsSync(path.join(docsSiteDir, 'public', 'interactive', 'hillclimbing-dashboard.html')));
 });

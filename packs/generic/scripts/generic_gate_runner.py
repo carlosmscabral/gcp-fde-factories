@@ -124,11 +124,11 @@ def _validate_base_ref_relpath(config_rel: str) -> str:
 
 
 def load_profile(repo: pathlib.Path, base_ref: str, config_rel: str = "") -> dict[str, Any]:
-    """Loads .factory/[<prefix>/]factory.yaml (or legacy factory-profile.yaml) strictly inside repo."""
+    """Loads .factory/[<prefix>/]factory.yaml strictly inside repo."""
     repo_root = repo.resolve()
     if base_ref:
         norm_rel = _validate_base_ref_relpath(config_rel) if config_rel else ""
-        candidates = [norm_rel] if norm_rel else [".factory/factory.yaml", ".factory/factory-profile.yaml"]
+        candidates = [norm_rel] if norm_rel else [".factory/factory.yaml"]
         last_err = ""
         for rel in candidates:
             proc = subprocess.run(
@@ -154,7 +154,7 @@ def load_profile(repo: pathlib.Path, base_ref: str, config_rel: str = "") -> dic
             config_rel = resolved_cfg.relative_to(repo_root).as_posix()
         except ValueError as exc:
             raise ValueError(f"--config escapes repository root: '{config_rel}'") from exc
-    candidates = [config_rel] if config_rel else [".factory/factory.yaml", ".factory/factory-profile.yaml"]
+    candidates = [config_rel] if config_rel else [".factory/factory.yaml"]
     for rel in candidates:
         profile_path = (repo_root / rel).resolve()
         try:

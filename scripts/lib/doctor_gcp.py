@@ -7,7 +7,6 @@ from __future__ import annotations
 
 from typing import Any
 
-from scripts.lib.doctor_bq import probe_bigquery_dataset
 from scripts.lib.doctor_claude import probe_vertex_claude_readiness
 from scripts.lib.doctor_probes import (
     HttpGetFn,
@@ -73,11 +72,10 @@ def check_pre_hub_readiness(
     multi_project = len(grouped) > 1
     role_to_project = {role: pid for pid, roles in grouped.items() for role in roles}
     wif_enabled = bool((plan.get("stage01_toggles") or {}).get("enable_github_wif")) if plan else False
-    bq_enabled = bool((plan.get("stage01_toggles") or {}).get("enable_bigquery_analytics")) if plan else False
     adjustments: list[str] = []
 
     for pid, roles in grouped.items():
-        checks.extend(probe_project_apis_and_iam(base, pid, roles, f":{pid}" if multi_project else "", run_fn, token, http_post_fn, wif_enabled, bq_enabled=bq_enabled))
+        checks.extend(probe_project_apis_and_iam(base, pid, roles, f":{pid}" if multi_project else "", run_fn, token, http_post_fn, wif_enabled))
 
     if plan:
         policies = plan.get("org_policies") or []
@@ -126,7 +124,7 @@ def check_post_hub_readiness(
     http_get_fn: HttpGetFn = default_http_get,
     http_post_fn: HttpPostFn = default_http_post,
 ) -> list[dict[str, Any]]:
-    """Runs Mode B read-only API, Service Account, Custom Role, WIF, and optional BigQuery checks against Stage 01 outputs."""
+    """Runs Mode B read-only API, Service Account, Custom Role, and WIF checks against Stage 01 outputs."""
     base, err_chk = gcloud_base(gcloud_config)
     if err_chk is not None or base is None:
         return [err_chk] if err_chk else []
@@ -168,22 +166,6 @@ def check_post_hub_readiness(
     if plan.get("github_ci"):
         wif = lz_val(landing_zone, "github_wif_provider_name")
         checks.append(make_check("post_hub_wif", "pass" if wif else "fail", f"WIF provider present: {wif}" if wif else "enable_github_wif expected github_wif_provider_name in landing-zone outputs."))
-    bq_out = lz_obj(landing_zone, "bigquery_analytics")
-    bq_expected = bool((plan.get("stage01_toggles") or {}).get("enable_bigquery_analytics")) or bool(bq_out.get("enabled"))
-    if bq_expected:
-        bq_proj = str(bq_out.get("project_id") or projects["hub"]).strip()
-        bq_ds = str(bq_out.get("dataset_id") or (plan.get("stage01_toggles") or {}).get("bigquery_dataset_id") or "factory_analytics").strip()
-        bq_stg_ds = str(bq_out.get("staging_dataset_id") or f"{bq_ds}_staging").strip()
-        bq_sa = str(bq_out.get("writer_sa_email") or "").strip()
-        checks.append(make_check("post_hub_bq_outputs", "pass" if (bq_out.get("enabled") and bq_sa) else "fail", f"BigQuery analytical plane output present ({bq_proj}.{bq_ds}, writer={bq_sa})." if (bq_out.get("enabled") and bq_sa) else "enable_bigquery_analytics expected bigquery_analytics output with enabled=true and writer_sa_email."))
-        t_rc, t_out, _ = run_fn([*base, "auth", "print-access-token"])
-        token = t_out.strip().splitlines()[0] if t_rc == 0 and t_out.strip() else ""
-        toggles = plan.get("stage01_toggles") or {}
-        expect_cmek = bool(toggles.get("bigquery_kms_key_name"))
-        checks.extend(probe_bigquery_dataset(
-            bq_proj, bq_ds, token, staging_dataset_id=bq_stg_ds, expect_cmek=expect_cmek,
-            http_get_fn=http_get_fn, http_post_fn=http_post_fn,
-        ))
     if (plan.get("finops_and_licensing") or {}).get("model_garden_partner_opt_in") and projects["inference"]:
         t_rc, t_out, _ = run_fn([*base, "auth", "print-access-token"])
         token = t_out.strip().splitlines()[0] if t_rc == 0 and t_out.strip() else ""

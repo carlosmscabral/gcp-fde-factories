@@ -65,45 +65,6 @@
         "verifier-failed"
       ]
     },
-    "tokenomics_summary": {
-      "type": ["object", "null"],
-      "additionalProperties": false,
-      "required": [
-        "work_item",
-        "measurement_status",
-        "pricing_basis",
-        "total_tokens",
-        "build_tokens",
-        "review_tokens",
-        "rework_tokens",
-        "eval_deploy_tokens",
-        "model_calls",
-        "error_calls",
-        "review_rounds",
-        "estimated_cost_usd"
-      ],
-      "properties": {
-        "work_item": {
-          "type": "string",
-          "pattern": "^(?:issue|pr)-[1-9]\\d{0,9}$|^wave-\\d{1,4}-[a-z0-9]{1,16}$",
-          "maxLength": 64
-        },
-        "measurement_status": {
-          "type": "string",
-          "enum": ["measured", "partial", "calls_only", "unmeasured", "stale"]
-        },
-        "pricing_basis": { "type": "string", "const": "public_list_estimate_not_invoice" },
-        "total_tokens": { "type": ["integer", "null"], "minimum": 0 },
-        "build_tokens": { "type": ["integer", "null"], "minimum": 0 },
-        "review_tokens": { "type": ["integer", "null"], "minimum": 0 },
-        "rework_tokens": { "type": ["integer", "null"], "minimum": 0 },
-        "eval_deploy_tokens": { "type": ["integer", "null"], "minimum": 0 },
-        "model_calls": { "type": "integer", "minimum": 0 },
-        "error_calls": { "type": "integer", "minimum": 0 },
-        "review_rounds": { "type": ["integer", "null"], "minimum": 0 },
-        "estimated_cost_usd": { "type": ["number", "null"], "minimum": 0.0 }
-      }
-    },
     "created_at_utc": {
       "type": "string",
       "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$"

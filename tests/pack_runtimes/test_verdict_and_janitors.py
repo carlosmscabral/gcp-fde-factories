@@ -495,8 +495,11 @@ def test_pack_janitors_reject_ssrf_cross_project_and_non_ci_resources() -> None:
 
 
 @pytest.mark.regression("ADV-v0.8.0-H1")
-def test_adv_h1_m4_m5_workflows_enforce_label_provenance_docs_only_and_no_creds() -> None:
-    """Locks ADV-H1, ADV-M1, ADV-M2, ADV-M4, ADV-M5, and ADV-L14 across all 3 pack workflows."""
+def test_adv_h1_m4_m5_workflows_enforce_label_provenance_docs_only_and_no_creds(tmp_path: pathlib.Path) -> None:
+    """Locks ADV-H1, ADV-M1, ADV-M2, ADV-M4, ADV-M5, and container-packaged ci_verdict_checks.py (W1-5b)."""
+    import shutil
+    import subprocess
+
     for rel in (
         "packs/generic/repo-scaffold/.github/workflows/generic-verdict-gate.yml",
         "packs/adk/repo-scaffold/.github/workflows/adk-verdict-gate.yml",
@@ -505,18 +508,57 @@ def test_adv_h1_m4_m5_workflows_enforce_label_provenance_docs_only_and_no_creds(
         txt = (REPO_ROOT / rel).read_text(encoding="utf-8")
         non_comment = "\n".join(ln for ln in txt.splitlines() if not ln.lstrip().startswith("#"))
         assert non_comment.count("actions/checkout@") == non_comment.count("persist-credentials: false"), rel
-        assert "collaborators/{login}/permission" in txt, rel
-        assert 'perm not in ("admin", "maintain")' in txt, rel
-        assert "login.lower() == author" in txt, rel
+        assert "/opt/gcp-fde/ci_verdict_checks.py verify-label --label eval-change-approved" in txt, rel
+        assert "/opt/gcp-fde/ci_verdict_checks.py verify-label --label no-verdict-approved" in txt, rel
+        assert "bq_export.py" not in txt and "FACTORY_BQ_" not in txt, rel
         assert "permitted strictly for docs-only PRs" in txt, rel
         assert r"^(README\.md|CHANGELOG\.md|docs/.*|\.factory/verdicts/.*)$" in txt, rel
         assert "--expected-pr" in txt and "--expected-commit" in txt, rel
 
     gen_wf = (REPO_ROOT / "packs/generic/repo-scaffold/.github/workflows/generic-verdict-gate.yml").read_text(encoding="utf-8")
-    assert 're.fullmatch(r"(none|cloud-run|custom|gke)", t)' in gen_wf
+    assert "/opt/gcp-fde/ci_verdict_checks.py read-deploy-target" in gen_wf
     assert '[[ ! "$DEPLOY_TARGET" =~ ^(none|cloud-run|custom|gke)$ ]]' in gen_wf
     assert "cp -a /workspace/. /tmp/work/" in gen_wf
     assert "HOME=/tmp/home" in gen_wf
+
+    # Direct unit tests + shallow-dir --help check (AGENTS.md Security Rule 4) for ci_verdict_checks.py.
+    mod = _load_script("ci_verdict_checks_mod", "core-gcp-fde/scripts/ci_verdict_checks.py")
+
+    def fake_gh_ok(url: str, tok: str) -> Any:
+        if "/events" in url:
+            return [{"event": "labeled", "label": {"name": "eval-change-approved"}, "actor": {"login": "lead-eng", "type": "User"}}]
+        if "/collaborators/lead-eng/permission" in url:
+            return {"permission": "maintain"}
+        return {}
+
+    assert mod.verify_label_provenance(label="eval-change-approved", repo="acme/app", pr_num="7", pr_author="dev-a", token="ghs_tok", fetch_fn=fake_gh_ok)[0] is True
+    assert mod.verify_label_provenance(label="eval-change-approved", repo="acme/app", pr_num="7", pr_author="lead-eng", token="ghs_tok", fetch_fn=fake_gh_ok)[0] is False
+    assert mod.verify_label_provenance(label="eval-change-approved", repo="acme/app", pr_num="7", pr_author="dev-a", token="bad\ntok", fetch_fn=fake_gh_ok)[0] is False
+    assert mod.verify_label_provenance(
+        label="eval-change-approved", repo="acme/app", pr_num="7", pr_author="dev-a", token="ghs_tok",
+        fetch_fn=lambda u, t: [{"event": "labeled", "label": {"name": "eval-change-approved"}, "actor": {"login": "bot[bot]", "type": "Bot"}}] if "/events" in u else {"permission": "admin"},
+    )[0] is False
+    assert mod.verify_label_provenance(
+        label="eval-change-approved", repo="acme/app", pr_num="7", pr_author="dev-a", token="ghs_tok",
+        fetch_fn=lambda u, t: [{"event": "labeled", "label": {"name": "eval-change-approved"}, "actor": {"login": "contrib", "type": "User"}}] if "/events" in u else {"permission": "write"},
+    )[0] is False
+
+    assert mod.read_deploy_target("deploy_target: cloud-run\n") == "cloud-run"
+    with pytest.raises(ValueError, match="Invalid deploy_target"):
+        mod.read_deploy_target("deploy_target: evil\n")
+
+    eval_dir = tmp_path / "evals"
+    eval_dir.mkdir()
+    (eval_dir / "clean.yaml").write_text("prompt: hello\n", encoding="utf-8")
+    assert mod.scan_pii([eval_dir]) == []
+    (eval_dir / "leak.yaml").write_text("cpf: 123.456.789-00\n", encoding="utf-8")  # sanitizer: allow-negative-test
+    assert len(mod.scan_pii([eval_dir])) == 1
+
+    shallow = tmp_path / "opt-fde"
+    shallow.mkdir()
+    shutil.copy2(REPO_ROOT / "core-gcp-fde/scripts/ci_verdict_checks.py", shallow / "ci_verdict_checks.py")
+    proc = subprocess.run([sys.executable, str(shallow / "ci_verdict_checks.py"), "--help"], capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, proc.stderr
 
 
 @pytest.mark.regression("ADV-v0.8.0-H2")
@@ -590,13 +632,13 @@ def test_adv_m1_m13_l4_janitor_pr_binding_skip_alias_and_zero_ttl_guard() -> Non
 
 
 @pytest.mark.regression("ISSUE-22")
-def test_verdict_optional_issue_number_and_tokenomics_summary_non_blocking(tmp_path: pathlib.Path) -> None:
-    """Confirms Verdict schema accepts optional issue_number and tokenomics_summary (measured or calls_only) and rejects forged pricing_basis."""
+def test_verdict_optional_issue_number_non_blocking(tmp_path: pathlib.Path) -> None:
+    """Confirms Verdict schema accepts optional issue_number and generic_sandbox_gate ignores invalid issue_number without failing."""
     evals = tmp_path / "evals"
     evals.mkdir()
     (evals / "g.yaml").write_text("name: g1\n", encoding="utf-8")
 
-    measured = _make_verdict(
+    with_issue = _make_verdict(
         tmp_path,
         evals,
         {
@@ -607,64 +649,19 @@ def test_verdict_optional_issue_number_and_tokenomics_summary_non_blocking(tmp_p
             "expected_evaluator_sa": None,
             "gates_executed": ["l1:pytest"],
             "issue_number": 42,
-            "tokenomics_summary": {
-                "work_item": "issue-42",
-                "measurement_status": "calls_only",
-                "pricing_basis": "public_list_estimate_not_invoice",
-                "total_tokens": None,
-                "build_tokens": None,
-                "review_tokens": 0,
-                "rework_tokens": 0,
-                "eval_deploy_tokens": 0,
-                "model_calls": 11,
-                "error_calls": 0,
-                "review_rounds": 1,
-                "estimated_cost_usd": None,
-            },
         },
         name="verdict-issue22.json",
     )
-    assert verify_verdict(measured, VERDICT_SCHEMA, "a" * 40, evals, expected_pack="generic", expected_pr_number=42) == []
+    assert verify_verdict(with_issue, VERDICT_SCHEMA, "a" * 40, evals, expected_pack="generic", expected_pr_number=42) == []
 
-    bad_basis = _make_verdict(
-        tmp_path,
-        evals,
-        {
-            "pack": "generic",
-            "verdict": "unit-test-verified",
-            "ephemeral_app_name": None,
-            "evaluation_run_ids": [],
-            "expected_evaluator_sa": None,
-            "gates_executed": ["l1:pytest"],
-            "tokenomics_summary": {
-                "work_item": "issue-42",
-                "measurement_status": "measured",
-                "pricing_basis": "official_cloud_billing_invoice",
-                "total_tokens": 1000,
-                "build_tokens": 1000,
-                "review_tokens": 0,
-                "rework_tokens": 0,
-                "eval_deploy_tokens": 0,
-                "model_calls": 2,
-                "error_calls": 0,
-                "review_rounds": 0,
-                "estimated_cost_usd": 0.01,
-            },
-        },
-        name="verdict-bad-basis.json",
-    )
-    assert verify_verdict(bad_basis, VERDICT_SCHEMA, "a" * 40, evals, expected_pack="generic", expected_pr_number=42) != []
-
-    # C1 + M5: generic_sandbox_gate.py accepts --issue-number and --tokenomics-summary-json without failing on bad telemetry.
     import subprocess
     repo = tmp_path / "gen-repo"
     (repo / ".factory").mkdir(parents=True)
-    (repo / ".factory/factory-profile.yaml").write_text(
-        'schema_version: "1"\npack: generic\ndeploy_target: none\ncommands:\n  lint: "true"\n  test: "true"\n',
+    (repo / ".factory/factory.yaml").write_text(
+        'schema_version: "2"\nslug: gen-repo\npack: generic\npack_version: "0.8.0"\nconfirmed_by: "Ana Silva"\n'
+        'deploy_target: none\ncommands:\n  lint: "true"\n  test: "true"\n',
         encoding="utf-8",
     )
-    bad_tok = tmp_path / "bad-summary.json"
-    bad_tok.write_text('{"work_item": "NOT_VALID"}', encoding="utf-8")
     out_json = tmp_path / "gen-out.json"
     res = subprocess.run(
         [
@@ -674,7 +671,6 @@ def test_verdict_optional_issue_number_and_tokenomics_summary_non_blocking(tmp_p
             "--level", "1",
             "--pr-number", "12",
             "--issue-number", "0",
-            "--tokenomics-summary-json", str(bad_tok),
             "--out", str(out_json),
         ],
         capture_output=True,
@@ -683,7 +679,7 @@ def test_verdict_optional_issue_number_and_tokenomics_summary_non_blocking(tmp_p
     )
     assert res.returncode == 0, res.stderr
     gen_data = json.loads(out_json.read_text(encoding="utf-8"))
-    assert gen_data["ok"] is True and "issue_number" not in gen_data and "tokenomics_summary" not in gen_data
+    assert gen_data["ok"] is True and "issue_number" not in gen_data
     assert "WARNING:" in res.stderr
 
 

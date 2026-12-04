@@ -28,20 +28,5 @@ enable_sandbox_project = true
 packs                  = ["gecx"]
 
 # Optional extras (GitHub WIF requires enable_sandbox_project = true).
-enable_github_wif     = false
-github_repository     = ""
-enable_kaizen_gcp_obs = false
-
-# Optional BigQuery Analytical Plane (ADR-024/ADR-026, opt-in by default; tracks 12-month estimated USD and quality analytics).
-enable_bigquery_analytics          = false
-bigquery_dataset_id                = "factory_analytics"
-bigquery_location                  = ""
-bigquery_partition_expiration_days = 365
-bigquery_kms_key_name              = ""
-analytics_viewer_members           = []
-analytics_writer_operator_members  = []
-bigquery_wif_workflow_refs         = []
-bigquery_force_destroy             = false
-# Optional server-side query caps in MiB (0 keeps Google defaults, ADR-024 H2). Example: 51200 = 50 GiB.
-bigquery_query_quota_mib_per_user_per_day    = 0
-bigquery_query_quota_mib_per_project_per_day = 0
+enable_github_wif = false
+github_repository = ""

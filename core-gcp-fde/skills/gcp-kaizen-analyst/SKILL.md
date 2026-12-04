@@ -16,7 +16,7 @@ description: Closed-loop Kaizen diagnostics using 0-token telemetry, 4-step inte
 ## 2. Apply the 4-Step Intervention Ladder Strictly
 - Rank every candidate improvement in strict order from lowest to highest context cost:
   1. **Deterministic Code (Poka-Yoke):** add a unit test, synthetic eval case, or CI lint check (0 prompt tokens).
-  2. **Harness and Runtime Calibration:** tune `default_max_turns`, `default_max_duration`, `default_max_model_calls`, compaction threshold, or per-role `model_routing` in `harness-configs/` or `.factory/[<prefix>/]factory.yaml` (or legacy `.factory/hub-project.yaml`, 0 prompt lines).
+  2. **Harness and Runtime Calibration:** tune `default_max_turns`, `default_max_duration`, `default_max_model_calls`, compaction threshold, or per-role `model_routing` in `harness-configs/` or `.factory/[<prefix>/]factory.yaml` (0 prompt lines).
   3. **Surgical Prompt and Lead Surgery:** propose unified diffs (`-` / `+`) in `AGENTS.md` or `packs/<pack>/templates/<role>/delta.md` to fix ambiguous briefs or recurring review nitpicks.
   4. **New Skill or Tool Discovery (Option A):** request external research through the coordinator when Steps 1 to 3 cannot solve a recurring bottleneck.
 - source: https://github.com/scion-frontiers/agent-team

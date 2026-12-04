@@ -19,8 +19,6 @@ from scripts.lib.onboard_summary import build_blueprint_summary, render_blueprin
 from scripts.lib.prereqs_generator import (
     generate_prereqs_plan,
     parse_github_slug,
-    render_stage01_tfvars,
-    render_stage02_tfvars,
 )
 from scripts.lib.prereqs_renderer import build_summary_gcp_prerequisites, render_access_request_markdown, write_prereqs_bundle
 from scripts.lib.prereqs_tfvars import default_prefix
@@ -54,8 +52,8 @@ def _assert_readonly_gcloud_commands(commands: list[list[str]]) -> None:
 def test_terraform_catalog_prereqs_and_docs_parity() -> None:
     """Verifies every Stage 01 API, SA, Custom Role table count, and Stage 02 var parity against docs."""
     cat = parse_terraform_catalog(REPO_ROOT)
-    assert len(cat["service_accounts"]) == 15
-    assert len(cat["custom_roles"]) == 13
+    assert len(cat["service_accounts"]) == 13
+    assert len(cat["custom_roles"]) == 12
 
     req_doc = (REPO_ROOT / "docs" / "CUSTOMER_LANDING_ZONE_REQUIREMENTS.md").read_text(encoding="utf-8")
     sec3 = req_doc.split("\n## 3.")[1].split("\n## 4.")[0]
@@ -72,10 +70,9 @@ def test_terraform_catalog_prereqs_and_docs_parity() -> None:
     for pack, deploy_target in (("gecx", "ces"), ("adk", "agent-engine"), ("generic", "cloud-run")):
         plan = generate_prereqs_plan(
             REPO_ROOT,
-            {"pack": pack, "mode": "sandbox-direct", "deploy_target": deploy_target, "kaizen": {"enable_gcp_obs": True}, "intake": {"enabled": True, "provider": "github"}},
+            {"pack": pack, "mode": "sandbox-direct", "deploy_target": deploy_target, "intake": {"enabled": True, "provider": "github"}},
             runtime="lite-vm",
             enable_scheduled_janitor=True,
-            enable_bigquery_analytics=True,
         )
         for lst in plan["apis_by_project"].values():
             emitted_apis.update(lst)
@@ -120,7 +117,6 @@ def test_contrasting_prereqs_and_existing_hub_protection(tmp_path: pathlib.Path)
         "schema_version": "2", "slug": "adk-ent", "pack": "adk", "mode": "sandbox-direct",
         "deploy_target": "agent-engine", "diversity_profile": "cross-vendor", "existing_hub": False,
         "harnesses": {"claude_model_garden_enabled": True}, "intake": {"enabled": True, "provider": "github"},
-        "kaizen": {"enable_gcp_obs": True},
     }
     full_plan = generate_prereqs_plan(REPO_ROOT, full_profile, enable_scheduled_janitor=True, github_repo="acme/agent-repo")
     ff = full_plan["stage01_toggles"]
@@ -457,7 +453,6 @@ def test_post_hub_doctor_producer_consumer_contract_with_all_optional_stage01_ou
         "diversity_profile": "cross-vendor",
         "harnesses": {"claude_model_garden_enabled": True},
         "intake": {"enabled": True},
-        "analytics": {"bigquery": {"enabled": True, "dataset_id": "factory_analytics"}},
     }
     plan = generate_prereqs_plan(
         REPO_ROOT,
@@ -465,7 +460,6 @@ def test_post_hub_doctor_producer_consumer_contract_with_all_optional_stage01_ou
         runtime="lite-vm",
         github_repo="acme/full-adk-cv",
         enable_scheduled_janitor=True,
-        enable_bigquery_analytics=True,
     )
     prefix = plan["identity"]["name_prefix"]
     lz_outputs = {
@@ -475,15 +469,6 @@ def test_post_hub_doctor_producer_consumer_contract_with_all_optional_stage01_ou
         "name_prefix": {"value": prefix},
         "inference_predict_role_id": {"value": "projects/shared-inf-01/roles/vertexInferencePredict"},
         "github_wif_provider_name": {"value": f"projects/111/locations/global/workloadIdentityPools/{prefix}-gh-pool/providers/github-oidc"},
-        "bigquery_analytics": {
-            "value": {
-                "enabled": True,
-                "project_id": "ephem-hub-01",
-                "dataset_id": "factory_analytics",
-                "staging_dataset_id": "factory_analytics_staging",
-                "writer_sa_email": f"{prefix}-bq-writer@ephem-hub-01.iam.gserviceaccount.com",
-            }
-        },
     }
 
     expected_apis = set()
@@ -558,12 +543,6 @@ def test_post_hub_doctor_producer_consumer_contract_with_all_optional_stage01_ou
         "post_hub_roles:shared-inf-01",
         "post_hub_roles:ephem-sbx-01",
         "post_hub_wif",
-        "post_hub_bq_outputs",
-        "post_hub_bq_dataset",
-        "post_hub_bq_staging_dataset",
-        "post_hub_bq_split_sa",
-        "post_hub_bq_cmek",
-        "post_hub_bq_quota_advisory",
         "post_hub_model_garden",
     ):
         assert req_key in by_name, f"Missing expected post-hub check: {req_key}"

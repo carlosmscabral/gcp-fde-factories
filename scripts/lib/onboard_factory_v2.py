@@ -67,10 +67,9 @@ def default_token_budgets(roster_preset: str = "lean") -> dict[str, Any]:
     }
 
 DEFAULT_FACTORY_KAIZEN: dict[str, Any] = {
-    "enabled": False,
+    "enabled": True,
     "schedule_cron": "0 0 * * *",
     "time_zone": "America/Sao_Paulo",
-    "enable_gcp_obs": False,
 }
 
 DEFAULT_FACTORY_HARNESSES: dict[str, Any] = {
@@ -364,7 +363,6 @@ def merge_factory_v2_config(
         "schedule_cron": str(kaizen_merged["schedule_cron"]),
         "time_zone": str(kaizen_merged["time_zone"]),
         "coordinator_agent": coordinator_name,
-        "enable_gcp_obs": bool(kaizen_merged["enable_gcp_obs"]),
     }
 
     profile_excl = list(profile.get("exclude_skills") or [])

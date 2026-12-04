@@ -16,7 +16,7 @@ from typing import Any
 
 import yaml
 
-from scripts.lib.compat_checks import CORE_VERSION
+from scripts.lib.compat_checks import CORE_VERSION, resolve_pack_compat
 from scripts.lib.io_utils import load_yaml, sha256_file, sha256_tree
 from scripts.lib.lock_verifier import scan_for_floating_uris
 
@@ -31,10 +31,18 @@ def _read_optional_text(path: pathlib.Path | None) -> str:
     return path.read_text(encoding="utf-8").strip() if path and path.exists() else ""
 
 
-def _resolve_pack_compat(repo_root: pathlib.Path, pack_dir: pathlib.Path) -> pathlib.Path:
-    """Resolves the pack-specific compat.yaml or falls back to the repository root compat.yaml."""
-    pack_compat = pack_dir / "compat.yaml"
-    return pack_compat if pack_compat.exists() else repo_root / "compat.yaml"
+def _resolve_pack_compat(
+    repo_root: pathlib.Path,
+    pack_dir: pathlib.Path,
+    pack_name: str,
+    pack_version: str = "",
+) -> dict[str, Any]:
+    """Resolves a pack-specific compat dictionary from the single root compat.yaml."""
+    in_tree = pack_dir.resolve().is_relative_to((repo_root / "packs").resolve())
+    if not in_tree and (pack_dir / "compat.yaml").is_file():
+        return load_yaml(pack_dir / "compat.yaml")
+    root_compat = load_yaml(repo_root / "compat.yaml")
+    return resolve_pack_compat(root_compat, pack_name, fallback_version="" if in_tree else (pack_version or "0.1.0"))
 
 
 def _resolve_pack_runtime_image(compat_cfg: dict[str, Any], pack_name: str) -> str:
@@ -214,7 +222,7 @@ def _copy_build_and_deploy_assets(
     pack_dir: pathlib.Path,
     out_dir: pathlib.Path,
     pack_cfg: dict[str, Any],
-    compat_path: pathlib.Path,
+    compat_cfg: dict[str, Any],
 ) -> str | None:
     """Copies bootstrap, Terraform stages, build contexts, verifier, scaffold, and FDE onboarding skill."""
     ignore_cache = shutil.ignore_patterns("__pycache__", "*.pyc", ".terraform", "*.tfstate*")
@@ -226,7 +234,7 @@ def _copy_build_and_deploy_assets(
         if stage_src.is_dir():
             shutil.copytree(stage_src, out_dir / "deploy" / stage, ignore=ignore_cache)
 
-    shutil.copy2(compat_path, out_dir / "compat.yaml")
+    (out_dir / "compat.yaml").write_text(yaml.safe_dump(compat_cfg, sort_keys=False, width=120), encoding="utf-8")
     shutil.copy2(repo_root / "skills.lock", out_dir / "skills.lock")
     shutil.copy2(repo_root / "WORKAROUNDS.yaml", out_dir / "WORKAROUNDS.yaml")
     shutil.copy2(repo_root / "NOTICE", out_dir / "NOTICE")
@@ -288,8 +296,8 @@ def _copy_build_and_deploy_assets(
 def build_release_kit(repo_root: pathlib.Path, pack_dir: pathlib.Path, out_dir: pathlib.Path) -> dict[str, Any]:
     """Builds a self-contained offline Release Kit for pack_dir into out_dir."""
     pack_cfg = load_yaml(pack_dir / "pack.yaml")
-    compat_path = _resolve_pack_compat(repo_root, pack_dir)
-    compat_cfg = load_yaml(compat_path)
+    pack_name = str(pack_cfg["pack"]["name"])
+    compat_cfg = _resolve_pack_compat(repo_root, pack_dir, pack_name, str(pack_cfg["pack"].get("version") or ""))
 
     _assert_safe_output_dir(repo_root, out_dir)
     if out_dir.exists():
@@ -297,7 +305,6 @@ def build_release_kit(repo_root: pathlib.Path, pack_dir: pathlib.Path, out_dir: 
     out_dir.mkdir(parents=True, exist_ok=True)
 
     prefix = str(pack_cfg["pack"]["prefix"])
-    pack_name = str(pack_cfg["pack"]["name"])
     agent_team_commit = str(pack_cfg["upstream"]["agent_team_commit"])
 
     templates_meta: list[dict[str, Any]] = []
@@ -334,7 +341,7 @@ def build_release_kit(repo_root: pathlib.Path, pack_dir: pathlib.Path, out_dir: 
         })
 
     harness_configs_meta = _emit_harness_configs(repo_root, out_dir, pack_cfg, compat_cfg)
-    toolchain_manifest_rel = _copy_build_and_deploy_assets(repo_root, pack_dir, out_dir, pack_cfg, compat_path)
+    toolchain_manifest_rel = _copy_build_and_deploy_assets(repo_root, pack_dir, out_dir, pack_cfg, compat_cfg)
     remaining_uris = scan_for_floating_uris(out_dir / "templates")
 
     manifest: dict[str, Any] = {

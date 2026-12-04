@@ -32,7 +32,7 @@ MAX_SEEN_COMMENT_IDS = 2000
 
 @dataclass(frozen=True)
 class IntakePolicy:
-    """Declares deterministic intake filtering rules matching .factory/hub-project.yaml."""
+    """Declares deterministic intake filtering rules matching .factory/factory.yaml."""
 
     enabled: bool = True
     provider: str = "github"

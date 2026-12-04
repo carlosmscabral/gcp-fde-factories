@@ -32,9 +32,9 @@ Three operational gaps also surfaced during live `v0.5.0` operation:
    - Store the 6-pillar interview bank in `core-gcp-fde/data/grill-questions.yaml` with `why_we_ask`, `challenge_prompt`, `field_path`, and pack/track filters.
    - Add `scripts/lib/onboard_stack_detectors.py` alongside `scripts/lib/onboard_parsers.py` to detect Rust, Gradle, Docker, Kubernetes, Cloud Run, frontend frameworks, and monorepos (`nx`, `turbo`, `pnpm-workspace`) without following symlinks.
    - Add `scripts/lib/onboard_questions.py` and `scripts/lib/onboard_roles.py` to recommend a pack, propose enabled and disabled SEP roles with repository evidence, size `reviewer_replicas` when `max_wip >= 4`, and emit a pre-filled draft YAML via `scan --emit-draft`.
-4. **Materialize a symlink-safe, zero-clobber Knowledge Plane, Wave-1 backlog, and fail-closed `kp-check`:**
-   - Add `scripts/lib/onboard_kp.py` and `scripts/lib/onboard_hub_config.py` to pre-validate every target path against symlink escapes, preserve custom `.factory/Dockerfile.customer*` and existing `.factory/knowledge/*` / `.factory/waves/wave-1.yaml` files unless `--force-knowledge` is passed, and commit outputs via temp-file `os.replace`.
-   - Add `factory_onboard.py kp-check --repo <dir>` to require canonical Knowledge Plane files, verify links with symlink guards, enforce regex word-boundary `REQ-NNN` checks, reject duplicate wave task IDs, and fail closed on unknown `REQ-NNN` references.
+4. **Materialize a symlink-safe, zero-clobber onboarding overlay and fail-closed `validate` gate:**
+   - Pre-validate every target path against symlink escapes inside `scripts/lib/onboard_emitter.py` and `scripts/lib/onboard_factory_v2.py`, preserve custom `.factory/Dockerfile.customer*` and existing `.factory/knowledge/*` / `.factory/waves/wave-1.yaml` files, and commit outputs via temp-file `os.replace`.
+   - Enforce unified validation through `factory_onboard.py validate --repo <dir>` (`scripts/lib/onboard_validator.py`) to verify schema conformance, links with symlink guards, word-boundary `REQ-NNN` references, and unique wave task IDs.
    - When `git_flow.ci_platform` differs from `github-actions`, treat `.factory/waves/wave-1.yaml` as the Coordinator-managed seed queue while workers track live status via Scion notifications and `/scion-volumes/scratchpad/wave-state.jsonl`.
 5. **Filter templates by `roster` and launch the lead Coordinator safely in Stage 03:**
    - `deploy/03-hub-bootstrap/bootstrap-hub-project.sh apply` skips templates listed in `roster.disabled_roles` and skips Deployer/Evaluator SA registration when `deploy_target` is `none` or `mode` is `ci-only`.
@@ -51,8 +51,8 @@ Three operational gaps also surfaced during live `v0.5.0` operation:
 
 - `core-gcp-fde/data/grill-questions.yaml` and `core-gcp-fde/skills/factory-onboard/SKILL.md`
 - `core-gcp-fde/scripts/factory_onboard.py`
-- `scripts/lib/{io_utils,onboard_stack_detectors,onboard_roles,onboard_questions,onboard_kp,onboard_hub_config,onboard_scanner,onboard_emitter}.py`
-- `schemas/factory-profile.schema.json`, `schemas/hub-project.schema.json`, and `canaries/scion/scion_v0.4.0-preview.5_cli_contract.json`
-- `packs/generic/**` and `deploy/01-landing-zone/{variables,apis,finops,iam,iam_generic,outputs}.tf`
-- `deploy/03-hub-bootstrap/{parse_hub_project.py,bootstrap-hub-project.sh,stage-release-kit.sh,cloudbuild.yaml}`
+- `scripts/lib/io_utils.py`, `scripts/lib/onboard_stack_detectors.py`, `scripts/lib/onboard_roles.py`, `scripts/lib/onboard_questions.py`, `scripts/lib/onboard_factory_v2.py`, `scripts/lib/onboard_validator.py`, `scripts/lib/onboard_scanner.py`, and `scripts/lib/onboard_emitter.py`
+- `schemas/factory.schema.json` and `canaries/scion/scion_v0.4.0-preview.5_cli_contract.json`
+- `packs/generic/` and `deploy/01-landing-zone/iam_generic.tf`
+- `deploy/03-hub-bootstrap/parse_hub_project.py` and `deploy/03-hub-bootstrap/bootstrap-hub-project.sh`
 - `tests/pack_runtimes/test_generic_pack_and_gates.py`

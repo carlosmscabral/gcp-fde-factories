@@ -55,15 +55,10 @@ def test_container_and_harness_cve_lockdown_and_preview4_compat(tmp_path: pathli
     assert rendered["args"] == ["--setting-sources", "user", "--strict-mcp-config"]
     assert rendered["env"]["ANTHROPIC_VERTEX_PROJECT_ID"] == "demo-inf"
 
-    for rel in (
-        "compat.yaml",
-        "packs/adk/compat.yaml",
-        "packs/gecx/compat.yaml",
-        "packs/generic/compat.yaml",
-        "packs/_template-pack/compat.yaml",
-    ):
-        cfg = yaml.safe_load((REPO_ROOT / rel).read_text(encoding="utf-8"))
-        assert cfg["scion"]["downgrade_floor"] == "nightly-20261129", rel
+    cfg = yaml.safe_load((REPO_ROOT / "compat.yaml").read_text(encoding="utf-8"))
+    assert cfg["scion"]["downgrade_floor"] == "nightly-20261129"
+    for pack_rel in ("packs/adk", "packs/gecx", "packs/generic", "packs/_template-pack"):
+        assert not (REPO_ROOT / pack_rel / "compat.yaml").exists(), f"Duplicate {pack_rel}/compat.yaml must not exist"
 
     for pack in ("adk", "gecx", "generic"):
         delta = (REPO_ROOT / f"packs/{pack}/templates/coordinator/delta.md").read_text(encoding="utf-8")

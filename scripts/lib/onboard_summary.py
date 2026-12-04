@@ -248,8 +248,7 @@ def build_blueprint_summary(
         "coordinator_agent": str(merged_coord or raw_kaizen.get("coordinator_agent") or f"{coord_prefix}-coordinator"),
         **raw_kaizen,
     }
-    kaizen["enabled"] = _safe_bool(kaizen.get("enabled"), default=False)
-    kaizen["enable_gcp_obs"] = _safe_bool(kaizen.get("enable_gcp_obs"), default=False)
+    kaizen["enabled"] = _safe_bool(kaizen.get("enabled"), default=True)
 
     roster = effective.get("roster") if isinstance(effective.get("roster"), dict) else {}
     enabled_roles = [str(r) for r in (roster.get("enabled_roles") or [])]
@@ -394,7 +393,7 @@ def build_blueprint_summary(
             "limits": limits,
             "token_budgets": token_budgets_summary,
             "usd_pricing_disclosure": (
-                "All USD figures in PR comments, Kaizen snapshots, and BigQuery analytics are public Vertex AI "
+                "All USD figures in PR comments and Kaizen snapshots are public Vertex AI "
                 "list-price estimates only and are not Cloud Billing invoices (ADR-026)."
             ),
             "shared_hub_limits_warning": shared_hub_warning,

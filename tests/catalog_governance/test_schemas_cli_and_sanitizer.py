@@ -23,13 +23,13 @@ from tests.helpers.paths import REPO_ROOT
 
 
 def test_gecx_pack_and_compat_validate_cleanly() -> None:
-    """Confirms packs/gecx/pack.yaml, compat.yaml, and hub-project.yaml pass schema checks."""
+    """Confirms packs/gecx/pack.yaml, compat.yaml, and factory.yaml pass schema checks."""
     assert validate_yaml_file(REPO_ROOT / "packs/gecx/pack.yaml", REPO_ROOT / "schemas/pack.schema.json") == []
     assert validate_yaml_file(REPO_ROOT / "compat.yaml", REPO_ROOT / "schemas/compat.schema.json") == []
     assert (
         validate_yaml_file(
-            REPO_ROOT / "packs/gecx/repo-scaffold/.factory/hub-project.yaml",
-            REPO_ROOT / "schemas/hub-project.schema.json",
+            REPO_ROOT / "packs/gecx/repo-scaffold/.factory/factory.yaml",
+            REPO_ROOT / "schemas/factory.schema.json",
         )
         == []
     )
@@ -61,7 +61,7 @@ def test_gecx_context_budget_and_workarounds_pass() -> None:
     errs, report = check_context_budget(
         REPO_ROOT,
         REPO_ROOT / "packs/gecx",
-        REPO_ROOT / "packs/gecx/repo-scaffold/.factory/hub-project.yaml",
+        REPO_ROOT / "packs/gecx/repo-scaffold/.factory/factory.yaml",
     )
     assert errs == []
     assert "gecx-deployer" in report["roles"]
@@ -315,7 +315,7 @@ def test_utility_cli_scripts_execute_cleanly(tmp_path: pathlib.Path) -> None:
     )
     assert r2.returncode == 0, r2.stderr
 
-    out_html = tmp_path / "hc-dashboard.html"
+    out_md = tmp_path / "qualification-status.md"
     r3 = subprocess.run(
         [
             sys.executable,
@@ -323,11 +323,11 @@ def test_utility_cli_scripts_execute_cleanly(tmp_path: pathlib.Path) -> None:
             "--ledger",
             str(REPO_ROOT / "docs/hillclimbing-runs.jsonl"),
             "--out",
-            str(out_html),
+            str(out_md),
         ],
         text=True,
         capture_output=True,
         timeout=30,
     )
     assert r3.returncode == 0, r3.stderr
-    assert out_html.is_file() and "HC-" in out_html.read_text(encoding="utf-8")
+    assert out_md.is_file() and "Q-2026-12-" in out_md.read_text(encoding="utf-8")

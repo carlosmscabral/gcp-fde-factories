@@ -1,4 +1,4 @@
-"""Knowledge Plane zero-clobber / kp-check and 4-rule Dockerfile linter tests."""
+"""Knowledge Plane zero-clobber, v2 validate() link/REQ checks, and 4-rule Dockerfile linter tests."""
 from __future__ import annotations
 
 import importlib.util
@@ -11,20 +11,20 @@ import yaml
 
 from scripts.lib.dockerfile_recipes import validate_customer_dockerfile
 from scripts.lib.onboard_emitter import emit_layer3_overlay
-from scripts.lib.onboard_kp import check_knowledge_plane
+from scripts.lib.onboard_factory_v2 import validate_factory_repo
 from scripts.lib.onboard_scanner import scan_repository_facts
 from tests.helpers.paths import REPO_ROOT
 
 ONBOARD_CLI = REPO_ROOT / "core-gcp-fde" / "scripts" / "factory_onboard.py"
 PARSE_HUB_CLI = REPO_ROOT / "deploy" / "03-hub-bootstrap" / "parse_hub_project.py"
 GENERIC_GATE = REPO_ROOT / "packs" / "generic" / "scripts" / "generic_sandbox_gate.py"
-PROFILE_SCHEMA = REPO_ROOT / "schemas" / "factory-profile.schema.json"
+FACTORY_SCHEMA = REPO_ROOT / "schemas" / "factory.schema.json"
 GENERIC_TOOLCHAIN = REPO_ROOT / "packs" / "generic" / "toolchain-manifest.json"
 PINNED_IMG = "us-central1-docker.pkg.dev/demo/repo/generic-antigravity-runtime@sha256:" + ("a" * 64)
 
 
-def test_knowledge_plane_zero_clobber_and_kp_check_negative_guards(tmp_path: pathlib.Path) -> None:
-    """Confirms re-emit preserves agent-edited Knowledge Plane files and kp-check fails closed on broken links/orphan REQs."""
+def test_knowledge_plane_zero_clobber_and_v2_validate_negative_guards(tmp_path: pathlib.Path) -> None:
+    """Confirms re-emit preserves agent-edited Knowledge Plane files and validate() fails closed on broken links/orphan REQs."""
     repo = tmp_path / "kp-repo"
     (repo / "tests").mkdir(parents=True)
     (repo / "pyproject.toml").write_text("[project]\nname='kp-repo'\n", encoding="utf-8")
@@ -32,83 +32,45 @@ def test_knowledge_plane_zero_clobber_and_kp_check_negative_guards(tmp_path: pat
     (repo / "tests" / "test_smoke.py").write_text("def test_ok():\n    assert True\n", encoding="utf-8")
 
     scan = scan_repository_facts(repo, GENERIC_TOOLCHAIN, pack="generic", track="complete")
-    img = "us-central1-docker.pkg.dev/demo/repo/generic-runtime@sha256:" + ("d" * 64)
     profile = {
-        "schema_version": "1", "slug": "kp-repo", "pack": "generic", "pack_version": "0.6.0",
-        "track": "complete", "existing_hub": False, "mode": "ci-only", "deploy_target": "none",
+        "schema_version": "2", "slug": "kp-repo", "pack": "generic", "pack_version": "0.8.0",
+        "confirmed_by": "Ana Silva", "existing_hub": False, "mode": "ci-only", "deploy_target": "none",
         "diversity_profile": "cross-model", "autonomy": "supervised",
         "mission": "Test zero-clobber Knowledge Plane preservation and link checks.",
         "non_goals": ["No cloud deploys."],
-        "requirements": [{"id": "REQ-001", "summary": "Keep knowledge links valid.", "acceptance_criteria": ["kp-check exits 0."]}],
+        "requirements": [{"id": "REQ-001", "summary": "Keep knowledge links valid.", "acceptance_criteria": ["validate exits 0."]}],
         "invariants": ["Never overwrite agent-authored Knowledge Plane prose."],
         "evaluation_pyramid": {"l1_offline": "pytest -q"},
         "git_flow": scan["git_flow"],
         "commands": {"build": "", "lint": "echo ok", "test": "pytest -q", "e2e": ""},
         "detected_binaries": scan["detected_binaries"], "missing_binaries": [], "heavy_test_binaries": [],
-        "knowledge_sources": scan["knowledge_sources"], "modernization_gaps": [],
+        "knowledge_sources": scan["knowledge_sources"], "wave_0": [],
+        "waves": [{"id": "W1-01", "title": "Seed task", "req_ids": ["REQ-001"], "size": "small"}],
     }
-    emit_layer3_overlay(repo, profile, img, PROFILE_SCHEMA)
+    emit_layer3_overlay(repo, profile, "", FACTORY_SCHEMA)
 
-    inv_path = repo / ".factory" / "knowledge" / "invariants.md"
-    inv_path.write_text("# Custom Agent-Edited Invariants\n- Preserve this line.\n", encoding="utf-8")
+    req_path = repo / ".factory" / "knowledge" / "requirements.md"
+    req_path.write_text("# Custom Agent-Edited Requirements\n- Preserve this line.\n", encoding="utf-8")
 
-    out2 = emit_layer3_overlay(repo, profile, img, PROFILE_SCHEMA, force_knowledge=False)
-    assert ".factory/knowledge/invariants.md" in out2["preserved_knowledge_files"]
-    assert "Preserve this line." in inv_path.read_text(encoding="utf-8")
+    out2 = emit_layer3_overlay(repo, profile, "", FACTORY_SCHEMA, force_knowledge=False)
+    assert ".factory/knowledge/requirements.md" in out2["preserved_knowledge_files"]
+    assert "Preserve this line." in req_path.read_text(encoding="utf-8")
 
-    emit_layer3_overlay(repo, profile, img, PROFILE_SCHEMA, force_knowledge=True)
-    assert "Preserve this line." not in inv_path.read_text(encoding="utf-8")
+    emit_layer3_overlay(repo, profile, "", FACTORY_SCHEMA, force_knowledge=True)
+    assert "Preserve this line." not in req_path.read_text(encoding="utf-8")
 
-    idx_path = repo / ".factory" / "knowledge-index.yaml"
-    idx = yaml.safe_load(idx_path.read_text(encoding="utf-8"))
-    idx["sources"].append("docs/deleted-spec.md")
-    idx_path.write_text(yaml.safe_dump(idx, sort_keys=False), encoding="utf-8")
+    cfg_path = repo / ".factory" / "factory.yaml"
+    cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+    cfg["knowledge_sources"].append("docs/deleted-spec.md")
+    cfg["waves"].append({"id": "W1-01", "title": "Duplicate ID", "req_ids": ["REQ-999"], "size": "small"})
+    cfg_path.write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
 
-    wave_path = repo / ".factory" / "waves" / "wave-1.yaml"
-    wave = yaml.safe_load(wave_path.read_text(encoding="utf-8"))
-    wave["tasks"].append({"id": "W1-99", "title": "Orphan task", "req_ids": ["REQ-999"], "size": "small"})
-    wave_path.write_text(yaml.safe_dump(wave, sort_keys=False), encoding="utf-8")
-
-    report = check_knowledge_plane(repo)
+    report = validate_factory_repo(repo, schemas_dir=REPO_ROOT / "schemas")
     assert report["ok"] is False
-    assert any("deleted-spec.md" in e for e in report["errors"])
-    assert any("REQ-999" in e for e in report["errors"])
-
-
-def test_m3_kp_check_blocks_empty_index_duplicates_word_boundary_and_orphan_reqs(tmp_path: pathlib.Path) -> None:
-    """Locks in M3 hardened fail-closed kp-check rules."""
-    repo = tmp_path / "kp-strict"
-    (repo / ".factory" / "knowledge").mkdir(parents=True)
-    (repo / ".factory" / "waves").mkdir(parents=True)
-    (repo / "AGENTS.md").write_text("See .factory/knowledge-index.yaml\n", encoding="utf-8")
-    (repo / ".factory" / "knowledge" / "requirements.md").write_text("### REQ-0010: Only ten\n", encoding="utf-8")
-    (repo / ".factory" / "knowledge-index.yaml").write_text(
-        yaml.safe_dump({
-            "schema_version": "1",
-            "sources": [],
-            "knowledge_files": [".factory/knowledge/requirements.md"],
-            "requirements": [{"id": "REQ-001", "summary": "One"}, "bad-string-entry"],
-        }),
-        encoding="utf-8",
-    )
-    (repo / ".factory" / "waves" / "wave-1.yaml").write_text(
-        yaml.safe_dump({
-            "schema_version": "1",
-            "tasks": [
-                {"id": "W1-01", "title": "First", "req_ids": ["REQ-404"], "size": "small"},
-                {"id": "W1-01", "title": "Duplicate", "req_ids": [], "size": "small"},
-            ],
-        }),
-        encoding="utf-8",
-    )
-    res = check_knowledge_plane(repo)
-    assert res["ok"] is False
-    joined = "\n".join(res["errors"])
-    assert "missing canonical knowledge_files" in joined
-    assert "Invalid requirement entry" in joined
-    assert "REQ-001" in joined
-    assert "Duplicate task ID 'W1-01'" in joined
-    assert "unknown requirement ID 'REQ-404'" in joined
+    joined = "\n".join(report["errors"])
+    assert "deleted-spec.md" in joined
+    assert "Duplicate Wave-1 task ID 'W1-01'" in joined
+    assert "REQ-999" in joined
 
 
 def test_adr015_validate_dockerfile_advisory_default_vs_strict_and_nx_custom_cli(tmp_path: pathlib.Path) -> None:
@@ -162,8 +124,8 @@ def test_adr015_validate_dockerfile_advisory_default_vs_strict_and_nx_custom_cli
     assert "grep -Ev '^(README\\.md|CHANGELOG\\.md|docs/.*|\\.factory/verdicts/.*)$'" in wf
 
 
-def test_four_rule_dockerfile_linter_and_stage03_shim(tmp_path: pathlib.Path) -> None:
-    """Proves 4-rule Dockerfile linter (H1-a..k, FP1, FP2) and parse_hub_project.py v2/v1 shim + generic gate."""
+def test_four_rule_dockerfile_linter_and_stage03_v2_parser(tmp_path: pathlib.Path) -> None:
+    """Proves 4-rule Dockerfile linter (H1-a..k, FP1, FP2), parse_hub_project.py v2 default + legacy rejection (T1), and generic gate."""
     repo = tmp_path / "cust-df"
     (repo / ".factory").mkdir(parents=True)
 
@@ -219,8 +181,22 @@ def test_four_rule_dockerfile_linter_and_stage03_shim(tmp_path: pathlib.Path) ->
     assert rep_hd["ok"] is False
     assert any(f["code"] == "SHELL_PIPE_INSTALL_DETECTED" for f in rep_hd["advisory_findings"])
 
+    # T1: empty repo defaults to schema_version 2 / .factory/factory.yaml, and legacy hub-project.yaml fails closed.
+    empty_repo = tmp_path / "empty-repo"
+    empty_repo.mkdir()
+    proc_empty = subprocess.run([sys.executable, str(PARSE_HUB_CLI), "--repo", str(empty_repo)], capture_output=True, text=True, check=False)
+    assert proc_empty.returncode == 0, proc_empty.stderr
+    empty_parsed = json.loads(proc_empty.stdout)
+    assert empty_parsed["schema_version"] == "2" and empty_parsed["config_rel_path"] == ".factory/factory.yaml"
+
+    legacy_repo = tmp_path / "legacy-v1-repo"
+    (legacy_repo / ".factory").mkdir(parents=True)
+    (legacy_repo / ".factory/hub-project.yaml").write_text('schema_version: "1"\npack: generic\n', encoding="utf-8")
+    proc_legacy = subprocess.run([sys.executable, str(PARSE_HUB_CLI), "--repo", str(legacy_repo)], capture_output=True, text=True, check=False)
+    assert proc_legacy.returncode != 0 and "no longer supported" in proc_legacy.stderr
+
     cfg = {
-        "schema_version": "2", "slug": "cust-df", "pack": "generic", "pack_version": "0.6.0",
+        "schema_version": "2", "slug": "cust-df", "pack": "generic", "pack_version": "0.8.0",
         "confirmed_by": "Ana Silva", "existing_hub": True, "mode": "sandbox-direct", "deploy_target": "none",
         "diversity_profile": "cross-model", "autonomy": "supervised",
         "git_flow": {"base_branch": "main", "branch_pattern": "feat/<issue>-<slug>", "commit_convention": "conventional-commits", "ci_platform": "github-actions"},

@@ -30,7 +30,7 @@
   11. [Capítulo 11 — Como Um Usuário Configura e Opera Uma Fábrica Usando Um AI Coding Agent](#capítulo-11--como-um-usuário-configura-e-opera-uma-fábrica-usando-um-ai-coding-agent)
   12. [Capítulo 12 — Conceitos do `gcp-fde-factories` (Alto Nível → Detalhes & Dia 2)](#capítulo-12--conceitos-do-gcp-fde-factories-alto-nível--detalhes--dia-2)
 - **Apêndice — Consulta Rápida**
-  - [Apêndice A — Convenção dos 3 Prefixos, Glossário, Ledger `HC-01`–`HC-16` & `Q-01` e Referências](#apêndice-a--convenção-dos-3-prefixos-glossário-ledger-hc-01hc-16--q-01-e-referências)
+  - [Apêndice A — Convenção dos 3 Prefixos, Glossário, Ledger `Q-01`–`Q-06` e Referências](#apêndice-a--convenção-dos-3-prefixos-glossário-ledger-q-01q-06-e-referências)
 
 ---
 
@@ -722,10 +722,9 @@ Quando `dev-pix` chama a API do Vertex AI dentro do container:
 3. Confirmada a política, o Hub chama a **IAM Service Account Credentials API** (`serviceAccountTokenCreator`) e devolve um **token OAuth curto (1 h)** para a SA atribuída — nenhuma chave JSON jamais toca o disco ou a imagem Docker.
 
 **Segregação completa das SAs no Stage 01 (`deploy/01-landing-zone`):**
-- **Inferência (`inference_project_id`):** `coordinator` (predict + `actAs` estrito nas SAs filhas), `worker` (somente custom role `vertexInferencePredict` — recebe `403` até para criar ReasoningEngine!) e `kaizen-viewer` (opcional, somente leitura de Logs/Metrics).
+- **Inferência (`inference_project_id`):** `coordinator` (predict + `actAs` estrito nas SAs filhas) e `worker` (somente custom role `vertexInferencePredict` — recebe `403` até para criar ReasoningEngine!).
 - **Sandbox (`sandbox_project_id`, quando ativo):** `sandbox_builder` (única que constrói `Dockerfile.customer` no AR do Sandbox, isolando o Hub!), `sandbox_deployer` (escrita efêmera `[CI]`), `sandbox_evaluator` (execução read-only) e **`sandbox_janitor`** (**nunca registrada no Hub** — roda apenas via GitHub Actions WIF keyless em `if: always()` para varrer recursos `[CI]`).
 - **External Delta Watcher (`hub_project_id`, opcional):** Cloud Run + Cloud Scheduler (usando `roles/iam.serviceAccountOpenIdTokenCreator` mínimo) com a role customizada `delta-watcher-messenger` no Hub contendo apenas 2 permissões (`agent.message`, `agent.read`).
-- **Plano Analítico BigQuery (`hub_project_id`, opt-in, `ADR-024`, `INV-23`):** só a SA dedicada `<prefix>-bq-writer@` escreve, com a Custom Role `factoryAnalyticsWriter` de 3 permissões (zero `tables.delete` e zero `tables.update`) nas 4 tabelas core e `roles/bigquery.dataEditor` apenas no dataset efêmero `<dataset>_staging`. Ela **nunca é registrada no Hub** e só pode ser impersonada pelo GitHub Actions WIF do Verdict Gate ou por operadores humanos (`analytics_writer_operator_members`, só `user:`/`group:`). `worker`, `coordinator`, `deployer`, `eval`, `janitor`, `adk-runtime`, `delta-watcher` e `kaizen-viewer` não têm escrita no BigQuery nem impersonação dessa SA. Com `enable_kaizen_gcp_obs = true`, `kaizen-viewer` apenas lê o dataset (`roles/bigquery.dataViewer`). Em Hub compartilhado, essa leitura cobre as métricas Zero-PII de **todas** as fábricas do Hub. Se o cliente exigir isolamento de leitura por repositório, use Authorized Views filtradas por `repo_slug`.
 - **Barreira absoluta (`INV-03`, `INV-04`):** ambientes **`DEV`, `HML` e `PRD` nunca entram no Hub**. Promoções acontecem somente no pipeline de CI/CD após PR aprovado por humano e **Verdict Gate** validando que o `.factory/verdicts/pr-N.json` corresponde ao `commit_sha` exato do PR.
 
 ---
@@ -939,7 +938,7 @@ Abaixo está uma **noite completa de operação real** do `kaizen-analyst` no no
 
 #### Passo 1 — `00:00 BRT`: Disparo, Escopo de Permissões e Coleta 0-Token (`kaizen_collect.py`)
 1. O schedule **`daily-kaizen`** (`0 0 * * * America/Sao_Paulo`, desabilitável via `kaizen.enabled: false`) acorda `@sw-coordinator` (`--wake`).
-2. `@sw-coordinator` cria o agente efêmero `kaizen-2026-12-01` com **`-t sw-kaizen-analyst --role baseline`** (usando SA `factory-worker` ou, se `kaizen.enable_gcp_obs: true`, a SA read-only `kaizen-viewer`).
+2. `@sw-coordinator` cria o agente efêmero `kaizen-2026-12-01` com **`-t sw-kaizen-analyst --role baseline`** (usando SA `factory-worker`).
 3. Em **`--role baseline`**, o analista **não tem permissão para criar agentes, alterar templates/skills no Hub nem fazer merge** — qualquer tentativa retorna `HTTP 403`.
 4. Antes de gastar qualquer raciocínio de LLM, ele roda o coletor determinístico (0 tokens):
    ```bash
@@ -1000,18 +999,16 @@ Tanto o `kaizen_collect.py` quanto o CLI enxuto `/opt/gcp-fde/pr_unit_economics.
 3. **GitHub PRs (abertos e mergeados)** via `closingIssuesReferences` (de `Closes #42`), contando `review_rounds = max(reviews_github, agentes_de_review)` para refletir corretamente revisões cegas via comentário PAT.
 
 ```bash
-# Gera resumo por PR em Markdown (<!-- scion-factory -->), payload opcional do Verdict e quality_metrics:
+# Gera resumo básico por PR em Markdown (<!-- scion-factory -->):
 python3 /opt/gcp-fde/pr_unit_economics.py \
   --repo . --since auto --pr-number 17 \
-  --out-md /tmp/pr-17-economics.md \
-  --out-verdict-summary /tmp/pr-17-verdict-summary.json \
-  --out-quality-metrics /tmp/pr-17-quality.json --task-id BM-GENERIC-01 --pass-at-1
+  --out-md /tmp/pr-17-economics.md
 ```
 
 - **Honestidade de Medição (`null` preservado):** se o harness operar em modo `calls_only` (como observado ao vivo em `agy 1.5.20` no `Q-02`, quando o tailer SQLite detecta drift de schema) ou usar um modelo fora da tabela pública GA (`core-gcp-fde/data/model-pricing.yaml`), o coletor **nunca inventa `0` tokens nem `$0.00`** — preserva `null` em tokens/USD enquanto continua reportando `model_calls`, `phase_calls` e `rework_call_ratio`.
 - **Aviso Obrigatório de Preço:** todo valor em USD calculado por `core-gcp-fde/data/model-pricing.yaml` carrega `pricing_basis: "public_list_estimate_not_invoice"` — trata-se exclusivamente de estimativa baseada em **preço público de lista do Vertex AI**, nunca da fatura real ou de acordos comerciais do cliente no Cloud Billing.
-- **Não-Bloqueante no Verdict Gate (`INV-22`) & Zero Loop de Eco (`INV-19`):** `issue_number` e `tokenomics_summary` em `schemas/verdict.schema.json` são opcionais e informativos (telemetria malformada emite aviso e é descartada sem jamais quebrar a verificação de integridade do PR), e o comentário Markdown sempre abre com `<!-- scion-factory -->` para que o Delta Watcher ignore o próprio comentário.
-- **Visão longitudinal opcional:** esses números ficam no Git (comentário do PR, `.factory/verdicts/` e `.factory/kaizen/snapshots/`). Para comparar 12 meses entre vários repositórios do mesmo Hub, o operador liga o Plano Analítico BigQuery opt-in (veja a seção **12.5**). O `kaizen-analyst` continua 100% local: ele nunca exporta para o BigQuery, porque a SA dele não tem escrita.
+- **Zero Loop de Eco (`INV-19`):** o comentário Markdown gerado por `pr_unit_economics.py` sempre abre com `<!-- scion-factory -->` para que o Delta Watcher ignore o próprio comentário.
+- **Git como System of Record:** todos os snapshots, propostas Kaizen e comentários de custo por PR permanecem versionados no Git (`.factory/kaizen/` e comentários do PR). Agregação longitudinal multi-fábrica em BigQuery permanece no roadmap futuro ([ADR-024](adr/ADR-024-bigquery-analytical-plane.md)).
 
 #### Passo 2 — Checagem Closed-Loop Primeiro (`kaizen_verifier.py` + Anti-Reward-Hacking)
 A **primeira obrigação** do `kaizen-analyst` é ler `proposal_verifications` antes de propor qualquer novidade:
@@ -1075,109 +1072,20 @@ Em seguida, **`@sw-coordinator` encerra (`stop`) o `kaizen-2026-12-01`** e apres
 | **`no_runtime_broker` (422)** | Reconexão temporária após restart da VM. | Aguarde 30–60 s e confira `scion runtime-broker status`. |
 | **`skill_resolution_failed`** | Skill ausente no Skill Bank ou symlink proibido. | Confira `scion skills list` e re-execute `bootstrap-hub-project.sh apply`. |
 | **Workers deletados caem em `unattributed_overhead`** | `server.hub.soft_delete_retention` não configurado no Hub (`Q02-F2`). | Rode `scion hub settings set server.hub.soft_delete_retention 168h` (ou Phase A `platform-init`). |
-| **`unit_economics` exibe `calls_only` e tokens `null`** | Harness degradou para contagem de chamadas (ex.: `agy 1.5.20`) ou modelo sem preço público GA. | Comportamento esperado e honesto (`INV-22`): use `model_calls` / `phase_calls` e nunca trate `null` como `0`. |
-| **`::warning title=BigQuery export::` no Verdict Gate** | Imagem runtime antiga sem `/opt/gcp-fde/bq_export.py`, falha de WIF em `FACTORY_BQ_WRITER_SA_EMAIL` (inclusive `bigquery_wif_workflow_refs` fixado só no branch padrão) ou dataset ausente. | Não bloqueia o PR (`INV-18`) e o Git JSON segue como fonte de verdade. Atualize o digest da imagem runtime, rode `fde-factory doctor --mode post-hub` e reexporte com `bq_export.py` (o `MERGE` é idempotente). |
-| **`terraform apply` falha ao criar o dataset BigQuery com CMEK** | A permissão da chave KMS para o agente de serviço do BigQuery ainda não propagou (cerca de 60 s) ou a chave está em outra localização. | Rode `terraform apply` mais uma vez. Se persistir, use uma chave na mesma localização de `bigquery_location`. |
+| **`unit_economics` exibe `calls_only` e tokens `null`** | Harness degradou para contagem de chamadas (ex.: `agy 1.5.20`) ou modelo sem preço público GA. | Comportamento esperado e honesto (`INV-25`): use `model_calls` / `phase_calls` e nunca trate `null` como `0`. |
 
-**Teardown *bottom-up* (até `$0`, `INV-16`):** confirme `git push` de todas as branches → encerre workers → `eng-manager` → `<prefix>-coordinator` → faça backup opcional (`bootstrap-hub-project.sh backup`) → destrua Stage 02 primeiro, depois Stage 01. Com `enable_bigquery_analytics = true`, aplique antes `bigquery_force_destroy = true` no Stage 01, porque as tabelas core têm `deletion_protection`.
+**Teardown *bottom-up* (até `$0`, `INV-16`):** confirme `git push` de todas as branches → encerre workers → `eng-manager` → `<prefix>-coordinator` → faça backup opcional (`bootstrap-hub-project.sh backup`) → destrua Stage 02 primeiro, depois Stage 01.
 
-### 12.5 Plano Analítico BigQuery Opcional e Playbooks do PO (`ADR-024`)
+### 12.5 Operação Dia 2 dos Token Budgets Nativos & Custo Estimado por PR (`ADR-026`)
 
-O Git guarda o Veredito, o snapshot do Kaizen e o comentário de Unit Economics de cada PR. Isso basta para revisar **um** PR. Mas a PO da `loja-pagamentos`, que divide o Hub com outras 4 fábricas, quer respostas de 12 meses: *"o custo por PR verificado caiu depois do `KZ-2026-11-24-01`?"* ou *"quais testes oscilam no mesmo commit?"*. Para isso existe o **Plano Analítico BigQuery opt-in** (`ADR-024`, `INV-23`), desligado por padrão (`enable_bigquery_analytics = false`).
-
-#### O que o Stage 01 cria (só com `enable_bigquery_analytics = true`)
-
-| Recurso no `hub_project_id` | Detalhe |
-| :--- | :--- |
-| **Dataset core `factory_analytics`** (`bigquery_dataset_id`) | Localização padrão igual a `region`, time travel de 7 dias, expiração de partição padrão de 365 dias e CMEK opcional (`bigquery_kms_key_name`). |
-| **Dataset `factory_analytics_staging`** | Tabelas efêmeras de carga com TTL de 1 h. |
-| **4 tabelas particionadas** | `unit_economics_work_items` (`snapshot_date`), `pr_verdicts` (`created_at_utc`), `eval_and_test_cases` (`executed_at_utc`) e `kaizen_proposals_lifecycle` (`proposed_at_utc`). |
-| **2 views** | `v_po_weekly_summary` e `v_flaky_tests_30d` (todos os valores em USD são estimativas por preço público de lista, `ADR-026`). |
-| **SA `<prefix>-bq-writer@` + Custom Role `factoryAnalyticsWriter`** | Única escritora, com 3 permissões sem delete (`bigquery.tables.get`, `tables.getData`, `tables.updateData`). Matriz completa de quem lê e quem escreve na seção 10.3. |
-
-#### Como os dados chegam (sem nunca quebrar o PR)
-
-1. **Verdict Gate (CI):** depois do `VERDICT PASS`, o job impersona `<prefix>-bq-writer@` via WIF e roda `/opt/gcp-fde/bq_export.py --verdict ... --strict-bq` na imagem runtime por digest. O step usa `timeout-minutes: 5` e `continue-on-error: true`. Em qualquer falha, ele mostra `::warning title=BigQuery export::` e uma linha no `$GITHUB_STEP_SUMMARY`, sem bloquear o PR. Além do `GCP_WIF_PROVIDER` que o gate já usa, basta configurar as variáveis de repositório `FACTORY_BQ_PROJECT`, `FACTORY_BQ_DATASET` e `FACTORY_BQ_WRITER_SA_EMAIL`.
-2. **Operador (estação de trabalho):** exporta snapshots do Kaizen, propostas, JUnit e relatórios de eval com `kaizen_collect.py --export-bq` ou `bq_export.py`, impersonando a SA como membro de `analytics_writer_operator_members`. Nunca dentro dos containers dos agentes.
-3. **Ingestão Zero-PII:** allowlist por coluna, enums, hash do trecho parametrizado do nome do caso e detecção de CPF/CNPJ/telefone e segredos. Sem `--strict-bq`, uma linha suspeita vai para quarentena (`rows_rejected`) e a exportação segue. Depois vêm a carga em lote gratuita no `_staging`, o `MERGE` idempotente limitado por partição e por `maximumBytesBilled` e a limpeza do staging. Streaming insert nunca é usado, e reexportar o mesmo artefato não duplica linhas.
-
-```bash
-# Operador: pre-visualiza as linhas sanitizadas e o MERGE sem rede (remova --dry-run para gravar)
-python3 /opt/gcp-fde/bq_export.py \
-  --bq-project <HUB_PROJECT_ID> --bq-dataset factory_analytics \
-  --repo-slug owner/loja-pagamentos --pack generic \
-  --snapshot .factory/kaizen/snapshots/2026-12-01.json \
-  --verdict .factory/verdicts/pr-17.json \
-  --junit-xml reports/junit.xml --eval-report reports/golden-eval.json \
-  --run-attempt 1 \
-  --impersonate-sa <prefix>-bq-writer@<HUB_PROJECT_ID>.iam.gserviceaccount.com \
-  --dry-run
-```
-
-#### Playbooks do PO (zero frontend para manter)
-
-Pré-requisito: a PO está em `analytics_viewer_members`, que recebe `roles/bigquery.jobUser` no Hub e `roles/bigquery.dataViewer` no dataset.
-
-1. **Looker Studio:** Criar → Fonte de dados → conector **BigQuery** → projeto `<HUB_PROJECT_ID>` → dataset `factory_analytics` → view `v_po_weekly_summary`. Use as credenciais do leitor (*Viewer's credentials*) para cada PO consultar com o próprio IAM. Gráfico sugerido: série temporal de `verified_prs` e `estimated_cost_usd` por `week_start`, com filtro por `repo_slug`.
-2. **Connected Sheets:** no Google Sheets, Dados → Conectores de dados → Conectar ao BigQuery → `factory_analytics.v_flaky_tests_30d`. Monte uma tabela dinâmica por `suite_name` com `same_commit_flips` e agende a atualização semanal.
-3. **Conversational Analytics do BigQuery:** crie um *data agent* que enxerga **só as 2 views** (nunca as tabelas brutas). Dê instruções como *"`estimated_cost_usd` é estimativa de preço público de lista, não fatura"* e *"nunca some `unit_economics_work_items` entre snapshots"*. Pergunta de exemplo: *"Quais 5 testes da loja-pagamentos mais oscilaram no mesmo commit nos últimos 30 dias?"*
-
-> [!WARNING]
-> **Nunca some `unit_economics_work_items` entre snapshots.** Cada linha cobre uma janela móvel (`window_label`, ex.: `7d`). Somar snapshots diários conta o mesmo token várias vezes. Use `v_po_weekly_summary`, que já guarda só o snapshot mais recente de cada semana.
-
-#### Consultas SQL Prontas (Sobre as 2 Views)
-
-```sql
--- 1. Custo estimado por PR verificado nas ultimas 12 semanas (preco publico de lista, nao fatura)
-SELECT week_start, repo_slug, verified_prs, estimated_cost_usd,
-  SAFE_DIVIDE(estimated_cost_usd, verified_prs) AS est_cost_usd_per_verified_pr,
-  pricing_basis
-FROM `<HUB_PROJECT_ID>.factory_analytics.v_po_weekly_summary`
-WHERE week_start >= DATE_SUB(CURRENT_DATE('America/Sao_Paulo'), INTERVAL 12 WEEK)
-ORDER BY week_start DESC, repo_slug;
-
--- 2. Tendencia de first-pass, rodadas de revisao, retrabalho e overhead nao atribuido
-SELECT week_start, pack,
-  ROUND(100 * first_pass_rate, 1) AS first_pass_pct,
-  median_review_rounds, p90_review_rounds,
-  ROUND(avg_rework_ratio, 3) AS avg_rework_ratio,
-  ROUND(unattributed_overhead_share, 3) AS overhead_share
-FROM `<HUB_PROJECT_ID>.factory_analytics.v_po_weekly_summary`
-WHERE repo_slug = 'owner/loja-pagamentos'
-ORDER BY week_start;
-
--- 3. Top 20 testes flaky de verdade (oscilam no mesmo commit em reruns de CI)
-SELECT repo_slug, suite_name, case_id, run_count,
-  ROUND(pass_rate, 3) AS pass_rate, same_commit_flips, flip_count, p95_duration_ms
-FROM `<HUB_PROJECT_ID>.factory_analytics.v_flaky_tests_30d`
-WHERE is_flaky
-ORDER BY same_commit_flips DESC, flip_count DESC
-LIMIT 20;
-
--- 4. Queda da nota do juiz em evals GOLDEN contra os 30 dias anteriores
-SELECT repo_slug, suite_name, case_id,
-  ROUND(avg_judge_score, 3) AS avg_judge_score,
-  ROUND(prev_30d_avg_judge_score, 3) AS prev_30d_avg_judge_score,
-  ROUND(judge_score_delta, 3) AS judge_score_delta
-FROM `<HUB_PROJECT_ID>.factory_analytics.v_flaky_tests_30d`
-WHERE judge_score_delta < -0.05
-ORDER BY judge_score_delta;
-```
-
-#### Custo Estimado Somente & Operação Dia 2 dos Token Budgets Nativos (`ADR-026`)
-
-- **Por que USD estimado somente (`INV-25`):** toda métrica financeira no BigQuery, Kaizen e PR usa a tabela pública atualizada (`core-gcp-fde/data/model-pricing.yaml`, com gate L0 de paridade contra `compat.yaml`). A plataforma evita alocação heurística de faturas de projetos de inferência compartilhados com cargas fora do Scion; reconciliação com USD faturado voltará quando a Vertex AI / Gemini Agent Platform oferecer atribuição nativa por principal.
+- **Por que USD estimado somente (`INV-25`):** toda métrica financeira nos comentários de PR (`pr_unit_economics.py`, consolidado em `scripts/lib/pr_cost_estimate.py`) e nos snapshots Kaizen usa a tabela pública atualizada (`core-gcp-fde/data/model-pricing.yaml`, com gate L0 de paridade contra `compat.yaml`). A plataforma evita alocação heurística de faturas de projetos de inferência compartilhados com cargas fora do Scion; reconciliação com USD faturado voltará quando a Vertex AI / Gemini Agent Platform oferecer atribuição nativa por principal.
 - **Corte e retorno automático de acesso:** ao declarar `limits.token_budgets` em `.factory/factory.yaml`, o Stage 03 reconcilia `llm_tokens_per_project_day` e `llm_tokens_per_project_month` no Scion Hub. Ao atingir o teto, o Scion bloqueia novos spawns (`pause_new`) ou suspende agentes ativos (`suspend_and_pause`). O acesso retorna automaticamente na virada da janela UTC (**`21:00 BRT`** do dia anterior para o teto diário; **`21:00 BRT`** do último dia do mês anterior para o mensal).
 - **Break-glass (desbloqueio imediato pelo admin):** sem esperar a virada da janela, um admin do Hub pode conceder extensão temporária via `POST /api/v1/projects/<PROJECT_UUID>/usage/budgets/<BUDGET_ID>:override` (informando `override_until`, `state_version`, `If-Match` e `reason`) ou elevar o teto no `factory.yaml` e reexecutar o Stage 03 `apply`.
-
-#### Guardrails de Custo
-
-- **Por job:** cada `MERGE` do exportador roda com `maximumBytesBilled` explícito.
-- **Por servidor (opcional):** `bigquery_query_quota_mib_per_user_per_day` e `bigquery_query_quota_mib_per_project_per_day` criam limites diários de MiB consultados no `hub_project_id` para todo detentor de `jobUser` (SA escritora, `kaizen-viewer` e POs). O limite por projeto vale para toda carga que divide o Hub, então dimensione com folga. O principal do Terraform passa a precisar de `serviceusage.quotas.update`.
+- **Roadmap longitudinal multi-fábrica (`ADR-024`):** para times que no futuro precisarem consolidar 12 meses de métricas entre várias fábricas em um data warehouse, o desenho do plano analítico BigQuery fica preservado como item de roadmap futuro em [ADR-024](adr/ADR-024-bigquery-analytical-plane.md) enquanto o Git permanece como único System of Record.
 
 ---
 
-# Apêndice A — Convenção dos 3 Prefixos, Glossário, Ledger `HC-01`–`HC-16` & `Q-01`–`Q-04` e Referências
+# Apêndice A — Convenção dos 3 Prefixos, Glossário, Ledger `Q-01`–`Q-06` e Referências
 
 Esta seção fica no final de propósito: consulte apenas quando precisar decifrar uma sigla, conferir o nome exato de um recurso ou consultar o histórico de provas reais no GCP.
 
@@ -1202,33 +1110,24 @@ Esta seção fica no final de propósito: consulte apenas quando precisar decifr
 | **Level 1 / Level 2** | **Level 1:** testes determinísticos offline sem credenciais GCP. **Level 2:** validação real em recursos `[CI]` no Sandbox GCP. |
 | **Mode Spine** | Os 3 modos oficiais do Scion `v0.4`: `Workstation`, `Single-node Hosted` e `HA Hosted`. |
 | **Modo `assign` (GCP SA)** | Modo do Scion onde o Hub intercepta metadados do container e emite tokens OAuth curtos da Service Account atribuída (zero chave JSON). |
-| **Plano Analítico BigQuery (`ADR-024`, `INV-23`)** | Camada opt-in (`enable_bigquery_analytics`, padrão `false`) que guarda 12 meses de Unit Economics, Vereditos, casos de teste/eval e ciclo de vida do Kaizen no `hub_project_id`. Só a SA `<prefix>-bq-writer@` escreve, via `MERGE` idempotente, e o Git JSON continua como fonte de verdade (seção 12.5). |
 | **Prove-It** | Prática de escrever testes que falham sem a correção e validam comportamento real em vez de mocks vazios. |
 | **`sandbox-direct` vs. `ci-only`** | `sandbox-direct` registra SAs de Sandbox no Hub; `ci-only` omite SAs de Sandbox (toda verificação ocorre no CI). |
 | **SEP** (*Software Engineering Process*) | Metodologia multi-agente upstream (`scion-frontiers/agent-team`): design direto ao humano, auditoria pré-PR de segurança e revisão de código cega. |
-| **Tier A / Tier B (Kaizen)** | **Tier A:** coleta 0-token local (Hub, Git, verdicts). **Tier B:** leitura opcional de Cloud Monitoring/Logging via SA `kaizen-viewer`. |
 | **WIF & DRS** | **WIF:** *Workload Identity Federation* (OIDC keyless no GitHub Actions). **DRS:** *Domain Restricted Sharing* (`constraints/iam.allowedPolicyMemberDomains`). |
-| **Work-Item Anchoring & Unit Economics (`INV-22`)** | Regra que ancora cada entrega de código a um `work_item` (`issue-<N>`/`pr-<M>`/`wave-<W>-<K>`) via `--label` no `scion start` e atribui `scion usage` por PR/fase a 0 tokens (`public_list_estimate_not_invoice`). |
+| **Work-Item Anchoring & PR Cost Estimate (`ADR-023`)** | Convenção que ancora entregas de código a um `work_item` (`issue-<N>`/`pr-<M>`) via `--label` no `scion start` e estima tokens e custo USD em preço público de lista por PR a 0 tokens (`public_list_estimate_not_invoice`). |
 
-### A.3 Ledger de Qualificação Live no GCP (`HC-01`–`HC-16` & `Q-01`–`Q-06`)
+### A.3 Ledger de Qualificação Live no GCP (`Q-01`–`Q-06`)
 
-Todas as decisões deste guia foram validadas em **22 campanhas reais** (**6/6 suítes `S1`–`S6` `FRESH`** em `scion v0.4.0-preview.5`) sobre projetos GCP efêmeros com teardown verificado a `$0` ([HILLCLIMBING_CHARTER.md](HILLCLIMBING_CHARTER.md), [hillclimbing-dashboard.html](hillclimbing-dashboard.html)):
+Todas as decisões deste guia foram validadas em **6 campanhas reais** Schema v2 (**6/6 suítes `S1`–`S6` `FRESH`** em `scion v0.4.0-preview.5`) sobre projetos GCP efêmeros com teardown verificado a `$0` ([HILLCLIMBING_CHARTER.md](HILLCLIMBING_CHARTER.md), [QUALIFICATION_STATUS.md](QUALIFICATION_STATUS.md); o histórico legado `HC-01`–`HC-16` permanece arquivado nas GitHub Releases `v0.8.0`):
 
 | Campanha | Marco / Release | O Que Foi Provado ao Vivo |
 | :--- | :--- | :--- |
-| **`HC-01`–`HC-03`** | `acém v0.4.0` | Lite VM + GKE, 3 projetos (`hub/inf/sbx`), `ADR-013` (`GOOGLE_CLOUD_QUOTA_PROJECT`, `adk_runtime`), brownfield zero-clobber, WIF keyless. |
-| **`HC-04`–`HC-06`** | `acém` | Upgrade/rollback de Hub, `max_model_calls` (`exitCode=10`), `ADR-014` (ADK `agents-cli`), `ADR-015` (onboarding cognitivo), endurance soak contínuo de **11,68 h**. |
-| **`HC-07`** | **`bife v0.5.0`** | Dual-runtime cold-start sanity gate (Lite VM + GKE) com `0` showstoppers e `5/5` gates PASS. |
-| **`HC-08`–`HC-09`** | **`contra-filé v0.6.0`** | 2 projetos **sem Sandbox** + `packs/generic` (`sw-*`); **5 repos públicos brownfield em paralelo no mesmo Hub VM**. |
-| **`HC-10`–`HC-12`** | **`costela v0.7.0`** | Delegação 4-SA 100% autônoma, multi-pack GKE/VM, isolamento `sandbox_builder`, `46/46` probes Policy Troubleshooter e `INV-18` Zero-Silent-403. |
-| **`HC-13`–`HC-15`** | **`costela` + Wave 1 & 2** | Scion `v0.4.0-preview.4`, External Delta Watcher (`M3.7`), `daily-kaizen`, hardening de containers, lean onboarding (`factory.yaml`, `lean` 5 papéis, 2-block `/grill-me`, Blueprint Summary sign-off) e `1 Hub → N Factories` (`platform-init` vs. `apply`). |
-| **`HC-16`** | **`cupim v0.8.0`** | Scion `v0.4.0-preview.5`, `fde-factory doctor` + CLI unificada, FinOps upstream-first (`tokenomics.usage_ledger` + `scion usage`, zero billing kill-switch) e Scheduled Out-of-Band Sandbox Janitor (`ADR-021`, `INV-21`). |
 | **`Q-2026-12-03-01`** | **`cupim v0.8.0+q01` (Ledger v2)** | Estreia completa do Ledger Schema v2 (`ADR-022`): `S2` ADK + benchmark Fase 2 `BM-ADK-01` (**Pass@1 em 4,1 min**, `0` rounds de revisão, `7/7` pytest, H3 `sandbox_builder`, Agent Engine + Agent Registry + `VERDICT PASS`), `S3` GECX/CES `v1beta` (`runSession` + `GOLDEN` `evaluationRuns`), `S4` HA GKE `1.36.4` WI/Filestore CSI (`4/4` pods), `S6` (`8/8` `403` + `8/8` PT + `INV-18` `0` denials), `fde-factory prereqs`/`doctor` live (`Q01-F1`/`Q01-F2` corrigidos) e **6/6 suítes `S1`–`S6` `FRESH`**. |
-| **`Q-2026-12-03-02`** | **`cupim v0.8.0+q02` (Issue `#22`)** | Qualificação completa de Ancoragem de Work-Item & Tokenomics por PR (`ADR-023`, `INV-22`): `S1` Generic + **`BM-GENERIC-01` Pass@1 autônomo em 10,5 min** (`@sw-coordinator` acordado via Delta Watcher privado `[work_item=issue-1]` spawnou `i1-dev` com `--label work_item=issue-1 --label work_phase=build` abrindo PR `#2` com `Closes #1` + `6/6` pytest, e `i1-rev-1` cross-model com `pr_number=2` aprovando com `4/4` mutation probes mortos), `VERDICT PASS` com `issue_number` & `tokenomics_summary` (SHA forjado rejeitado), `S5` (`INV-19` zero loop de eco + join real `usage`/`list --deleted` no host e dentro do container `--role baseline` como `USER scion` + fixtures *golden* `v0.4.0-preview.5`), `S6` (`HTTP 403` em `--role baseline`, `10/10` PT, `/opt/*` RO, `INV-18` `0` denials), `Q02-F1`–`Q02-F4` corrigidos e **6/6 suítes `S1`–`S6` `FRESH`**. |
-| **`Q-2026-12-03-03`** | **`cupim v0.8.0+q03` (Issue `#30`)** | Plano Analítico BigQuery opt-in (`ADR-024`, `INV-23`) em 2 projetos efêmeros: Stage 01 com drift zero, ingestão dupla com `0` chaves `MERGE` duplicadas, views lidas como `kaizen_viewer`, reconciliação de billing via Authorized View, `6/6` probes Split-SA com HTTP `403`, `INV-18` com `0` negações inesperadas e `Q03-F1`..`Q03-F3` corrigidos (auditoria passou a contar o status code `7` do BigQuery). |
-| **`Q-2026-12-03-04`** | **`cupim v0.8.0+q04` (L0–L3)** | Matriz completa em 2 topologias paralelas: `S1`–`S6` requalificadas com a auditoria `INV-18` corrigida, `BM-ADK-01` (Pass@1 em 1,6 min) e `BM-GENERIC-01` (Pass@1 em 14,6 min), trilha BigQuery com exportação real via WIF no CI, 9 escapes corrigidos e `Q04-B-F3` (preset `cross-model` na mesma família Gemini) em aberto. |
+| **`Q-2026-12-03-02`** | **`cupim v0.8.0+q02` (Issue `#22`)** | Qualificação completa de Ancoragem de Work-Item & Custo por PR (`ADR-023`): `S1` Generic + **`BM-GENERIC-01` Pass@1 autônomo em 10,5 min** (`@sw-coordinator` acordado via Delta Watcher privado `[work_item=issue-1]` spawnou `i1-dev` com `--label work_item=issue-1 --label work_phase=build` abrindo PR `#2` com `Closes #1` + `6/6` pytest, e `i1-rev-1` cross-model com `pr_number=2` aprovando com `4/4` mutation probes mortos), `S5` (`INV-19` zero loop de eco + join real `usage`/`list --deleted` no host e dentro do container `--role baseline` como `USER scion`), `S6` (`HTTP 403` em `--role baseline`, `10/10` PT, `/opt/*` RO, `INV-18` `0` denials), `Q02-F1`–`Q02-F4` corrigidos e **6/6 suítes `S1`–`S6` `FRESH`**. |
+| **`Q-2026-12-03-03`** | **`cupim v0.8.0+q03` (Issue `#30`)** | Spike histórico do Plano Analítico BigQuery (`ADR-024`, posteriormente adiado para o roadmap na Wave 1A): `S6` + `INV-18` com `Q03-F1`..`Q03-F3` corrigidos (auditoria passou a contar status code `7`). |
+| **`Q-2026-12-03-04`** | **`cupim v0.8.0+q04` (L0–L3)** | Matriz completa em 2 topologias paralelas: `S1`–`S6` requalificadas com a auditoria `INV-18` corrigida, `BM-ADK-01` (Pass@1 em 1,6 min) e `BM-GENERIC-01` (Pass@1 em 14,6 min), 9 escapes corrigidos e `Q04-B-F3` (preset `cross-model` na mesma família Gemini) mapeado. |
 | **`Q-2026-12-04-05`** | **`cupim v0.8.0+q05` (ADR-025 Live)** | Prova live `cross-vendor` completa (`S1`–`S6` 6/6 `FRESH`) em 2 topologias paralelas compartilhando 1 projeto de Inferência persistente com Claude habilitado (`existing_inference_predict_role_id`): `BM-GENERIC-01` (Pass@1, 18,8 min, 8/8 mutantes mortos) e `BM-ADK-01` (Pass@1, 7,05 min, 4/4 mutantes mortos) com autores Google `gemini-4-neon-high` e revisores cegos Anthropic `claude-opus-5-5`, zero model IDs hardcoded, preflight `$0` de Claude no `doctor`, `INV-18` com `0` negações inesperadas e `Q05-F1`..`Q05-F3` corrigidos. |
-| **`Q-2026-12-04-06`** | **`cupim v0.8.0+q06` (ADR-026 Live)** | Qualificação `L2` de Token Budgets nativos do Scion e FinOps estimado (`S1` + `S6`, `6/6` `FRESH`): Stage 01 sem Billing Budget (`90` recursos, `0` diff, view aposentada HTTP `404`), auto-seeding do Hub (`5 -> 13`), ciclo completo Stage 03 (`H1` fail-closed + `--allow-missing-project-limits`, `If-Match` update, limpeza declarativa `M1` para `0`, isolamento de projeto irmão `consumed=0`), prova empírica de contabilização (`consumed=43564 == summable_tokens` com cache), BigQuery `MERGE` 2× idempotente (`0` duplicatas, `v_po_weekly_summary` HTTP `200`), `doctor --mode post-hub`, `INV-18` `0` negações e escape `Q06-F1` (`claude-haiku-4-5` auxiliar) corrigido. |
+| **`Q-2026-12-04-06`** | **`cupim v0.8.0+q06` (ADR-026 Live)** | Qualificação `L2` de Token Budgets nativos do Scion e FinOps estimado (`S1` + `S6`, `6/6` `FRESH`): Stage 01 sem Billing Budget (`90` recursos, `0` diff), auto-seeding do Hub (`5 -> 13`), ciclo completo Stage 03 (`H1` fail-closed + `--allow-missing-project-limits`, `If-Match` update, limpeza declarativa `M1` para `0`, isolamento de projeto irmão `consumed=0`), prova empírica de contabilização (`consumed=43564 == summable_tokens` com cache), `doctor --mode post-hub`, `INV-18` `0` negações e escape `Q06-F1` (`claude-haiku-4-5` auxiliar) corrigido. |
 
 A partir do **`ADR-022`**, o ledger evoluiu para o modelo **Schema v2** com pirâmide em 4 camadas (`L0` testes de domínio + cobertura, `L1` `scripts/ci-l1-smoke.sh` para containers e `scion` CLI a `$0`, `L2` smoke GCP direcionado, `L3` matriz completa + benchmarks Phase 2 em `canaries/benchmarks/tasks.yaml`) e matriz de frescor sobre as 6 suítes permanentes **`S1`–`S6`** com estado explícito `NOT_RUN`.
 

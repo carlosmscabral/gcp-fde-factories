@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Thin CLI entrypoint for per-Issue and per-PR Unit Economics reporting (ADR-023).
+"""Thin CLI entrypoint for basic per-Issue and per-PR cost estimation (ADR-023, ADR-026).
 
 Packaged into /opt/gcp-fde/pr_unit_economics.py inside core-gcp-fde/images/base.Dockerfile.
-Validates snapshot inputs (M7), resolves open/target PRs (H7), supports --since auto (M1),
-writes atomically without following symlinks (M8), and renders PR Markdown or quality_metrics (L2).
+Joins Scion native usage telemetry with the bundled Vertex AI public list-price rate card
+and prints JSON or a Markdown PR/Issue comment table without writing through symlinks.
 """
 from __future__ import annotations
 
@@ -22,19 +22,17 @@ if str(REPO_ROOT) not in sys.path:
 
 from scripts.lib.io_utils import safe_write_text_no_symlink
 from scripts.lib.kaizen_sources import collect_github_ci, default_run_cmd
-from scripts.lib.kaizen_unit_accumulator import resolve_auto_since
-from scripts.lib.kaizen_unit_economics import build_unit_economics
-from scripts.lib.kaizen_unit_economics_format import (
-    extract_benchmark_quality_metrics,
-    render_pr_unit_economics_markdown,
-    select_work_item,
-    to_verdict_tokenomics_summary,
-    validate_unit_economics_payload,
-)
 from scripts.lib.kaizen_usage import (
     collect_agent_model_usage,
     collect_agents_with_deleted,
     collect_github_prs_for_attribution,
+)
+from scripts.lib.pr_cost_estimate import (
+    build_unit_economics,
+    render_pr_unit_economics_markdown,
+    resolve_auto_since,
+    select_work_item,
+    validate_unit_economics_payload,
 )
 
 
@@ -47,8 +45,8 @@ def _default_snapshot_schema() -> pathlib.Path | None:
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    """Parses CLI flags for per-PR Unit Economics collection, Verdict summaries, and benchmarks."""
-    p = argparse.ArgumentParser(description="Compute or render zero-token PR Unit Economics (ADR-023).")
+    """Parses CLI flags for per-Issue and per-PR cost estimation."""
+    p = argparse.ArgumentParser(description="Compute or render zero-token PR/Issue cost estimates (public Vertex AI list prices).")
     p.add_argument("--snapshot", type=pathlib.Path, default=None, help="Existing Kaizen snapshot JSON path.")
     p.add_argument("--hub-url", default=os.environ.get("SCION_HUB_ENDPOINT", ""))
     p.add_argument("--project-id", default=os.environ.get("SCION_PROJECT_ID", ""))
@@ -59,19 +57,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--issue-number", type=int, default=None, help="GitHub Issue number to select.")
     p.add_argument("--pr-number", type=int, default=None, help="GitHub PR number to select.")
     p.add_argument("--out-json", type=pathlib.Path, default=None, help="Write full rollup or selected item JSON.")
-    p.add_argument("--out-verdict-summary", type=pathlib.Path, default=None, help="Write Verdict tokenomics_summary JSON.")
-    p.add_argument("--out-md", type=pathlib.Path, default=None, help="Write PR Unit Economics Markdown table.")
-    p.add_argument("--out-quality-metrics", type=pathlib.Path, default=None, help="Write Phase 2 quality_metrics JSON (L2).")
-    p.add_argument("--task-id", default="BM-GENERIC-01")
-    p.add_argument("--pass-at-1", action="store_true")
-    p.add_argument("--first-pass-rate", type=float, default=100.0)
-    p.add_argument("--verdict-level", default="offline-verified", choices=("offline-verified", "live-gcp-verified"))
-    p.add_argument("--wall-clock-min", type=float, default=None)
+    p.add_argument("--out-md", type=pathlib.Path, default=None, help="Write PR/Issue cost estimate Markdown table.")
     return p.parse_args(argv)
 
 
 def _load_or_collect(args: argparse.Namespace) -> tuple[dict[str, Any] | None, list[str]]:
-    """Loads and validates unit_economics from a snapshot or collects live Hub usage plus PR links."""
+    """Loads unit_economics from a snapshot or collects live Hub usage plus PR links."""
     if args.snapshot is not None:
         raw = json.loads(args.snapshot.read_text(encoding="utf-8"))
         if not isinstance(raw, dict):
@@ -101,7 +92,7 @@ def _load_or_collect(args: argparse.Namespace) -> tuple[dict[str, Any] | None, l
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Runs per-PR Unit Economics selection and writes requested JSON, Markdown, or benchmark artifacts."""
+    """Runs per-PR/Issue cost estimation and writes requested JSON or Markdown output."""
     args = parse_args(argv)
     try:
         ue, errors = _load_or_collect(args)
@@ -115,20 +106,15 @@ def main(argv: list[str] | None = None) -> int:
         if wants_single and selected is None:
             print("UNIT ECONOMICS MISS: no attributed work item matched the selector.", file=sys.stderr)
             return 2
-        if (args.out_verdict_summary or args.out_md or args.out_quality_metrics) and selected is None:
-            print("UNIT ECONOMICS ERROR: output flag requires --work-item, --issue-number, or --pr-number.", file=sys.stderr)
+        if args.out_md and selected is None:
+            print("UNIT ECONOMICS ERROR: --out-md requires --work-item, --issue-number, or --pr-number.", file=sys.stderr)
             return 2
-        if args.out_verdict_summary and selected is not None:
-            safe_write_text_no_symlink(args.out_verdict_summary, json.dumps(to_verdict_tokenomics_summary(selected), indent=2) + "\n")
         if args.out_md and selected is not None:
             safe_write_text_no_symlink(args.out_md, render_pr_unit_economics_markdown(selected, pricing_effective_date=str(ue.get("pricing_effective_date") or "")))
-        if args.out_quality_metrics and selected is not None:
-            qm = extract_benchmark_quality_metrics(ue, str(selected["work_item"]), task_id=args.task_id, pass_at_1=args.pass_at_1, first_pass_verdict_rate_pct=args.first_pass_rate, verdict_level=args.verdict_level, wall_clock_min=args.wall_clock_min)
-            safe_write_text_no_symlink(args.out_quality_metrics, json.dumps(qm, indent=2) + "\n")
         rendered = json.dumps(selected if selected is not None else ue, indent=2) + "\n"
         if args.out_json:
             safe_write_text_no_symlink(args.out_json, rendered)
-        elif not (args.out_md or args.out_verdict_summary or args.out_quality_metrics):
+        elif not args.out_md:
             print(rendered, end="")
         return 0
     except (OSError, ValueError, KeyError, json.JSONDecodeError) as exc:

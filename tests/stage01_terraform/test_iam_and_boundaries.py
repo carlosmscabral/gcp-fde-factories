@@ -43,8 +43,8 @@ def test_stage01_iam_least_privilege_and_zero_pii_guards() -> None:
     assert len(adk_dep_blocks) == 1
     assert "storage.objects." not in adk_dep_blocks[0]
 
-    # KZ-10: kaizen_viewer must be included in assignable_sa_map so Hub can impersonate it when enabled.
-    assert "kaizen_viewer" in code_only
+    # W1-2b: kaizen_viewer SA and enable_kaizen_gcp_obs toggle are removed (zero-token Kaizen uses worker SA).
+    assert "kaizen_viewer" not in code_only
 
 
 @pytest.mark.regression("HC-01")
@@ -285,7 +285,6 @@ def test_coordinator_sa_split_preserves_least_privilege_and_blocks_worker_escala
         "coordinator_act_as_worker",
         "coordinator_act_as_deployer",
         "coordinator_act_as_evaluator",
-        "coordinator_act_as_kaizen",
     ):
         assert f'resource "google_service_account_iam_member" "{expected}"' in code_only
 
@@ -294,7 +293,7 @@ def test_coordinator_sa_split_preserves_least_privilege_and_blocks_worker_escala
         blk for blk in sa_blocks
         if "google_service_account.coordinator.email" in blk and "hub_mint_coordinator" not in blk
     ]
-    assert len(coord_member_blocks) == 4
+    assert len(coord_member_blocks) == 3
     for blk in coord_member_blocks:
         assert 'role               = "roles/iam.serviceAccountUser"' in blk
         assert "serviceAccountTokenCreator" not in blk

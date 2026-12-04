@@ -14,9 +14,9 @@ Finally, live qualification (`HC-11` and `HC-12`) proved that HTTP `200` foregro
 
 ## Decision
 
-1. **Provision a dedicated `coordinator` Service Account with a strict 4-SA delegation boundary:**
+1. **Provision a dedicated `coordinator` Service Account with a strict 3-SA delegation boundary:**
    - Stage 01 (`deploy/01-landing-zone/iam.tf`) provisions `<prefix>-coordinator@<inference_project_id>` and grants the Scion Hub `roles/iam.serviceAccountTokenCreator` on it.
-   - Stage 01 grants `coordinator` `roles/iam.serviceAccountUser` strictly on `{worker, deployer, sandbox_evaluator, kaizen}` (`worker`, `sandbox_deployer`, `sandbox_evaluator`, `kaizen_viewer`).
+   - Stage 01 grants `coordinator` `roles/iam.serviceAccountUser` strictly on `{worker, sandbox_deployer, sandbox_evaluator}` (`kaizen_viewer` was retired in Wave 1A).
    - Stage 01 never grants `coordinator` `roles/iam.serviceAccountUser` on `sandbox_janitor`, `release_builder`, or `sandbox_builder`.
    - Accepted residual risk: `coordinator` delegates to `sandbox_deployer` during autonomous waves, so Stage 01 isolates `sandbox_deployer` from `hub_project_id` Artifact Registry writes.
 2. **Isolate PR and custom image builds via `sandbox_builder` and `sandbox_images` AR (`costela H3`):**

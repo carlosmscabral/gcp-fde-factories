@@ -307,32 +307,10 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "enabled": { "type": "boolean", "default": false },
+        "enabled": { "type": "boolean", "default": true },
         "schedule_cron": { "type": "string", "default": "0 0 * * *" },
         "time_zone": { "type": "string", "default": "America/Sao_Paulo" },
-        "coordinator_agent": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,63}$" },
-        "enable_gcp_obs": { "type": "boolean", "default": false }
-      }
-    },
-    "analytics": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "enabled": { "type": "boolean", "default": false },
-        "dataset_id": { "type": "string", "pattern": "^[A-Za-z0-9_]{1,1024}$", "default": "factory_analytics" },
-        "location": { "type": "string", "pattern": "^[A-Za-z0-9-]{0,32}$", "default": "" },
-        "partition_expiration_days": { "type": "integer", "minimum": 0, "maximum": 3650, "default": 365 },
-        "kms_key_name": {
-          "type": "string",
-          "pattern": "^(|projects/[a-z0-9-]+/locations/[a-z0-9-]+/keyRings/[^/\\s\"']+/cryptoKeys/[^/\\s\"']+)$",
-          "default": ""
-        },
-        "viewer_members": {
-          "type": "array",
-          "items": { "type": "string", "pattern": "^(user|group|serviceAccount|domain):[^\\s<>]+$" },
-          "default": []
-        },
-        "force_destroy": { "type": "boolean", "default": false }
+        "coordinator_agent": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,63}$" }
       }
     },
     "intake": {

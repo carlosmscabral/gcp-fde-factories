@@ -23,10 +23,9 @@ if str(REPO_ROOT) not in sys.path:
 from scripts.lib.dockerfile_recipes import validate_customer_dockerfile
 from scripts.lib.io_utils import load_yaml
 from scripts.lib.model_routing import describe_spawn_routing
-from scripts.lib.onboard_emitter import check_readiness, emit_layer3_overlay
+from scripts.lib.onboard_emitter import emit_layer3_overlay
 from scripts.lib.onboard_factory_v2 import check_v2_readiness, validate_factory_repo
 from scripts.lib.onboard_git_ops import open_onboarding_pr
-from scripts.lib.onboard_kp import check_knowledge_plane
 from scripts.lib.onboard_questions import build_draft_profile
 from scripts.lib.onboard_scanner import detect_repo_drift, scan_repository_facts
 from scripts.lib.onboard_summary import (
@@ -70,7 +69,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p_scan.add_argument("--pack", choices=("adk", "gecx", "generic"), default=None)
     p_scan.add_argument("--track", choices=("express", "complete"), default="complete", help="Deprecated alias; 2-block interview is unified.")
     p_scan.add_argument("--roster-preset", choices=("lean", "full"), default="lean", help="Default 5-role lean preset or full agent-team SEP roster.")
-    p_scan.add_argument("--format", choices=("v2", "v1"), default="v2", help="Draft schema format (v2=.factory/factory.yaml default, v1=legacy).")
     p_scan.add_argument("--emit-draft", type=pathlib.Path, default=None)
     p_scan.add_argument("--config", type=pathlib.Path, default=None, help="Explicit factory.yaml path for --drift.")
     p_scan.add_argument("--drift", action="store_true")
@@ -118,7 +116,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p_emit.add_argument("--pr", action="store_true", help="Commit emitted files on a branch, push origin, and open a PR via gh.")
     p_emit.add_argument("--acknowledge-workspace-hazards", action="store_true", help="Confirm untrusted workspace hooks/MCP were reviewed and neutralized.")
     p_emit.add_argument("--json", action="store_true", help="Emit JSON output (default behavior).")
-    p_emit.add_argument("--schema", type=pathlib.Path, default=REPO_ROOT / "schemas" / "factory-profile.schema.json")
+    p_emit.add_argument("--schema", type=pathlib.Path, default=REPO_ROOT / "schemas" / "factory.schema.json")
 
     p_wiz = sub.add_parser("wizard", help="Interactive TUI wizard composing scan, Blueprint Summary, diff preview, and emit.")
     p_wiz.add_argument("--repo", type=pathlib.Path, required=True)
@@ -135,11 +133,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p_wiz.add_argument("--pr", action="store_true", help="Open onboarding PR when used with --yes.")
     p_wiz.add_argument("--yes", action="store_true", help="Accept inferred defaults without interactive prompts (aborts on blocking hazards).")
     p_wiz.add_argument("--no-color", action="store_true")
-    p_wiz.add_argument("--schema", type=pathlib.Path, default=REPO_ROOT / "schemas" / "factory-profile.schema.json")
-
-    p_kp = sub.add_parser("kp-check")
-    p_kp.add_argument("--repo", type=pathlib.Path, required=True)
-    p_kp.add_argument("--json", action="store_true", help="Emit JSON output (default behavior).")
+    p_wiz.add_argument("--schema", type=pathlib.Path, default=REPO_ROOT / "schemas" / "factory.schema.json")
 
     p_val = sub.add_parser("validate-dockerfile")
     p_val.add_argument("--dockerfile", type=pathlib.Path, required=True)
@@ -182,13 +176,6 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(report, indent=2))
             return 0 if report["ok"] else 1
 
-        if args.cmd == "kp-check":
-            if not args.repo.is_dir():
-                raise ValueError(f"Repository directory does not exist: {args.repo}")
-            report = check_knowledge_plane(args.repo)
-            print(json.dumps(report, indent=2))
-            return 0 if report["ok"] else 1
-
         if args.cmd == "scan":
             if not args.repo.is_dir():
                 raise ValueError(f"Repository directory does not exist: {args.repo}")
@@ -210,7 +197,6 @@ def main(argv: list[str] | None = None) -> int:
                     pack=args.pack,
                     track=args.track,
                     roster_preset=args.roster_preset,
-                    schema_version="2" if args.format == "v2" else "1",
                 )
                 args.emit_draft.parent.mkdir(parents=True, exist_ok=True)
                 args.emit_draft.write_text(yaml.safe_dump(draft, sort_keys=False), encoding="utf-8")
@@ -271,11 +257,8 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         if args.cmd == "check":
-            is_v2 = str(profile.get("schema_version") or "1") == "2"
-            schema_path = args.schema or (
-                REPO_ROOT / "schemas" / ("factory.schema.json" if is_v2 else "factory-profile.schema.json")
-            )
-            report = check_v2_readiness(profile, schema_path) if is_v2 else check_readiness(profile, schema_path)
+            schema_path = args.schema or (REPO_ROOT / "schemas" / "factory.schema.json")
+            report = check_v2_readiness(profile, schema_path)
             print(json.dumps(report, indent=2))
             return 0 if report["ready"] else 1
 

@@ -123,8 +123,6 @@ def discover_factory_configs(repo: pathlib.Path, explicit_config: pathlib.Path |
     ) if (repo / ".factory").is_dir() else []
     if siblings:
         return siblings
-    if (repo / ".factory" / "factory-profile.yaml").is_file():
-        return [assert_read_path_inside_repo(repo, repo / ".factory" / "factory-profile.yaml")]
     return [repo / ".factory" / "factory.yaml"]
 
 
@@ -166,57 +164,13 @@ def _check_monorepo_sibling_collisions(repo: pathlib.Path) -> list[str]:
     return errors
 
 
-def check_readiness(profile: dict[str, Any], schema_path: pathlib.Path) -> dict[str, Any]:
-    """Evaluates whether an onboarding profile passes the deterministic Readiness Gate."""
-    issues = validate_against_schema(profile, schema_path)
-    warnings: list[str] = []
-
-    if not issues:
-        cmds = profile.get("commands", {})
-        if "configure lint command" in str(cmds.get("lint", "")):
-            issues.append("commands.lint still contains the placeholder value. Confirm the real lint command.")
-        if not str(cmds.get("test", "")).strip():
-            issues.append("commands.test must not be empty. Confirm the canonical test command.")
-
-        if profile.get("pack") == "generic":
-            dt = str(profile.get("deploy_target") or "")
-            if not dt:
-                issues.append("Pack 'generic' requires an explicit 'deploy_target' (cloud-run, gke, custom, or none).")
-            elif dt in ("agent-engine", "ces"):
-                issues.append(f"Pack 'generic' does not support deploy_target '{dt}'. Use cloud-run, gke, custom, or none.")
-
-        roster = profile.get("roster") or {}
-        if int(roster.get("max_wip") or 0) >= 4 and int(roster.get("reviewer_replicas") or 1) < 2:
-            warnings.append("roster.max_wip >= 4 with reviewer_replicas < 2 may bottleneck PR reviews. Set reviewer_replicas: 2.")
-
-        if profile.get("track") == "complete":
-            if len(str(profile.get("mission", "")).strip()) < 10:
-                issues.append("Complete track requires a non-empty 'mission' (>= 10 chars) confirmed by the PO.")
-            if not profile.get("non_goals"):
-                issues.append("Complete track requires at least one entry in 'non_goals'.")
-            if not profile.get("requirements"):
-                issues.append("Complete track requires at least one REQ-NNN entry in 'requirements'.")
-            if not profile.get("invariants"):
-                issues.append("Complete track requires at least one verifiable entry in 'invariants'.")
-            pyr = profile.get("evaluation_pyramid") or {}
-            needs_l2 = profile.get("deploy_target") != "none"
-            if not pyr.get("l1_offline") or (needs_l2 and not pyr.get("l2_sandbox")):
-                issues.append(
-                    "Complete track requires 'evaluation_pyramid' with 'l1_offline' (and 'l2_sandbox' when deploy_target != none)."
-                )
-            if profile.get("pack") == "generic" and needs_l2 and not str(cmds.get("e2e") or "").strip():
-                issues.append("Pack 'generic' on complete track with deploy_target != none requires a non-empty commands.e2e.")
-
-    return {"ready": len(issues) == 0, "missing_or_weak": issues, "warnings": warnings}
-
-
 def _validate_single_config(
     repo: pathlib.Path,
     cfg_path: pathlib.Path,
     sdir: pathlib.Path,
     strict_dockerfile: bool,
 ) -> tuple[str, list[str], list[str]]:
-    """Validates one factory config file, its links, REQ traceability, and Dockerfile."""
+    """Validates one factory.yaml config file, its links, REQ traceability, and Dockerfile."""
     errors: list[str] = []
     warnings: list[str] = []
     if not cfg_path.is_file():
@@ -226,11 +180,13 @@ def _validate_single_config(
     if not isinstance(raw, dict):
         return "2", [f"{cfg_path} must contain a YAML mapping."], warnings
 
-    ver = str(raw.get("schema_version") or "1")
-    if ver == "2":
-        gate = check_v2_readiness(raw, sdir / "factory.schema.json")
-    else:
-        gate = check_readiness(raw, sdir / "factory-profile.schema.json")
+    ver = str(raw.get("schema_version") or "")
+    if ver != "2":
+        return ver or "unknown", [
+            f"{cfg_path} declares unsupported schema_version '{ver or 'missing'}'. "
+            "Only schema_version '2' (.factory/factory.yaml) is supported."
+        ], warnings
+    gate = check_v2_readiness(raw, sdir / "factory.schema.json")
     errors.extend(gate["missing_or_weak"])
     warnings.extend(gate["warnings"])
     if errors:

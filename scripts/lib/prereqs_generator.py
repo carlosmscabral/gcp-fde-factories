@@ -9,7 +9,6 @@ import pathlib
 from typing import Any
 
 from scripts.lib.gcp_org_policies import filter_applicable_org_policies
-from scripts.lib.prereqs_bq import build_bq_prereqs_context
 from scripts.lib.prereqs_tfvars import (
     default_prefix,
     parse_github_slug,
@@ -110,7 +109,7 @@ def generate_prereqs_plan(
     hub_project_id: str = "", inference_project_id: str = "", sandbox_project_id: str = "",
     region: str = "us-central1", zone: str = "", name_prefix: str = "", create_custom_vpc: bool = True,
     enable_delta_watcher: bool | None = None, enable_scheduled_janitor: bool | None = None,
-    enable_github_wif: bool | None = None, enable_bigquery_analytics: bool | None = None,
+    enable_github_wif: bool | None = None,
     github_repo: str = "", live_probe: dict[str, Any] | None = None, strict_project_ids: bool = True,
 ) -> dict[str, Any]:
     """Builds a complete least-privilege GCP prerequisite plan from Terraform and a factory profile."""
@@ -123,8 +122,6 @@ def generate_prereqs_plan(
     harnesses = profile.get("harnesses") if isinstance(profile.get("harnesses"), dict) else {}
     claude_enabled = bool(harnesses.get("claude_model_garden_enabled", False)) or diversity == "cross-vendor"
     intake = profile.get("intake") if isinstance(profile.get("intake"), dict) else {}
-    kaizen = profile.get("kaizen") if isinstance(profile.get("kaizen"), dict) else {}
-    analytics_cfg = profile.get("analytics") if isinstance(profile.get("analytics"), dict) else {}
     hub_cfg = profile.get("hub") if isinstance(profile.get("hub"), dict) else {}
     finops_cfg = profile.get("finops") if isinstance(profile.get("finops"), dict) else {}
     ci_cfg = profile.get("ci") if isinstance(profile.get("ci"), dict) else {}
@@ -157,11 +154,6 @@ def generate_prereqs_plan(
             ignored_flags.append("enable_scheduled_janitor ignored because sandbox is disabled.")
 
     probe = _detect_live_probe_overrides(live_probe)
-    kaizen_obs_enabled = bool(kaizen.get("enable_gcp_obs", False))
-    bq_flags, bq_plan, bq_triggers, bq_opt_vars = build_bq_prereqs_context(
-        analytics_cfg, enable_override=enable_bigquery_analytics, clean_region=clean_region,
-        eff_prefix=eff_prefix, kaizen_obs_enabled=kaizen_obs_enabled, probe=probe,
-    )
     gecx_on = enable_sandbox and pack == "gecx"
     adk_on = enable_sandbox and pack == "adk"
     generic_on = enable_sandbox and pack == "generic" and deploy_target != "none"
@@ -169,10 +161,9 @@ def generate_prereqs_plan(
     flags: dict[str, Any] = {
         "enable_sandbox_project": enable_sandbox, "packs": enabled_packs,
         "enable_gecx_sandbox_roles": gecx_on, "enable_adk_sandbox_roles": adk_on, "enable_generic_sandbox_roles": generic_on,
-        "enable_kaizen_gcp_obs": kaizen_obs_enabled,
         "enable_github_wif": bool(wif_req and enable_sandbox), "enable_delta_watcher": dw_enabled,
         "enable_scheduled_janitor": bool(eff_janitor_req and enable_sandbox),
-        "enable_agent_engine_re_ar_reader": False, "create_custom_vpc": create_custom_vpc, **bq_flags,
+        "enable_agent_engine_re_ar_reader": False, "create_custom_vpc": create_custom_vpc,
         "staging_bucket_location": clean_region if probe["locations_enforced"] else "US",
         "staging_bucket_kms_key_name": "<KMS_KEY_NAME>" if probe["cmek_enforced"] else "",
         "delta_watcher_token_secret_id": "delta-watcher-github-token" if dw_enabled else "",
@@ -196,7 +187,7 @@ def generate_prereqs_plan(
         if inc:
             roles.append(role)
 
-    triggers = {eff_runtime.replace("-", "_")} | bq_triggers
+    triggers = {eff_runtime.replace("-", "_")}
     if cross_project:
         triggers.add("cross_project")
     if flags["enable_github_wif"]:
@@ -211,7 +202,7 @@ def generate_prereqs_plan(
     ]
     if pack == "generic" and clean_region != "us-central1":
         req_vars.append("GENERIC_SANDBOX_REGION")
-    opt_vars = ([f"{var_pfx}_FACTORY_CONFIG"] if mono_cfg.get("enabled") else []) + bq_opt_vars
+    opt_vars = [f"{var_pfx}_FACTORY_CONFIG"] if mono_cfg.get("enabled") else []
     github_ci = {
         "enabled": flags["enable_github_wif"], "repository": clean_gh_repo, "required_variables": req_vars,
         "optional_variables": opt_vars,
@@ -229,7 +220,7 @@ def generate_prereqs_plan(
         },
         "stage01_toggles": flags, "apis_by_project": _resolve_apis(catalog["apis"], flags),
         "service_accounts": sas, "custom_roles": roles, "org_policies": filter_applicable_org_policies(triggers),
-        "probe_overrides": probe, "bigquery_analytics": bq_plan,
+        "probe_overrides": probe,
         "finops_and_licensing": {"model_garden_partner_opt_in": claude_enabled, "gemini_enterprise_license": enable_sandbox and pack == "adk", "native_token_budgets_guidance": True, "tpm_quota_guidance": True},
         "github_ci": github_ci if flags["enable_github_wif"] else None,
         "ignored_flags": ignored_flags, "warnings": warnings,

@@ -4,7 +4,7 @@
 # Passes --setting-sources user and --strict-mcp-config so Claude keeps Scion's ~/.claude/settings.json
 # sciontool hooks while ignoring untrusted repo .claude/settings*.json and .mcp.json (CVE-2025-59536/CVE-2026-21852).
 # Prerequisite: enable Anthropic Claude manually in Vertex AI Model Garden on inference_project_id
-# and set harnesses.claude_model_garden_enabled: true in .factory/hub-project.yaml.
+# and set harnesses.claude_model_garden_enabled: true in .factory/factory.yaml.
 schema_version: "1"
 name: claude-vertex
 harness: claude
