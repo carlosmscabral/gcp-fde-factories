@@ -45,7 +45,7 @@ def test_generic_pack_release_kit_and_template_composition(tmp_path: pathlib.Pat
 
     assert manifest["pack"] == "generic"
     assert manifest["pack_prefix"] == "sw"
-    assert manifest["pack_version"] == "0.8.0"
+    assert manifest["pack_version"] == "0.9.0"
     assert manifest["external_uris_remaining"] == 0
     assert "generic-runtime" in manifest["images"]
     assert set(manifest["harness_configs"]) == {"sw-claude-vertex", "sw-antigravity-vertex"}

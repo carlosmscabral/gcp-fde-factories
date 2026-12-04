@@ -1,7 +1,7 @@
 # Lean runtime container layer for packs/generic (sw-*).
 # Extends core-gcp-fde-base without ADK or CES dependencies. Customer repositories add exact
 # language runtimes (Node, Go, Rust, Java, Nx, Playwright) via .factory/Dockerfile.customer.
-ARG CORE_BASE_IMAGE=core-gcp-fde-base:0.8.0
+ARG CORE_BASE_IMAGE=core-gcp-fde-base:0.9.0
 FROM ${CORE_BASE_IMAGE}
 
 USER root

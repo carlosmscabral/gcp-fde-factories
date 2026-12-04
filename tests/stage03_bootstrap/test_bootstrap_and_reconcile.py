@@ -567,7 +567,7 @@ def test_h1_h2_h3_m7_stage03_contract_fail_closed_idempotency_and_core_version(t
 
     kit_dir = tmp_path / "generic-kit"
     manifest = build_release_kit(REPO_ROOT, REPO_ROOT / "packs/generic", kit_dir)
-    assert manifest["core_version"] == "0.8.0"
+    assert manifest["core_version"] == "0.9.0"
 
     lz = tmp_path / "lz.json"
     lz.write_text(
@@ -586,7 +586,7 @@ def test_h1_h2_h3_m7_stage03_contract_fail_closed_idempotency_and_core_version(t
         capture_output=True, text=True, check=False,
     )
     assert dry.returncode == 0, dry.stderr
-    assert "_CORE_VERSION=0.8.0" in dry.stdout
+    assert "_CORE_VERSION=0.9.0" in dry.stdout
 
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()

@@ -49,7 +49,7 @@ PACK_NAME="$(jq -re '.pack' "$KIT_DIR/manifest.json")"
 PACK_PREFIX="$(jq -re '.pack_prefix // .pack' "$KIT_DIR/manifest.json")"
 PACK_VERSION="$(jq -re '.pack_version' "$KIT_DIR/manifest.json")"
 if [[ -z "$CORE_VERSION" ]]; then
-  CORE_VERSION="$(jq -r '.core_version // "0.8.0"' "$KIT_DIR/manifest.json")"
+  CORE_VERSION="$(jq -r '.core_version // "0.9.0"' "$KIT_DIR/manifest.json")"
 fi
 PACK_DOCKERFILE="packs/${PACK_NAME}/Dockerfile"
 if [[ ! -f "$KIT_DIR/$PACK_DOCKERFILE" ]]; then

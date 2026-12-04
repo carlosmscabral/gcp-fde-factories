@@ -1,7 +1,7 @@
 # Runtime container layer for packs/adk (ADK 2.15.0 + google-agents-cli 1.16.0 + Gemini Enterprise export).
 # Pins verified co-installable via `uv pip compile --python-version 3.12`.
 # Keeps /opt/gcp-fde and /opt/adk-factory root-owned (0555/0444) so agent containers cannot tamper with gates.
-ARG CORE_BASE_IMAGE=core-gcp-fde-base:0.8.0
+ARG CORE_BASE_IMAGE=core-gcp-fde-base:0.9.0
 FROM ${CORE_BASE_IMAGE}
 
 USER root
