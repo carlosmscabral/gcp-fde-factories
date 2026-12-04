@@ -15,6 +15,7 @@ from scripts.lib.io_utils import load_yaml
 from scripts.lib.model_routing import build_default_harnesses_and_routing
 from scripts.lib.onboard_roles import (
     PACK_DEFAULT_VERSIONS,
+    default_pack_version,
     propose_roles,
     recommend_pack,
 )
@@ -174,7 +175,7 @@ def build_draft_profile(
     """Builds a pre-filled unified factory.yaml (v2) draft from static scan facts for PO confirmation."""
     rec = recommend_pack(scan_facts)
     chosen_pack = pack or rec["pack"]
-    version = pack_version or PACK_DEFAULT_VERSIONS.get(chosen_pack, "0.6.0")
+    version = pack_version or default_pack_version(chosen_pack)
     repo_name = pathlib.Path(str(scan_facts.get("repo_path") or "app-factory")).name
     slug = _sanitize_slug(repo_name)
 

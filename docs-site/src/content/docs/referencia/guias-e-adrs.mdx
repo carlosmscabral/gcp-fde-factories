@@ -14,8 +14,8 @@ import { CardGrid, LinkCard } from '@astrojs/starlight/components';
     href="/gcp-fde-factories/interactive/gcp-factory-architectures.html"
   />
   <LinkCard
-    title="Dashboard de Qualificação & Matriz S1–S6 (HC-01–HC-16 & Q-01–Q-02)"
-    description="Pirâmide L0–L3, matriz de frescor 6/6 FRESH das suítes S1–S6, benchmarks Fase 2 (BM-ADK-01 & BM-GENERIC-01 Pass@1) e 18 campanhas live no GCP com teardown a $0."
+    title="Dashboard de Qualificação & Matriz S1–S6 (HC-01–HC-16 & Q-01–Q-05)"
+    description="Pirâmide L0–L3, matriz de frescor 6/6 FRESH das suítes S1–S6, benchmarks Fase 2 (BM-ADK-01 & BM-GENERIC-01 Pass@1 cross-vendor Gemini + Claude Opus 5.5) e 21 campanhas live no GCP com teardown a $0."
     href="/gcp-fde-factories/interactive/hillclimbing-dashboard.html"
   />
 </CardGrid>
@@ -38,4 +38,4 @@ import { CardGrid, LinkCard } from '@astrojs/starlight/components';
   - `ADR-001`–`ADR-005`: 4 camadas & vendoring, deploy em 3 estágios, Split-SA Zero-PII, Release Kits offline e Verdict Gate anti-falsificação.
   - `ADR-006`–`ADR-010`: Roteamento Vertex AI semântico, Kaizen closed-loop, onboarding brownfield, ADK Dockerfile-first e hardening do Scion.
   - `ADR-011`–`ADR-015`: Clean-room público, Hillclimbing live, ADC quota cross-project (`GOOGLE_CLOUD_QUOTA_PROJECT`), `agents-cli` nativo e validadores de contrato.
-  - `ADR-016`–`ADR-025`: `packs/generic` & Knowledge Plane, delegação Coordinator SA + Sandbox Builder, External Delta Watcher (`M3.7`), Wave 2 `factory.yaml` / multi-fábrica, lockdown CVE de containers, Tokenomics + Scheduled Janitor, Pirâmide `L0`–`L3` + Matriz `S1`–`S6` (`ADR-022`), Ancoragem em Work-Item & Tokenomics por PR (`ADR-023`) Plano Analítico BigQuery opt-in com SA escritora dedicada (`ADR-024`) e viés `cross-vendor` (zero hardcode de modelos) com gate fail-closed de família de modelo e preflight `$0` de Claude (`ADR-025`).
+  - `ADR-016`–`ADR-025`: `packs/generic` & Knowledge Plane, delegação Coordinator SA + Sandbox Builder, External Delta Watcher (`M3.7`), Wave 2 `factory.yaml` / multi-fábrica, lockdown CVE de containers, Tokenomics + Scheduled Janitor, Pirâmide `L0`–`L3` + Matriz `S1`–`S6` (`ADR-022`), Ancoragem em Work-Item & Tokenomics por PR (`ADR-023`), Plano Analítico BigQuery opt-in com SA escritora dedicada (`ADR-024`) e viés `cross-vendor` (zero hardcode de modelos) com gate fail-closed de família de modelo e preflight `$0` de Claude (`ADR-025`).

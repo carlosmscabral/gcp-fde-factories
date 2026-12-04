@@ -47,9 +47,10 @@ models:
       large: claude-opus-5-5
       extra-large: claude-fable-5-1
 canary:
-  run_id: Q-2026-12-03-01
-  date_brt: '2026-12-03'
-  notes: Live GCP qualification Q-01 (Ledger v2, scion v0.4.0-preview.5) verified S3
-    GECX CES v1beta runSession + GOLDEN evaluationRuns + split-SA 403 + independent
-    Verdict PASS + Janitor sweep to 0, S4 HA GKE 1.36.4 WI/Filestore CSI, S6 8/8 403
-    & PT + INV-18 0 denials, and $0 teardown (6/6 suites FRESH).
+  run_id: Q-2026-12-04-05
+  date_brt: '2026-12-04'
+  notes: Live GCP qualification Q-05 (Ledger v2, scion v0.4.0-preview.5, ADR-025)
+    verified live cross-vendor reviews (Gemini 4 Neon + Claude Opus 5.5) on shared
+    persistent Inference, S3 GECX CES v1beta + GOLDEN 1/1 + Q04-A-F1 + Janitor 0,
+    S4 HA GKE 1.36.4 WI/Filestore CSI, S6 18/18 403 & PT + INV-18 0 denials, and
+    $0 teardown (6/6 suites FRESH).

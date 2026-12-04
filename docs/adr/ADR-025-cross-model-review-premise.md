@@ -40,7 +40,7 @@ Hardcoding concrete model strings inside presets or customer `.factory/` files w
 
 ## Live Qualification
 
-Q-04 (`Q-2026-12-03-04`) found `Q04-B-F3` live on `scion v0.4.0-preview.5`. Q-05 checks `cross-vendor` (Gemini writes, Claude on Vertex reviews) and `cross-model` live on a shared persistent Inference project using charter section 8.2.
+Q-04 (`Q-2026-12-03-04`) found `Q04-B-F3` live on `scion v0.4.0-preview.5`. Q-05 (`Q-2026-12-04-05`) checked `cross-vendor` live on both `BM-GENERIC-01` (Pass@1, 18.8 min) and `BM-ADK-01` (Pass@1, 7.05 min). Google `gemini-4-neon-high` wrote both PRs, and Anthropic `claude-opus-5-5` reviewed both blind on a shared persistent Inference project with zero hardcoded model IDs. Both topologies passed `fde-factory doctor` at `$0`, negative collision gates, `INV-18` with `0` unexpected denials, and `$0` teardown. Q-05 also fixed `Q05-F1` in `scripts/lib/doctor_gcp.py` for reused `existing_inference_predict_role_id`.
 
 ## Enforcement
 
