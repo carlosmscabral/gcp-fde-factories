@@ -1,6 +1,8 @@
 # Vertex AI predict-only custom roles, Coordinator orchestration IAM, and Inference project bindings.
 
 resource "google_project_iam_custom_role" "inference_vertex_predict" {
+  count = !(length(trimspace(var.existing_inference_predict_role_id)) > 0) ? 1 : 0
+
   project     = var.inference_project_id
   role_id     = "vertexInferencePredict"
   title       = "Factory Vertex AI Predict-Only"
@@ -10,6 +12,14 @@ resource "google_project_iam_custom_role" "inference_vertex_predict" {
   ]
 
   depends_on = [google_project_service.enabled]
+}
+
+locals {
+  inference_vertex_predict_role_id = (
+    length(trimspace(var.existing_inference_predict_role_id)) > 0
+    ? "projects/${var.inference_project_id}/roles/${trimspace(var.existing_inference_predict_role_id)}"
+    : google_project_iam_custom_role.inference_vertex_predict[0].id
+  )
 }
 
 # Explicit predict-only Vertex AI role for Sandbox Evaluator when sandbox_project_id differs from inference_project_id.
@@ -36,7 +46,7 @@ resource "google_project_iam_custom_role" "sandbox_evaluator_predict" {
 
 resource "google_project_iam_member" "coordinator_vertex_predict" {
   project = var.inference_project_id
-  role    = google_project_iam_custom_role.inference_vertex_predict.id
+  role    = local.inference_vertex_predict_role_id
   member  = "serviceAccount:${google_service_account.coordinator.email}"
 }
 
@@ -92,7 +102,7 @@ resource "google_service_account_iam_member" "coordinator_act_as_kaizen" {
 
 resource "google_project_iam_member" "worker_vertex_predict" {
   project = var.inference_project_id
-  role    = google_project_iam_custom_role.inference_vertex_predict.id
+  role    = local.inference_vertex_predict_role_id
   member  = "serviceAccount:${google_service_account.worker.email}"
 }
 
@@ -100,7 +110,7 @@ resource "google_project_iam_member" "deployer_inference_vertex_predict" {
   count = var.enable_sandbox_project ? 1 : 0
 
   project = var.inference_project_id
-  role    = google_project_iam_custom_role.inference_vertex_predict.id
+  role    = local.inference_vertex_predict_role_id
   member  = "serviceAccount:${google_service_account.sandbox_deployer[0].email}"
 }
 
@@ -108,7 +118,7 @@ resource "google_project_iam_member" "evaluator_inference_vertex_predict" {
   count = var.enable_sandbox_project ? 1 : 0
 
   project = var.inference_project_id
-  role    = google_project_iam_custom_role.inference_vertex_predict.id
+  role    = local.inference_vertex_predict_role_id
   member  = "serviceAccount:${google_service_account.sandbox_evaluator[0].email}"
 }
 

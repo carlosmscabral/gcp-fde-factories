@@ -27,6 +27,7 @@ from scripts.lib.silent_403 import (  # noqa: E402
     fetch_project_denial_entries,
     is_gke_platform_denial,
     split_probe_findings,
+    split_scoped_principals,
 )
 
 __all__ = ["DEFAULT_INTENTIONAL_PROBE_EXCLUSIONS", "SILENT_DENIAL_PATTERNS", "classify_log_entries", "fetch_project_denial_entries", "main"]
@@ -54,6 +55,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=[],
         help="Principal email substring of a declared negative probe. Its denials are reported separately, never hidden.",
     )
+    parser.add_argument(
+        "--principal-filter",
+        action="append",
+        default=[],
+        help="Optional principal substring scoping a shared persistent project (for example q05-). Unmatched principals are reported under other_principal_denials.",
+    )
     return parser.parse_args(argv)
 
 
@@ -63,11 +70,14 @@ def main(argv: list[str] | None = None) -> int:
     since = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=args.since_minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")
     token = _resolve_token(args.gcloud_config)
     allowlist = DEFAULT_INTENTIONAL_PROBE_EXCLUSIONS + tuple(args.allowlist)
-    report: dict[str, Any] = {"since_utc": since, "projects": {}, "total_unexpected_denials": 0, "total_intentional_probe_denials": 0,
-                              "total_gke_platform_denials": 0}
+    report: dict[str, Any] = {
+        "since_utc": since, "projects": {}, "total_unexpected_denials": 0,
+        "total_intentional_probe_denials": 0, "total_gke_platform_denials": 0, "total_other_principal_denials": 0,
+    }
     for proj in args.projects:
         raw = fetch_project_denial_entries(proj, since, token)
-        unexpected, probes = split_probe_findings(classify_log_entries(raw, allowlist_substrings=allowlist), tuple(args.probe_principal))
+        unexpected_all, probes = split_probe_findings(classify_log_entries(raw, allowlist_substrings=allowlist), tuple(args.probe_principal))
+        unexpected, other = split_scoped_principals(unexpected_all, tuple(args.principal_filter))
         # GKE-managed bootstrap RBAC denials are counted, never hidden, and never block INV-18 (Q04-A-F4).
         platform = sum(1 for entry in raw if is_gke_platform_denial(entry))
         report["projects"][proj] = {
@@ -75,12 +85,14 @@ def main(argv: list[str] | None = None) -> int:
             "unexpected_denials": len(unexpected),
             "intentional_probe_denials": len(probes),
             "gke_platform_denials": platform,
+            "other_principal_denials": len(other),
             "findings": unexpected,
             "probe_findings": probes,
         }
         report["total_unexpected_denials"] += len(unexpected)
         report["total_intentional_probe_denials"] += len(probes)
         report["total_gke_platform_denials"] += platform
+        report["total_other_principal_denials"] += len(other)
     print(json.dumps(report, indent=2))
     return 0 if report["total_unexpected_denials"] == 0 else 1
 

@@ -26,14 +26,9 @@ class OrgPolicySpec:
     def to_dict(self) -> dict[str, Any]:
         """Serializes this policy specification into a plain dictionary."""
         return {
-            "constraint": self.constraint,
-            "projects": list(self.projects),
-            "trigger": self.trigger,
-            "compatible_by_design": self.compatible_by_design,
-            "impact": self.impact,
-            "min_exception": self.min_exception,
-            "zero_relaxation_alt": self.zero_relaxation_alt,
-            "tfvars_hint": self.tfvars_hint,
+            "constraint": self.constraint, "projects": list(self.projects), "trigger": self.trigger,
+            "compatible_by_design": self.compatible_by_design, "impact": self.impact,
+            "min_exception": self.min_exception, "zero_relaxation_alt": self.zero_relaxation_alt, "tfvars_hint": self.tfvars_hint,
         }
 
 
@@ -135,9 +130,9 @@ ENTERPRISE_ORG_POLICIES: tuple[OrgPolicySpec, ...] = (
         trigger="cross_vendor",
         compatible_by_design=False,
         impact="Blocks Model Garden publisher models such as Anthropic Claude on the Inference project.",
-        min_exception="Allow publishers/anthropic/models/<model> on inference_project_id.",
-        zero_relaxation_alt="Use diversity_profile = cross-model with first-party Vertex AI Gemini models only.",
-        tfvars_hint="Switch diversity_profile to cross-model if Anthropic publisher models are prohibited.",
+        min_exception="Allow publishers/anthropic/models/* on inference_project_id.",
+        zero_relaxation_alt="Use diversity_profile = cross-model with 1P Vertex AI Gemini (`extra-large` author vs `medium` reviewer, zero hardcoded model IDs).",
+        tfvars_hint="Switch diversity_profile to cross-model (1P Gemini) if Anthropic publisher models are prohibited.",
     ),
     OrgPolicySpec(
         constraint="vertexai.allowedPartnerModelFeatures",
@@ -146,8 +141,8 @@ ENTERPRISE_ORG_POLICIES: tuple[OrgPolicySpec, ...] = (
         compatible_by_design=False,
         impact="Blocks partner-model features (structured outputs, web search) used by the Claude harness on Inference.",
         min_exception="Allow required partner model features on inference_project_id for cross-vendor review.",
-        zero_relaxation_alt="Use diversity_profile = cross-model with first-party Vertex AI Gemini models only.",
-        tfvars_hint="Switch diversity_profile to cross-model if partner model features are disallowed.",
+        zero_relaxation_alt="Use diversity_profile = cross-model with 1P Vertex AI Gemini (`extra-large` author vs `medium` reviewer, zero hardcoded model IDs).",
+        tfvars_hint="Switch diversity_profile to cross-model (1P Gemini) if partner model features are disallowed.",
     ),
     OrgPolicySpec(
         constraint="compute.vmExternalIpAccess",
@@ -186,21 +181,10 @@ ORG_POLICY_BY_CONSTRAINT: dict[str, OrgPolicySpec] = {
 }
 
 
-def filter_applicable_org_policies(
-    triggers: set[str],
-    *,
-    include_compatible: bool = True,
-) -> list[dict[str, Any]]:
+def filter_applicable_org_policies(triggers: set[str], *, include_compatible: bool = True) -> list[dict[str, Any]]:
     """Returns Org Policy specs matching active deployment triggers in canonical order."""
     active = {"always", *triggers}
-    selected: list[dict[str, Any]] = []
-    for spec in ENTERPRISE_ORG_POLICIES:
-        if spec.trigger not in active:
-            continue
-        if not include_compatible and spec.compatible_by_design:
-            continue
-        selected.append(spec.to_dict())
-    return selected
+    return [s.to_dict() for s in ENTERPRISE_ORG_POLICIES if s.trigger in active and (include_compatible or not s.compatible_by_design)]
 
 
 def _allowlist_permits_any(list_pol: dict[str, Any], required: set[str]) -> bool:
@@ -214,6 +198,23 @@ def _allowlist_permits_any(list_pol: dict[str, Any], required: set[str]) -> bool
     return bool(allowed & required)
 
 
+def _extract_list_policy(pol: dict[str, Any]) -> dict[str, Any]:
+    """Normalizes v1 (`listPolicy`) and v2 (`spec.rules`) Org Policy JSON into one shape."""
+    if isinstance(pol.get("listPolicy"), dict):
+        return pol["listPolicy"]
+    rules = (pol.get("spec") or {}).get("rules") if isinstance(pol.get("spec"), dict) else None
+    if not isinstance(rules, list):
+        return {}
+    allowed, denied = [], []
+    for r in (x for x in rules if isinstance(x, dict)):
+        if r.get("denyAll") or r.get("allowAll"):
+            return {"allValues": "DENY" if r.get("denyAll") else "ALLOW"}
+        vals = r.get("values") if isinstance(r.get("values"), dict) else {}
+        allowed.extend(str(v) for v in (vals.get("allowedValues") or []))
+        denied.extend(str(v) for v in (vals.get("deniedValues") or []))
+    return {"allowedValues": allowed, "deniedValues": denied} if (allowed or denied) else {}
+
+
 def evaluate_effective_org_policy(constraint: str, raw_json: str) -> tuple[bool, str]:
     """Evaluates effective Org Policy JSON against factory requirements, honoring permissive allowlists."""
     try:
@@ -224,7 +225,7 @@ def evaluate_effective_org_policy(constraint: str, raw_json: str) -> tuple[bool,
         return False, ""
     if bool((pol.get("booleanPolicy") or {}).get("enforced")):
         return True, "Boolean constraint is enforced."
-    list_pol = pol.get("listPolicy") if isinstance(pol.get("listPolicy"), dict) else {}
+    list_pol = _extract_list_policy(pol)
     all_vals = str(list_pol.get("allValues") or "").upper()
     restricted = all_vals == "DENY" or bool(list_pol.get("deniedValues")) or (bool(list_pol.get("allowedValues")) and all_vals != "ALLOW")
     if not restricted:
@@ -233,4 +234,9 @@ def evaluate_effective_org_policy(constraint: str, raw_json: str) -> tuple[bool,
         return False, "Allowlist already permits required US/global locations."
     if constraint == "compute.trustedImageProjects" and _allowlist_permits_any(list_pol, {"projects/ubuntu-os-cloud"}):
         return False, "Allowlist already permits projects/ubuntu-os-cloud."
+    if constraint == "vertexai.allowedModels":
+        allowed = [str(v) for v in (list_pol.get("allowedValues") or [])]
+        denied = [str(v) for v in (list_pol.get("deniedValues") or [])]
+        if any("publishers/anthropic/" in v for v in allowed) and not any("publishers/anthropic/" in v for v in denied):
+            return False, "Allowlist already permits Anthropic publisher models."
     return True, ""

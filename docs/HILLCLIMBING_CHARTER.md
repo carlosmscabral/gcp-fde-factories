@@ -130,7 +130,8 @@ The operator records the evidence under the suite that runs the benchmark (`S1` 
 | :--- | :--- | :--- |
 | **Spawn resolver** | Run `python3 /opt/gcp-fde/factory_onboard.py routing --repo . --role code-reviewer` inside the coordinator container. | The command exits `0`. The `family` value differs from the `family` value for `developer`. |
 | **Live model families** | After the benchmark, run `scion usage --by agent,model --json` and match agents to `work_phase` labels. | Every `review` and `security` agent ran on a model family that differs from every `build` and `rework` agent. |
+| **Claude preflight (`cross-vendor`)** | Run `fde-factory doctor --mode pre-hub --inference-project <INF>` against the Inference project. | `org_policy:vertexai.allowedModels`, `org_policy:vertexai.allowedPartnerModelFeatures`, and `pre_hub_claude_model_garden` report `pass` at zero token cost (`$0`). |
 | **Negative gate** | Set `model_routing.code-reviewer.model` to `large` in a scratch copy of `.factory/factory.yaml`. Run `factory_onboard.py validate` on the copy. | The command exits non-zero with a `same family` error that cites `ADR-025`. |
 
-If the live model families collide, the operator records the benchmark suite as `FAIL` and opens a finding with layer `factory-runtime`.
+Live campaigns may share one persistent Inference project with Claude already enabled in Model Garden. Pass `existing_inference_predict_role_id = "vertexInferencePredict"` in Stage 01 and `--principal-filter <prefix>` to `scripts/audit-silent-403.py`. Hub and Sandbox projects stay 100% ephemeral (`$0` residual). If the live model families collide, the operator records the benchmark suite as `FAIL` and opens a finding with layer `factory-runtime`.
 

@@ -172,7 +172,7 @@ Escolha o pack durante o `/grill-me`. Todos são empacotados em **Release Kits 1
 
 - **Zero Chaves Estáticas:** agentes autenticam no GCP via Scion Hub (`assign` + Policy Troubleshooter em modo `enforce`) recebendo tokens OAuth de 1 h; GitHub Actions usa **WIF OIDC** keyless.
 - **Isolamento Split-SA:** quem escreve código (`worker` — só `vertexInferencePredict`) não faz deploy; quem faz deploy (`deployer`) não avalia (`evaluator`); `janitor` nunca entra no Hub; **`DEV / HML / PRD` nunca entram no Hub**.
-- **Roteamento Semântico Vertex AI:** tiers genéricos (`small`, `medium`, `large`, `extra-large`) + `thinking_level (0–100)` sem hardcode de versão para quem escreve código. Padrão Dia 1 é **`cross-model`** (100% Vertex AI Gemini 1P, revisor em **outra família de modelo** fixada em `compat.yaml`, com gate *fail-closed* — [ADR-025](docs/adr/ADR-025-cross-model-review-premise.md)); **`cross-vendor`** (Gemini escreve, Claude Opus no Model Garden revisa) é opt-in *fail-closed*.
+- **Roteamento Semântico Vertex AI (Zero Hardcode de Modelos):** tiers genéricos (`small`, `medium`, `large`, `extra-large`) + `thinking_level (0–100)` sem nenhuma string de modelo chumbada nos presets. Nosso **padrão recomendado é `cross-vendor`** (Gemini `extra-large` escreve, Claude `large` no Vertex Model Garden revisa, validado a custo `$0` via `fde-factory doctor --mode pre-hub`). Se o cliente tiver bloqueio de Org Policy ou preferir 100% 1P Gemini, o onboarding oferece saída limpa para **`cross-model`** (`extra-large` vs `medium`, com gate *fail-closed* de família de modelo — [ADR-025](docs/adr/ADR-025-cross-model-review-premise.md)).
 
 <details>
 <summary><strong>Ver diagrama visual de Segurança Split-SA &amp; Matriz de Modelos Vertex AI</strong></summary>
@@ -183,8 +183,8 @@ Escolha o pack durante o `/grill-me`. Todos são empacotados em **Release Kits 1
 
 | Perfil (`diversity_profile`) | Padrão? | Builder / Architect | Reviewer / Security | Pré-Requisito GCP |
 | :--- | :---: | :--- | :--- | :--- |
-| **`cross-model`** | **Sim (Dia 1)** | `antigravity-vertex` · `extra-large` (`100`) | `antigravity-vertex` · `models.antigravity_reviewer_alt` (`100`, outra família de modelo, gate `INV-24`) | Apenas Gemini 1P (`claude_model_garden_enabled: false`) |
-| **`cross-vendor`** | Opt-In | `antigravity-vertex` · `extra-large` (`100`) | `claude-vertex` · `large` (`75`) | Opt-in manual de Claude no Vertex Model Garden (`fail-closed`) |
+| **`cross-vendor`** | **Recomendado** | `antigravity-vertex` · `extra-large` (`100`) | `claude-vertex` · `large` (`75`) | Aceite manual de Claude no Vertex Model Garden + `doctor --mode pre-hub` (`fail-closed`) |
+| **`cross-model`** | Alternativa 1P | `antigravity-vertex` · `extra-large` (`100`) | `antigravity-vertex` · `medium` (`100`, outra família Gemini, gate `INV-24`) | Apenas Gemini 1P (`claude_model_garden_enabled: false`, zero hardcode) |
 | **`single-family`** | Lab | `antigravity-vertex` · `extra-large` (`100`) | Mesma família (aviso humano no PR) | Apenas Gemini 1P |
 
 </details>

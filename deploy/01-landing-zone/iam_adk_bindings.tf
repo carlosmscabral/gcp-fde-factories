@@ -22,7 +22,7 @@ resource "google_project_iam_member" "adk_runtime_inference_predict" {
   count = var.enable_sandbox_project && var.enable_adk_sandbox_roles ? 1 : 0
 
   project = var.inference_project_id
-  role    = google_project_iam_custom_role.inference_vertex_predict.id
+  role    = local.inference_vertex_predict_role_id
   member  = "serviceAccount:${google_service_account.adk_runtime[0].email}"
 }
 

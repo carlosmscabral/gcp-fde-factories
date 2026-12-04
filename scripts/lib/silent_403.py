@@ -100,6 +100,29 @@ def split_probe_findings(
     return unexpected, probes
 
 
+def split_scoped_principals(
+    findings: list[dict[str, Any]],
+    principal_filters: tuple[str, ...],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Separates denials belonging to the target factory SAs on a shared persistent project.
+
+    When `principal_filters` is empty, every finding stays in scope. Denials without a
+    principal (for example workload container stderr) stay in scope so no silent error hides.
+    """
+    active = tuple(pf for pf in principal_filters if pf)
+    if not active:
+        return findings, []
+    in_scope: list[dict[str, Any]] = []
+    other: list[dict[str, Any]] = []
+    for item in findings:
+        principal = str(item.get("principal") or "")
+        if not principal or any(pf in principal for pf in active):
+            in_scope.append(item)
+        else:
+            other.append(item)
+    return in_scope, other
+
+
 def fetch_project_denial_entries(
     project_id: str,
     since_rfc3339: str,

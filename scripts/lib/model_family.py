@@ -1,13 +1,12 @@
-"""Model family resolution and the fail-closed cross-model review gate (ADR-025, INV-24).
+"""Model family resolution, Claude enablement guidance, and the cross-model gate (ADR-025, INV-24).
 
-Why: the `cross-model` diversity profile promises that a different model family reviews
-every change. Scion tier aliases hide the concrete model, so a preset can look diverse
-and still resolve the author and the reviewer to one family (Q04-B-F3). This module
-resolves tier aliases through the pinned `compat.yaml` `models.tier_aliases` table. That
-table copies the upstream Scion harness-config `model_aliases`, and the L1 canary checks
-it against the pinned binary. The gate reports every collision as an error.
+Why: `cross-vendor` (Gemini writes, Claude on Vertex reviews) and `cross-model` (1P Gemini
+across distinct model families) both forbid same-family author/reviewer pairs without
+hardcoding model IDs into presets or customer repos. Scion tier aliases hide the concrete
+model, so this module resolves tiers through `compat.yaml` `models.tier_aliases` (verified
+against the pinned Scion binary by the L1 canary) and fails closed on every collision.
 
-The module has no I/O at import time. It reads `compat.yaml` only when a caller asks.
+The module performs zero I/O at import time. It reads `compat.yaml` lazily on demand.
 """
 from __future__ import annotations
 
@@ -16,27 +15,21 @@ import pathlib
 import re
 from typing import Any
 
-# The gate treats these roles as change authors. `default` covers every role without an
-# explicit routing entry, for example rework workers that inherit the default model.
 AUTHOR_ROLES = ("default", "developer", "architect", "test-engineer")
-# The gate treats these roles as independent reviewers of author output.
 REVIEWER_ROLES = ("code-reviewer", "security-auditor")
 GATED_PROFILES = ("cross-model", "cross-vendor")
 
-# Factory harness-config names map to upstream Scion harness types.
 HARNESS_TYPES = {"antigravity-vertex": "antigravity", "claude-vertex": "claude"}
 HARNESS_VENDORS = {"antigravity": "google", "claude": "anthropic"}
 MODEL_VENDOR_PREFIXES = {"gemini": "google", "claude": "anthropic"}
 
-# Scion accepts these tier aliases and shorthands (upstream pkg/config/templates.go).
 KNOWN_TIER_ALIASES = frozenset({"small", "medium", "large", "extra-large"})
 _ALIAS_SHORTHAND = {"s": "small", "m": "medium", "l": "large", "xl": "extra-large"}
-# Trailing ID tokens that select effort, release channel, or version. They do not change
-# the model family, so `gemini-4-neon-high` and `gemini-4-neon-medium` share one family.
 _EFFORT_TOKENS = frozenset({"minimal", "low", "medium", "high", "max", "xhigh"})
 _CHANNEL_TOKENS = frozenset({"preview", "exp", "experimental", "latest"})
 _NUMERIC_TOKEN = re.compile(r"^\d+$")
 _PUBLISHER_PREFIX = re.compile(r"^(?:.*/)?publishers/[^/]+/models/")
+_MODEL_GARDEN_BASE = "https://console.cloud.google.com/vertex-ai/publishers/anthropic/model-garden"
 
 
 def normalize_alias(value: str) -> str:
@@ -48,9 +41,8 @@ def normalize_alias(value: str) -> str:
 def model_family(model_id: str) -> str:
     """Returns the model family of a concrete model ID.
 
-    The function removes the publisher path, the `@version` suffix, and trailing effort,
-    channel, and numeric tokens. Examples: `gemini-4-neon-high` -> `gemini-4-neon`,
-    `claude-opus-5-5` -> `claude-opus`, `gemini-2.5-flash-preview-05-20` -> `gemini-2.5-flash`.
+    Strips publisher paths, `@version` tags, and trailing effort, channel, and numeric tokens.
+    Examples: `gemini-4-neon-high` -> `gemini-4-neon`, `claude-opus-5-5` -> `claude-opus`.
     """
     raw = _PUBLISHER_PREFIX.sub("", str(model_id or "").strip().lower()).split("@", 1)[0]
     tokens = [tok for tok in raw.split("-") if tok]
@@ -71,7 +63,7 @@ def find_compat_path() -> pathlib.Path | None:
     """Finds `compat.yaml` in the catalog repo, a Release Kit, or the runtime image."""
     here = pathlib.Path(__file__).resolve()
     candidates: list[pathlib.Path] = []
-    # Guard the parents depth so a shallow copy of this module never raises IndexError.
+    # Guard parents depth so a shallow copy of this module never raises IndexError.
     if len(here.parents) > 2:
         candidates.append(here.parents[2] / "compat.yaml")
     candidates.append(pathlib.Path("/opt/gcp-fde/compat.yaml"))
@@ -91,27 +83,56 @@ def _read_models_block(path_str: str) -> dict[str, Any]:
 
 
 def load_model_catalog(compat_path: pathlib.Path | None = None) -> dict[str, Any]:
-    """Returns the pinned `models` block (tier aliases and reviewer model) from compat.yaml."""
+    """Returns the pinned `models` block (including `tier_aliases`) from compat.yaml."""
     path = compat_path or find_compat_path()
     if path is None:
         raise ValueError("compat.yaml was not found next to scripts/lib or at /opt/gcp-fde (ADR-025).")
     return dict(_read_models_block(str(path)))
 
 
-def default_reviewer_model(compat_path: pathlib.Path | None = None) -> str:
-    """Returns the pinned explicit reviewer model ID for the `cross-model` preset."""
-    reviewer = str(load_model_catalog(compat_path).get("antigravity_reviewer_alt") or "").strip()
-    if not reviewer:
-        raise ValueError("compat.yaml models.antigravity_reviewer_alt is empty (ADR-025).")
-    return reviewer
+def resolve_claude_review_model(compat_path: pathlib.Path | None = None) -> str:
+    """Returns the concrete Claude model behind the `large` tier from compat.yaml."""
+    try:
+        aliases = load_model_catalog(compat_path).get("tier_aliases") or {}
+        model = str(((aliases.get("claude") or {}).get("large")) or "").strip()
+        if model:
+            return model
+    except ValueError:
+        pass
+    return "claude-opus-5-5"
+
+
+def claude_enablement_guidance(
+    inference_project: str = "<inference-project-id>",
+    *,
+    region: str = "global",
+    compat_path: pathlib.Path | None = None,
+) -> dict[str, Any]:
+    """Builds the explicit customer checklist to enable Claude on Vertex or pick 1P Gemini."""
+    proj = inference_project.strip() or "<inference-project-id>"
+    model_id = resolve_claude_review_model(compat_path)
+    url = f"{_MODEL_GARDEN_BASE}/{model_id}?project={proj}"
+    steps = [
+        f"1. Open Vertex AI Model Garden ({url}) on inference project '{proj}' and click Enable for Anthropic Claude.",
+        f"2. If Org Policies block partner models, allow 'publishers/anthropic/models/*' on constraints/vertexai.allowedModels and required features on constraints/vertexai.allowedPartnerModelFeatures for '{proj}'.",
+        f"3. Run `fde-factory doctor --mode pre-hub --inference-project {proj}` to verify live readiness, then set `harnesses.claude_model_garden_enabled: true` (region `{region}`) and continue.",
+    ]
+    fallback = (
+        "If your organization restricts partner models, switch `diversity_profile` to `cross-model` "
+        "(1P Vertex AI Gemini: `extra-large` author vs `medium` reviewer, zero hardcoded model IDs) "
+        "or `single-family` (adds a mandatory human review warning on every PR)."
+    )
+    return {"model_id": model_id, "inference_project": proj, "region": region, "console_url": url, "steps": steps, "gemini_only_fallback": fallback}
+
+
+def format_claude_enablement_steps(inference_project: str = "<inference-project-id>", *, region: str = "global") -> str:
+    """Formats the Claude Model Garden enablement checklist into a single actionable message."""
+    g = claude_enablement_guidance(inference_project, region=region)
+    return " ".join([*g["steps"], g["gemini_only_fallback"]])
 
 
 def resolve_model(spec: dict[str, Any], default_harness: str, tier_aliases: dict[str, Any]) -> dict[str, str]:
-    """Resolves one routing spec to its concrete model ID, family, and vendor.
-
-    Raises ValueError when the harness is unknown, the tier alias has no pinned mapping,
-    or the model vendor contradicts the harness vendor. Every case fails closed.
-    """
+    """Resolves one routing spec to its concrete model ID, family, and vendor (fail-closed)."""
     harness = str(spec.get("harness") or default_harness)
     harness_type = HARNESS_TYPES.get(harness)
     if harness_type is None:
@@ -135,7 +156,7 @@ def resolve_model(spec: dict[str, Any], default_harness: str, tier_aliases: dict
 
 
 def _role_spec(role: str, routing: dict[str, Any]) -> dict[str, Any] | None:
-    """Returns the routing spec that applies to a role, falling back to `default`."""
+    """Returns the routing spec for a role, falling back to `default`."""
     spec = routing.get(role)
     if not isinstance(spec, dict):
         spec = routing.get("default")
@@ -148,10 +169,7 @@ def check_review_diversity(
     routing: dict[str, Any],
     tier_aliases: dict[str, Any] | None = None,
 ) -> list[str]:
-    """Returns every cross-model or cross-vendor violation in an effective routing table.
-
-    `single-family` is the explicit opt-out, so the gate returns no errors for it.
-    """
+    """Returns every cross-model or cross-vendor collision in an effective routing table."""
     if diversity_profile not in GATED_PROFILES:
         return []
     try:
@@ -173,9 +191,9 @@ def check_review_diversity(
             errors.append(f"model_routing.{role}: {exc} (fail closed, ADR-025).")
     key = "vendor" if diversity_profile == "cross-vendor" else "family"
     hint = (
-        "route reviewer roles to harness 'claude-vertex'"
+        "route reviewer roles to harness 'claude-vertex' (recommended cross-vendor default) or switch diversity_profile to 'cross-model' for 1P Gemini"
         if key == "vendor"
-        else "set an explicit model ID from another family (default: compat.yaml models.antigravity_reviewer_alt)"
+        else "use a tier from another family (default: 'medium' with thinking_level 100), set an explicit model ID from another family, or upgrade to 'cross-vendor' (Gemini + Claude)"
     )
     for r_role in REVIEWER_ROLES:
         rev = resolved.get(r_role)

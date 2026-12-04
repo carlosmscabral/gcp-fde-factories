@@ -5,6 +5,9 @@
 hub_project_id       = "customer-scion-hub"
 inference_project_id = "customer-scion-inference"
 sandbox_project_id   = "customer-gecx-sandbox"
+# Optional: when reusing a shared/persistent inference_project_id across multiple factories,
+# create the 1-permission custom role once and pass its role ID here so Stage 01 binds to it without recreating/destroying it.
+# existing_inference_predict_role_id = "vertexInferencePredict"
 
 region             = "us-central1"
 zone               = "us-central1-a"

@@ -128,6 +128,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p_wiz.add_argument("--pack-image", default="")
     p_wiz.add_argument("--confirmed-by", default="", help="Human PO or engineer provenance for confirmed_by.")
     p_wiz.add_argument("--mission", default="", help="Optional factory mission string.")
+    p_wiz.add_argument("--diversity-profile", choices=("cross-vendor", "cross-model", "single-family"), default="", help="Optional diversity profile override (default: prompts for recommended cross-vendor).")
+    p_wiz.add_argument("--claude-enabled", action="store_true", help="Confirm Anthropic Claude is enabled in Vertex AI Model Garden on inference_project_id.")
     p_wiz.add_argument("--force-knowledge", action="store_true")
     p_wiz.add_argument("--replace-existing", action="store_true")
     p_wiz.add_argument("--pr", action="store_true", help="Open onboarding PR when used with --yes.")
@@ -244,6 +246,8 @@ def main(argv: list[str] | None = None) -> int:
                 open_pr=args.pr,
                 confirmed_by=args.confirmed_by,
                 mission=args.mission,
+                diversity_profile=args.diversity_profile,
+                claude_enabled=args.claude_enabled,
             )
             print(json.dumps(outcome, indent=2))
             if outcome["status"] == "applied":

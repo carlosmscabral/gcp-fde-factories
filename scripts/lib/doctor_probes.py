@@ -105,6 +105,10 @@ def default_http_post(
                 if isinstance(parsed, dict) and isinstance(parsed.get("error"), dict):
                     err_info["status"] = parsed["error"].get("status") or ""
                     err_info["error"] = parsed["error"].get("message") or err_info["error"]
+                    if parsed["error"].get("type"):
+                        err_info["error_type"] = parsed["error"].get("type")
+                    if parsed.get("request_id"):
+                        err_info["request_id"] = parsed.get("request_id")
             except json.JSONDecodeError:
                 pass
             if int(exc.code) in (429, 500, 502, 503, 504) and attempt == 0:

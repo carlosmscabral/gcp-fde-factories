@@ -33,7 +33,7 @@ resource "google_project_iam_member" "kaizen_inference_predict" {
   count = var.enable_kaizen_gcp_obs ? 1 : 0
 
   project = var.inference_project_id
-  role    = google_project_iam_custom_role.inference_vertex_predict.id
+  role    = local.inference_vertex_predict_role_id
   member  = "serviceAccount:${google_service_account.kaizen_viewer[0].email}"
 }
 

@@ -62,7 +62,7 @@
     "models": {
       "type": "object",
       "minProperties": 1,
-      "required": ["antigravity_reviewer_alt", "tier_aliases"],
+      "required": ["tier_aliases"],
       "properties": {
         "tier_aliases": {
           "description": "Pinned copy of the upstream Scion harness-config model_aliases per harness type. The cross-model gate resolves tier aliases through it (ADR-025).",

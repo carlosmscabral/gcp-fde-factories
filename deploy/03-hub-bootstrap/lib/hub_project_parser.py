@@ -283,7 +283,7 @@ def parse_hub_project(
             "Claude Vertex AI harness requested while harnesses.claude_model_garden_enabled is false. "
             f"Enable claude-opus-5-5 manually in Vertex AI Model Garden ({MODEL_GARDEN_URL}) and set "
             "harnesses.claude_model_garden_enabled: true, OR switch diversity_profile to 'cross-model' "
-            "(Antigravity extra-large + large)."
+            "(1P Vertex AI Gemini extra-large author + medium reviewer, zero hardcoded model IDs) or single-family."
         )
 
     raw_mono = raw.get("monorepo") if isinstance(raw.get("monorepo"), dict) else {}

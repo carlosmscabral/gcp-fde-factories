@@ -131,7 +131,9 @@ def render_access_request_markdown(plan: dict[str, Any]) -> str:
         if finops["budget_pubsub_drs_override"]:
             lines.append("- **DRS Budget Pub/Sub Fallback:** `enable_budget_pubsub_topic = false` selected so `iam.allowedPolicyMemberDomains` blocks no Billing Budget apply.")
         if finops["model_garden_partner_opt_in"]:
-            lines.append("- **Vertex AI Model Garden Partner Opt-In:** Customer must enable partner models in Model Garden on `inference_project_id` and allow `constraints/vertexai.allowedModels` plus `constraints/vertexai.allowedPartnerModelFeatures`.")
+            lines.append(
+                f"- **Vertex AI Model Garden Partner Opt-In (Recommended `cross-vendor`):** Customer must enable Anthropic Claude in Model Garden on `{projects['inference']}` and allow `constraints/vertexai.allowedModels` (`publishers/anthropic/models/*`) plus `constraints/vertexai.allowedPartnerModelFeatures`. Verify live at zero token cost via `fde-factory doctor --mode pre-hub --inference-project {projects['inference']}`. If partner models are prohibited, switch explicitly to `diversity_profile: cross-model` (1P Vertex AI Gemini `extra-large` vs `medium`, zero hardcoded model IDs)."
+            )
         if finops["gemini_enterprise_license"]:
             lines.append("- **Gemini Enterprise License:** Assign an active `billingAccountLicenseConfig` (`enableLicenseAutoRegister=true` or caller seat) to `sandbox_project_id` and run `ge_export.py preflight`.")
 

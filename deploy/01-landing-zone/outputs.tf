@@ -157,3 +157,8 @@ output "bigquery_analytics" {
     writer_sa_email    = var.enable_bigquery_analytics ? google_service_account.analytics_writer[0].email : null
   }
 }
+
+output "inference_predict_role_id" {
+  description = "Full Vertex AI predict-only Custom Role resource ID bound on inference_project_id (created or reused via existing_inference_predict_role_id)."
+  value       = local.inference_vertex_predict_role_id
+}

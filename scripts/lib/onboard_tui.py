@@ -10,27 +10,19 @@ import sys
 from typing import Any, Callable
 
 from scripts.lib.io_utils import load_json
+from scripts.lib.model_family import claude_enablement_guidance
+from scripts.lib.model_routing import RECOMMENDED_DIVERSITY_PROFILE, build_default_harnesses_and_routing
 from scripts.lib.onboard_emitter import emit_layer3_overlay
 from scripts.lib.onboard_git_ops import open_onboarding_pr
 from scripts.lib.onboard_preview import render_diff_preview, sanitize_terminal_text, summarize_diff_stats, supports_ansi_color
 from scripts.lib.onboard_questions import build_draft_profile
 from scripts.lib.onboard_scanner import scan_repository_facts
-from scripts.lib.onboard_summary import (
-    build_blueprint_summary,
-    render_blueprint_markdown,
-    render_scan_sanity_check_markdown,
-)
+from scripts.lib.onboard_summary import build_blueprint_summary, render_blueprint_markdown, render_scan_sanity_check_markdown
 from scripts.lib.onboard_validator import validate_confirmed_by
 
 __all__ = [
-    "bind_reviewed_hazard_digests",
-    "confirm_interactive_emit",
-    "load_wizard_schema_choices",
-    "render_diff_preview",
-    "run_onboarding_wizard",
-    "sanitize_terminal_text",
-    "summarize_diff_stats",
-    "supports_ansi_color",
+    "bind_reviewed_hazard_digests", "confirm_interactive_emit", "load_wizard_schema_choices",
+    "render_diff_preview", "run_onboarding_wizard", "sanitize_terminal_text", "summarize_diff_stats", "supports_ansi_color",
 ]
 
 
@@ -128,23 +120,39 @@ def confirm_interactive_emit(
     return "abort", reviewed_digests
 
 
+def _apply_diversity_choice(
+    draft: dict[str, Any], *, auto_yes: bool, diversity_profile: str, claude_enabled: bool,
+    input_fn: Callable[[str], str], output_fn: Callable[[str], None],
+) -> dict[str, Any] | None:
+    """Selects diversity_profile with explicit Claude guidance and 1P Gemini fallback (ADR-025)."""
+    chosen = diversity_profile or (str(draft.get("diversity_profile") or "cross-model") if auto_yes else RECOMMENDED_DIVERSITY_PROFILE)
+    enabled = claude_enabled
+    if not auto_yes:
+        chosen = _prompt_value(
+            "Diversity profile (recommended: cross-vendor = Gemini + Claude on Vertex)",
+            chosen, choices=("cross-vendor", "cross-model", "single-family"), input_fn=input_fn, output_fn=output_fn,
+        )
+        if chosen == "cross-vendor" and not enabled:
+            guide = claude_enablement_guidance()
+            output_fn("\n".join(["", "Claude on Vertex AI Model Garden checklist (required for cross-vendor):", *guide["steps"], guide["gemini_only_fallback"], ""]))
+            ans = _prompt_value("Is Claude already enabled in Model Garden on your Inference project? (y=continue / n=pause / cross-model=1P Gemini)", "n", choices=("y", "n", "cross-model"), input_fn=input_fn, output_fn=output_fn)
+            if ans == "y":
+                enabled = True
+            elif ans == "cross-model":
+                chosen = "cross-model"
+            else:
+                return {"status": "awaiting_claude_enablement", "claude_guidance": guide}
+    harnesses, routing = build_default_harnesses_and_routing(chosen, raw_harnesses={**(draft.get("harnesses") or {}), "claude_model_garden_enabled": enabled})
+    draft["diversity_profile"], draft["harnesses"], draft["model_routing"] = chosen, harnesses, routing
+    return None
+
+
 def run_onboarding_wizard(
-    repo_dir: pathlib.Path,
-    *,
-    pack: str | None = None,
-    roster_preset: str = "lean",
-    toolchain_manifest: pathlib.Path | None = None,
-    pack_image: str = "",
-    schema_path: pathlib.Path | None = None,
-    force_knowledge: bool = False,
-    replace_existing: bool = False,
-    color: bool = False,
-    auto_yes: bool = False,
-    open_pr: bool = False,
-    confirmed_by: str = "",
-    mission: str = "",
-    input_fn: Callable[[str], str] = _stderr_input,
-    output_fn: Callable[[str], None] = _stderr_output,
+    repo_dir: pathlib.Path, *, pack: str | None = None, roster_preset: str = "lean",
+    toolchain_manifest: pathlib.Path | None = None, pack_image: str = "", schema_path: pathlib.Path | None = None,
+    force_knowledge: bool = False, replace_existing: bool = False, color: bool = False, auto_yes: bool = False,
+    open_pr: bool = False, confirmed_by: str = "", mission: str = "", diversity_profile: str = "",
+    claude_enabled: bool = False, input_fn: Callable[[str], str] = _stderr_input, output_fn: Callable[[str], None] = _stderr_output,
 ) -> dict[str, Any]:
     """Guides an operator through scan, schema-aligned prompts, Blueprint Summary, diff preview, and emit."""
     facts = scan_repository_facts(repo_dir, toolchain_manifest, pack=pack, roster_preset=roster_preset)
@@ -155,6 +163,12 @@ def run_onboarding_wizard(
     chosen_pack = rec_pack if auto_yes else _prompt_value("Factory pack", rec_pack, choices=("generic", "adk", "gecx"), input_fn=input_fn, output_fn=output_fn)
     chosen_preset = roster_preset if auto_yes else _prompt_value("Roster preset", roster_preset, choices=("lean", "full"), input_fn=input_fn, output_fn=output_fn)
     draft = build_draft_profile(facts, pack=chosen_pack, roster_preset=chosen_preset, schema_version="2")
+
+    pause_outcome = _apply_diversity_choice(
+        draft, auto_yes=auto_yes, diversity_profile=diversity_profile, claude_enabled=claude_enabled, input_fn=input_fn, output_fn=output_fn
+    )
+    if pause_outcome is not None:
+        return pause_outcome
 
     if not auto_yes:
         draft["slug"] = _prompt_value("Factory slug", str(draft.get("slug") or repo_dir.name), input_fn=input_fn, output_fn=output_fn)

@@ -212,7 +212,7 @@ def test_summary_matches_emit_on_day2_overrides_and_supports_replace_existing(tm
     day2 = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
     day2["limits"] = {"default_max_duration": "12h", "default_max_turns": 200, "default_max_model_calls": 500, "auto_suspend_idle": False}
     day2["kaizen"]["enable_gcp_obs"] = True
-    day2["model_routing"]["developer"] = {"harness": "antigravity-vertex", "model": "medium", "thinking_level": 30}
+    day2["model_routing"]["developer"] = {"harness": "antigravity-vertex", "model": "large", "thinking_level": 30}
     day2["overlay_skills"].append({"dir": "skills/legacy-extra", "version": "1.0.0"})
     day2["exclude_skills"] = ["gcp-kaizen-light"]
     cfg_path.write_text(yaml.safe_dump(day2, sort_keys=False), encoding="utf-8")
@@ -222,7 +222,7 @@ def test_summary_matches_emit_on_day2_overrides_and_supports_replace_existing(tm
     assert summary["cost_and_limits"]["limits"]["auto_suspend_idle"] is False
     assert summary["cost_and_limits"]["kaizen"]["enable_gcp_obs"] is True
     dev_row = next(r for r in summary["roles_and_models"]["enabled"] if r["role"] == "developer")
-    assert dev_row["model"] == "medium" and dev_row["thinking_level"] == 30
+    assert dev_row["model"] == "large" and dev_row["thinking_level"] == 30
     assert "skills/legacy-extra" in summary["skills"]["overlay_skills"]
     assert summary["skills"]["excluded_skills"] == ["gcp-kaizen-light"]
     assert summary["preserved_day2_overrides"]
@@ -233,7 +233,7 @@ def test_summary_matches_emit_on_day2_overrides_and_supports_replace_existing(tm
     after_preserve = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
     assert after_preserve["limits"] == summary["cost_and_limits"]["limits"]
     assert after_preserve["kaizen"]["enable_gcp_obs"] is True
-    assert after_preserve["model_routing"]["developer"]["model"] == "medium"
+    assert after_preserve["model_routing"]["developer"]["model"] == "large"
 
     summary_reset = build_blueprint_summary(draft, repo_dir=repo, replace_existing=True)
     assert summary_reset["cost_and_limits"]["limits"]["default_max_duration"] == "2h"

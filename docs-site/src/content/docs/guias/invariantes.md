@@ -85,8 +85,7 @@ Janitor scripts must never delete non-`[CI]` customer resources.
 ### INV-09: Vertex AI Default and Generic Model Tiers
 
 All default harness configurations (`core-gcp-fde/harness-configs/antigravity-vertex.yaml`, `core-gcp-fde/harness-configs/claude-vertex.yaml`) must route inference through Vertex AI (`GOOGLE_GENAI_USE_VERTEXAI=true`, `CLAUDE_CODE_USE_VERTEX=1`, `CLOUD_ML_REGION=global`).
-Templates, skills, and operational runbooks must reference generic model tier names (`extra-large`, `large`, `medium`, `small`) resolved by `scripts/lib/model_routing.py`.
-Reviewer roles under `cross-model` are the one exception. They use the explicit model ID that `compat.yaml` pins in `models.antigravity_reviewer_alt` ([INV-24](#inv-24-cross-model-review-premise-and-fail-closed-model-family-gate), [ADR-025](https://github.com/carlosmscabral/gcp-fde-factories/blob/main/docs/adr/ADR-025-cross-model-review-premise.md)).
+Templates, skills, built-in routing presets, repo scaffolds, and operational runbooks must reference generic model tiers (`extra-large`, `large`, `medium`, `small`). They must contain zero hardcoded model version strings.
 
 ### INV-10: Fail-Closed Claude on Vertex Preflight
 
@@ -172,7 +171,7 @@ Only the dedicated `analytics_writer` Service Account (`${var.name_prefix}-bq-wr
 
 ### INV-24: Cross-Model Review Premise and Fail-Closed Model-Family Gate
 
-If `diversity_profile` is `cross-model`, every reviewer role must resolve to a model family that differs from every author role. The reviewer roles are `code-reviewer` and `security-auditor`. The author roles are `default`, `developer`, `architect`, and `test-engineer`. If `diversity_profile` is `cross-vendor`, every reviewer role must resolve to another vendor.
+If `diversity_profile` is `cross-vendor` (recommended default), every reviewer role must resolve to another vendor than every author role. If `diversity_profile` is `cross-model` (first-party Gemini fallback), every reviewer role must resolve to a model family that differs from every author role. The reviewer roles are `code-reviewer` and `security-auditor`. The author roles are `default`, `developer`, `architect`, and `test-engineer`.
 `scripts/lib/model_family.py` must resolve tier aliases only through `compat.yaml` `models.tier_aliases`. It must fail closed when a tier has no pinned mapping or a model vendor contradicts its harness.
-`scripts/lib/model_routing.py`, `factory_onboard.py validate`, the Stage 03 parser, and `factory_onboard.py routing` must reject a collision. The Stage 03 harness renderer must reject an upstream base whose `model_aliases` differ from the pinned table.
+`scripts/lib/model_routing.py`, `factory_onboard.py validate`, the Stage 03 parser, and `factory_onboard.py routing` must reject a collision. The Stage 03 harness renderer must reject an upstream base whose `model_aliases` differ from the pinned table. `scripts/lib/doctor_claude.py` must verify Claude Model Garden readiness at zero token cost before provisioning `cross-vendor` factories.
 Coordinators and eng-managers must take every spawn model from `factory_onboard.py routing` and must spawn nothing when it exits non-zero. `single-family` stays the explicit opt-out with a mandatory human review warning.
