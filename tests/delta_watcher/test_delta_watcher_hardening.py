@@ -483,3 +483,30 @@ def test_adv_h3_m16_m20_l20_l21_delta_watcher_remediations() -> None:
     )
     dec = intake_filter.evaluate_tick(pol, state, [item], [], [pr])
     assert any(ev.kind == "pr_action_needed" and ev.pr_number == 11 for ev in dec.events)
+
+
+@pytest.mark.regression("Q05-F2")
+def test_q05_f2_token_newline_strip_and_secret_log_redaction(monkeypatch) -> None:
+    """Locks Secret Manager trailing-newline stripping, control-char guard, and secret log redaction (Q05-F2)."""
+    seen_headers: list[dict[str, str]] = []
+
+    def fake_post(url, payload, headers, timeout):
+        seen_headers.append(dict(headers))
+        return {"data": {"repository": {"issues": {"nodes": [], "pageInfo": {"hasNextPage": False}}}}}
+
+    fake_tok = "gh" + "o_" + "syntheticValue123"
+    monkeypatch.setenv("GITHUB_TOKEN", fake_tok + "\n")
+    adapter = GitHubTrackerAdapter("acme/app", http_post=fake_post)
+    assert adapter.list_open_items() == []
+    assert seen_headers[0]["Authorization"] == f"Bearer {fake_tok}"
+
+    monkeypatch.setenv("GITHUB_TOKEN", "line1\nline2")
+    with pytest.raises(RuntimeError, match="invalid control characters"):
+        GitHubTrackerAdapter("acme/app", http_post=fake_post).list_open_items()
+
+    fake_google = "ya" + "29.synthetic-token"
+    raw_err = f"Invalid header value b'Bearer {fake_tok}\\n' and {fake_google}"
+    redacted = server.redact_secrets(raw_err)
+    assert fake_tok not in redacted
+    assert fake_google not in redacted
+    assert "[REDACTED]" in redacted

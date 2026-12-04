@@ -46,9 +46,10 @@ models:
       large: claude-opus-5-5
       extra-large: claude-fable-5-1
 canary:
-  run_id: Q-2026-12-03-01
-  date_brt: '2026-12-03'
-  notes: Live GCP qualification Q-01 (scion v0.4.0-preview.5, cxas-scrapi 1.11.0)
-    verified S3 CES v1beta runSession (2304 ms) + GOLDEN evaluationRuns (1/1 PASS),
-    evaluator 403 write boundary, independent verify-verdict.py PASS + forged SHA
-    rejection, sandbox_janitor sweep to 0, INV-18 0 denials, and $0 teardown.
+  run_id: Q-2026-12-04-05
+  date_brt: '2026-12-04'
+  notes: Live GCP qualification Q-05 (scion v0.4.0-preview.5, cxas-scrapi 1.11.0)
+    verified S3 CES v1beta runSession (2312 ms) + GOLDEN evaluationRuns (1/1 PASS),
+    evaluator 403 create/delete boundaries, independent verify-verdict.py PASS + forged
+    SHA & errorCount=1 rejection (Q04-A-F1), sandbox_janitor sweep to 0, INV-18 0
+    denials, and $0 teardown.
