@@ -446,3 +446,130 @@ def test_doctor_cloud_mode_skips_localhost_and_downgrades_remote_docker_only_fai
     by_broken = {c["name"]: c for c in rep_broken["checks"]}
     assert by_broken["scion_native_doctor"]["status"] == "fail"
     assert rep_broken["ok"] is False
+
+
+@pytest.mark.regression("LEARN-Q05")
+def test_post_hub_doctor_producer_consumer_contract_with_all_optional_stage01_outputs() -> None:
+    """Passes a full Stage 01 output bundle (all toggles enabled) through real check_post_hub_readiness."""
+    from scripts.lib.doctor_gcp import check_post_hub_readiness
+
+    full_profile = {
+        "schema_version": "2",
+        "slug": "full-adk-cv",
+        "pack": "adk",
+        "mode": "sandbox-direct",
+        "deploy_target": "agent-engine",
+        "diversity_profile": "cross-vendor",
+        "harnesses": {"claude_model_garden_enabled": True},
+        "intake": {"enabled": True},
+        "analytics": {"bigquery": {"enabled": True, "dataset_id": "factory_analytics"}},
+    }
+    plan = generate_prereqs_plan(
+        REPO_ROOT,
+        full_profile,
+        runtime="lite-vm",
+        github_repo="acme/full-adk-cv",
+        enable_scheduled_janitor=True,
+        enable_bigquery_analytics=True,
+    )
+    prefix = plan["identity"]["name_prefix"]
+    lz_outputs = {
+        "hub_project_id": {"value": "ephem-hub-01"},
+        "inference_project_id": {"value": "shared-inf-01"},
+        "sandbox_project_id": {"value": "ephem-sbx-01"},
+        "name_prefix": {"value": prefix},
+        "inference_predict_role_id": {"value": "projects/shared-inf-01/roles/vertexInferencePredict"},
+        "github_wif_provider_name": {"value": f"projects/111/locations/global/workloadIdentityPools/{prefix}-gh-pool/providers/github-oidc"},
+        "bigquery_analytics": {
+            "value": {
+                "enabled": True,
+                "project_id": "ephem-hub-01",
+                "dataset_id": "factory_analytics",
+                "staging_dataset_id": "factory_analytics_staging",
+                "writer_sa_email": f"{prefix}-bq-writer@ephem-hub-01.iam.gserviceaccount.com",
+            }
+        },
+    }
+
+    expected_apis = set()
+    for apis in (plan.get("apis_by_project") or {}).values():
+        expected_apis.update(apis)
+    expected_sas = {
+        "ephem-hub-01": [
+            f"{sa['account_id'].replace('${var.name_prefix}', prefix)}@ephem-hub-01.iam.gserviceaccount.com"
+            for sa in plan["service_accounts"]
+            if sa["project_var"] == "hub_project_id"
+        ],
+        "shared-inf-01": [
+            f"{sa['account_id'].replace('${var.name_prefix}', prefix)}@shared-inf-01.iam.gserviceaccount.com"
+            for sa in plan["service_accounts"]
+            if sa["project_var"] == "inference_project_id"
+        ],
+        "ephem-sbx-01": [
+            f"{sa['account_id'].replace('${var.name_prefix}', prefix)}@ephem-sbx-01.iam.gserviceaccount.com"
+            for sa in plan["service_accounts"]
+            if sa["project_var"] == "sandbox_project_id"
+        ],
+    }
+    expected_roles = {
+        "ephem-hub-01": [f"projects/ephem-hub-01/roles/{r['role_id']}" for r in plan["custom_roles"] if r["project_var"] == "hub_project_id"],
+        "shared-inf-01": ["projects/shared-inf-01/roles/vertexInferencePredict"],
+        "ephem-sbx-01": [f"projects/ephem-sbx-01/roles/{r['role_id']}" for r in plan["custom_roles"] if r["project_var"] == "sandbox_project_id"],
+    }
+
+    def fake_run(cmd: list[str]) -> tuple[int, str, str]:
+        if "auth" in cmd and "list" in cmd:
+            return 0, "ops@example.com\n", ""
+        if "print-access-token" in cmd:
+            return 0, "synthetic-token\n", ""
+        proj = next((a.split("=", 1)[1] for a in cmd if a.startswith("--project=")), "")
+        if "services" in cmd and "list" in cmd:
+            return 0, "\n".join(sorted(expected_apis)) + "\n", ""
+        if "service-accounts" in cmd and "list" in cmd:
+            return 0, "\n".join(expected_sas.get(proj, [])) + "\n", ""
+        if "roles" in cmd and "list" in cmd:
+            return 0, "\n".join(expected_roles.get(proj, [])) + "\n", ""
+        return 0, "", ""
+
+    def fake_get(url: str, headers: dict[str, str]) -> tuple[int, dict[str, Any]]:
+        if "factory_analytics_staging" in url:
+            return 200, {"defaultTableExpirationMs": "3600000", "access": [{"role": "WRITER", "userByEmail": f"{prefix}-bq-writer@ephem-hub-01.iam.gserviceaccount.com"}]}
+        if "/datasets/factory_analytics" in url:
+            return 200, {"access": [{"role": "WRITER", "userByEmail": f"{prefix}-bq-writer@ephem-hub-01.iam.gserviceaccount.com"}]}
+        return 200, {}
+
+    def fake_post(url: str, headers: dict[str, str], payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        if ":rawPredict" in url:
+            return 400, {"type": "error", "error": {"type": "invalid_request_error"}, "request_id": "req_vrtx_test"}
+        if "getIamPolicy" in url:
+            return 200, {"bindings": []}
+        return 200, {}
+
+    checks = check_post_hub_readiness(
+        lz_outputs,
+        plan,
+        run_fn=fake_run,
+        http_get_fn=fake_get,
+        http_post_fn=fake_post,
+    )
+    by_name = {c["name"]: c for c in checks}
+    for req_key in (
+        "post_hub_apis:hub",
+        "post_hub_apis:inference",
+        "post_hub_apis:sandbox",
+        "post_hub_sas:ephem-hub-01",
+        "post_hub_sas:shared-inf-01",
+        "post_hub_sas:ephem-sbx-01",
+        "post_hub_roles:shared-inf-01",
+        "post_hub_roles:ephem-sbx-01",
+        "post_hub_wif",
+        "post_hub_bq_outputs",
+        "post_hub_bq_dataset",
+        "post_hub_bq_staging_dataset",
+        "post_hub_bq_split_sa",
+        "post_hub_bq_cmek",
+        "post_hub_bq_quota_advisory",
+        "post_hub_model_garden",
+    ):
+        assert req_key in by_name, f"Missing expected post-hub check: {req_key}"
+        assert by_name[req_key]["status"] == "pass", f"{req_key} failed: {by_name[req_key]}"

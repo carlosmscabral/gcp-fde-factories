@@ -21,6 +21,7 @@ Run shift-left CI (`L0`–`L1`) and live GCP qualification campaigns (`L2`–`L3
 2. **Protect pre-existing projects:** Never mutate or delete pre-existing non-ephemeral projects. Record their names before provisioning and verify `lifecycleState == ACTIVE` after teardown.
 3. **Isolate Terraform & gcloud credentials:** Export `CLOUDSDK_ACTIVE_CONFIG_NAME=<sandbox-config>` and `GOOGLE_OAUTH_ACCESS_TOKEN="$(gcloud auth print-access-token)"` before every `terraform apply` or `terraform destroy` so workstation default ADC never leaks into Terraform. Refresh the OAuth token before `destroy`.
 4. **Preserve clean-room ledger hygiene (`INV-15`):** Never write organization names, real project IDs, project numbers, or personal domains into `docs/hillclimbing-runs.jsonl`. Always use anonymized placeholders (`<hcNN-hub>`, `<hcNN-inf>`, `<hcNN-sbx>`, `<preexisting-project>`).
+5. **Subagent timeout and watchdog discipline:** Every subagent running long commands (deploys, Cloud Build, Terraform, `scion start` waits) must pass `NotificationTimeoutSeconds <= 600` and append milestone lines to its progress log so no agent stalls silently in `waiting_for_dependents`. Keep the parent watchdog cron at `<= 25 min`.
 
 ## 2. Cold-Start Provisioning & Staging Gotchas
 
@@ -56,4 +57,4 @@ Run shift-left CI (`L0`–`L1`) and live GCP qualification campaigns (`L2`–`L3
 2. Rebuild `docs-site/` (`node scripts/sync-guide.mjs`, `node scripts/sync-assets.mjs`, `node --test scripts/*.test.mjs`, `./node_modules/.bin/astro check`, `./node_modules/.bin/astro build`).
 3. Run the complete offline matrix: `4/4` `./build.sh --check`, `./build.sh --test --cov`, `./scripts/ci-l1-smoke.sh --live-scion`, `3/3` canaries, `terraform fmt -check -recursive deploy/` + `terraform validate`, `.venv/bin/python scripts/sanitize-public-check.py`, `.venv/bin/python scripts/render-hillclimbing-report.py --check`, and `bash -n` on all `.sh` files.
 4. Use single-quoted heredocs (`git commit -F - <<'EOF'`) and single-quoted tag messages (`git tag -a <tag> -m '... $0 ...'`) so `$0` never expands in Bash.
-5. Push with `git push origin main --follow-tags` and publish the GitHub Release matching `CHANGELOG.md`. If `gh auth status` is unauthenticated while `git push` succeeds, pass the credential from `git credential fill` to `gh release create` via subshell without printing the token.
+5. Push with `git push origin main --follow-tags` and publish the GitHub Release matching `CHANGELOG.md`. If `gh auth status` is unauthenticated while `git push` succeeds, pass the credential from `git credential fill` to `gh release create` via subshell without printing the token. Avoid stacked PRs on this squash-merge repository so `docs.yml` always runs cleanly against `main`.
