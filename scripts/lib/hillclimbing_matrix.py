@@ -1,7 +1,8 @@
-"""Capability Suite (S1-S6) matrix, Ledger v2 normalization, and freshness engine.
+"""Capability Suite (S1-S6) matrix, Ledger v2 validation, freshness engine, and Markdown reporter.
 
-Normalizes legacy v1 and new v2 qualification runs without rewriting immutable historical
-JSONL lines, computes S1-S6 coverage freshness with regression tracking, and validates v2 runs.
+Loads schema_version '2' qualification runs (`Q-*`) from docs/hillclimbing-runs.jsonl,
+computes S1-S6 freshness against compat.yaml's pinned Scion version, and renders the
+deterministic docs/QUALIFICATION_STATUS.md report without HTML/JS dashboard machinery.
 """
 from __future__ import annotations
 
@@ -16,9 +17,8 @@ import yaml
 from scripts.lib.schema_validator import validate_against_schema
 
 _REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
-_RUN_ID_RE = re.compile(r"^(HC|Q)-\d{4}-\d{2}-\d{2}-\d{2}$")
+_RUN_ID_RE = re.compile(r"^Q-\d{4}-\d{2}-\d{2}-\d{2}$")
 _SCION_PIN_RE = re.compile(r"v\d+\.\d+\.\d+(?:-[A-Za-z0-9.]+)?")
-_TOPOLOGY_SCION_RE = re.compile(r"\bscion\s+(v\d+\.\d+\.\d+(?:-[A-Za-z0-9.]+)?)\b", re.IGNORECASE)
 _FRESHNESS_MAX_ROUNDS = 3
 _PASSING_STATUSES = {"PASS", "PASS_WITH_FRICTION"}
 _REGRESSED_STATUSES = {"FAIL", "PARTIAL"}
@@ -28,7 +28,7 @@ PERMANENT_SUITES: dict[str, dict[str, str]] = {
     "S1": {"id": "S1", "short_label": "Generic / No-Sandbox", "name": "Generic Pack + 2-Project No-Sandbox + Lite VM", "pack": "generic", "topology": "2-project (hub + inf) on Lite Single-VM", "surface": "scripts/ci-l1-smoke.sh, brownfield onboard, PR gate, Janitor"},
     "S2": {"id": "S2", "short_label": "ADK / Agent Engine", "name": "ADK Pack + 3-Project Sandbox + Agent Engine / Cloud Run", "pack": "adk", "topology": "3-project (hub + inf + sbx) with Agent Engine & Cloud Run", "surface": "ADK deploy, remote smoke, GE register, Verdict Gate, Janitor"},
     "S3": {"id": "S3", "short_label": "GECX / CES", "name": "GECX Pack + 3-Project Sandbox + CES runSession", "pack": "gecx", "topology": "3-project (hub + inf + sbx) with CES v1beta", "surface": "cxas deploy/eval, CES runSession verdict, GECX Janitor"},
-    "S4": {"id": "S4", "short_label": "HA GKE / WI", "name": "HA GKE Standard + Workload Identity + Filestore RWX", "pack": "gecx / adk", "topology": "HA GKE Standard with 4 KSAs and HTTPS in-cluster Hub", "surface": "deploy/02-factory-runtime/ha-gke, WI STS, Filestore CSI"},
+    "S4": {"id": "S4", "short_label": "HA GKE / WI", "name": "HA GKE Standard + Workload Identity + Filestore RWX", "pack": "gecx / adk", "topology": "HA GKE Standard with 4 KSAs and HTTPS in-cluster Hub", "surface": "Upstream Scion GKE Helm/TF, WI STS, Filestore CSI"},
     "S5": {"id": "S5", "short_label": "Delta Watcher / Kaizen", "name": "External Delta Watcher + Kaizen + INV-18 Audit", "pack": "all", "topology": "Private Cloud Run + Cloud Scheduler OIDC + Agent Registry", "surface": "GitHub GraphQL intake, GCS CAS cursor, Kaizen metrics, INV-18"},
     "S6": {"id": "S6", "short_label": "Security / 403 / PT", "name": "Security Negative 403 + 9-SA PT Matrix + Andon", "pack": "all", "topology": "Negative IAM probes across Hub, Inference, and Sandbox SAs", "surface": "cross-project boundary 403s, zero-PII custom roles, PT harness"},
 }
@@ -43,64 +43,16 @@ SUITE_REQUIRED_CHECK_TOKENS: dict[str, tuple[str, ...]] = {
     "S6": ("403",),
 }
 
-# Map immutable v1 rounds HC-01..HC-16 to executed suites and verifiable ledger paths.
-HISTORICAL_V1_SUITES: dict[str, dict[str, str]] = {
-    "HC-2026-11-24-01": {"S2": "live_proofs.track_b_adk", "S3": "live_proofs.track_a_gecx", "S4": "live_proofs.track_b_adk", "S6": "core_v1.gates"},
-    "HC-2026-11-24-02": {"S2": "live_proofs.track_b_adk", "S3": "live_proofs.track_a_gecx", "S4": "live_proofs.track_b_adk", "S6": "core_v1.gates"},
-    "HC-2026-11-24-03": {"S2": "live_proofs.track_b_adk", "S3": "live_proofs.track_a_gecx", "S4": "live_proofs.track_b_adk", "S6": "core_v1.gates"},
-    "HC-2026-11-24-04": {"S2": "live_proofs.track_b_adk", "S3": "live_proofs.track_a_gecx", "S4": "live_proofs.track_b_adk", "S5": "live_proofs.kaizen_zero_token", "S6": "core_v1.gates"},
-    "HC-2026-11-24-05": {"S2": "live_proofs.track_b_adk", "S3": "live_proofs.track_a_gecx", "S4": "live_proofs.track_b_adk", "S6": "core_v1.gates"},
-    "HC-2026-11-25-06": {"S2": "live_proofs.track_b_adk", "S5": "live_proofs.kaizen_zero_token", "S6": "core_v1.gates"},
-    "HC-2026-11-25-07": {"S2": "live_proofs.track_b_adk", "S3": "live_proofs.track_a_gecx", "S4": "live_proofs.track_b_adk", "S6": "core_v1.gates"},
-    "HC-2026-11-25-08": {"S1": "live_proofs.track_a_generic", "S6": "core_v1.gates"},
-    "HC-2026-11-26-09": {"S1": "live_proofs.track_a_multi_factory"},
-    "HC-2026-11-26-10": {"S2": "live_proofs.track_a_adk_4sa", "S6": "core_v1.gates"},
-    "HC-2026-11-26-11": {"S2": "live_proofs.track_a_adk_coldstart", "S3": "live_proofs.track_b_gecx_and_gke_wi", "S4": "live_proofs.track_b_gecx_and_gke_wi", "S6": "core_v1.gates"},
-    "HC-2026-11-26-12": {"S2": "live_proofs.track_b_adk", "S5": "live_proofs.kaizen_zero_token", "S6": "additive_gates.v12_costela_release_sanity_and_adversarial_gate"},
-    "HC-2026-11-28-13": {"S5": "additive_gates.v13_preview4_delta_watcher_and_registry", "S6": "core_v1.gates"},
-    "HC-2026-11-28-14": {"S1": "additive_gates.v14_wave1_security_and_upstream_alignment", "S5": "findings"},
-    "HC-2026-11-28-15": {"S1": "additive_gates.v15_wave2_lean_onboarding_and_multifactory"},
-    "HC-2026-12-01-16": {"S1": "additive_gates.v16_cupim_upstream_finops_and_cli_hardening", "S5": "live_proofs.kaizen_zero_token", "S6": "core_v1.gates"},
-}
-
-
-def infer_scion_version(run: dict[str, Any]) -> str:
-    """Returns the Scion version tested in a ledger entry, inferring from topology for v1 entries."""
-    explicit = str(run.get("scion_version") or "").strip()
-    if explicit:
-        return explicit
-    matches = _TOPOLOGY_SCION_RE.findall(str(run.get("topology") or ""))
-    if matches:
-        return matches[0]
-    # Legacy v1 rounds HC-01..HC-12 preceded preview.4 and ran against preview.3.
-    return "v0.4.0-preview.3"
-
 
 def extract_run_suites(run: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    """Extracts normalized S1-S6 statuses for either a v2 suite entry or an immutable v1 entry."""
-    if str(run.get("schema_version") or "") == "2" and isinstance(run.get("suites"), dict):
-        return {sid: dict(run["suites"].get(sid) or {"status": "NOT_RUN", "reason": "Missing suite entry."}) for sid in PERMANENT_SUITES}
-
-    run_id = str(run.get("run_id") or "")
-    executed = HISTORICAL_V1_SUITES.get(run_id, {})
-    ev = (run.get("core_v1") or {}).get("evolution_metrics") or {}
-    fail_cnt = int(ev.get("end_of_round_fail_count") or 0)
-    partial_cnt = int(ev.get("end_of_round_partial_count") or 0)
-    friction_total = int((ev.get("manual_friction_count") or {}).get("total") or 0)
-    exec_status = "FAIL" if fail_cnt > 0 else ("PASS_WITH_FRICTION" if (friction_total > 0 or partial_cnt > 0) else "PASS")
-
-    out: dict[str, dict[str, Any]] = {}
-    for sid in PERMANENT_SUITES:
-        if sid in executed:
-            out[sid] = {"status": exec_status, "reason": f"Evidence: {executed[sid]}"}
-        else:
-            out[sid] = {"status": "NOT_RUN", "reason": "Not targeted in historical v1 round scope."}
-    return out
+    """Extracts normalized S1-S6 statuses for one schema_version '2' run."""
+    suites = run.get("suites") if isinstance(run.get("suites"), dict) else {}
+    return {sid: dict(suites.get(sid) or {"status": "NOT_RUN", "reason": "Missing suite entry."}) for sid in PERMANENT_SUITES}
 
 
 def normalize_run_metrics(run: dict[str, Any]) -> dict[str, Any]:
-    """Returns flat evolution and cost metrics for both schema v1 and schema v2 runs."""
-    ev = (run.get("evolution_metrics") if str(run.get("schema_version") or "") == "2" else (run.get("core_v1") or {}).get("evolution_metrics")) or {}
+    """Returns flat evolution and teardown cost metrics for a schema_version '2' run."""
+    ev = run.get("evolution_metrics") or {}
     fr = ev.get("manual_friction_count") or {}
     td = run.get("teardown") or {}
     raw_res = td.get("residual_usd") if td.get("residual_usd") is not None else td.get("residual_cost_usd")
@@ -115,7 +67,7 @@ def normalize_run_metrics(run: dict[str, Any]) -> dict[str, Any]:
 
 
 def read_current_scion_pin(repo_root: pathlib.Path | None = None) -> str:
-    """Lazily reads the pinned Scion binary version from compat.yaml."""
+    """Reads the pinned Scion binary version from compat.yaml."""
     root = repo_root or _REPO_ROOT
     compat = yaml.safe_load((root / "compat.yaml").read_text(encoding="utf-8"))
     url_match = _SCION_PIN_RE.search(str((compat.get("scion") or {}).get("binary_url") or ""))
@@ -137,7 +89,7 @@ def compute_coverage_freshness(
 
     for idx, run in enumerate(runs):
         suites = extract_run_suites(run)
-        scion_ver = infer_scion_version(run)
+        scion_ver = str(run.get("scion_version") or "unknown").strip()
         for sid, info in suites.items():
             st = str(info.get("status") or "NOT_RUN")
             if st != "NOT_RUN":
@@ -150,12 +102,10 @@ def compute_coverage_freshness(
         if sid not in latest_exec:
             matrix.append({**meta, "freshness": "NEVER_RUN", "last_status": "NEVER_RUN", "last_run_id": None, "last_date_brt": None, "last_scion_version": None, "target_scion_version": target_scion, "rounds_since_run": None, "reason": "Suite has no executed qualification round in the ledger."})
             continue
-
         ex_idx, ex_run, ex_scion, ex_st = latest_exec[sid]
         if ex_st in _REGRESSED_STATUSES or sid not in latest_pass:
             matrix.append({**meta, "freshness": "REGRESSED", "last_status": ex_st, "last_run_id": ex_run.get("run_id"), "last_date_brt": ex_run.get("date_brt"), "last_scion_version": ex_scion, "target_scion_version": target_scion, "rounds_since_run": (total_runs - 1) - ex_idx, "reason": f"Latest run {ex_run.get('run_id')} reported {ex_st} on {ex_scion}."})
             continue
-
         p_idx, p_run, p_scion, p_st = latest_pass[sid]
         rounds_ago = (total_runs - 1) - p_idx
         if p_scion == target_scion and rounds_ago <= _FRESHNESS_MAX_ROUNDS:
@@ -210,7 +160,7 @@ def validate_v2_run(run: dict[str, Any], schema_path: pathlib.Path | None = None
 
 
 def load_ledger(jsonl_path: pathlib.Path) -> tuple[list[dict[str, Any]], str]:
-    """Loads, validates, and verifies chronological order across v1 and v2 JSONL runs."""
+    """Loads, validates, and verifies chronological order across schema_version '2' JSONL runs."""
     raw = jsonl_path.read_text(encoding="utf-8")
     digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()
     runs: list[dict[str, Any]] = []
@@ -223,7 +173,7 @@ def load_ledger(jsonl_path: pathlib.Path) -> tuple[list[dict[str, Any]], str]:
         obj = json.loads(stripped)
         rid = str(obj.get("run_id") or "")
         if not _RUN_ID_RE.match(rid):
-            raise ValueError(f"Line {idx} in {jsonl_path} has invalid run_id '{rid}'.")
+            raise ValueError(f"Line {idx} in {jsonl_path} has invalid v2 run_id '{rid}' (expected Q-YYYY-MM-DD-NN).")
         if rid in seen_ids:
             raise ValueError(f"Line {idx} in {jsonl_path} duplicates run_id '{rid}'.")
         seen_ids.add(rid)
@@ -231,13 +181,98 @@ def load_ledger(jsonl_path: pathlib.Path) -> tuple[list[dict[str, Any]], str]:
         if prev_date and date_brt and date_brt < prev_date:
             raise ValueError(f"Line {idx} in {jsonl_path} moves date_brt backwards ({date_brt} < {prev_date}).")
         prev_date = date_brt or prev_date
-        if str(obj.get("schema_version") or "") == "2":
-            v2_errs = validate_v2_run(obj)
-            if v2_errs:
-                raise ValueError(f"Line {idx} ({rid}) failed qualification-run v2 validation: {v2_errs}")
-        elif "core_v1" not in obj:
-            raise ValueError(f"Line {idx} in {jsonl_path} lacks required core_v1 or schema_version='2' fields.")
+        if str(obj.get("schema_version") or "") != "2":
+            raise ValueError(f"Line {idx} ({rid}) must use schema_version='2'.")
+        v2_errs = validate_v2_run(obj)
+        if v2_errs:
+            raise ValueError(f"Line {idx} ({rid}) failed qualification-run v2 validation: {v2_errs}")
         runs.append(obj)
     if not runs:
         raise ValueError(f"Ledger {jsonl_path} contains zero qualification runs.")
     return runs, digest
+
+
+def render_qualification_markdown(
+    runs: list[dict[str, Any]],
+    digest: str,
+    *,
+    current_scion_version: str | None = None,
+) -> str:
+    """Renders docs/QUALIFICATION_STATUS.md deterministically from the v2 qualification ledger."""
+    target_scion = current_scion_version or read_current_scion_pin()
+    matrix = compute_coverage_freshness(runs, current_scion_version=target_scion)
+    fresh_cnt = sum(1 for row in matrix if row["freshness"] == "FRESH")
+    latest = runs[-1]
+    zero_residual = all(normalize_run_metrics(r)["residual_usd"] == 0.0 for r in runs)
+
+    lines = [
+        "# Live GCP Qualification Status (`S1`–`S6` Freshness Matrix)",
+        "",
+        "<!-- Generated deterministically by scripts/render-hillclimbing-report.py from docs/hillclimbing-runs.jsonl. Do not edit by hand. -->",
+        "",
+        f"- **Pinned Scion Version:** `{target_scion}`",
+        f"- **Capability Freshness:** `{fresh_cnt}/{len(matrix)} FRESH`",
+        f"- **Ledger Campaigns (Schema v2):** `{len(runs)}` (`{runs[0]['run_id']}` -> `{latest['run_id']}`)",
+        f"- **Teardown Integrity:** `{'$0.00 verified across all runs' if zero_residual else 'NON-ZERO RESIDUAL DETECTED'}`",
+        f"- **Ledger SHA-256:** `{digest[:16]}` (`docs/hillclimbing-runs.jsonl`)",
+        "",
+        "## 1. Permanent Capability Freshness Matrix (`S1`–`S6`)",
+        "",
+        "| Suite | Capability Target | Freshness | Last Status | Last Verified Run | Date (BRT) | Scion Pin | Notes |",
+        "| :--- | :--- | :---: | :---: | :--- | :--- | :--- | :--- |",
+    ]
+    for row in matrix:
+        lines.append(
+            f"| **`{row['id']}`** | {row['short_label']} | **{row['freshness']}** | `{row['last_status']}` | "
+            f"`{row['last_run_id'] or '—'}` | {row['last_date_brt'] or '—'} | `{row['last_scion_version'] or '—'}` | {row['reason']} |"
+        )
+
+    lines.extend([
+        "",
+        "## 2. Qualification Campaigns (Ledger Schema v2)",
+        "",
+        "| Run ID | Date (BRT) | Tier | Scion | Executed Suites | First-Pass | End-of-Round | Friction | Residual |",
+        "| :--- | :--- | :--- | :--- | :--- | ---: | ---: | ---: | ---: |",
+    ])
+    for run in reversed(runs):
+        m = normalize_run_metrics(run)
+        suites = extract_run_suites(run)
+        exec_list = ", ".join(
+            f"{sid}:{info['status']}" for sid, info in suites.items() if info.get("status") != "NOT_RUN"
+        ) or "none"
+        lines.append(
+            f"| `{run['run_id']}` | {run.get('date_brt', '—')} | `{run.get('tier', '—')}` | `{run.get('scion_version', '—')}` | "
+            f"{exec_list} | {m['cold_start_first_pass_rate_pct']:.0f}% | {m['end_of_round_pass_rate_pct']:.0f}% | "
+            f"{m['friction_total']} ({m['friction_showstoppers']}S/{m['friction_minor']}M) | `${m['residual_usd']:.2f}` |"
+        )
+
+    bench_rows = [r for r in runs if isinstance(r.get("quality_metrics"), dict)]
+    if bench_rows:
+        lines.extend([
+            "",
+            "## 3. Phase 2 Agent Quality Benchmarks",
+            "",
+            "| Run ID | Task ID | Pass@1 | First-Pass Verdict | Review Rounds | Wall Clock | Verdict Level |",
+            "| :--- | :--- | :---: | ---: | ---: | ---: | :--- |",
+        ])
+        for run in reversed(bench_rows):
+            qm = run["quality_metrics"]
+            wc = f"{float(qm['wall_clock_min']):.2f} min" if qm.get("wall_clock_min") is not None else "—"
+            lines.append(
+                f"| `{run['run_id']}` | `{qm['task_id']}` | `{'PASS' if qm.get('pass_at_1') else 'FAIL'}` | "
+                f"{float(qm.get('first_pass_verdict_rate_pct', 0.0)):.0f}% | {qm.get('review_rounds', 0)} | {wc} | `{qm.get('verdict_level', '—')}` |"
+            )
+
+    lines.extend([
+        "",
+        "---",
+        "",
+        "Regenerate after appending a new `Q-*` run to `docs/hillclimbing-runs.jsonl`:",
+        "",
+        "```bash",
+        "python3 scripts/render-hillclimbing-report.py",
+        "python3 scripts/render-hillclimbing-report.py --check",
+        "```",
+        "",
+    ])
+    return "\n".join(lines)

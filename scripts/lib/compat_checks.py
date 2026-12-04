@@ -1,19 +1,66 @@
-"""Cross-pack compatibility parity, schema meta-validation, and upstream pin consistency checks.
+"""Unified compatibility resolution, schema meta-validation, and upstream pin consistency checks.
 
-Enforces that all pack compat.yaml files stay synchronized on Scion, agent-team, and model pins,
-every JSON Schema is valid Draft 2020-12, and shipped Dockerfiles, Terraform defaults, NOTICE,
-and pack manifests never diverge from declared upstream pins (C1).
+Maintains a single root compat.yaml with per-pack overrides under `packs:`, enforces that
+no duplicate packs/*/compat.yaml files drift, validates Draft 2020-12 JSON Schemas, and
+checks Dockerfiles, Terraform defaults, NOTICE, and pack manifests against declared pins.
 """
 from __future__ import annotations
 
+import copy
 import pathlib
 import re
+from typing import Any
 
 from scripts.lib.io_utils import load_json, load_yaml
 
 CORE_VERSION = "0.8.0"
 _SCION_URL_TAG_RE = re.compile(r"/releases/download/([^/]+)/")
 _TF_VAR_DEFAULT_RE = r'variable\s+"{name}"\s*\{{[^}}]*?default\s*=\s*"([^"]+)"'
+
+
+def resolve_pack_compat(
+    root_compat: dict[str, Any],
+    pack_name: str,
+    *,
+    fallback_version: str = "",
+) -> dict[str, Any]:
+    """Materializes a flat pack-specific compat dictionary from the unified root compat.yaml."""
+    packs_map = root_compat.get("packs") if isinstance(root_compat.get("packs"), dict) else {}
+    override = packs_map.get(pack_name) if isinstance(packs_map.get(pack_name), dict) else None
+    if override is None:
+        if str(root_compat.get("pack") or "") == pack_name:
+            flat = copy.deepcopy(root_compat)
+            flat.pop("packs", None)
+            return flat
+        if fallback_version:
+            template_override = packs_map.get("example-pack") if isinstance(packs_map.get("example-pack"), dict) else {}
+            override = {
+                "pack_version": fallback_version,
+                "toolchain": {},
+                "images": {
+                    f"{pack_name}-runtime": f"us-central1-docker.pkg.dev/REPLACE_HUB_PROJECT/factory-images/{pack_name}-runtime@sha256:{'0' * 64}"
+                },
+                "canary": copy.deepcopy(template_override.get("canary") or root_compat["canary"]),
+            }
+        else:
+            raise ValueError(f"Pack '{pack_name}' is not registered under root compat.yaml packs.")
+
+    base_images = root_compat.get("images") if isinstance(root_compat.get("images"), dict) else {}
+    merged_images: dict[str, str] = {}
+    if "core-gcp-fde-base" in base_images:
+        merged_images["core-gcp-fde-base"] = str(base_images["core-gcp-fde-base"])
+    merged_images.update(copy.deepcopy(override.get("images") or {}))
+    return {
+        "schema_version": str(root_compat.get("schema_version") or "1"),
+        "pack": pack_name,
+        "pack_version": str(override["pack_version"]),
+        "scion": copy.deepcopy(root_compat["scion"]),
+        "agent_team": copy.deepcopy(root_compat["agent_team"]),
+        "toolchain": copy.deepcopy(override.get("toolchain") or {}),
+        "images": merged_images,
+        "models": copy.deepcopy(root_compat["models"]),
+        "canary": copy.deepcopy(override["canary"]),
+    }
 
 
 def check_all_schemas_valid(schemas_dir: pathlib.Path, required_names: tuple[str, ...]) -> list[str]:
@@ -35,28 +82,29 @@ def check_all_schemas_valid(schemas_dir: pathlib.Path, required_names: tuple[str
 
 
 def check_cross_pack_compat_parity(repo_root: pathlib.Path) -> list[str]:
-    """Confirms root compat.yaml and every packs/*/compat.yaml share identical scion, agent_team, and models."""
+    """Verifies root compat.yaml is the single source of truth with zero duplicate pack compat files."""
     errors: list[str] = []
     root_compat_path = repo_root / "compat.yaml"
     if not root_compat_path.exists():
         return ["Missing root compat.yaml."]
     root_cfg = load_yaml(root_compat_path)
-    expected_scion = root_cfg.get("scion")
-    expected_team = root_cfg.get("agent_team")
-    expected_models = root_cfg.get("models")
-
     packs_dir = repo_root / "packs"
     if not packs_dir.is_dir():
         return errors
-    for pack_compat in sorted(packs_dir.glob("*/compat.yaml")):
-        cfg = load_yaml(pack_compat)
-        rel = pack_compat.relative_to(repo_root).as_posix()
-        if cfg.get("scion") != expected_scion:
-            errors.append(f"Cross-pack drift: {rel} scion block differs from root compat.yaml.")
-        if cfg.get("agent_team") != expected_team:
-            errors.append(f"Cross-pack drift: {rel} agent_team block differs from root compat.yaml.")
-        if cfg.get("models") != expected_models:
-            errors.append(f"Cross-pack drift: {rel} models block differs from root compat.yaml.")
+
+    for stray in sorted(packs_dir.glob("*/compat.yaml")):
+        rel = stray.relative_to(repo_root).as_posix()
+        errors.append(f"Duplicate compat file '{rel}' is forbidden: register pack overrides in root compat.yaml.")
+
+    packs_map = root_cfg.get("packs") if isinstance(root_cfg.get("packs"), dict) else {}
+    for pack_yaml in sorted(packs_dir.glob("*/pack.yaml")):
+        pcfg = load_yaml(pack_yaml)
+        pname = str((pcfg.get("pack") or {}).get("name") or "")
+        pver = str((pcfg.get("pack") or {}).get("version") or "")
+        if pname not in packs_map:
+            errors.append(f"Root compat.yaml packs block lacks entry for pack '{pname}'.")
+        elif str(packs_map[pname].get("pack_version") or "") != pver:
+            errors.append(f"compat.yaml packs.{pname}.pack_version != {pack_yaml.relative_to(repo_root)} '{pver}'.")
     return errors
 
 
@@ -69,7 +117,7 @@ def _extract_regex(path: pathlib.Path, pattern: str) -> str:
 
 
 def check_upstream_pin_consistency(repo_root: pathlib.Path) -> list[str]:
-    """Verifies declared upstream pins match Terraform defaults, Dockerfiles, pack manifests, canary, and NOTICE (C1)."""
+    """Verifies declared upstream pins match Terraform defaults, Dockerfiles, pack manifests, canary, and NOTICE."""
     errors: list[str] = []
     root_compat = load_yaml(repo_root / "compat.yaml")
     scion_cfg = root_compat.get("scion") or {}
@@ -77,6 +125,7 @@ def check_upstream_pin_consistency(repo_root: pathlib.Path) -> list[str]:
     scion_tag = m_tag.group(1) if m_tag else str((scion_cfg.get("tested") or [""])[0])
     scion_sha = str(scion_cfg.get("binary_sha256") or "")
     team_commit = str((root_compat.get("agent_team") or {}).get("commit") or "")
+    packs_map = root_compat.get("packs") if isinstance(root_compat.get("packs"), dict) else {}
 
     # Verify Stage 02 Terraform defaults and Scion CLI contract match compat.yaml.
     lite_tf = repo_root / "deploy/02-factory-runtime/lite-vm/variables.tf"
@@ -100,16 +149,16 @@ def check_upstream_pin_consistency(repo_root: pathlib.Path) -> list[str]:
         if p_commit and p_commit != team_commit:
             errors.append(f"Pin drift: {pack_yaml.relative_to(repo_root)} agent_team_commit != compat.yaml.")
 
-    # Verify ADK agents-cli pin across compat, vendor pin, Dockerfile, and pack.yaml.
-    adk_compat = repo_root / "packs/adk/compat.yaml"
-    if adk_compat.is_file():
-        cli_cfg = ((load_yaml(adk_compat).get("toolchain") or {}).get("google_agents_cli") or {})
+    # Verify ADK agents-cli pin across root compat.yaml, vendor pin, Dockerfile, and pack.yaml.
+    adk_tc = (packs_map.get("adk") or {}).get("toolchain") or {}
+    cli_cfg = adk_tc.get("google_agents_cli") or {}
+    if cli_cfg:
         cli_ver, cli_sha = str(cli_cfg.get("pip_version") or ""), str(cli_cfg.get("skill_commit") or "")
         cli_pin = repo_root / "vendor/agents-cli/UPSTREAM_PIN.yaml"
         if cli_pin.is_file():
             pin_data = load_yaml(cli_pin)
             if str(pin_data.get("commit") or "") != cli_sha or str(pin_data.get("tag") or "").lstrip("v") != cli_ver:
-                errors.append("Pin drift: vendor/agents-cli/UPSTREAM_PIN.yaml != packs/adk/compat.yaml.")
+                errors.append("Pin drift: vendor/agents-cli/UPSTREAM_PIN.yaml != compat.yaml packs.adk.")
         adk_df = repo_root / "packs/adk/Dockerfile"
         if adk_df.is_file() and _extract_regex(adk_df, r"^ARG\s+AGENTS_CLI_VERSION=([^\s]+)") != cli_ver:
             errors.append(f"Pin drift: packs/adk/Dockerfile AGENTS_CLI_VERSION != '{cli_ver}'.")
@@ -123,17 +172,17 @@ def check_upstream_pin_consistency(repo_root: pathlib.Path) -> list[str]:
                 if str(sk.get("name", "")).startswith("google-agents-cli-") and str(sk.get("version") or "") != cli_ver:
                     errors.append(f"Pin drift: packs/adk/pack.yaml skill '{sk['name']}' version != '{cli_ver}'.")
 
-    # Verify GECX cxas-scrapi pin across compat, Dockerfile, and pack.yaml.
-    gecx_compat = repo_root / "packs/gecx/compat.yaml"
-    if gecx_compat.is_file():
-        cx_cfg = ((load_yaml(gecx_compat).get("toolchain") or {}).get("cxas_scrapi") or {})
+    # Verify GECX cxas-scrapi pin across root compat.yaml, Dockerfile, and pack.yaml.
+    gecx_tc = (packs_map.get("gecx") or {}).get("toolchain") or root_compat.get("toolchain") or {}
+    cx_cfg = gecx_tc.get("cxas_scrapi") or {}
+    if cx_cfg:
         cx_ver, cx_sha = str(cx_cfg.get("pip_version") or ""), str(cx_cfg.get("skill_commit") or "")
         gecx_df = repo_root / "packs/gecx/Dockerfile"
         if gecx_df.is_file():
             if _extract_regex(gecx_df, r"^ARG\s+CXAS_VERSION=([^\s]+)") != cx_ver:
                 errors.append(f"Pin drift: packs/gecx/Dockerfile CXAS_VERSION != '{cx_ver}'.")
             if _extract_regex(gecx_df, r"^ARG\s+FOUNDRY_COMMIT=([0-9a-f]{40})") != cx_sha:
-                errors.append("Pin drift: packs/gecx/Dockerfile FOUNDRY_COMMIT != packs/gecx/compat.yaml.")
+                errors.append("Pin drift: packs/gecx/Dockerfile FOUNDRY_COMMIT != compat.yaml packs.gecx.")
         gecx_pack = repo_root / "packs/gecx/pack.yaml"
         if gecx_pack.is_file():
             for asset in load_yaml(gecx_pack).get("vendored_image_assets", []):

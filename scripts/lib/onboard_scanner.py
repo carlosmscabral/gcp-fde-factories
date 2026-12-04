@@ -193,13 +193,9 @@ def detect_repo_drift(
     toolchain_manifest_path: pathlib.Path | None = None,
     config_path: pathlib.Path | None = None,
 ) -> dict[str, Any]:
-    """Compares current repo scan against .factory/factory.yaml (or legacy factory-profile.yaml) for Day-2 drift."""
+    """Compares current repo scan against .factory/factory.yaml for Day-2 drift."""
     scan = scan_repository_facts(repo_dir, toolchain_manifest_path)
-    profile_path = config_path or (
-        repo_dir / ".factory" / "factory.yaml"
-        if (repo_dir / ".factory" / "factory.yaml").is_file()
-        else repo_dir / ".factory" / "factory-profile.yaml"
-    )
+    profile_path = config_path or (repo_dir / ".factory" / "factory.yaml")
     notes: list[str] = []
     all_missing_vs_pack = set(scan["missing_binaries"]) | set(scan["heavy_test_binaries"])
 

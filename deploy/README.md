@@ -13,9 +13,8 @@ flowchart LR
     subgraph S1["Stage 01: 01-landing-zone (Platform / SecOps)"]
         NET["Custom VPC + Cloud NAT<br/>or Shared VPC"]
         AR["Artifact Registry<br/>(factory-images)"]
-        IAM["5-16 Service Accounts<br/>+ Explicit Custom Roles<br/>+ Optional GitHub WIF"]
+        IAM["5-13 Service Accounts<br/>+ 12 Explicit Custom Roles<br/>+ Optional GitHub WIF"]
         STGB["Sandbox Staging Bucket<br/>(Optional CMEK, 7d TTL)"]
-        BQA["Optional BigQuery Analytical Plane<br/>(dataset + 1h staging + bq-writer SA,<br/>Estimated-Only USD, ADR-024/026)"]
     end
 
     subgraph S2["Stage 02: 02-factory-runtime (Platform / FDE)"]
@@ -64,17 +63,11 @@ Stage 03 distinguishes clearly between two container classes so CI stays fast an
 | `enable_sandbox_project` | `true` | Provisions Sandbox project APIs, staging bucket, Sandbox AR, and Sandbox SAs. Set `false` for 2-Project Generic No-Sandbox setups (`deploy_target: none`) |
 | `packs` | *(required, no default)* | Explicit list of target packs (`"gecx"`, `"adk"`, `"generic"`, or `[]` when `enable_sandbox_project = false`). Replaces legacy boolean pack toggles so non-GECX projects never inherit CES roles or APIs by omission (`B-8`) |
 | `enable_agent_engine_re_ar_reader` | `false` | Grants `roles/artifactregistry.reader` on `hub_project_id` to `service-<sandbox_num>@gcp-sa-aiplatform-re.iam.gserviceaccount.com` once materialized by the first ReasoningEngine API call (`HC-02 F11`) |
-| `enable_kaizen_gcp_obs` | `false` | Creates optional `<prefix>-kaizen@` SA with read-only Monitoring & Logging Viewer |
 | `enable_github_wif` | `false` | Provisions keyless GitHub Actions WIF pool/provider restricted strictly to `github_repository` / `github_repositories` (`owner/repo`) for `sandbox_evaluator` and `sandbox_janitor` |
 | `enable_delta_watcher` | `false` | Enables `cloudscheduler.googleapis.com`, provisions least-privilege `<prefix>-delta-watcher@` + `<prefix>-dw-invoker@` SAs, IAM-conditioned GCS cursor bucket (`delta-watcher/`), and empty Secret Manager container (`delta_watcher_token_secret_id`, zero secret value in state). Stage 03 auto-binds the 2-permission `delta-watcher-messenger` Hub role (`agent.message`, `agent.read` only) |
 | `enable_scheduled_janitor` | `false` | Enables `run.googleapis.com` + `cloudscheduler.googleapis.com` in `sandbox_project_id` and provisions `<prefix>-jan-invoker@` for the hourly out-of-band Cloud Run v2 Job Sandbox Janitor (`ADR-021`) |
 | `staging_bucket_kms_key_name` / `delta_watcher_bucket_kms_key_name` | `""` | Optional Cloud KMS CryptoKey resource names for CMEK encryption when `constraints/gcp.restrictNonCmekServices` is enforced |
 | `enable_vpc_flow_logs` / `enable_nat_logging` | `false` | Enables VPC Flow Logs on the custom Hub subnet and Cloud NAT error logging |
-| `enable_bigquery_analytics` | `false` | Enables `bigquery.googleapis.com` in `hub_project_id` and provisions the opt-in BigQuery Analytical Plane (`ADR-024`, `ADR-026`, `INV-23`): core dataset `bigquery_dataset_id` (default `factory_analytics`, 7-day time travel), staging dataset `<dataset>_staging` (1-hour table TTL), 4 partitioned tables, 2 views (`v_po_weekly_summary`, `v_flaky_tests_30d`, public-list estimated USD only), the `<prefix>-bq-writer@` SA, and the 3-permission no-delete `factoryAnalyticsWriter` Custom Role |
-| `bigquery_location` / `bigquery_partition_expiration_days` / `bigquery_kms_key_name` | `""` / `365` / `""` | Empty location defaults to `region` (satisfies `constraints/gcp.resourceLocations`). `0` days disables partition expiration. The optional CMEK key must live in the same location as the dataset (Terraform precondition) |
-| `analytics_viewer_members` / `analytics_writer_operator_members` / `bigquery_wif_workflow_refs` | `[]` | Read-only BI principals (`roles/bigquery.jobUser` + dataset `roles/bigquery.dataViewer`). Human `user:`/`group:` principals that may impersonate the writer SA (empty list falls back to the human entries of `factory_operator_members`). Optional `job_workflow_ref` allowlist (`owner/repo/.github/workflows/<file>.yml@refs/heads/<branch>`) that replaces repository-wide WIF on the writer SA |
-| `bigquery_force_destroy` | `false` | Disables table `deletion_protection` and enables `delete_contents_on_destroy`. Set `true` in ephemeral qualification tfvars. Production opt-out takes 2 applies: `bigquery_force_destroy = true`, then `enable_bigquery_analytics = false` |
-| `bigquery_query_quota_mib_per_user_per_day` / `bigquery_query_quota_mib_per_project_per_day` | `0` | Optional server-side BigQuery query caps in MiB on `hub_project_id` (`0` keeps Google defaults). The Terraform principal then needs `serviceusage.quotas.update` |
 
 ---
 
@@ -95,7 +88,7 @@ Stage 03 distinguishes clearly between two container classes so CI stays fast an
   --landing-zone /tmp/landing-zone-outputs.json \
   --stage02-outputs /tmp/stage02-outputs.json
 
-# 2b. Phase B (Nx per factory): reconcile per-repo skills, templates, SAs, Coordinator (--never-suspend), and opt-in daily-kaizen
+# 2b. Phase B (Nx per factory): reconcile per-repo skills, templates, SAs, Coordinator (--never-suspend), and default daily-kaizen
 /tmp/adk-kit/bootstrap/bootstrap-hub-project.sh preflight --kit /tmp/adk-kit --hub http://127.0.0.1:8080
 /tmp/adk-kit/bootstrap/bootstrap-hub-project.sh plan      --kit /tmp/adk-kit --hub http://127.0.0.1:8080
 /tmp/adk-kit/bootstrap/bootstrap-hub-project.sh apply     --kit /tmp/adk-kit --hub http://127.0.0.1:8080 \
@@ -112,22 +105,4 @@ For high-availability multi-replica GKE Hubs, deploy the official upstream `Goog
 - **Terraform hub-gke:** `git::https://github.com/GoogleCloudPlatform/scion.git//deploy/terraform/configurations/hub-gke?ref=v0.4.0-preview.5`
 - **Non-root GKE Hub image spec:** `https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.5/image-build/cloudbuild-hub-gke.yaml`
 
-Apply the same security posture as `lite-vm`: `gcp_iam_check_mode=enforce`, `default_gcp_identity_mode=block`, `default_agent_role=baseline`, in-cluster TLS, ReadWriteMany StorageClass (`scion-filestore-rwx`), dedicated Workload Identity KSAs (`factory-coordinator`, `factory-worker`, `pack-deployer`, `pack-evaluator`, optional `kaizen-viewer`; keep `sandbox-janitor` excluded from agent pods), and remember that Workload Identity bindings propagate in 1-5 min (retry for up to 5 min after binding).
-
----
-
-## 5. Optional BigQuery Analytical Plane Wiring (`ADR-024`, `INV-23`)
-
-When `enable_bigquery_analytics = true`, Stage 01 exposes the `bigquery_analytics` output object (`enabled`, `project_id`, `dataset_id`, `staging_dataset_id`, `location`, `writer_sa_email`). Copy these values into the three GitHub repository variables that the pack Verdict Gate export step reads. The export authenticates through the existing `GCP_WIF_PROVIDER` variable.
-
-```bash
-terraform -chdir=deploy/01-landing-zone output -json bigquery_analytics
-gh variable set FACTORY_BQ_PROJECT --repo owner/repo --body "<HUB_PROJECT_ID>"
-gh variable set FACTORY_BQ_DATASET --repo owner/repo --body "factory_analytics"
-gh variable set FACTORY_BQ_WRITER_SA_EMAIL --repo owner/repo --body "<prefix>-bq-writer@<HUB_PROJECT_ID>.iam.gserviceaccount.com"
-```
-
-- **Who writes:** Only `<prefix>-bq-writer@` writes. GitHub Actions WIF impersonates it for repositories listed in `github_repository` / `github_repositories` (requires `enable_sandbox_project = true` and `enable_github_wif = true`). Human `analytics_writer_operator_members` impersonate it from the CLI. Agent SAs never write and never impersonate the writer SA.
-- **Non-blocking export:** The Verdict Gate runs the export with `timeout-minutes: 5` and `continue-on-error: true`. If the export fails, the step emits `::warning title=BigQuery export::` and a `$GITHUB_STEP_SUMMARY` line. Git JSON stays the system of record.
-- **`job_workflow_ref` pinning:** If `bigquery_wif_workflow_refs` lists `@refs/heads/<branch>` refs, only workflows that run from that branch can impersonate the writer SA. The shipped Verdict Gates run on `pull_request`, and their `job_workflow_ref` ends in `@refs/pull/<N>/merge`. PR-time exports then end with the non-blocking warning.
-- **Day-2 checks:** Run `fde-factory doctor --mode post-hub --landing-zone <lz-outputs.json>` to probe the dataset, the staging TTL, CMEK, and the Split-SA write boundaries. See [CUSTOMER_LANDING_ZONE_REQUIREMENTS.md](../docs/CUSTOMER_LANDING_ZONE_REQUIREMENTS.md) for the full IAM matrix.
+Apply the same security posture as `lite-vm`: `gcp_iam_check_mode=enforce`, `default_gcp_identity_mode=block`, `default_agent_role=baseline`, in-cluster TLS, ReadWriteMany StorageClass (`scion-filestore-rwx`), dedicated Workload Identity KSAs (`factory-coordinator`, `factory-worker`, `pack-deployer`, `pack-evaluator`; keep `sandbox-janitor` excluded from agent pods), and remember that Workload Identity bindings propagate in 1-5 min (retry for up to 5 min after binding).

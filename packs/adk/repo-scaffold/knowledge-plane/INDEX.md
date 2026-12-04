@@ -5,4 +5,4 @@
 - Native `agents-cli` manifest and dependencies: `agents-cli-manifest.yaml`, `pyproject.toml`
 - Gemini Enterprise export contract: `ge_manifest.json`
 - Evaluation config: `evals/eval_config.json`
-- Factory overlay config: `.factory/[<prefix>/]factory.yaml` (or legacy `.factory/hub-project.yaml`)
+- Factory overlay config: `.factory/[<prefix>/]factory.yaml`

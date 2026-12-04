@@ -3,7 +3,7 @@
 # Sourced by bootstrap-hub-project.sh.
 
 print_delta_watcher_alignment() {
-  # Prints copy-ready Stage 02 Delta Watcher variables synchronized with .factory/hub-project.yaml intake and coordinator_agent (UX-C2).
+  # Prints copy-ready Stage 02 Delta Watcher variables synchronized with .factory/factory.yaml intake and coordinator_agent (UX-C2).
   local repo_cfg="$1" pack_prefix="$2" proj_id="${3:-}"
   local dw_enabled dw_provider dw_cap dw_rel dw_hold dw_scope dw_cron dw_tz dw_paused coord_name
   dw_enabled="$(jq -r '(.intake.enabled // false) | tostring' <<< "$repo_cfg")"
@@ -183,7 +183,7 @@ register_and_verify_sa() {
 }
 
 ensure_kaizen_schedule() {
-  local pack_prefix="$1" kz_enabled="$2" kz_cron="$3" kz_tz="$4" kz_coord="$5" kz_gcp_obs="${6:-false}" existing_hub="${7:-false}" mono_enabled="${8:-false}"
+  local pack_prefix="$1" kz_enabled="$2" kz_cron="$3" kz_tz="$4" kz_coord="$5" existing_hub="${6:-false}" mono_enabled="${7:-false}"
   if [[ "$kz_enabled" != "true" ]]; then
     echo "KAIZEN SCHEDULE: explicitly disabled via factory config (kaizen.enabled=false)."
     return 0
@@ -194,9 +194,6 @@ ensure_kaizen_schedule() {
     sched_name="daily-kaizen-${kz_coord}"
   fi
   local sched_json existing_match stale_ids kz_sa_hint="worker SA"
-  if [[ "$kz_gcp_obs" == "true" ]]; then
-    kz_sa_hint="kaizen-viewer SA"
-  fi
   sched_json="$(scion --format json schedule list --show recurring "${PROJ_FLAGS[@]}" --hub "$HUB_URL")"
   # Reconcile idempotently matching schedule name, target coordinator agent, cron, tz, AND active status (H3, HC15-F4).
   existing_match="$(jq -r --arg sn "$sched_name" --arg coord "$kz_coord" --arg c "$kz_cron" --arg tz "$kz_tz" '((if type == "array" then . elif (.schedules | type) == "object" then (.schedules.schedules // []) elif (.schedules | type) == "array" then .schedules else (.items // []) end)[] | select(.name == $sn and ((.agent // .targetAgent // $coord) == $coord) and ((.cronExpr // $c) == $c) and ((.timeZone // $tz) == $tz) and ((.status // "active") == "active")) | .id) // empty' <<< "$sched_json" | head -n 1)"

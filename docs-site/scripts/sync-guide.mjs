@@ -109,8 +109,8 @@ const PAGE_SPEC = [
   },
   {
     slug: 'referencia/glossario-e-prefixos',
-    title: 'Glossário, Prefixos & Ledger HC-01–16 & Q-01–02',
-    description: 'Convenção dos 3 prefixos (GCP, Hub e Templates), glossário alfabético, histórico das 18 campanhas live (6/6 S1–S6 FRESH) e referências oficiais do Scion.',
+    title: 'Glossário, Prefixos & Ledger Q-01–Q-06',
+    description: 'Convenção dos 3 prefixos (GCP, Hub e Templates), glossário alfabético, histórico das 6 campanhas live Schema v2 (6/6 S1–S6 FRESH) e referências oficiais do Scion.',
     startHeading: '# Apêndice A —',
     endHeading: null,
   },
@@ -152,6 +152,12 @@ const REFERENCE_DOCS = [
     sourceRel: 'docs/HILLCLIMBING_CHARTER.md',
     title: 'Hillclimbing Qualification Charter',
     description: 'Carta de qualificação E2E live no GCP, scorecard e disciplina de teardown até $0.',
+  },
+  {
+    slug: 'guias/qualification-status',
+    sourceRel: 'docs/QUALIFICATION_STATUS.md',
+    title: 'Status de Qualificação Live (S1–S6)',
+    description: 'Matriz de frescor S1–S6 e histórico Schema v2 (Q-*) gerado deterministicamente do ledger.',
   },
   {
     slug: 'guias/upgrade-and-maintenance',
@@ -202,7 +208,7 @@ function rewriteGuideLinksAndImages(markdown) {
   let text = markdown;
   text = text.replace(/!\[([^\]]*)\]\(assets\/([^)]+)\)/g, `![$1](${BASE}/assets/$2)`);
   text = text.replace(
-    /\]\((gcp-factory-architectures\.html|hillclimbing-dashboard\.html)\)/g,
+    /\]\((gcp-factory-architectures\.html)\)/g,
     `](${BASE}/interactive/$1)`,
   );
   text = text.replace(/\(veja o Capítulo 9\)/g, `([veja Harnesses & Docker](${BASE}/scion/harnesses-modelos-docker/))`);
@@ -214,6 +220,7 @@ function rewriteGuideLinksAndImages(markdown) {
     ['../deploy/ENTERPRISE_PREREQUISITES.md', `${BASE}/guias/enterprise-prerequisites/`],
     ['INVARIANTS.md', `${BASE}/guias/invariantes/`],
     ['HILLCLIMBING_CHARTER.md', `${BASE}/guias/hillclimbing-charter/`],
+    ['QUALIFICATION_STATUS.md', `${BASE}/guias/qualification-status/`],
     ['UPGRADE_AND_MAINTENANCE.md', `${BASE}/guias/upgrade-and-maintenance/`],
     ['adr/README.md', `${BASE}/guias/adrs/`],
     ['../core-gcp-fde/skills/factory-onboard/SKILL.md', `${GITHUB_BLOB}/core-gcp-fde/skills/factory-onboard/SKILL.md`],
@@ -252,8 +259,11 @@ function rewriteRelativeLinksToGitHub(markdown, sourceRel) {
         if (resolved.startsWith('docs/assets/') && resolved.endsWith('.png')) {
           return `${pre}${BASE}/assets/${path.posix.basename(resolved)}${post}`;
         }
-        if (resolved === 'docs/gcp-factory-architectures.html' || resolved === 'docs/hillclimbing-dashboard.html') {
+        if (resolved === 'docs/gcp-factory-architectures.html') {
           return `${pre}${BASE}/interactive/${path.posix.basename(resolved)}${post}`;
+        }
+        if (resolved === 'docs/QUALIFICATION_STATUS.md') {
+          return `${pre}${BASE}/guias/qualification-status/${post}`;
         }
         const hashSuffix = hashPart ? `#${hashPart}` : '';
         return `${pre}${GITHUB_BLOB}/${resolved}${hashSuffix}${post}`;
@@ -305,6 +315,7 @@ for (const spec of PAGE_SPEC) {
   }
   body = convertGitHubAlertsToStarlightAsides(body);
   body = rewriteGuideLinksAndImages(body);
+  body = rewriteRelativeLinksToGitHub(body, 'docs/AGENT_AUTHORING_AND_OPERATIONS.md');
 
   const frontmatter = [
     '---',

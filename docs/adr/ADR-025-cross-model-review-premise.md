@@ -52,7 +52,6 @@ Q-04 (`Q-2026-12-03-04`) found `Q04-B-F3` live on `scion v0.4.0-preview.5`. Q-05
 - `scripts/lib/onboard_tui.py`
 - `scripts/lib/onboard_validator.py`
 - `scripts/lib/onboard_factory_v2.py`
-- `scripts/lib/onboard_hub_config.py`
 - `core-gcp-fde/scripts/factory_onboard.py`
 - `deploy/01-landing-zone/iam_inference.tf` and `deploy/01-landing-zone/variables.tf`
 - `deploy/03-hub-bootstrap/lib/hub_project_parser.py` and `deploy/03-hub-bootstrap/lib/harness_renderer.py`
@@ -60,5 +59,5 @@ Q-04 (`Q-2026-12-03-04`) found `Q04-B-F3` live on `scion v0.4.0-preview.5`. Q-05
 - `scripts/audit-silent-403.py` and `scripts/lib/silent_403.py`
 - `core-gcp-fde/images/base.Dockerfile`
 - `core-gcp-fde/skills/gcp-fde-guardrails/SKILL.md`
-- `packs/*/templates/coordinator/delta.md` and `packs/*/templates/eng-manager/delta.md`
+- `packs/generic/templates/coordinator/delta.md` and `packs/generic/templates/eng-manager/delta.md`
 - `tests/onboarding/test_cross_model_family_gate.py`

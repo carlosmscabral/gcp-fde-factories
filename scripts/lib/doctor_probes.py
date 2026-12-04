@@ -139,16 +139,11 @@ def check_active_gcloud_auth(base: list[str], run_fn: RunFn) -> tuple[bool, dict
     return False, make_check("gcp_auth", "fail", f"No active gcloud account found: {err.strip()[:140]}")
 
 
-def bootstrap_perms_for_roles(roles: list[str], wif_enabled: bool, bq_enabled: bool = False) -> list[str]:
+def bootstrap_perms_for_roles(roles: list[str], wif_enabled: bool) -> list[str]:
     """Selects role-specific Stage 01 bootstrap permissions for one project."""
     perms = list(BASE_BOOTSTRAP_PERMS)
     if "hub" in roles:
         perms.extend(HUB_BOOTSTRAP_PERMS)
-        if bq_enabled:
-            perms.extend([
-                "bigquery.datasets.create", "bigquery.datasets.update", "bigquery.datasets.setIamPolicy",
-                "bigquery.tables.create", "iam.serviceAccounts.setIamPolicy",
-            ])
     if "sandbox" in roles:
         perms.append("artifactregistry.repositories.create")
         if wif_enabled:
@@ -165,7 +160,6 @@ def probe_project_apis_and_iam(
     token: str,
     http_post_fn: HttpPostFn,
     wif_enabled: bool,
-    bq_enabled: bool = False,
 ) -> list[dict[str, Any]]:
     """Probes cold-start APIs via gcloud and caller Stage 01 IAM permissions via Resource Manager REST."""
     checks: list[dict[str, Any]] = []
@@ -179,7 +173,7 @@ def probe_project_apis_and_iam(
     if not token:
         checks.append(make_check(f"caller_bootstrap_iam{suffix}", "warn", f"Could not obtain gcloud access token for {pid}. Verify Stage 01 permissions before apply."))
         return checks
-    needed = bootstrap_perms_for_roles(roles, wif_enabled, bq_enabled=bq_enabled)
+    needed = bootstrap_perms_for_roles(roles, wif_enabled)
     url = f"https://cloudresourcemanager.googleapis.com/v3/projects/{urllib.parse.quote(pid, safe='')}:testIamPermissions"
     status, body = http_post_fn(url, {"Authorization": f"Bearer {token}"}, {"permissions": needed})
     if status != 200:

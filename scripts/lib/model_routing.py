@@ -136,7 +136,7 @@ def effective_routing(raw: dict[str, Any]) -> tuple[str, dict[str, Any], dict[st
 
 
 def validate_factory_routing(raw: dict[str, Any]) -> list[str]:
-    """Returns every routing error of one factory.yaml or hub-project.yaml mapping.
+    """Returns every routing error of one factory.yaml mapping.
 
     Stage 03 and `factory_onboard.py validate` share this check so both fail closed alike.
     """

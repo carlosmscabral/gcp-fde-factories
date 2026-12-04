@@ -10,7 +10,7 @@ import json
 import os
 import urllib.error
 import urllib.request
-from typing import Any, Callable
+from typing import Any
 
 from scripts.lib.doctor_gcp import HttpGetFn, RunFn, make_check
 

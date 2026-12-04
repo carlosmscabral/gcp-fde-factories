@@ -66,8 +66,8 @@ def test_handwritten_docs_and_docs_site_match_ledger_adr_and_inv_counts() -> Non
 
     # Verify hand-written docs-site MDX pages that sync-guide.mjs does not overwrite.
     index_mdx = (REPO_ROOT / "docs-site/src/content/docs/index.mdx").read_text(encoding="utf-8")
-    assert f"{total_runs} Campanhas Live GCP" in index_mdx
-    assert f"HC-01–{latest_q}" in index_mdx
+    assert f"{total_runs} Campanhas Live GCP v2" in index_mdx
+    assert f"Q-01–{latest_q}" in index_mdx
 
     ref_mdx = (REPO_ROOT / "docs-site/src/content/docs/referencia/guias-e-adrs.mdx").read_text(encoding="utf-8")
     assert f"{adr_count} Architecture Decision Records" in ref_mdx
@@ -75,4 +75,4 @@ def test_handwritten_docs_and_docs_site_match_ledger_adr_and_inv_counts() -> Non
     assert f"`ADR-001`–`{latest_adr}`" in ref_mdx
     assert f"`INV-01`–`{latest_inv}`" in ref_mdx
     assert f"Q-01–{latest_q}" in ref_mdx
-    assert f"{total_runs} campanhas live" in ref_mdx
+    assert f"{total_runs} campanhas live v2" in ref_mdx

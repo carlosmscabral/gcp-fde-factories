@@ -90,14 +90,6 @@ resource "google_service_account_iam_member" "coordinator_act_as_evaluator" {
   member             = "serviceAccount:${google_service_account.coordinator.email}"
 }
 
-resource "google_service_account_iam_member" "coordinator_act_as_kaizen" {
-  count = var.enable_kaizen_gcp_obs ? 1 : 0
-
-  service_account_id = google_service_account.kaizen_viewer[0].name
-  role               = "roles/iam.serviceAccountUser"
-  member             = "serviceAccount:${google_service_account.coordinator.email}"
-}
-
 # --- Inference Project Least-Privilege Predict-Only IAM (Worker, Deployer, Evaluator — HC-01 F26/F27) ---
 
 resource "google_project_iam_member" "worker_vertex_predict" {

@@ -1,6 +1,6 @@
-# Weekly upstream drift watch for gcp-fde-factories (Issue #1).
-# Runs detection and full Stage 1 validation in a read-only job, then publishes a review-gated PR
-# or alert issue from a separate minimal write job without auto-merging (H1, H2, H3, M5).
+# Weekly upstream drift watch for gcp-fde-factories (W1-7).
+# Checks pinned upstream versions via `fde-factory bump --check` and opens or updates
+# one alert issue with the exact `fde-factory bump --apply` command (no bot force-pushes).
 name: Upstream Drift Watch
 
 on:
@@ -26,18 +26,15 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  detect-and-validate:
+  check-upstream-drift:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 10
     permissions:
       contents: read
-    outputs:
-      sync_failed: ${{ steps.check.outputs.sync_failed }}
-      has_drift: ${{ steps.check.outputs.has_drift }}
-      changed_components: ${{ steps.check.outputs.changed_components }}
-      validation_ok: ${{ steps.apply_and_validate.outputs.validation_ok }}
+      issues: write
     env:
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       TARGET_COMPONENT: ${{ inputs.component || 'all' }}
       INCLUDE_NIGHTLY: ${{ inputs.include_nightly || false }}
     steps:
@@ -49,187 +46,39 @@ jobs:
         with:
           python-version: "3.12"
 
-      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
-        with:
-          terraform_version: "1.9.8"
+      - name: Install PyYAML for drift check
+        run: python3 -m pip install --quiet PyYAML==6.0.2
 
-      - name: Install catalog tooling
-        run: python3 -m pip install -e ".[dev]"
-
-      - name: Detect upstream pin drift and freeze snapshot
-        id: check
+      - name: Check upstream pins and publish alert issue on drift or failure
         run: |
-          set +e
           EXTRA=()
           if [[ "${INCLUDE_NIGHTLY}" == "true" ]]; then
             EXTRA+=(--include-nightly)
           fi
-          python3 scripts/sync-upstreams.py \
+          set +e
+          python3 -m scripts.lib.upstream_bump \
             --check \
             --component "${TARGET_COMPONENT}" \
-            --snapshot-out /tmp/upstream-snapshot.json \
-            --pr-body-out /tmp/upstream-pr.md \
+            --issue-body-out /tmp/upstream-drift.md \
+            --fail-on-drift \
             --json \
             "${EXTRA[@]}" > /tmp/upstream-drift.json
           rc=$?
-          if [[ "$rc" -ne 0 ]]; then
-            echo "sync_failed=true" >> "$GITHUB_OUTPUT"
-            echo "has_drift=false" >> "$GITHUB_OUTPUT"
-            echo "changed_components=" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          parsed="$(python3 - <<'PY'
-          import json, sys
-          data = json.load(open("/tmp/upstream-drift.json", encoding="utf-8"))
-          print("true" if data.get("has_drift") else "false")
-          print(",".join(data.get("changed_components") or []))
-          PY
-          )"
-          parse_rc=$?
-          if [[ "$parse_rc" -ne 0 ]]; then
-            echo "sync_failed=true" >> "$GITHUB_OUTPUT"
-            echo "has_drift=false" >> "$GITHUB_OUTPUT"
-            echo "changed_components=" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          has_drift="$(printf '%s\n' "$parsed" | sed -n '1p')"
-          changed="$(printf '%s\n' "$parsed" | sed -n '2p')"
-          echo "sync_failed=false" >> "$GITHUB_OUTPUT"
-          echo "has_drift=${has_drift}" >> "$GITHUB_OUTPUT"
-          echo "changed_components=${changed}" >> "$GITHUB_OUTPUT"
-
-      - name: Apply frozen snapshot and run full Stage 1 validation
-        id: apply_and_validate
-        if: steps.check.outputs.sync_failed == 'false' && steps.check.outputs.has_drift == 'true'
-        env:
-          CHANGED_COMPONENTS: ${{ steps.check.outputs.changed_components }}
-        run: |
-          run_stage1_gates() {
-            python3 scripts/sync-upstreams.py \
-              --apply \
-              --component "${TARGET_COMPONENT}" \
-              --snapshot /tmp/upstream-snapshot.json \
-              --pr-body-out /tmp/upstream-pr.md \
-              --json > /tmp/upstream-apply.json || return 1
-
-            if [[ ",${CHANGED_COMPONENTS}," == *",scion,"* ]]; then
-              python3 scripts/render-hillclimbing-report.py || return 1
-              ./scripts/ci-l1-smoke.sh --live-scion || return 1
-            fi
-
-            for manifest in packs/*/pack.yaml; do
-              pack_dir="$(dirname "$manifest")"
-              pack_name="$(basename "$pack_dir")"
-              ./build.sh --check "$pack_dir" || return 1
-              ./build.sh --release-kit "$pack_dir" --out "/tmp/${pack_name}-kit-drift" || return 1
-            done
-
-            ./build.sh --test --cov || return 1
-            python3 canaries/scion/check_cli_contract.py || return 1
-            python3 canaries/gecx/check_cli_contract.py || return 1
-            python3 canaries/adk/check_ge_contract.py || return 1
-            python3 canaries/benchmarks/check_benchmark_catalog.py || return 1
-            python3 scripts/render-hillclimbing-report.py --check || return 1
-            python3 scripts/sanitize-public-check.py || return 1
-            terraform fmt -check -recursive deploy/ || return 1
-            for tf_dir in deploy/01-landing-zone deploy/02-factory-runtime/lite-vm; do
-              terraform -chdir="$tf_dir" init -backend=false -input=false || return 1
-              terraform -chdir="$tf_dir" validate || return 1
-            done
-          }
-
-          set +e
-          run_stage1_gates
-          rc=$?
+          set -e
           if [[ "$rc" -eq 0 ]]; then
-            mkdir -p /tmp/drift-bundle
-            git diff > /tmp/drift-bundle/upstream-drift.patch
-            cp /tmp/upstream-pr.md /tmp/drift-bundle/upstream-pr.md
-            echo "validation_ok=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "validation_ok=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Upload validated drift patch artifact
-        if: steps.apply_and_validate.outputs.validation_ok == 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: upstream-drift-bundle
-          path: /tmp/drift-bundle
-          retention-days: 3
-
-  publish-pr-or-alert:
-    needs: [detect-and-validate]
-    if: always() && (needs.detect-and-validate.outputs.has_drift == 'true' || needs.detect-and-validate.outputs.sync_failed == 'true' || needs.detect-and-validate.result != 'success')
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: write
-      pull-requests: write
-      issues: write
-      actions: write
-    env:
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      CHANGED_COMPONENTS: ${{ needs.detect-and-validate.outputs.changed_components }}
-      TARGET_COMPONENT: ${{ inputs.component || 'all' }}
-    steps:
-      - name: Checkout repository for PR publication
-        if: needs.detect-and-validate.result == 'success' && needs.detect-and-validate.outputs.validation_ok == 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Download validated drift patch
-        if: needs.detect-and-validate.result == 'success' && needs.detect-and-validate.outputs.validation_ok == 'true'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: upstream-drift-bundle
-          path: /tmp/drift-bundle
-
-      - name: Open or update review-gated pull request and trigger CI
-        if: needs.detect-and-validate.result == 'success' && needs.detect-and-validate.outputs.validation_ok == 'true'
-        run: |
-          branch="bot/upstream-drift"
-          if [[ ! -s /tmp/drift-bundle/upstream-drift.patch ]]; then
-            echo "Empty drift patch; nothing to publish."
+            echo "All pinned upstream dependencies are up to date."
             exit 0
           fi
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git checkout -B "$branch"
-          git apply --index /tmp/drift-bundle/upstream-drift.patch
-          git commit -m "chore(upstream): sync pinned upstreams (${CHANGED_COMPONENTS})"
-          remote_sha="$(git ls-remote --heads origin "$branch" | awk '{print $1}')"
-          git push --force-with-lease="refs/heads/${branch}:${remote_sha}" origin "$branch"
-          existing_pr="$(gh pr list --head "$branch" --state open --json number --jq '.[0].number // empty')"
-          if [[ -n "$existing_pr" ]]; then
-            gh pr edit "$existing_pr" \
-              --title "chore(upstream): sync pinned upstreams (${CHANGED_COMPONENTS})" \
-              --body-file /tmp/drift-bundle/upstream-pr.md
-          else
-            gh pr create \
-              --base main \
-              --head "$branch" \
-              --title "chore(upstream): sync pinned upstreams (${CHANGED_COMPONENTS})" \
-              --body-file /tmp/drift-bundle/upstream-pr.md
+          title="[Upstream Drift] Pinned upstream updates available"
+          if [[ "$rc" -ne 3 ]]; then
+            title="[Upstream Drift] Weekly check failed"
+            printf 'Weekly upstream drift check exited with code %s.\n\n- Run: %s/%s/actions/runs/%s\n' \
+              "$rc" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" > /tmp/upstream-drift.md
           fi
-          # Trigger ci.yml explicitly because GITHUB_TOKEN pushes do not fire pull_request events (H3).
-          gh workflow run ci.yml --ref "$branch"
-
-      - name: Open or update alert issue on sync or Stage 1 failure
-        if: always() && (needs.detect-and-validate.result != 'success' || needs.detect-and-validate.outputs.sync_failed == 'true' || (needs.detect-and-validate.outputs.has_drift == 'true' && needs.detect-and-validate.outputs.validation_ok != 'true'))
-        run: |
-          title="[Upstream Drift] Automated sync or Stage 1 validation failed"
-          {
-            echo "Automated weekly upstream drift check failed and did not open an upgrade PR."
-            echo ""
-            echo "- **Workflow run:** ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
-            echo "- **Component filter:** \`${TARGET_COMPONENT}\`"
-            echo "- **Changed components:** \`${CHANGED_COMPONENTS:-none}\`"
-            echo ""
-            echo "Inspect the workflow job logs above for the exact Stage 1 gate failure before retrying."
-          } > /tmp/upstream-alert.md
-          existing_issue="$(gh issue list --state open --search "\"${title}\" in:title" --json number --jq '.[0].number // empty')"
-          if [[ -n "$existing_issue" ]]; then
-            gh issue comment "$existing_issue" --body-file /tmp/upstream-alert.md
+          gh label create "upstream-drift" --color "FBCA04" --description "Pinned upstream version drift alert" 2>/dev/null || true
+          existing="$(gh issue list --state open --label "upstream-drift" --json number --jq '.[0].number // empty')"
+          if [[ -n "$existing" ]]; then
+            gh issue edit "$existing" --title "$title" --body-file /tmp/upstream-drift.md
           else
-            gh issue create --title "$title" --body-file /tmp/upstream-alert.md
+            gh issue create --title "$title" --label "upstream-drift" --body-file /tmp/upstream-drift.md
           fi

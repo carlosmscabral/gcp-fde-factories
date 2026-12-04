@@ -11,7 +11,7 @@
 
 1. Before proposing or implementing any new runtime, FinOps, policy, or telemetry feature, inspect the pinned upstream `scion` binary (`--help` and `scion hub experiments list`), `vendor/agent-team/`, and `vendor/agents-cli/`.
 2. Reuse native upstream primitives first and document any unavoidable gap in an ADR before adding custom code.
-3. When bumping the pinned `scion` version in `compat.yaml`, verify both CLI contracts (`canaries/scion/check_cli_contract.py --live-scion`) and Hub server startup/API guards (such as `cloud-init.tftpl` base URL rules and cold-project schedule creation), and regenerate `docs/hillclimbing-dashboard.html` via `scripts/render-hillclimbing-report.py`.
+3. When bumping the pinned `scion` version in `compat.yaml`, verify both CLI contracts (`canaries/scion/check_cli_contract.py --live-scion`) and Hub server startup/API guards (such as `cloud-init.tftpl` base URL rules and cold-project schedule creation), and regenerate `docs/QUALIFICATION_STATUS.md` via `scripts/render-hillclimbing-report.py`.
 
 ## Security and Clean-Room Boundaries
 

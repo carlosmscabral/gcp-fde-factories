@@ -154,7 +154,7 @@ def _apply_token_budgets_choice(
     limits = dict(draft.get("limits") or {})
     tb = dict(limits.get("token_budgets") or default_token_budgets(str((draft.get("roster") or {}).get("preset") or "lean")))
     if not auto_yes:
-        output_fn("FinOps note (ADR-026): USD figures in PR comments, Kaizen, and BigQuery are public Vertex AI list-price estimates only (not Cloud Billing invoices).")
+        output_fn("FinOps note (ADR-026): USD figures in PR comments and Kaizen snapshots are public Vertex AI list-price estimates only (not Cloud Billing invoices).")
         tb["project_daily_tokens"] = _prompt_nonneg_int("Project daily token budget (0=unlimited, resets 21:00 BRT)", int(tb.get("project_daily_tokens") or 0), input_fn, output_fn)
         tb["project_monthly_tokens"] = _prompt_nonneg_int("Project monthly token budget (0=unlimited, resets 1st 00:00 UTC / 21:00 BRT)", int(tb.get("project_monthly_tokens") or 0), input_fn, output_fn)
         tb["action"] = _prompt_value("Token budget action on exhaustion", str(tb.get("action") or "pause_new"), choices=("pause_new", "suspend_and_pause", "notify_only"), input_fn=input_fn, output_fn=output_fn) if (tb["project_daily_tokens"] > 0 or tb["project_monthly_tokens"] > 0) else "notify_only"

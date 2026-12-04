@@ -126,6 +126,7 @@ export default defineConfig({
             { label: 'Enterprise Prerequisites', slug: 'guias/enterprise-prerequisites' },
             { label: 'Invariantes Arquiteturais', slug: 'guias/invariantes' },
             { label: 'Hillclimbing Charter', slug: 'guias/hillclimbing-charter' },
+            { label: 'Status de Qualificação (S1–S6)', slug: 'guias/qualification-status' },
             { label: 'Upgrades & Destilação', slug: 'guias/upgrade-and-maintenance' },
             { label: 'Índice de ADRs', slug: 'guias/adrs' },
           ],
@@ -133,7 +134,7 @@ export default defineConfig({
         {
           label: 'Referência & Dashboards',
           items: [
-            { label: 'Glossário, Prefixos & Ledger HC-01–16 & Q-01–02', slug: 'referencia/glossario-e-prefixos' },
+            { label: 'Glossário, Prefixos & Ledger Q-*', slug: 'referencia/glossario-e-prefixos' },
             { label: 'ADRs, Invariantes & Dashboards', slug: 'referencia/guias-e-adrs' },
           ],
         },

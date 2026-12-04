@@ -144,9 +144,6 @@ locals {
       deployer  = google_service_account.sandbox_deployer[0].email
       evaluator = google_service_account.sandbox_evaluator[0].email
     } : {},
-    var.enable_kaizen_gcp_obs ? {
-      kaizen = google_service_account.kaizen_viewer[0].email
-    } : {},
   )
 
   scion_telemetry_agent_bindings = merge([

@@ -207,11 +207,20 @@ def test_legacy_upgrade_parser_spawn_resolver_and_shared_inference_tf(tmp_path) 
     repo = tmp_path / "repo"
     (repo / ".factory").mkdir(parents=True)
     cfg = {
-        "schema_version": "1", "pack": "adk", "pack_version": "0.8.0", "mode": "sandbox-direct",
-        "diversity_profile": "cross-model", "overlay_skills": [],
+        "schema_version": "2", "pack": "adk", "pack_version": "0.8.0", "slug": "adk-demo",
+        "mode": "sandbox-direct", "diversity_profile": "cross-model", "autonomy": "standard",
+        "deploy_target": "agent-engine", "confirmed_by": "Ana Silva",
+        "git_flow": {
+            "base_branch": "main",
+            "branch_pattern": "feat/<issue>-<slug>",
+            "commit_convention": "conventional-commits",
+            "ci_platform": "github-actions",
+        },
+        "commands": {"lint": "ruff check .", "test": "pytest -q"},
+        "overlay_skills": [],
         "limits": {"default_max_duration": "2h", "default_max_turns": 60, "auto_suspend_idle": True},
     }
-    (repo / ".factory/hub-project.yaml").write_text(yaml.safe_dump({**cfg, "model_routing": legacy}), encoding="utf-8")
+    (repo / ".factory/factory.yaml").write_text(yaml.safe_dump({**cfg, "model_routing": legacy}), encoding="utf-8")
     with pytest.raises(ValueError, match="ADR-025"):
         parser.parse_hub_project(repo, expected_pack="adk")
 
@@ -263,11 +272,11 @@ def test_renderer_canary_scaffolds_and_shallow_import(tmp_path) -> None:
     assert check_contract_snapshot(snapshot, contract, compat_path=REPO_ROOT / "compat.yaml") == []
 
     for pack in PACKS:
-        hub = yaml.safe_load((REPO_ROOT / f"packs/{pack}/repo-scaffold/.factory/hub-project.yaml").read_text(encoding="utf-8"))
-        assert validate_factory_routing(hub) == [], pack
-        assert hub["model_routing"]["code-reviewer"]["model"] == "medium", f"{pack} scaffold must use tier, not hardcoded model ID"
         factory = yaml.safe_load((REPO_ROOT / f"packs/{pack}/repo-scaffold/.factory/factory.yaml").read_text(encoding="utf-8"))
         assert validate_factory_routing(factory) == [], pack
+        assert describe_spawn_routing(factory, "code-reviewer")["roles"]["code-reviewer"]["model"] == "medium", (
+            f"{pack} scaffold must use tier, not hardcoded model ID"
+        )
         assert "factory_onboard.py routing" in (REPO_ROOT / f"packs/{pack}/templates/coordinator/delta.md").read_text(encoding="utf-8")
 
     shallow = tmp_path / "model_family.py"
@@ -317,12 +326,14 @@ def test_post_hub_doctor_handles_shared_inference_predict_role_id() -> None:
 
 @pytest.mark.regression("Q05-F3")
 def test_onboard_default_pack_version_matches_compat_yaml() -> None:
-    """Locks default_pack_version parity against packs/*/compat.yaml without drift (Q05-F3)."""
+    """Locks default_pack_version parity against root compat.yaml packs overrides without drift (Q05-F3)."""
+    from scripts.lib.compat_checks import resolve_pack_compat
     from scripts.lib.onboard_questions import build_draft_profile
     from scripts.lib.onboard_roles import PACK_DEFAULT_VERSIONS, default_pack_version
 
+    root_compat = yaml.safe_load((REPO_ROOT / "compat.yaml").read_text(encoding="utf-8"))
     for pack in ("adk", "gecx", "generic"):
-        compat = yaml.safe_load((REPO_ROOT / f"packs/{pack}/compat.yaml").read_text(encoding="utf-8"))
+        compat = resolve_pack_compat(root_compat, pack)
         expected = str(compat["pack_version"])
         assert default_pack_version(pack) == expected
         assert PACK_DEFAULT_VERSIONS[pack] == expected

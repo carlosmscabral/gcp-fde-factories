@@ -1,7 +1,7 @@
 """JSON Schema validator for all factory contracts.
 
-Validates pack.yaml, compat.yaml, hub-project.yaml, Verdict JSON, Kaizen snapshots,
-Kaizen proposals, factory profiles, and Gemini Enterprise manifests against schemas/*.json.
+Validates pack.yaml, compat.yaml, factory.yaml, Verdict JSON, Kaizen snapshots,
+Kaizen proposals, and Gemini Enterprise manifests against schemas/*.json.
 """
 from __future__ import annotations
 

@@ -65,10 +65,11 @@ def test_hc02_lite_vm_apt_timeouts_oidc_projects_and_wk006() -> None:
 
 @pytest.mark.regression("HC11-F1")
 def test_hc11_f1_ha_gke_declares_coordinator_and_kaizen_ksas_without_janitor() -> None:
-    """Confirms upstream HA GKE guidance in deploy/README.md binds coordinator/kaizen and excludes sandbox-janitor."""
+    """Confirms upstream HA GKE guidance in deploy/README.md binds coordinator/worker/deployer/evaluator and excludes retired kaizen-viewer and sandbox-janitor."""
     deploy_readme = (REPO_ROOT / "deploy/README.md").read_text(encoding="utf-8")
-    for ksa in ("factory-coordinator", "factory-worker", "pack-deployer", "pack-evaluator", "kaizen-viewer"):
+    for ksa in ("factory-coordinator", "factory-worker", "pack-deployer", "pack-evaluator"):
         assert ksa in deploy_readme
+    assert "kaizen-viewer" not in deploy_readme
     assert "sandbox-janitor" in deploy_readme
 
 
@@ -161,23 +162,18 @@ def test_workflows_dockerfiles_cloud_init_and_oss_disclaimer_hardening() -> None
 
 
 def test_compat_scion_preview5_pins_and_stage02_defaults() -> None:
-    """Confirms compat.yaml across all packs pins Scion v0.4.0-preview.5 with matching Stage 02 defaults."""
+    """Confirms single root compat.yaml pins Scion v0.4.0-preview.5 with matching Stage 02 defaults."""
     expected_tag = "v0.4.0-preview.5"
     expected_sha = "156b3fe2c4c60f7d8d9e0489c80e6ada441029d31e6566157611f7c04e0984a6"
-    compat_paths = [
-        REPO_ROOT / "compat.yaml",
-        REPO_ROOT / "packs/adk/compat.yaml",
-        REPO_ROOT / "packs/gecx/compat.yaml",
-        REPO_ROOT / "packs/generic/compat.yaml",
-        REPO_ROOT / "packs/_template-pack/compat.yaml",
-    ]
-    for path in compat_paths:
-        data = yaml.safe_load(path.read_text(encoding="utf-8"))
-        scion_cfg = data["scion"]
-        assert expected_tag in scion_cfg["tested"], f"{path} missing {expected_tag}"
-        assert "v0.4.0-preview.4" in scion_cfg["tested"], f"{path} dropped backward compat for v0.4.0-preview.4"
-        assert scion_cfg["binary_sha256"] == expected_sha, f"{path} sha mismatch"
-        assert expected_tag in scion_cfg["binary_url"], f"{path} binary_url mismatch"
+    root_compat = REPO_ROOT / "compat.yaml"
+    data = yaml.safe_load(root_compat.read_text(encoding="utf-8"))
+    scion_cfg = data["scion"]
+    assert expected_tag in scion_cfg["tested"], f"{root_compat} missing {expected_tag}"
+    assert "v0.4.0-preview.4" in scion_cfg["tested"], f"{root_compat} dropped backward compat for v0.4.0-preview.4"
+    assert scion_cfg["binary_sha256"] == expected_sha, f"{root_compat} sha mismatch"
+    assert expected_tag in scion_cfg["binary_url"], f"{root_compat} binary_url mismatch"
+    for pack_name in ("adk", "gecx", "generic", "_template-pack"):
+        assert not (REPO_ROOT / f"packs/{pack_name}/compat.yaml").exists()
 
     lite_vars = (REPO_ROOT / "deploy/02-factory-runtime/lite-vm/variables.tf").read_text(encoding="utf-8")
     assert f'default     = "{expected_tag}"' in lite_vars

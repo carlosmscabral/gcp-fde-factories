@@ -39,14 +39,14 @@ Under the Upstream-First Design Gate, we inspected pinned Scion `v0.4.0-preview.
    - `canaries/scion/check_cli_contract.py` locks `--label` on `start`, `--deleted`, `--label`, `--count`, `--sort`, and `--reverse` on `list`, and `--limit` on `usage`.
 3. **Collect zero-token per-PR unit economics via deterministic `agent_id` join:**
    - `scripts/lib/kaizen_usage.py` queries both `scion usage --by model --json` (preserving `hub_metrics.tokenomics_usage`) and `scion usage --by agent,model --limit 500 --json` alongside `scion --format json list --deleted --count 500 --sort created --reverse`.
-   - `scripts/lib/kaizen_unit_economics.py` and `scripts/lib/kaizen_unit_accumulator.py` join usage rows to agent labels strictly by `agent_id` (falling back to `slug` or `name` match only when `agent_id` carries a slug) with zero regex scraping of raw transcripts.
+   - `scripts/lib/pr_cost_estimate.py` consolidates rate-card lookup, usage-to-agent join by `agent_id` (falling back to `slug` or `name` match only when `agent_id` carries a slug), and Markdown PR comment rendering with zero regex scraping of raw transcripts.
    - `work_item` labels must match canonical `^(?:issue|pr)-[1-9]\d{0,9}$|^wave-\d{1,4}-[a-z0-9]{1,16}$` after lowercasing. Invalid labels route to `unattributed_overhead` with an explicit note.
    - The aggregator maps phases into `build_tokens`, `review_tokens`, `rework_tokens`, and `eval_deploy_tokens` (`security`, `qa`, `eval`, `deploy`), routes unlabeled agents such as standby Coordinators into `unattributed_overhead`, and cross-links open and merged PRs via `gh pr view` and `gh pr list` (`closingIssuesReferences`, `body`, `headRefName`) plus `pr_number` labels.
    - Nullable Track 1 semantics stay strict: unmeasured or partially unmeasured rows degrade `measurement_status` to `partial` or `calls_only` (`tokens_complete: false`), withhold `rework_ratio` on partial totals, and follow Scion's upstream normalization (`pkg/telemetrycontract/usage_event.go` uncached `input`, plus `pkg/hub/handlers_usage_read.go` treating `reasoning` and `cache_write_1h` as subsets of `output` and `cache_write`).
    - Estimated USD cost uses a configurable public Vertex AI list-price rate card (`core-gcp-fde/data/model-pricing.yaml`) containing verified public GA list prices only, matched by exact ID, explicit alias, or version/date suffix only (never SKU siblings like `-lite`), stamped with `pricing_basis: "public_list_estimate_not_invoice"`, and returning `null` whenever tokens are unmeasured or a model is absent from the rate card.
 4. **Integrate schemas, PR summaries, and Phase 2 benchmarks without breaking backward compatibility:**
    - `schemas/kaizen-snapshot.schema.json` adds an optional top-level `unit_economics` object with `by_work_item[]` and `unattributed_overhead`.
-   - `schemas/verdict.schema.json` adds optional informational `issue_number` and `tokenomics_summary` fields. All three pack gates validate these optional fields independently before merging them into a Verdict, dropping invalid telemetry with a warning so telemetry never blocks a passing Verdict.
+   - `schemas/verdict.schema.json` adds an optional informational `issue_number` field. Per-PR estimated USD and token summaries render on pull requests through `core-gcp-fde/scripts/pr_unit_economics.py` and `scripts/lib/pr_cost_estimate.py` instead of embedding telemetry blocks inside Verdicts.
    - `core-gcp-fde/scripts/pr_unit_economics.py` validates snapshot inputs, supports `--since auto` and open PRs, writes atomically without following symlinks, renders Markdown-escaped PR Unit Economics tables carrying `<!-- scion-factory -->` (`INV-19`), and exports `--out-quality-metrics` for `schemas/qualification-run.schema.json`.
 
 ## Consequences
@@ -72,11 +72,8 @@ Live qualification on `scion v0.4.0-preview.5` confirmed three operational invar
 - `core-gcp-fde/scripts/kaizen_collect.py`
 - `core-gcp-fde/scripts/pr_unit_economics.py`
 - `deploy/03-hub-bootstrap/lib/hub_reconcile.sh`
-- `scripts/lib/kaizen_pricing.py`
+- `scripts/lib/pr_cost_estimate.py`
 - `scripts/lib/kaizen_usage.py`
-- `scripts/lib/kaizen_unit_accumulator.py`
-- `scripts/lib/kaizen_unit_economics.py`
-- `scripts/lib/kaizen_unit_economics_format.py`
 - `scripts/lib/kaizen_collector.py`
 - `scripts/lib/kaizen_repo_sources.py`
 - `scripts/lib/kaizen_sources.py`

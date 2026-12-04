@@ -154,18 +154,17 @@ def test_architecture_html_dynamic_iac_parity_accessibility_and_offline_hygiene(
     deploy_readme = (REPO_ROOT / "deploy" / "README.md").read_text(encoding="utf-8")
     assert "scion-filestore-rwx" in deploy_readme and "scion-filestore-rwx" in html
     assert "in_cluster_hub_tls_required" in html
-    bq_tf = (REPO_ROOT / "deploy" / "01-landing-zone" / "bigquery_analytics.tf").read_text(encoding="utf-8")
     for token in (
-        "factoryAnalyticsWriter",
-        "unit_economics_work_items",
-        "v_po_weekly_summary",
-        "v_flaky_tests_30d",
+        "pr_cost_estimate.py",
+        "pr_unit_economics.py",
+        "model-pricing.yaml",
+        "kaizen_verifier.py",
+        "limits.token_budgets",
+        "ADR-026",
     ):
-        assert token in bq_tf and token in html, f"Expected ADR-024 token {token} in architecture HTML"
-    assert "limits.token_budgets" in html and "ADR-026" in html
-    assert '"bigquery":{' in html, "Expected official bigquery product icon in ICONS"
+        assert token in html, f"Expected Wave 1A FinOps/Kaizen token {token} in architecture HTML"
 
-    # Guard against previously observed IaC drift, false security minimization, and external font leaks.
+    # Guard against previously observed IaC drift, removed BigQuery/kaizen_viewer symbols, and external font leaks.
     for forbidden in (
         "v0.4.0-preview.4",
         "10.42.0.0/24",
@@ -178,6 +177,9 @@ def test_architecture_html_dynamic_iac_parity_accessibility_and_offline_hygiene(
         'role="img"',
         "v_billing_reconciled_pr_cost",
         "70%/90%",
+        "factoryAnalyticsWriter",
+        "bigquery_analytics.tf",
+        "kaizen-viewer@",
     ):
         assert forbidden not in html, f"Forbidden stale or defective pattern in HTML: {forbidden}"
 

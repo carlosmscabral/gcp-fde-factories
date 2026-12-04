@@ -100,7 +100,6 @@ locals {
       deployer  = google_service_account.sandbox_deployer[0].name
       evaluator = google_service_account.sandbox_evaluator[0].name
     } : {},
-    var.enable_kaizen_gcp_obs ? { kaizen_viewer = google_service_account.kaizen_viewer[0].name } : {},
   )
 
   operator_sa_pairs = merge([

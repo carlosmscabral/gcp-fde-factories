@@ -113,21 +113,10 @@ def render_access_request_markdown(plan: dict[str, Any]) -> str:
     else:
         lines.append("- **Sandbox:** Disabled (`enable_sandbox_project = false`). Cloud Build staging bucket lives in Hub.")
 
-    bq_plan = plan.get("bigquery_analytics")
-    if isinstance(bq_plan, dict):
-        lines.extend([
-            "",
-            "### BigQuery Analytical Plane (Opt-In, ADR-024)",
-            f"- **Dataset & Location:** `{projects['hub']}.{bq_plan['dataset_id']}` in `{bq_plan['location']}` (honors `constraints/gcp.resourceLocations`).",
-            f"- **Additive Dataset IAM (`INV-02`, `INV-23`):** `{bq_plan['writer_sa_account_id']}@{projects['hub']}.iam.gserviceaccount.com` holds `{bq_plan['writer_custom_role_id']}` (no delete) on the 4 core tables, `roles/bigquery.dataEditor` strictly on `{bq_plan['staging_dataset_id']}`, `roles/bigquery.jobUser`, and `roles/serviceusage.serviceUsageConsumer`. Agent SAs (`worker`, `coordinator`, `deployer`, `eval`, `janitor`) hold zero BigQuery write permissions.",
-            f"- **Cross-Project `kaizen_viewer` & PO Viewers:** `analytics_viewer_members` receive `roles/bigquery.dataViewer` and `roles/bigquery.jobUser`. When `enable_kaizen_gcp_obs = true`, `kaizen_viewer` receives `roles/bigquery.dataViewer`, `roles/bigquery.jobUser`, and `roles/serviceusage.serviceUsageConsumer` on `hub_project_id`.",
-            f"- **CMEK & VPC-SC:** Optional `bigquery_kms_key_name` grants `{bq_plan['cmek_service_agent_role']}` to the BigQuery service agent and requires `constraints/gcp.restrictCmekCryptoKeyProjects` alignment. {bq_plan['vpc_sc_guidance']}",
-        ])
-
     if any(finops.values()):
         lines.extend(["", "## 3. FinOps & Licensing"])
         if finops.get("native_token_budgets_guidance") or finops.get("tpm_quota_guidance"):
-            lines.append("- **Native Scion Token Budgets & FinOps (`ADR-021`, `ADR-026`):** Real-time run caps (`default_max_*`) and project token budgets (`limits.token_budgets`) run natively in Scion without Stage 01 Cloud Billing Budgets or Billing Account IAM. USD figures reported in PR comments, Kaizen snapshots, and BigQuery are public-list estimates only (`public_list_estimate_not_invoice`). Customer FinOps retains Billing Account USD budget governance and optional Vertex AI TPM quotas on `inference_project_id`.")
+            lines.append("- **Native Scion Token Budgets & FinOps (`ADR-021`, `ADR-026`):** Real-time run caps (`default_max_*`) and project token budgets (`limits.token_budgets`) run natively in Scion without Stage 01 Cloud Billing Budgets or Billing Account IAM. USD figures reported in PR comments and Kaizen snapshots are public-list estimates only (`public_list_estimate_not_invoice`). Customer FinOps retains Billing Account USD budget governance and optional Vertex AI TPM quotas on `inference_project_id`.")
         if finops["model_garden_partner_opt_in"]:
             lines.append(
                 f"- **Vertex AI Model Garden Partner Opt-In (Recommended `cross-vendor`):** Customer must enable Anthropic Claude in Model Garden on `{projects['inference']}` and allow `constraints/vertexai.allowedModels` (`publishers/anthropic/models/*`) plus `constraints/vertexai.allowedPartnerModelFeatures`. Verify live at zero token cost via `fde-factory doctor --mode pre-hub --inference-project {projects['inference']}`. If partner models are prohibited, switch explicitly to `diversity_profile: cross-model` (1P Vertex AI Gemini `extra-large` vs `medium`, zero hardcoded model IDs)."
@@ -158,9 +147,7 @@ def render_compact_prereqs_lines(plan: dict[str, Any]) -> list[str]:
         f"- **Topology & Toggles{default_note}:** `{ident['topology']}` (`enable_sandbox_project={str(flags['enable_sandbox_project']).lower()}`, `packs={packs_hcl}`)",
         f"- **Least-Privilege IAM Footprint:** `{len(plan['service_accounts'])}` SAs | `{len(plan['custom_roles'])}` Custom Roles ({roles}) | `{len(plan['org_policies'])}` Org Policies tracked",
         f"- **API Footprint:** hub `{len(apis['hub'])}` | inference `{len(apis['inference'])}` | sandbox `{len(apis['sandbox'])}`",
-        f"- **Conditional Opt-Ins:** `enable_github_wif={str(flags['enable_github_wif']).lower()}` | `enable_delta_watcher={str(flags['enable_delta_watcher']).lower()}` | `enable_scheduled_janitor={str(flags['enable_scheduled_janitor']).lower()}` | `enable_kaizen_gcp_obs={str(flags['enable_kaizen_gcp_obs']).lower()}`" + (
-            " | `enable_bigquery_analytics=true`" if flags.get("enable_bigquery_analytics") else ""
-        ),
+        f"- **Conditional Opt-Ins:** `enable_github_wif={str(flags['enable_github_wif']).lower()}` | `enable_delta_watcher={str(flags['enable_delta_watcher']).lower()}` | `enable_scheduled_janitor={str(flags['enable_scheduled_janitor']).lower()}`",
     ]
     if ident["existing_hub"]:
         lines.append("- **Shared-Hub Delta:** Run `fde-factory doctor --mode delta --landing-zone <outputs.json> --profile <factory.yaml>` to check incremental Stage 01/02 requirements.")
@@ -194,8 +181,6 @@ def build_summary_gcp_prerequisites(
             "enable_generic_sandbox_roles": bool(flags["enable_generic_sandbox_roles"]),
             "enable_github_wif": bool(flags["enable_github_wif"]),
             "enable_delta_watcher": bool(flags["enable_delta_watcher"]),
-            "enable_kaizen_gcp_obs": bool(flags["enable_kaizen_gcp_obs"]),
-            "enable_bigquery_analytics": bool(flags.get("enable_bigquery_analytics", False)),
         },
         "org_policy_watch_count": len(prereq_plan["org_policies"]),
         "existing_hub": existing_hub,

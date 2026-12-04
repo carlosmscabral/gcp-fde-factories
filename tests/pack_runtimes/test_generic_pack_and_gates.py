@@ -66,7 +66,7 @@ def test_generic_sandbox_gate_l1_and_l2_honesty(tmp_path: pathlib.Path) -> None:
     (repo / "tests").mkdir(parents=True)
     (repo / "tests" / "test_smoke.py").write_text("def test_ok():\n    assert 1 + 1 == 2\n", encoding="utf-8")
     (repo / ".factory").mkdir(parents=True)
-    (repo / ".factory" / "factory-profile.yaml").write_text(
+    (repo / ".factory" / "factory.yaml").write_text(
         yaml.safe_dump({
             "slug": "gate-repo", "pack": "generic", "deploy_target": "none",
             "commands": {"build": "", "lint": f"{sys.executable} -m py_compile tests/test_smoke.py", "test": f"{sys.executable} -m pytest -q", "e2e": ""},
@@ -83,7 +83,7 @@ def test_generic_sandbox_gate_l1_and_l2_honesty(tmp_path: pathlib.Path) -> None:
     assert l2.returncode == 0, l2.stdout + l2.stderr
     assert json.loads(l2.stdout)["status"] == "skipped"
 
-    (repo / ".factory" / "factory-profile.yaml").write_text(
+    (repo / ".factory" / "factory.yaml").write_text(
         yaml.safe_dump({"slug": "gate-repo", "deploy_target": "none", "commands": {"lint": "echo 'configure lint command'", "test": "pytest -q"}}),
         encoding="utf-8",
     )
@@ -115,7 +115,7 @@ def test_m4_m5_h6_generic_gate_env_allowlist_l2_fail_closed_and_janitor(tmp_path
 
     repo = tmp_path / "l2-repo"
     (repo / ".factory").mkdir(parents=True)
-    (repo / ".factory" / "factory-profile.yaml").write_text(
+    (repo / ".factory" / "factory.yaml").write_text(
         yaml.safe_dump({"slug": "l2-repo", "deploy_target": "cloud-run", "commands": {"lint": "true", "test": "true", "e2e": ""}}),
         encoding="utf-8",
     )
@@ -173,7 +173,7 @@ def test_generic_gate_process_group_timeout_env_passthrough_and_two_job_verdict_
 
     repo = tmp_path / "hang-repo"
     (repo / ".factory").mkdir(parents=True)
-    (repo / ".factory/factory-profile.yaml").write_text(
+    (repo / ".factory/factory.yaml").write_text(
         yaml.safe_dump({
             "slug": "hang-repo", "deploy_target": "none",
             "commands": {"lint": "true", "test": "python3 -c 'import time; print(\"started\", flush=True); time.sleep(5)'"},
@@ -204,7 +204,7 @@ def test_generic_gate_process_group_timeout_env_passthrough_and_two_job_verdict_
         "packs/adk/repo-scaffold/.github/workflows/adk-verdict-gate.yml",
         "packs/gecx/repo-scaffold/.github/workflows/gecx-verdict-gate.yml",
     ):
-        assert "@AGENTS\\.md" in (REPO_ROOT / wf_rel).read_text(encoding="utf-8")
+        assert "/opt/gcp-fde/ci_verdict_checks.py check-ai-bridge" in (REPO_ROOT / wf_rel).read_text(encoding="utf-8")
 
 
 def test_generic_live_verdict_and_malformed_paths(tmp_path: pathlib.Path) -> None:

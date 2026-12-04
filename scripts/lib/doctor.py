@@ -18,7 +18,7 @@ import yaml
 from scripts.lib.budget_engine import check_workarounds_ttl
 from scripts.lib.compat_checks import check_cross_pack_compat_parity
 from scripts.lib.doctor_delta import compute_shared_hub_delta
-from scripts.lib.doctor_gcp import HttpGetFn, HttpPostFn, RunFn, check_post_hub_readiness, check_pre_hub_readiness, lz_obj, lz_val, make_check
+from scripts.lib.doctor_gcp import HttpGetFn, HttpPostFn, RunFn, check_post_hub_readiness, check_pre_hub_readiness, lz_val, make_check
 from scripts.lib.doctor_hub_budgets import check_hub_token_budgets_readiness
 from scripts.lib.doctor_probes import is_remote_hub_local_docker_only_fail
 from scripts.lib.io_utils import load_json, load_yaml
@@ -140,7 +140,7 @@ def run_doctor(
     repo_root: pathlib.Path, *, mode: str = "auto", target_repo: pathlib.Path | None = None, config_name: str = "",
     hub_url: str = "", gcp_project: str = "", hub_project: str = "", inference_project: str = "", sandbox_project: str = "",
     profile_path: pathlib.Path | None = None, landing_zone_path: pathlib.Path | None = None, existing_hub: bool = False,
-    runtime: str | None = None, enable_github_wif: bool | None = None, enable_bigquery_analytics: bool | None = None,
+    runtime: str | None = None, enable_github_wif: bool | None = None,
     github_repo: str = "", gcloud_config: str = "", scion_bin: str = "", run_sanitize: bool = False,
     run_fn: RunFn = default_run, http_post_fn: HttpPostFn | None = None, http_get_fn: HttpGetFn | None = None,
 ) -> dict[str, Any]:
@@ -194,7 +194,7 @@ def run_doctor(
             checks.append(make_check("mode_input", "fail", "pre-hub mode requires --hub-project, --inference-project, --sandbox-project, or --gcp-project."))
         else:
             try:
-                plan = generate_prereqs_plan(repo_root, profile, runtime=runtime, hub_project_id=eff_hub, inference_project_id=eff_inf, sandbox_project_id=eff_sbx, github_repo=github_repo, enable_github_wif=enable_github_wif, enable_bigquery_analytics=enable_bigquery_analytics, strict_project_ids=False) if profile else None
+                plan = generate_prereqs_plan(repo_root, profile, runtime=runtime, hub_project_id=eff_hub, inference_project_id=eff_inf, sandbox_project_id=eff_sbx, github_repo=github_repo, enable_github_wif=enable_github_wif, strict_project_ids=False) if profile else None
                 post_kw = {"http_post_fn": http_post_fn} if http_post_fn is not None else {}
                 gcp_checks, tfvars_adjustments = check_pre_hub_readiness(eff_hub, eff_inf, eff_sbx, plan=plan, gcloud_config=gcloud_config, run_fn=run_fn, **post_kw)
                 checks.extend(gcp_checks)
@@ -209,8 +209,7 @@ def run_doctor(
             try:
                 eff_rt = runtime or "lite-vm"
                 eff_jan = True if lz_val(landing_zone, "sandbox_janitor_invoker_sa_email") else None
-                eff_bq = enable_bigquery_analytics if enable_bigquery_analytics is not None else (True if lz_obj(landing_zone, "bigquery_analytics").get("enabled") else None)
-                plan = generate_prereqs_plan(repo_root, profile, runtime=eff_rt, hub_project_id=lz_val(landing_zone, "hub_project_id"), inference_project_id=lz_val(landing_zone, "inference_project_id"), sandbox_project_id=lz_val(landing_zone, "sandbox_project_id"), enable_scheduled_janitor=eff_jan, enable_github_wif=enable_github_wif, enable_bigquery_analytics=eff_bq, github_repo=github_repo, strict_project_ids=False)
+                plan = generate_prereqs_plan(repo_root, profile, runtime=eff_rt, hub_project_id=lz_val(landing_zone, "hub_project_id"), inference_project_id=lz_val(landing_zone, "inference_project_id"), sandbox_project_id=lz_val(landing_zone, "sandbox_project_id"), enable_scheduled_janitor=eff_jan, enable_github_wif=enable_github_wif, github_repo=github_repo, strict_project_ids=False)
                 http_kw: dict[str, Any] = {}
                 if http_get_fn is not None:
                     http_kw["http_get_fn"] = http_get_fn
@@ -227,7 +226,7 @@ def run_doctor(
             checks.append(make_check("mode_input", "fail", "delta mode requires a readable --landing-zone JSON file."))
         else:
             try:
-                shared_hub_delta = compute_shared_hub_delta(repo_root, landing_zone, profile or {"pack": "generic", "existing_hub": True}, target_repo=target_repo, profile_path=eff_prof_path, github_repo=github_repo, enable_github_wif=enable_github_wif, enable_bigquery_analytics=enable_bigquery_analytics)
+                shared_hub_delta = compute_shared_hub_delta(repo_root, landing_zone, profile or {"pack": "generic", "existing_hub": True}, target_repo=target_repo, profile_path=eff_prof_path, github_repo=github_repo, enable_github_wif=enable_github_wif)
                 checks.extend(shared_hub_delta["checks"])
             except ValueError as exc:
                 checks.append(make_check("delta_input", "fail", str(exc)))

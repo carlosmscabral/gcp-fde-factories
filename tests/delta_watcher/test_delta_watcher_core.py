@@ -430,21 +430,32 @@ def test_cloud_run_http_server_healthz_and_tick_routes(tmp_path: pathlib.Path) -
 
 
 def test_hub_project_intake_schema_and_parser_backward_compat(tmp_path: pathlib.Path) -> None:
-    """Confirms hub-project.schema.json and parse_hub_project.py accept optional intake and enforce bounds."""
+    """Confirms factory.schema.json and parse_hub_project.py accept optional intake and enforce bounds."""
     mod = _load_parse_hub_project()
     repo = tmp_path / "repo"
     (repo / ".factory").mkdir(parents=True)
     base_cfg = {
-        "schema_version": "1",
+        "schema_version": "2",
         "pack": "adk",
-        "pack_version": "0.5.0",
+        "pack_version": "0.8.0",
+        "slug": "adk-intake-demo",
         "mode": "sandbox-direct",
         "diversity_profile": "cross-model",
+        "autonomy": "standard",
+        "deploy_target": "agent-engine",
+        "confirmed_by": "Ana Silva",
+        "git_flow": {
+            "base_branch": "main",
+            "branch_pattern": "feat/<issue>-<slug>",
+            "commit_convention": "conventional-commits",
+            "ci_platform": "github-actions",
+        },
+        "commands": {"lint": "ruff check .", "test": "pytest -q"},
         "limits": {"default_max_duration": "2h", "default_max_turns": 60, "auto_suspend_idle": True},
         "overlay_skills": [],
     }
-    # 1. Backward compatible when intake is omitted.
-    (repo / ".factory/hub-project.yaml").write_text(yaml.safe_dump(base_cfg), encoding="utf-8")
+    # 1. Defaults cleanly when intake is omitted.
+    (repo / ".factory/factory.yaml").write_text(yaml.safe_dump(base_cfg), encoding="utf-8")
     parsed_default = mod.parse_hub_project(repo, expected_pack="adk")
     assert parsed_default["intake"]["enabled"] is False
     assert parsed_default["intake"]["max_concurrent_issues"] == 2
@@ -465,13 +476,13 @@ def test_hub_project_intake_schema_and_parser_backward_compat(tmp_path: pathlib.
             "paused": False,
         },
     }
-    (repo / ".factory/hub-project.yaml").write_text(yaml.safe_dump(with_intake), encoding="utf-8")
+    (repo / ".factory/factory.yaml").write_text(yaml.safe_dump(with_intake), encoding="utf-8")
     parsed = mod.parse_hub_project(repo, expected_pack="adk")
     assert parsed["intake"]["enabled"] is True and parsed["intake"]["max_concurrent_issues"] == 3
 
     # 3. Rejects max_concurrent_issues above SEP ceiling (3).
     bad_intake = {**base_cfg, "intake": {"enabled": True, "max_concurrent_issues": 5}}
-    (repo / ".factory/hub-project.yaml").write_text(yaml.safe_dump(bad_intake), encoding="utf-8")
+    (repo / ".factory/factory.yaml").write_text(yaml.safe_dump(bad_intake), encoding="utf-8")
     with pytest.raises(ValueError):
         mod.parse_hub_project(repo, expected_pack="adk")
 

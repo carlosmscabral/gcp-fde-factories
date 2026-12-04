@@ -1,8 +1,8 @@
-"""Streamlined 2-block /grill-me selector and pre-filled v2 draft factory.yaml builder (Wave 2).
+"""Streamlined 2-block /grill-me selector and pre-filled v2 draft factory.yaml builder.
 
 Loads core-gcp-fde/data/grill-questions.yaml and generates pre-filled unified v2 factory.yaml
-drafts (or legacy v1 drafts when explicitly requested) so the LLM never re-asks Tier-A facts
-and surfaces the lean (5-role) vs full (agent-team) tradeoff explicitly to the PO.
+drafts so the LLM never re-asks Tier-A facts and surfaces the lean (5-role) vs full (agent-team)
+tradeoff explicitly to the PO.
 """
 from __future__ import annotations
 
@@ -15,7 +15,6 @@ from scripts.lib.io_utils import load_yaml
 from scripts.lib.model_routing import build_default_harnesses_and_routing
 from scripts.lib.onboard_factory_v2 import default_token_budgets
 from scripts.lib.onboard_roles import (
-    PACK_DEFAULT_VERSIONS,
     default_pack_version,
     propose_roles,
     recommend_pack,
@@ -221,46 +220,8 @@ def build_draft_profile(
         "e2e": "",
     }
 
-    if schema_version == "1":
-        draft_v1: dict[str, Any] = {
-            "schema_version": "1",
-            "slug": slug,
-            "pack": chosen_pack,
-            "pack_version": version,
-            "track": track,
-            "existing_hub": True,
-            "mode": "sandbox-direct",
-            "deploy_target": deploy_target,
-            "diversity_profile": "cross-model",
-            "autonomy": "supervised",
-            "git_flow": git_flow,
-            "commands": commands,
-            "detected_binaries": list(scan_facts.get("detected_binaries") or []),
-            "missing_binaries": list(scan_facts.get("missing_binaries") or []),
-            "heavy_test_binaries": list(scan_facts.get("heavy_test_binaries") or []),
-            "ai_files_detected": list(scan_facts.get("ai_files_detected") or []),
-            "absorbed_conventions": [],
-            "knowledge_sources": list(scan_facts.get("knowledge_sources") or []),
-            "roster": {
-                "enabled_roles": [r["role"] for r in proposed["enabled_roles"]],
-                "disabled_roles": proposed["disabled_roles"],
-                "max_wip": proposed["max_wip"],
-                "reviewer_replicas": proposed["reviewer_replicas"],
-            },
-            "modernization_gaps": list(scan_facts.get("modernization_gaps") or []),
-            "kaizen_enabled": False,
-            "kaizen_schedule_cron": "0 0 * * *",
-            "kaizen_time_zone": "America/Sao_Paulo",
-            "intake": _default_intake_from_scan(scan_facts),
-        }
-        if monorepo_info.get("detected"):
-            draft_v1["monorepo"] = {
-                "enabled": True,
-                "tool": str(monorepo_info.get("tool") or "custom"),
-                "subdir": "",
-                "agent_prefix": proposed["pack_prefix"],
-            }
-        return draft_v1
+    if schema_version != "2":
+        raise ValueError(f"Unsupported schema_version '{schema_version}'. Only schema_version '2' is supported.")
 
     # Derive verify_binaries strictly from known recipe smoke commands so strict Dockerfile linting matches (M5).
     verify_bins: list[str] = []

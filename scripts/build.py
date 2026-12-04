@@ -15,6 +15,7 @@ from scripts.lib.compat_checks import (
     check_all_schemas_valid,
     check_cross_pack_compat_parity,
     check_upstream_pin_consistency,
+    resolve_pack_compat,
 )
 from scripts.lib.io_utils import load_json, load_yaml
 from scripts.lib.lock_verifier import scan_for_floating_uris, verify_skills_lock
@@ -32,49 +33,38 @@ def run_check(pack_rel: str) -> int:
     errors.extend(validate_yaml_file(pack_dir / "pack.yaml", schemas_dir / "pack.schema.json"))
     errors.extend(validate_yaml_file(REPO_ROOT / "compat.yaml", schemas_dir / "compat.schema.json"))
 
-    # Verify root compat.yaml stays aligned with its declared default pack.yaml (CON-01).
     root_compat_path = REPO_ROOT / "compat.yaml"
-    if root_compat_path.exists():
-        root_compat = load_yaml(root_compat_path)
-        root_pack_name = str(root_compat.get("pack") or "")
-        root_pack_yaml = REPO_ROOT / "packs" / root_pack_name / "pack.yaml"
-        if root_pack_name and root_pack_yaml.exists():
-            root_pack_ver = str(load_yaml(root_pack_yaml)["pack"]["version"])
-            if str(root_compat.get("pack_version") or "") != root_pack_ver:
-                errors.append(
-                    f"Root compat.yaml pack_version '{root_compat.get('pack_version')}' does not match "
-                    f"packs/{root_pack_name}/pack.yaml '{root_pack_ver}'."
-                )
-
-    pack_compat = pack_dir / "compat.yaml"
-    compat_path = pack_compat if pack_compat.exists() else root_compat_path
-    if pack_compat.exists():
-        errors.extend(validate_yaml_file(pack_compat, schemas_dir / "compat.schema.json"))
-
-    if (pack_dir / "pack.yaml").exists() and compat_path.exists():
+    if (pack_dir / "pack.yaml").exists() and root_compat_path.exists():
         pack_cfg = load_yaml(pack_dir / "pack.yaml")
-        compat_cfg = load_yaml(compat_path)
+        root_compat = load_yaml(root_compat_path)
         pack_name = str(pack_cfg["pack"]["name"])
         pack_version = str(pack_cfg["pack"]["version"])
-        if compat_cfg.get("pack") != pack_name:
-            errors.append(
-                f"compat.yaml pack '{compat_cfg.get('pack')}' does not match pack.yaml '{pack_name}'."
-            )
-        if compat_cfg.get("pack_version") != pack_version:
-            errors.append(
-                f"compat.yaml pack_version '{compat_cfg.get('pack_version')}' does not match pack.yaml '{pack_version}'."
-            )
-        images = compat_cfg.get("images", {})
-        if f"{pack_name}-runtime" not in images and f"scion-{pack_name}-runtime" not in images:
-            errors.append(f"compat.yaml images lacks '{pack_name}-runtime' digest for pack '{pack_name}'.")
+        in_tree = pack_dir.is_relative_to((REPO_ROOT / "packs").resolve())
+        try:
+            if not in_tree and (pack_dir / "compat.yaml").is_file():
+                compat_cfg = load_yaml(pack_dir / "compat.yaml")
+            else:
+                compat_cfg = resolve_pack_compat(
+                    root_compat,
+                    pack_name,
+                    fallback_version="" if in_tree else pack_version,
+                )
+        except ValueError as exc:
+            errors.append(str(exc))
+            compat_cfg = {}
+        if compat_cfg:
+            if compat_cfg.get("pack_version") != pack_version:
+                errors.append(
+                    f"compat.yaml pack_version '{compat_cfg.get('pack_version')}' does not match pack.yaml '{pack_version}'."
+                )
+            images = compat_cfg.get("images", {})
+            if f"{pack_name}-runtime" not in images and f"scion-{pack_name}-runtime" not in images:
+                errors.append(f"compat.yaml images lacks '{pack_name}-runtime' digest for pack '{pack_name}'.")
         df_rel = str(pack_cfg.get("runtime_image", {}).get("dockerfile") or "")
         df_candidates = [REPO_ROOT / df_rel, pack_dir / pathlib.Path(df_rel).name] if df_rel else []
         if not df_rel or not any(cand.is_file() for cand in df_candidates):
             errors.append(f"pack.yaml runtime_image.dockerfile not found: '{df_rel}'.")
 
-    overlay_cfg = pack_dir / "repo-scaffold" / ".factory" / "hub-project.yaml"
-    if overlay_cfg.exists():
-        errors.extend(validate_yaml_file(overlay_cfg, schemas_dir / "hub-project.schema.json"))
     v2_overlay_cfg = pack_dir / "repo-scaffold" / ".factory" / "factory.yaml"
     if v2_overlay_cfg.exists():
         errors.extend(validate_yaml_file(v2_overlay_cfg, schemas_dir / "factory.schema.json"))
@@ -85,11 +75,9 @@ def run_check(pack_rel: str) -> int:
             (
                 "pack.schema.json",
                 "compat.schema.json",
-                "hub-project.schema.json",
                 "factory.schema.json",
                 "kaizen-snapshot.schema.json",
                 "kaizen-proposal.schema.json",
-                "factory-profile.schema.json",
                 "ge-export.schema.json",
                 "verdict.schema.json",
             ),
@@ -110,12 +98,12 @@ def run_check(pack_rel: str) -> int:
     if ge_manifest_path.exists():
         errors.extend(validate_against_schema(load_json(ge_manifest_path), schemas_dir / "ge-export.schema.json"))
 
-    errors.extend(verify_skills_lock(REPO_ROOT / "skills.lock", compat_path=compat_path))
+    errors.extend(verify_skills_lock(REPO_ROOT / "skills.lock", compat_path=root_compat_path))
     for scan_dir in (pack_dir, REPO_ROOT / "core-gcp-fde", REPO_ROOT / "deploy", REPO_ROOT / "scripts"):
         if scan_dir.is_dir():
             errors.extend(scan_for_floating_uris(scan_dir))
 
-    budget_errs, report = check_context_budget(REPO_ROOT, pack_dir, overlay_cfg if overlay_cfg.exists() else None)
+    budget_errs, report = check_context_budget(REPO_ROOT, pack_dir, v2_overlay_cfg if v2_overlay_cfg.exists() else None)
     errors.extend(budget_errs)
     errors.extend(check_workarounds_ttl(REPO_ROOT / "WORKAROUNDS.yaml"))
     errors.extend(scan_repository(REPO_ROOT))

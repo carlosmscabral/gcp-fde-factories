@@ -180,7 +180,7 @@ variable "delta_watcher_scion_project_id" {
 }
 
 variable "delta_watcher_coordinator_agent" {
-  description = "Scion coordinator agent slug notified by the External Delta Watcher. Must match kaizen.coordinator_agent in .factory/hub-project.yaml (for example adk-coordinator, gecx-coordinator, or sw-coordinator)."
+  description = "Scion coordinator agent slug notified by the External Delta Watcher. Must match kaizen.coordinator_agent in .factory/factory.yaml (for example adk-coordinator, gecx-coordinator, or sw-coordinator)."
   type        = string
   default     = "coordinator"
 }

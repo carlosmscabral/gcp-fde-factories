@@ -18,8 +18,8 @@ Operators needed a lean 80/20 onboarding flow with a strict separation between o
    - Subsequent factories run `bootstrap-hub-project.sh apply` with `existing_hub: true` so per-factory onboarding never overwrites Hub-global defaults.
    - Monorepo subprojects isolate configs under `.factory/<prefix>/factory.yaml` with non-colliding harness configs, overlay skills, and sibling Kaizen schedules (`daily-kaizen-<coordinator>`).
 2. **Consolidate Day-0 configuration into `.factory/[<prefix>/]factory.yaml`:**
-   - `core-gcp-fde/scripts/factory_onboard.py scan --format v2` (default) emits one unified `.factory/[<prefix>/]factory.yaml` validated against `schemas/factory.schema.json` (`scripts/lib/onboard_factory_v2.py`).
-   - Legacy v1 repositories using `.factory/factory-profile.yaml` plus `.factory/hub-project.yaml` remain supported through a compatibility shim in `deploy/03-hub-bootstrap/parse_hub_project.py`.
+   - `core-gcp-fde/scripts/factory_onboard.py scan` emits one unified `.factory/[<prefix>/]factory.yaml` validated against `schemas/factory.schema.json` (`scripts/lib/onboard_factory_v2.py`).
+   - Wave 1A retired legacy v1 schemas (`factory-profile.schema.json`, `hub-project.schema.json`) and compatibility shims. `deploy/03-hub-bootstrap/parse_hub_project.py` now fails closed on `.factory/hub-project.yaml` with explicit migration guidance to `.factory/factory.yaml`.
 3. **Streamline `/grill-me`, default to the lean 5-role roster, and remove Day-0 bloat:**
    - `core-gcp-fde/data/grill-questions.yaml` uses a 2-block, 8-question interview bank (`4` PO questions and `4` Engineering questions pre-filled from real CI workflows).
    - `scripts/lib/onboard_roles.py` defaults to `roster.preset: lean` (`5` roles: `coordinator`, `developer`, `code-reviewer`, `security-auditor`, `test-engineer`), with `roster.preset: full` available on Day-0 or Day-2.
@@ -31,7 +31,7 @@ Operators needed a lean 80/20 onboarding flow with a strict separation between o
 
 - Tier-A repository scan finishes in under `2` seconds on bare system `python3` without external `jsonschema` dependencies.
 - Multiple lean and full factories run concurrently on one shared Hub without colliding schedules, skills, or global defaults.
-- Existing `v0.6.0` v1 repositories continue operating without forced migration.
+- Operators migrate legacy `v0.6.0` repositories to unified `.factory/factory.yaml` once, removing dual-schema parser maintenance.
 
 ## Enforcement
 

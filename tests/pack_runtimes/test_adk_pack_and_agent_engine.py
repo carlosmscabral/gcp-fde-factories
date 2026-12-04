@@ -9,7 +9,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from typing import Any
 from unittest import mock
 
 import pytest
@@ -49,18 +48,18 @@ VERDICT_SCHEMA = REPO_ROOT / "schemas/verdict.schema.json"
 def test_adk_pack_budget_schemas_dockerfile_and_scaffold_parity() -> None:
     """Confirms packs/adk passes schemas, context budget, canary, Dockerfile-first scaffold, and parity."""
     assert validate_yaml_file(REPO_ROOT / "packs/adk/pack.yaml", REPO_ROOT / "schemas/pack.schema.json") == []
-    assert validate_yaml_file(REPO_ROOT / "packs/adk/compat.yaml", REPO_ROOT / "schemas/compat.schema.json") == []
+    assert validate_yaml_file(REPO_ROOT / "compat.yaml", REPO_ROOT / "schemas/compat.schema.json") == []
     assert (
         validate_yaml_file(
-            REPO_ROOT / "packs/adk/repo-scaffold/.factory/hub-project.yaml",
-            REPO_ROOT / "schemas/hub-project.schema.json",
+            REPO_ROOT / "packs/adk/repo-scaffold/.factory/factory.yaml",
+            REPO_ROOT / "schemas/factory.schema.json",
         )
         == []
     )
     errs, report = check_context_budget(
         REPO_ROOT,
         REPO_ROOT / "packs/adk",
-        REPO_ROOT / "packs/adk/repo-scaffold/.factory/hub-project.yaml",
+        REPO_ROOT / "packs/adk/repo-scaffold/.factory/factory.yaml",
     )
     assert errs == []
     assert {"adk-deployer", "adk-eval-tester", "kaizen-analyst"}.issubset(report["roles"].keys())

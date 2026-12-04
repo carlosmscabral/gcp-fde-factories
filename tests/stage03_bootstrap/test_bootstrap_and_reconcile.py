@@ -32,6 +32,37 @@ def _load_parse_hub_project():
     return mod
 
 
+def _test_path(bin_dir: pathlib.Path) -> str:
+    """Builds a subprocess PATH placing stub bin_dir first and active venv python ahead of system python."""
+    return f"{bin_dir}:{pathlib.Path(sys.executable).parent}:{os.environ.get('PATH', '')}"
+
+
+def _v2_factory_cfg(**overrides: object) -> dict[str, object]:
+    """Builds a minimal schema-valid v2 factory.yaml payload for Stage 03 unit tests."""
+    base: dict[str, object] = {
+        "schema_version": "2",
+        "slug": "demo-repo",
+        "pack": "generic",
+        "pack_version": "0.8.0",
+        "confirmed_by": "Ana Silva",
+        "mode": "ci-only",
+        "deploy_target": "none",
+        "diversity_profile": "cross-model",
+        "autonomy": "standard",
+        "git_flow": {
+            "base_branch": "main",
+            "branch_pattern": "feat/<issue>-<slug>",
+            "commit_convention": "conventional-commits",
+            "ci_platform": "github-actions",
+        },
+        "commands": {"lint": "ruff check .", "test": "pytest -q"},
+        "limits": {"default_max_duration": "2h", "default_max_turns": 60, "auto_suspend_idle": True},
+        "overlay_skills": [],
+    }
+    base.update(overrides)
+    return base
+
+
 def _read_stage03_shell() -> str:
     """Concatenates bootstrap-hub-project.sh and its modular lib/*.sh helpers."""
     bs_root = REPO_ROOT / "deploy/03-hub-bootstrap"
@@ -83,21 +114,16 @@ def test_hc08_f2_bootstrap_plan_reflects_roster_and_no_sandbox(tmp_path: pathlib
     repo_dir = tmp_path / "cli-repo"
     (repo_dir / ".factory").mkdir(parents=True)
     (repo_dir / ".factory" / "coordinator-bootstrap-brief.md").write_text("# Standby Brief\n", encoding="utf-8")
-    (repo_dir / ".factory" / "hub-project.yaml").write_text(
-        yaml.safe_dump({
-            "schema_version": "1",
-            "pack": "generic",
-            "pack_version": "0.6.0",
-            "mode": "ci-only",
-            "deploy_target": "none",
-            "diversity_profile": "cross-model",
-            "limits": {"default_max_duration": "2h", "default_max_turns": 60, "auto_suspend_idle": True},
-            "overlay_skills": [],
-            "roster": {
-                "enabled_roles": ["coordinator", "developer"],
-                "disabled_roles": ["web-builder", "qa-tester", "generic-deployer"],
-            },
-        }),
+    (repo_dir / ".factory" / "factory.yaml").write_text(
+        yaml.safe_dump(
+            _v2_factory_cfg(
+                slug="cli-repo",
+                roster={
+                    "enabled_roles": ["coordinator", "developer"],
+                    "disabled_roles": ["web-builder", "qa-tester", "generic-deployer"],
+                },
+            )
+        ),
         encoding="utf-8",
     )
 
@@ -113,7 +139,7 @@ exit 0
     )
     scion_stub.chmod(scion_stub.stat().st_mode | stat.S_IXUSR)
 
-    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}"}
+    env = {**os.environ, "PATH": _test_path(bin_dir)}
     res = subprocess.run(
         [
             str(kit_dir / "bootstrap" / "bootstrap-hub-project.sh"),
@@ -155,18 +181,8 @@ def test_hc09_f1_shared_hub_concurrent_409_and_existing_hub_default_guard(tmp_pa
 
     repo = tmp_path / "shared-proj"
     (repo / ".factory").mkdir(parents=True)
-    (repo / ".factory" / "hub-project.yaml").write_text(
-        yaml.safe_dump({
-            "schema_version": "1",
-            "pack": "generic",
-            "pack_version": "0.6.0",
-            "mode": "ci-only",
-            "deploy_target": "none",
-            "diversity_profile": "cross-model",
-            "limits": {"default_max_duration": "2h", "default_max_turns": 60, "auto_suspend_idle": True},
-            "overlay_skills": [],
-            "brownfield": {"track": "complete", "existing_hub": True},
-        }),
+    (repo / ".factory" / "factory.yaml").write_text(
+        yaml.safe_dump(_v2_factory_cfg(slug="shared-proj", existing_hub=True)),
         encoding="utf-8",
     )
 
@@ -217,7 +233,7 @@ exit 0
 
     fake_home = tmp_path / "home"
     fake_home.mkdir()
-    env = {**os.environ, "HOME": str(fake_home), "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}"}
+    env = {**os.environ, "HOME": str(fake_home), "PATH": _test_path(bin_dir)}
     real_img = "us-central1-docker.pkg.dev/cust-hub/factory-images/generic-runtime@sha256:" + ("b" * 64)
     res = subprocess.run(
         [
@@ -350,22 +366,21 @@ def test_hc13_f4_f5_f6_f7_stage03_preview4_ordering_never_suspend_isolation_and_
     (repo / ".scion").mkdir(parents=True)
     (repo / ".scion" / "project-id").write_text("d17e9e44-3c26-404a-88c5-6ddba83820c1\n", encoding="utf-8")
     (repo / ".factory" / "coordinator-bootstrap-brief.md").write_text("# Brief\nStandby.\n", encoding="utf-8")
-    (repo / ".factory" / "hub-project.yaml").write_text(
-        yaml.safe_dump({
-            "schema_version": "1",
-            "pack": "adk",
-            "pack_version": "0.5.0",
-            "mode": "sandbox-direct",
-            "diversity_profile": "cross-model",
-            "limits": {"default_max_duration": "2h", "default_max_turns": 60, "auto_suspend_idle": True},
-            "overlay_skills": [],
-            "kaizen": {
-                "enabled": True,
-                "schedule_cron": "0 0 * * *",
-                "time_zone": "America/Sao_Paulo",
-                "coordinator_agent": "adk-coordinator",
-            },
-        }),
+    (repo / ".factory" / "factory.yaml").write_text(
+        yaml.safe_dump(
+            _v2_factory_cfg(
+                slug="linked-repo",
+                pack="adk",
+                mode="sandbox-direct",
+                deploy_target="agent-engine",
+                kaizen={
+                    "enabled": True,
+                    "schedule_cron": "0 0 * * *",
+                    "time_zone": "America/Sao_Paulo",
+                    "coordinator_agent": "adk-coordinator",
+                },
+            )
+        ),
         encoding="utf-8",
     )
 
@@ -397,7 +412,7 @@ exit 0
     env = {
         **os.environ,
         "HOME": str(fake_home),
-        "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}",
+        "PATH": _test_path(bin_dir),
         "SCION_HUB_TOKEN": "",
     }
     real_img = "us-central1-docker.pkg.dev/hc13-hub/hc13-images/adk-antigravity-runtime@sha256:" + ("c" * 64)
@@ -602,7 +617,7 @@ exit 0
 
     fake_home = tmp_path / "home"
     fake_home.mkdir()
-    env = {**os.environ, "HOME": str(fake_home), "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}"}
+    env = {**os.environ, "HOME": str(fake_home), "PATH": _test_path(bin_dir)}
     bootstrap = kit_dir / "bootstrap" / "bootstrap-hub-project.sh"
     real_img = "us-central1-docker.pkg.dev/cust-hub/factory-images/generic-runtime@sha256:" + ("f" * 64)
 
@@ -616,14 +631,10 @@ exit 0
         ]
         return subprocess.run(cmd, env=env, capture_output=True, text=True, check=False)
 
-    legacy = tmp_path / "legacy-v050"
+    legacy = tmp_path / "no-brief-repo"
     (legacy / ".factory").mkdir(parents=True)
-    (legacy / ".factory" / "hub-project.yaml").write_text(
-        yaml.safe_dump({
-            "schema_version": "1", "pack": "generic", "pack_version": "0.6.0", "mode": "ci-only",
-            "diversity_profile": "cross-model", "limits": {"default_max_duration": "2h", "default_max_turns": 60, "auto_suspend_idle": True},
-            "overlay_skills": [],
-        }),
+    (legacy / ".factory" / "factory.yaml").write_text(
+        yaml.safe_dump(_v2_factory_cfg(slug="no-brief-repo")),
         encoding="utf-8",
     )
     list_mode.write_text("empty", encoding="utf-8")
@@ -634,12 +645,13 @@ exit 0
     dis = tmp_path / "disabled-coord"
     (dis / ".factory").mkdir(parents=True)
     (dis / ".factory" / "coordinator-bootstrap-brief.md").write_text("# Brief\n", encoding="utf-8")
-    (dis / ".factory" / "hub-project.yaml").write_text(
-        yaml.safe_dump({
-            "schema_version": "1", "pack": "generic", "pack_version": "0.6.0", "mode": "ci-only",
-            "diversity_profile": "cross-model", "limits": {"default_max_duration": "2h", "default_max_turns": 60, "auto_suspend_idle": True},
-            "overlay_skills": [], "roster": {"enabled_roles": ["developer"], "disabled_roles": ["coordinator"]},
-        }),
+    (dis / ".factory" / "factory.yaml").write_text(
+        yaml.safe_dump(
+            _v2_factory_cfg(
+                slug="disabled-coord",
+                roster={"enabled_roles": ["developer"], "disabled_roles": ["coordinator"]},
+            )
+        ),
         encoding="utf-8",
     )
     r_dis = _run_apply(dis)
@@ -650,12 +662,13 @@ exit 0
     v6 = tmp_path / "v060-repo"
     (v6 / ".factory").mkdir(parents=True)
     (v6 / ".factory" / "coordinator-bootstrap-brief.md").write_text("# Brief\n", encoding="utf-8")
-    (v6 / ".factory" / "hub-project.yaml").write_text(
-        yaml.safe_dump({
-            "schema_version": "1", "pack": "generic", "pack_version": "0.6.0", "mode": "ci-only", "deploy_target": "none",
-            "diversity_profile": "cross-model", "limits": {"default_max_duration": "2h", "default_max_turns": 60, "auto_suspend_idle": True},
-            "overlay_skills": [], "kaizen": {"enabled": True, "schedule_cron": "0 17 * * 5", "time_zone": "America/Sao_Paulo", "coordinator_agent": "sw-coordinator"},
-        }),
+    (v6 / ".factory" / "factory.yaml").write_text(
+        yaml.safe_dump(
+            _v2_factory_cfg(
+                slug="v060-repo",
+                kaizen={"enabled": True, "schedule_cron": "0 17 * * 5", "time_zone": "America/Sao_Paulo", "coordinator_agent": "sw-coordinator"},
+            )
+        ),
         encoding="utf-8",
     )
     for bad_mode in ("fail", "banner"):
@@ -689,25 +702,21 @@ def test_stage03_filters_roster_skips_sa_on_deploy_none_and_starts_coordinator_i
     (repo / ".factory").mkdir(parents=True)
     (repo / "services" / "billing-api").mkdir(parents=True)
     (repo / ".factory" / "coordinator-bootstrap-brief.md").write_text("# Standby Brief\n", encoding="utf-8")
-    (repo / ".factory" / "hub-project.yaml").write_text(
-        yaml.safe_dump({
-            "schema_version": "1",
-            "pack": "generic",
-            "pack_version": "0.6.0",
-            "mode": "sandbox-direct",
-            "deploy_target": "none",
-            "diversity_profile": "cross-model",
-            "limits": {"default_max_duration": "2h", "default_max_turns": 60, "auto_suspend_idle": True},
-            "overlay_skills": [],
-            "kaizen": {"enabled": True, "schedule_cron": "0 17 * * 5", "time_zone": "America/Sao_Paulo", "coordinator_agent": "billing-coordinator"},
-            "monorepo": {"enabled": True, "subdir": "services/billing-api", "agent_prefix": "billing"},
-            "roster": {
-                "enabled_roles": ["coordinator", "developer", "code-reviewer", "security-auditor"],
-                "disabled_roles": ["web-builder", "generic-deployer"],
-                "max_wip": 3,
-                "reviewer_replicas": 1,
-            },
-        }),
+    (repo / ".factory" / "factory.yaml").write_text(
+        yaml.safe_dump(
+            _v2_factory_cfg(
+                slug="billing-repo",
+                mode="sandbox-direct",
+                kaizen={"enabled": True, "schedule_cron": "0 17 * * 5", "time_zone": "America/Sao_Paulo", "coordinator_agent": "billing-coordinator"},
+                monorepo={"enabled": True, "subdir": "services/billing-api", "agent_prefix": "billing"},
+                roster={
+                    "enabled_roles": ["coordinator", "developer", "code-reviewer", "security-auditor"],
+                    "disabled_roles": ["web-builder", "generic-deployer"],
+                    "max_wip": 3,
+                    "reviewer_replicas": 1,
+                },
+            )
+        ),
         encoding="utf-8",
     )
 
@@ -743,7 +752,7 @@ exit 0
 
     fake_home = tmp_path / "home"
     fake_home.mkdir()
-    env = {**os.environ, "HOME": str(fake_home), "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}"}
+    env = {**os.environ, "HOME": str(fake_home), "PATH": _test_path(bin_dir)}
     bootstrap = kit_dir / "bootstrap" / "bootstrap-hub-project.sh"
     real_img = "us-central1-docker.pkg.dev/cust-hub/factory-images/generic-runtime@sha256:" + ("e" * 64)
 
@@ -847,19 +856,16 @@ def test_stage03_github_app_object_status_pre_mutation_remote_gate_and_phase_res
     (repo / ".factory").mkdir(parents=True)
     (repo / ".scion").mkdir(parents=True)
     (repo / ".scion/project-id").write_text("d17e9e44-3c26-404a-88c5-6ddba83820c1\n", encoding="utf-8")
-    (repo / ".factory/hub-project.yaml").write_text(
-        yaml.safe_dump({
-            "schema_version": "1",
-            "pack": "generic",
-            "pack_version": "0.6.0",
-            "mode": "sandbox-direct",
-            "deploy_target": "cloud-run",
-            "diversity_profile": "cross-model",
-            "limits": {"default_max_duration": "2h", "default_max_turns": 60, "auto_suspend_idle": True},
-            "overlay_skills": [],
-            "kaizen": {"enabled": True, "schedule_cron": "0 0 * * *", "time_zone": "America/Sao_Paulo", "coordinator_agent": "sw-coordinator"},
-            "intake": {"enabled": True, "provider": "github", "max_concurrent_issues": 2, "release_label": "factory:ready", "hold_label": "factory:hold", "paused": False},
-        }),
+    (repo / ".factory/factory.yaml").write_text(
+        yaml.safe_dump(
+            _v2_factory_cfg(
+                slug="customer-repo",
+                mode="sandbox-direct",
+                deploy_target="cloud-run",
+                kaizen={"enabled": True, "schedule_cron": "0 0 * * *", "time_zone": "America/Sao_Paulo", "coordinator_agent": "sw-coordinator"},
+                intake={"enabled": True, "provider": "github", "max_concurrent_issues": 2, "release_label": "factory:ready", "hold_label": "factory:hold", "paused": False},
+            )
+        ),
         encoding="utf-8",
     )
 
@@ -881,7 +887,7 @@ exit 0
         encoding="utf-8",
     )
     stub.chmod(stub.stat().st_mode | stat.S_IXUSR)
-    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}", "SCION_HUB_TOKEN": ""}
+    env = {**os.environ, "PATH": _test_path(bin_dir), "SCION_HUB_TOKEN": ""}
     img = "us-central1-docker.pkg.dev/w1-hub/imgs/generic-antigravity@sha256:" + ("e" * 64)
 
     blocked = subprocess.run(
@@ -896,7 +902,7 @@ exit 0
     assert "is not landed on origin/main" in blocked.stderr
     assert "templates sync" not in log_file.read_text(encoding="utf-8")
 
-    subprocess.run(["git", "add", ".factory/hub-project.yaml"], cwd=str(repo), check=True)
+    subprocess.run(["git", "add", ".factory/factory.yaml"], cwd=str(repo), check=True)
     subprocess.run(["git", "commit", "-m", "chore: land factory config"], cwd=str(repo), check=True, capture_output=True)
     subprocess.run(["git", "push", "origin", "main"], cwd=str(repo), check=True, capture_output=True)
     log_file.write_text("", encoding="utf-8")
@@ -972,12 +978,12 @@ def test_q02_overlay_skill_re_import_soft_delete_retention_and_baseline_role(tmp
         assert "--role baseline" in delta and "--label work_item=" in delta
 
 
-@pytest.mark.regression("WAVE0-B1-B9")
-def test_wave0_b1_deny_unknown_policy_no_silent_downgrade_and_b9_kaizen_opt_in(tmp_path: pathlib.Path) -> None:
-    """Locks B-1 (Stage 03 preserves fail-closed and rejects conflicts) and B-9 (kaizen.enabled defaults false)."""
+@pytest.mark.regression("WAVE0-B1-W1-2A")
+def test_wave0_b1_deny_unknown_policy_no_silent_downgrade_and_kaizen_default_enabled(tmp_path: pathlib.Path) -> None:
+    """Locks B-1 (Stage 03 preserves fail-closed and rejects conflicts) and W1-2a (kaizen.enabled defaults true)."""
     mod = _load_parse_hub_project()
     default_cfg = mod.parse_hub_project(tmp_path, expected_pack="generic")
-    assert default_cfg["kaizen"]["enabled"] is False
+    assert default_cfg["kaizen"]["enabled"] is True
 
     kit_dir = tmp_path / "kit"
     build_release_kit(REPO_ROOT, REPO_ROOT / "packs/generic", kit_dir)

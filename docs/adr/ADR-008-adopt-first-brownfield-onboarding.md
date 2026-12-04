@@ -14,7 +14,7 @@ Forcing teams to move source files into a rigid greenfield layout breaks existin
 
 1. Provide a single deterministic onboarding CLI (`core-gcp-fde/scripts/factory_onboard.py` backed by `scripts/lib/onboard_scanner.py`, `scripts/lib/onboard_parsers.py`, and `scripts/lib/onboard_emitter.py`) supporting `scan`, `check`, and `emit` subcommands.
 2. Inspect existing local Git repositories (and exported CES apps) without moving, renaming, or deleting existing customer files.
-3. Capture customer repository topology, toolchain pins, and factory profile inside `.factory/factory-profile.yaml` and `.factory/hub-project.yaml`, validated against `schemas/factory-profile.schema.json` and `schemas/hub-project.schema.json`.
+3. Capture customer repository topology, toolchain pins, and factory profile inside unified `.factory/[<prefix>/]factory.yaml`, validated against `schemas/factory.schema.json` (superseding retired v1 `factory-profile.yaml` and `hub-project.yaml` in Wave 1A).
 4. Emit a non-destructive `.factory/modernization-backlog.yaml`, `.factory/knowledge-index.yaml`, and bounded `AGENTS.md` block cataloging missing guardrails, tests, Dockerfiles, or evaluation suites.
 5. Make `emit` strictly additive and idempotent, generating conditional `Dockerfile.customer` overlays only when extra customer dependencies exist (`scripts/lib/dockerfile_recipes.py`).
 
@@ -28,6 +28,5 @@ Forcing teams to move source files into a rigid greenfield layout breaks existin
 - `core-gcp-fde/scripts/factory_onboard.py`
 - `scripts/lib/onboard_scanner.py`
 - `scripts/lib/onboard_emitter.py`
-- `schemas/factory-profile.schema.json`
-- `schemas/hub-project.schema.json`
+- `schemas/factory.schema.json`
 - `tests/onboarding/test_brownfield_scan_and_emit.py`

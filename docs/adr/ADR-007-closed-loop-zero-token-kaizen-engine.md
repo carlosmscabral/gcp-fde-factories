@@ -13,7 +13,7 @@ Unmeasured factory changes can also introduce regressions without traceability.
 ## Decision
 
 1. Split the recurring Kaizen loop into a deterministic zero-token collector and a single-shot analyst agent.
-2. Run `core-gcp-fde/scripts/kaizen_collect.py` (backed by `scripts/lib/kaizen_collector.py`, `scripts/lib/kaizen_repo_sources.py`, and `scripts/lib/kaizen_sources.py`) on a daily schedule (`daily-kaizen`, cron `0 0 * * *` `America/Sao_Paulo`, `00:00 BRT`, shifted from the original `weekly-kaizen` schedule in `v0.7.0`) to collect GitHub PR stats, `.factory/verdicts/`, Hub `/metrics`, Scion control plane state, and optional read-only GCP Monitoring and Logging telemetry (`enable_kaizen_gcp_obs`).
+2. Run `core-gcp-fde/scripts/kaizen_collect.py` (backed by `scripts/lib/kaizen_collector.py`, `scripts/lib/kaizen_repo_sources.py`, and `scripts/lib/kaizen_sources.py`) on a daily schedule (`daily-kaizen`, cron `0 0 * * *` `America/Sao_Paulo`, `00:00 BRT`, enabled by default) to collect GitHub PR stats, `.factory/verdicts/`, Hub `/metrics`, and Scion control plane state.
 3. Degrade gracefully per source (`sources_status` values `ok`, `skipped`, `error`) so missing optional sources never block collection.
 4. Feed only the compact snapshot validated against `schemas/kaizen-snapshot.schema.json` into `kaizen-analyst` (`core-gcp-fde/templates/kaizen-analyst/delta.md`) to open at most one targeted pull request.
 5. Verify prior Kaizen proposals on the following daily cycle via `scripts/lib/kaizen_verifier.py` (`verified_pass` or `rollback_triggered`) validated against `schemas/kaizen-proposal.schema.json`.

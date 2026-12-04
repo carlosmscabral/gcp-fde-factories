@@ -6,7 +6,6 @@ authorized not-verifiable surfaces, and delegates live Sandbox API readback to v
 from __future__ import annotations
 
 import pathlib
-from typing import Any
 
 from scripts.lib.io_utils import load_json, sha256_tree
 from scripts.lib.schema_validator import validate_against_schema

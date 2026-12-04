@@ -8,7 +8,6 @@ import pathlib
 import re
 import subprocess
 import sys
-from unittest.mock import patch
 
 import pytest
 import yaml
@@ -108,7 +107,6 @@ def test_kaizen_collector_uses_verified_scion_flags_and_validates(tmp_path: path
         workarounds_path=wk,
         toolchain_manifest=REPO_ROOT / "packs/gecx/toolchain-manifest.json",
         include_drift=True,
-        enable_gcp_obs=False,
         today=dt.date(2026, 11, 24),
         http_get=fake_http_get,
         run_cmd=fake_run_cmd,
@@ -123,25 +121,6 @@ def test_kaizen_collector_uses_verified_scion_flags_and_validates(tmp_path: path
     assert snap["scratchpad"]["verdict_counts"] == {"live-gcp-verified": 1, "invalid": 2}
     assert any("malformed verdict" in e for e in snap["source_errors"])
     assert any(c[:4] == contract["commands"]["list_agents_json"][:4] for c in seen_cmds)
-
-
-def test_kaizen_enable_gcp_obs_without_payload_reports_error(tmp_path: pathlib.Path) -> None:
-    """Negative test (KZ-14): --enable-gcp-obs without --gcp-obs-json reports status='error'."""
-    snap = build_kaizen_snapshot(
-        hub_url="",
-        project_id="",
-        agent_token="",
-        repo_dir=None,
-        scratchpad_dir=None,
-        workarounds_path=None,
-        toolchain_manifest=None,
-        include_drift=False,
-        enable_gcp_obs=True,
-        gcp_obs_payload=None,
-        today=dt.date(2026, 11, 24),
-    )
-    assert snap["sources_status"]["gcp_observability"] == "error"
-    assert any("gcp_observability" in e for e in snap["source_errors"])
 
 
 def test_kaizen_closed_loop_verifier_detects_pass_rollback_and_reward_hacking() -> None:
@@ -330,9 +309,7 @@ def test_kaizen_verifier_hardening_and_cli_obs_json(tmp_path: pathlib.Path) -> N
     matched = verify_proposals([valid_base], commit_ref_prs, {}, {"tool_error_rates": []})
     assert matched[0]["status"] == "verified_pass" and matched[0]["implemented_pr_number"] == 60
 
-    # CLI --gcp-obs-json loads Tier-B JSON cleanly and archives dated snapshot into history_dir (D-02/B-06).
-    obs_file = tmp_path / "obs.json"
-    obs_file.write_text(json.dumps({"window_days": 7, "tokens_total": 42000}), encoding="utf-8")
+    # CLI archives dated snapshot into history_dir and writes proposals.state.json (D-02/B-06).
     hist_dir = tmp_path / "history"
     out_snap = tmp_path / "snap-obs.json"
     clean_env = {k: v for k, v in os.environ.items() if not k.startswith("SCION_")}
@@ -344,7 +321,6 @@ def test_kaizen_verifier_hardening_and_cli_obs_json(tmp_path: pathlib.Path) -> N
             "--repo", str(tmp_path),
             "--proposals", str(props_file),
             "--history-dir", str(hist_dir),
-            "--gcp-obs-json", str(obs_file),
             "--out", str(out_snap),
         ],
         env=clean_env,
@@ -354,8 +330,7 @@ def test_kaizen_verifier_hardening_and_cli_obs_json(tmp_path: pathlib.Path) -> N
     )
     assert res_obs.returncode == 0, res_obs.stderr
     obs_snap = json.loads(out_snap.read_text(encoding="utf-8"))
-    assert obs_snap["sources_status"]["gcp_observability"] == "ok"
-    assert obs_snap["gcp_observability"]["tokens_total"] == 42000
+    assert obs_snap["sources_status"]["gcp_observability"] == "skipped"
     assert list(hist_dir.glob("*.json"))
     assert (tmp_path / "proposals.state.json").is_file()
 
@@ -367,56 +342,6 @@ def test_kaizen_graphql_pr_limit_bounded() -> None:
     m = re.search(r'"--limit",\s*"(\d+)"', kaizen_src)
     assert m, "gh pr list must set an explicit --limit"
     assert int(m.group(1)) <= 30, f"gh pr list --limit {m.group(1)} risks GitHub 500k GraphQL node cap"
-
-
-@pytest.mark.regression("HC-04")
-def test_kaizen_viewer_iam_hub_registration_and_live_rest_adapter() -> None:
-    """Verifies HC04-F5: kaizen_viewer has Service Usage + predict-only IAM, Hub registration, and built-in REST fetcher."""
-    iam_tf = "\n".join(p.read_text(encoding="utf-8") for p in sorted((REPO_ROOT / "deploy/01-landing-zone").glob("iam*.tf")))
-    assert 'resource "google_project_iam_member" "kaizen_inference_predict"' in iam_tf
-    assert 'resource "google_project_iam_member" "kaizen_inference_usage"' in iam_tf
-    assert 'resource "google_project_iam_member" "kaizen_sandbox_usage"' in iam_tf
-
-    boot_sh = "\n".join(
-        p.read_text(encoding="utf-8")
-        for p in [REPO_ROOT / "deploy/03-hub-bootstrap/bootstrap-hub-project.sh", *sorted((REPO_ROOT / "deploy/03-hub-bootstrap/lib").glob("*.sh"))]
-    )
-    assert 'register_and_verify_sa "$kaizen_sa" "$inf_p" "kaizen-viewer"' in boot_sh
-
-    seen_calls: list[tuple[str, str, str]] = []
-
-    def fake_gcp_http(url: str, method: str, headers: dict, payload: dict | None):
-        seen_calls.append((method, url, headers.get("x-goog-user-project", "")))
-        if "monitoring.googleapis.com" in url:
-            return 200, {
-                "timeSeries": [
-                    {
-                        "resource": {"labels": {"model_user_id": "gemini-4-neon"}},
-                        "points": [{"value": {"int64Value": "12"}}],
-                    }
-                ]
-            }
-        return 200, {
-            "entries": [
-                {"severity": "INFO", "resource": {"type": "cloud_run_revision"}},
-                {"severity": "DEFAULT", "resource": {"type": "cloud_run_revision"}},
-            ]
-        }
-
-    with patch("scripts.lib.kaizen_gcp_obs.resolve_gcp_access_token", return_value="fake-tok"):
-        snap = build_kaizen_snapshot(
-            enable_gcp_obs=True,
-            inference_project="demo-inf",
-            sandbox_project="demo-sbx",
-            include_drift=False,
-            gcp_http_fn=fake_gcp_http,
-        )
-
-    assert snap["sources_status"]["gcp_observability"] == "ok"
-    assert snap["gcp_observability"]["inference_monitoring"]["total_model_invocations"] == 12
-    assert snap["gcp_observability"]["sandbox_logging"]["cloud_run_entries"] == 2
-    assert seen_calls[0][2] == "demo-inf"
-    assert seen_calls[1][2] == "demo-sbx"
 
 
 @pytest.mark.regression("HC-10")
@@ -498,7 +423,7 @@ def test_q04_b_f4_kaizen_gh_queries_survive_gh_2_46_unknown_json_field(tmp_path:
     """
     from scripts.lib.kaizen_gh_compat import run_gh_json
     from scripts.lib.kaizen_repo_sources import collect_github_ci
-    from scripts.lib.kaizen_unit_accumulator import index_prs
+    from scripts.lib.pr_cost_estimate import _index_prs as index_prs
     from scripts.lib.kaizen_usage import collect_github_prs_for_attribution
 
     repo = tmp_path / "repo"

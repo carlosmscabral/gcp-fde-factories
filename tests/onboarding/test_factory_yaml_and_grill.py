@@ -211,7 +211,7 @@ def test_summary_matches_emit_on_day2_overrides_and_supports_replace_existing(tm
     cfg_path = repo / ".factory" / "factory.yaml"
     day2 = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
     day2["limits"] = {"default_max_duration": "12h", "default_max_turns": 200, "default_max_model_calls": 500, "auto_suspend_idle": False}
-    day2["kaizen"]["enable_gcp_obs"] = True
+    day2["kaizen"]["schedule_cron"] = "0 3 * * *"
     day2["model_routing"]["developer"] = {"harness": "antigravity-vertex", "model": "large", "thinking_level": 30}
     day2["overlay_skills"].append({"dir": "skills/legacy-extra", "version": "1.0.0"})
     day2["exclude_skills"] = ["gcp-kaizen-light"]
@@ -220,7 +220,7 @@ def test_summary_matches_emit_on_day2_overrides_and_supports_replace_existing(tm
     summary = build_blueprint_summary(draft, repo_dir=repo)
     assert summary["cost_and_limits"]["limits"]["default_max_duration"] == "12h"
     assert summary["cost_and_limits"]["limits"]["auto_suspend_idle"] is False
-    assert summary["cost_and_limits"]["kaizen"]["enable_gcp_obs"] is True
+    assert summary["cost_and_limits"]["kaizen"]["schedule_cron"] == "0 3 * * *"
     dev_row = next(r for r in summary["roles_and_models"]["enabled"] if r["role"] == "developer")
     assert dev_row["model"] == "large" and dev_row["thinking_level"] == 30
     assert "skills/legacy-extra" in summary["skills"]["overlay_skills"]
@@ -232,17 +232,17 @@ def test_summary_matches_emit_on_day2_overrides_and_supports_replace_existing(tm
     emit_layer3_overlay(repo, draft, PINNED_IMG, PROFILE_SCHEMA)
     after_preserve = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
     assert after_preserve["limits"] == summary["cost_and_limits"]["limits"]
-    assert after_preserve["kaizen"]["enable_gcp_obs"] is True
+    assert after_preserve["kaizen"]["schedule_cron"] == "0 3 * * *"
     assert after_preserve["model_routing"]["developer"]["model"] == "large"
 
     summary_reset = build_blueprint_summary(draft, repo_dir=repo, replace_existing=True)
     assert summary_reset["cost_and_limits"]["limits"]["default_max_duration"] == "2h"
-    assert summary_reset["cost_and_limits"]["kaizen"]["enable_gcp_obs"] is False
+    assert summary_reset["cost_and_limits"]["kaizen"]["schedule_cron"] == "0 0 * * *"
     assert summary_reset["preserved_day2_overrides"] == []
     emit_layer3_overlay(repo, draft, PINNED_IMG, PROFILE_SCHEMA, replace_existing=True)
     after_reset = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
     assert after_reset["limits"]["default_max_duration"] == "2h"
-    assert after_reset["kaizen"]["enable_gcp_obs"] is False
+    assert after_reset["kaizen"]["schedule_cron"] == "0 0 * * *"
     assert after_reset["exclude_skills"] == []
 
 
@@ -470,8 +470,8 @@ def test_wave2_adversarial_hardening_regressions(tmp_path: pathlib.Path) -> None
 
     wf_txt = (REPO_ROOT / "packs" / "generic" / "repo-scaffold" / ".github" / "workflows" / "generic-verdict-gate.yml").read_text(encoding="utf-8")
     assert "Dockerfile\\.customer" in wf_txt
-    assert 'CFG_ARGS=(--config "$CFG_PATH")' in wf_txt
-    assert "yaml.safe_load" in wf_txt
+    assert '--config "$CFG_PATH"' in wf_txt
+    assert "/opt/gcp-fde/ci_verdict_checks.py read-deploy-target" in wf_txt
 
     coord_delta = (REPO_ROOT / "packs" / "generic" / "templates" / "coordinator" / "delta.md").read_text(encoding="utf-8")
     em_delta = (REPO_ROOT / "packs" / "generic" / "templates" / "eng-manager" / "delta.md").read_text(encoding="utf-8")
