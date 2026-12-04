@@ -1,4 +1,4 @@
-"""Thin ADK composition root lazily exporting root_agent and app (<= 250 lines).
+"""Thin ADK composition root lazily exporting root_agent and app.
 
 All prompts, configuration, and tool handlers stay in dedicated submodules so
 container builds stay deterministic and offline unit tests run without google-adk.

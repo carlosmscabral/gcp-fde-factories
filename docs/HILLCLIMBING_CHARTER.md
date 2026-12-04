@@ -3,7 +3,7 @@
 **Status:** Active (Ledger Schema v2 live since `Q-2026-12-03-01`, **6/6 `S1`–`S6` `FRESH`** through `Q-2026-12-04-06` on `scion v0.4.0-preview.5` per [ADR-022](adr/ADR-022-tiered-qualification-matrix-and-shift-left-ci.md) and [ADR-026](adr/ADR-026-native-scion-token-budgets-and-estimated-finops.md))  
 **Ledger:** [`docs/hillclimbing-runs.jsonl`](hillclimbing-runs.jsonl) (`schemas/qualification-run.schema.json` v2)  
 **Qualification Status Matrix:** [`docs/QUALIFICATION_STATUS.md`](QUALIFICATION_STATUS.md) (generated deterministically by `scripts/render-hillclimbing-report.py`)  
-**Historical Gate Reference:** [core_v1_gates.md](qualification/core_v1_gates.md) (`M0.1`–`M5.3` immutable baseline; legacy `HC-01`–`HC-16` archived in GitHub Releases)  
+**Legacy Archive:** Legacy `HC-01`–`HC-16` (`core_v1`) runs and gate snapshots remain archived in GitHub Releases (`v0.8.0`)  
 
 ---
 
