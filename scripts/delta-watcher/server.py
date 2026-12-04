@@ -10,6 +10,7 @@ import json
 import logging
 import os
 import pathlib
+import re
 import sys
 import threading
 from dataclasses import dataclass, field
@@ -29,6 +30,15 @@ from state_store import ConcurrencyConflictError, GcsStateStore, LocalFileStateS
 from watcher import run_tick  # noqa: E402
 
 LOG = logging.getLogger("delta_watcher")
+
+_SECRET_RE = re.compile(
+    r"(?i)((?:bearer|basic)\s+)[^\s'\"\\]+|(?:gh[pousr]|github_pat)_[A-Za-z0-9_]+|ya29\.[A-Za-z0-9._-]+"
+)
+
+
+def redact_secrets(text: str) -> str:
+    """Replaces bearer credentials and known token prefixes before logging or HTTP responses (Q05-F2)."""
+    return _SECRET_RE.sub(lambda m: f"{m.group(1)}[REDACTED]" if m.group(1) else "[REDACTED]", text)
 
 
 @dataclass
@@ -172,11 +182,13 @@ def create_handler(runtime: WatcherRuntime) -> type[BaseHTTPRequestHandler]:
                 LOG.info(json.dumps({"event": "delta_watcher_tick", **result}, sort_keys=True))
                 self._write_json(200, result)
             except ConcurrencyConflictError as exc:
-                LOG.warning(json.dumps({"event": "delta_watcher_conflict", "error": str(exc)}))
-                self._write_json(409, {"error": "concurrency_conflict", "detail": str(exc)})
+                safe_err = redact_secrets(str(exc))
+                LOG.warning(json.dumps({"event": "delta_watcher_conflict", "error": safe_err}))
+                self._write_json(409, {"error": "concurrency_conflict", "detail": safe_err})
             except Exception as exc:
-                LOG.error(json.dumps({"event": "delta_watcher_error", "error": str(exc)}))
-                self._write_json(502, {"error": "tick_failed", "detail": str(exc)})
+                safe_err = redact_secrets(str(exc))
+                LOG.error(json.dumps({"event": "delta_watcher_error", "error": safe_err}))
+                self._write_json(502, {"error": "tick_failed", "detail": safe_err})
             finally:
                 runtime.tick_lock.release()
 

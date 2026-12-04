@@ -51,10 +51,11 @@ models:
       large: claude-opus-5-5
       extra-large: claude-fable-5-1
 canary:
-  run_id: Q-2026-12-03-01
-  date_brt: '2026-12-03'
-  notes: Live GCP qualification Q-01 (scion v0.4.0-preview.5, google-adk 2.15.0,
-    google-agents-cli 1.16.0) verified Phase 2 benchmark BM-ADK-01 (Pass@1, 4.1 min,
-    0 review rounds, 7/7 pytest), H3 sandbox_builder Cloud Build, Vertex AI Agent
-    Engine deploy + Agent Registry + remote smoke + adk eval + Verdict PASS, Janitor
-    sweep to 0, INV-18 0 denials, and $0 teardown.
+  run_id: Q-2026-12-04-05
+  date_brt: '2026-12-04'
+  notes: Live GCP qualification Q-05 (scion v0.4.0-preview.5, google-adk 2.15.0,
+    google-agents-cli 1.16.0, ADR-025) verified cross-vendor BM-ADK-01 (Pass@1,
+    7.05 min, Gemini 4 Neon author + Claude Opus 5.5 blind reviewer 4/4 mutants
+    killed, 16/16 pytest), unmodified adk_sandbox_gate.py + Agent Engine + Agent
+    Registry + Verdict PASS, BigQuery 2x idempotent export, Janitor 0, INV-18 0
+    denials, and $0 teardown.

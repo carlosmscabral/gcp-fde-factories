@@ -274,3 +274,57 @@ def test_renderer_canary_scaffolds_and_shallow_import(tmp_path) -> None:
     shutil.copy2(REPO_ROOT / "scripts/lib/model_family.py", shallow)
     res = subprocess.run([sys.executable, "-c", "import model_family as m; print(m.model_family('gemini-4-neon-high'))"], cwd=tmp_path, capture_output=True, text=True, check=False)
     assert res.returncode == 0 and res.stdout.strip() == "gemini-4-neon"
+
+
+@pytest.mark.regression("Q05-F1")
+def test_post_hub_doctor_handles_shared_inference_predict_role_id() -> None:
+    """Locks post-hub doctor custom-role check when landing-zone outputs expose inference_predict_role_id (Q05-F1)."""
+    from scripts.lib.doctor_gcp import check_post_hub_readiness
+
+    def _fake_run(cmd: list[str]) -> tuple[int, str, str]:
+        if "auth" in cmd and "list" in cmd:
+            return 0, "op@example.com\n", ""
+        if "print-access-token" in cmd:
+            return 0, "tok\n", ""
+        if "roles" in cmd and "list" in cmd:
+            return 0, "projects/shared-inf/roles/vertexInferencePredict\nprojects/shared-inf/roles/customPredictRole\n", ""
+        return 0, "", ""
+
+    base_plan = {
+        "identity": {"name_prefix": "q05-fac"},
+        "apis_by_project": {},
+        "service_accounts": [],
+        "custom_roles": [{"project_var": "inference_project_id", "role_id": "vertexInferencePredict"}],
+        "finops_and_licensing": {"model_garden_partner_opt_in": True},
+    }
+    for role_id in ("vertexInferencePredict", "customPredictRole"):
+        lz = {
+            "hub_project_id": {"value": "ephem-hub"},
+            "inference_project_id": {"value": "shared-inf"},
+            "name_prefix": {"value": "q05-fac"},
+            "inference_predict_role_id": {"value": f"projects/shared-inf/roles/{role_id}"},
+        }
+        checks = check_post_hub_readiness(
+            lz,
+            base_plan,
+            run_fn=_fake_run,
+            http_post_fn=lambda u, h, p: (400, {"type": "error", "error": {"type": "invalid_request_error"}}),
+        )
+        by_name = {c["name"]: c for c in checks}
+        assert by_name["post_hub_roles:shared-inf"]["status"] == "pass"
+        assert by_name["post_hub_model_garden"]["status"] == "pass"
+
+
+@pytest.mark.regression("Q05-F3")
+def test_onboard_default_pack_version_matches_compat_yaml() -> None:
+    """Locks default_pack_version parity against packs/*/compat.yaml without drift (Q05-F3)."""
+    from scripts.lib.onboard_questions import build_draft_profile
+    from scripts.lib.onboard_roles import PACK_DEFAULT_VERSIONS, default_pack_version
+
+    for pack in ("adk", "gecx", "generic"):
+        compat = yaml.safe_load((REPO_ROOT / f"packs/{pack}/compat.yaml").read_text(encoding="utf-8"))
+        expected = str(compat["pack_version"])
+        assert default_pack_version(pack) == expected
+        assert PACK_DEFAULT_VERSIONS[pack] == expected
+        draft = build_draft_profile({"repo_path": f"/tmp/{pack}-demo", "stacks": [pack]}, pack=pack)
+        assert draft["pack_version"] == expected

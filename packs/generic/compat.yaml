@@ -46,12 +46,12 @@ models:
       large: claude-opus-5-5
       extra-large: claude-fable-5-1
 canary:
-  run_id: Q-2026-12-03-02
-  date_brt: '2026-12-03'
-  notes: 'Live GCP qualification Q-02 (cupim, scion v0.4.0-preview.5) verified S1 +
-    BM-GENERIC-01 (Pass@1 autonomous labeled pipeline: i1-dev + cross-model i1-rev-1
-    4/4 mutation probes killed + Verdict PASS with issue_number & tokenomics_summary),
-    S5 (private Delta Watcher [work_item=issue-1] + INV-19 zero echo + live scion
-    usage/list --deleted join on host & baseline container + golden fixtures C2),
-    S6 (baseline HTTP 403 + 10/10 PT + /opt/* RO + INV-18 0 denials), Q02-F1..F4
-    locked, and $0 teardown (6/6 suites FRESH).'
+  run_id: Q-2026-12-04-05
+  date_brt: '2026-12-04'
+  notes: 'Live GCP qualification Q-05 (cupim, scion v0.4.0-preview.5, ADR-025) verified
+    S1 + cross-vendor BM-GENERIC-01 (Pass@1 18.8 min, 78 calls / 0 errors, Google
+    gemini-4-neon-high author + Anthropic claude-opus-5-5 blind reviewers 8/8 mutants
+    killed + Verdict PASS, zero hardcoded model IDs), S5 (private Delta Watcher
+    0-diff Q04-B-F1 + INV-19 zero echo + in-container kaizen_collect.py 6/6 ok
+    Q04-B-F4 + pr_unit_economics joining Gemini & Claude + Q05-F2 fixed), S6 (baseline
+    403 + 6/6 probes + INV-18 0 denials), and $0 teardown (6/6 suites FRESH).'

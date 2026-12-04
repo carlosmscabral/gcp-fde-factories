@@ -85,9 +85,13 @@ class GitHubTrackerAdapter:
 
     def _graphql(self, query: str, variables: dict[str, Any]) -> dict[str, Any]:
         """Executes one GraphQL query using the configured or environment token."""
-        token = self._token if self._token is not None else os.environ.get("GITHUB_TOKEN", "")
+        # Strip trailing newlines that Secret Manager versions often contain (Q05-F2).
+        raw_token = self._token if self._token is not None else os.environ.get("GITHUB_TOKEN", "")
+        token = raw_token.strip()
         if not token:
             raise RuntimeError("Missing GITHUB_TOKEN for GitHubTrackerAdapter.")
+        if "\n" in token or "\r" in token:
+            raise RuntimeError("GITHUB_TOKEN contains invalid control characters.")
         headers = {
             "Authorization": f"Bearer {token}",
             "Content-Type": "application/json",

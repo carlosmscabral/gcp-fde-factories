@@ -155,8 +155,14 @@ def check_post_hub_readiness(
     checks.extend(check_iam_inventory(base, projects, plan.get("service_accounts") or [], ["iam", "service-accounts", "list", "--format=value(email)"], "post_hub_sas", "SAs", lambda sa, pid: f"{sa['account_id'].replace('${var.name_prefix}', prefix)}@{pid}.iam.gserviceaccount.com", run_fn, lambda s: s))
     expected_roles = list(plan.get("custom_roles") or [])
     reused_role = lz_val(landing_zone, "inference_predict_role_id")
-    if reused_role and not any(r.get("project_role") == "inference" and r.get("role_id") == reused_role.rsplit("/", 1)[-1] for r in expected_roles):
-        expected_roles.append({"project_role": "inference", "role_id": reused_role.rsplit("/", 1)[-1]})
+    if reused_role:
+        # Match check_iam_inventory's project_var schema and replace the default role when a shared role is reused (Q05-F1).
+        reused_short = reused_role.rsplit("/", 1)[-1]
+        expected_roles = [
+            r for r in expected_roles
+            if not (r.get("project_var") == "inference_project_id" and r.get("role_id") in ("vertexInferencePredict", reused_short))
+        ]
+        expected_roles.append({"project_var": "inference_project_id", "role_id": reused_short})
     checks.extend(check_iam_inventory(base, projects, expected_roles, ["iam", "roles", "list", "--format=value(name)"], "post_hub_roles", "Custom Roles", lambda r, _pid: r["role_id"], run_fn, lambda s: s.rsplit("/", 1)[-1]))
 
     if plan.get("github_ci"):
