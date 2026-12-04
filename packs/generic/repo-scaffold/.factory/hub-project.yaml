@@ -14,6 +14,7 @@ harnesses:
   claude_model_garden_enabled: false
   vertex_gemini_location: global
   vertex_claude_region: global
+# Zero hardcoded model IDs (ADR-025): 1P cross-model pairs extra-large authors with medium reviewers; recommended production profile is cross-vendor (Gemini + Claude on Vertex Model Garden).
 model_routing:
   coordinator:
     harness: antigravity-vertex
@@ -33,11 +34,11 @@ model_routing:
     thinking_level: 75
   code-reviewer:
     harness: antigravity-vertex
-    model: large
+    model: medium
     thinking_level: 75
   security-auditor:
     harness: antigravity-vertex
-    model: large
+    model: medium
     thinking_level: 100
 exclude_skills: []
 overlay_skills: []

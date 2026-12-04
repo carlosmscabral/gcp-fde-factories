@@ -9,7 +9,7 @@
 > - **Nunca usou Scion?** Leia em sequência a partir do **Capítulo 1** (Bloco I leva ~10 minutos).
 > - **Quer ir direto configurar uma fábrica com seu AI Coding Agent?** Pule para o **[Capítulo 11](#capítulo-11--como-um-usuário-configura-e-opera-uma-fábrica-usando-um-ai-coding-agent)**.
 > - **Quer comandos de provisionamento GCP do zero ao teardown?** Veja [HANDS_ON_WALKTHROUGH.md](HANDS_ON_WALKTHROUGH.md) e [PLATFORM_HUB_SETUP.md](PLATFORM_HUB_SETUP.md).
-> - **Quer contratos formais e decisões arquiteturais?** Veja [INVARIANTS.md](INVARIANTS.md) (`INV-01`–`INV-23`) e [docs/adr/](adr/README.md) (`ADR-001`–`ADR-024`).
+> - **Quer contratos formais e decisões arquiteturais?** Veja [INVARIANTS.md](INVARIANTS.md) (`INV-01`–`INV-24`) e [docs/adr/](adr/README.md) (`ADR-001`–`ADR-025`).
 
 ### Mapa do Guia (Progressão 0 → 100)
 
@@ -568,9 +568,12 @@ Em vez de fixar versões de modelo no YAML que envelhecem rápido, usamos **tier
 
 | `diversity_profile` | Padrão? | Quem Codifica (`developer`) | Quem Revisa (`code-reviewer` / `security-auditor`) | Pré-Requisito GCP |
 | :--- | :--- | :--- | :--- | :--- |
-| **`cross-model`** | **Sim (Dia 1)** | `antigravity-vertex` · `extra-large` (`100`) | `antigravity-vertex` · `large` (`100`) | Apenas Vertex AI Gemini 1P (`claude_model_garden_enabled: false`) |
-| **`cross-vendor`** | Opt-In | `antigravity-vertex` · `extra-large` (`100`) | `claude-vertex` · `large` (`75`) | Habilitar Claude manualmente no Vertex Model Garden + `claude_model_garden_enabled: true` |
+| **`cross-vendor`** | **Recomendado** | `antigravity-vertex` · `extra-large` (`100`) | `claude-vertex` · `large` (`75`) | Aceite manual de Claude no Vertex Model Garden + `claude_model_garden_enabled: true` (checado a `$0` pelo `doctor --mode pre-hub`) |
+| **`cross-model`** | Alternativa 1P | `antigravity-vertex` · `extra-large` (`100`) | `antigravity-vertex` · `medium` (`100`, outra família Gemini, zero hardcode) | Apenas Vertex AI Gemini 1P (`claude_model_garden_enabled: false`) |
 | **`single-family`** | Lab | `antigravity-vertex` · `extra-large` (`100`) | Mesma família (exige aviso explícito no PR) | Apenas Vertex AI Gemini 1P |
+
+> [!IMPORTANT]
+> **Premissa cross-vendor / cross-model sem hardcode de modelos (`ADR-025`, `INV-24`):** nenhum preset chumba versão de modelo. Recomendamos **`cross-vendor`** (Gemini `extra-large` escreve, Claude `large` no Vertex Model Garden revisa). O `/grill-me`, o `wizard` e o `fde-factory doctor --mode pre-hub` checam Org Policies e disponibilidade de Claude a custo `$0` (0 tokens) e, se o cliente ainda não habilitou Claude, pausam com o checklist exato para habilitar antes de seguir — ou permitem trocar explicitamente para **`cross-model`** (1P Gemini `extra-large` vs `medium`). Variantes de esforço (`-high`, `-medium`) contam como a mesma família, por isso o antigo preset `large` agora falha fechado no `emit`, no `validate`, no Stage 03 e no resolvedor `python3 /opt/gcp-fde/factory_onboard.py routing --repo . --role <papel>`, que o Coordinator chama antes de cada `scion start`.
 
 Você pode ajustar **qualquer papel** livremente em `.factory/factory.yaml` (ou durante o `/grill-me`, como colocar `developer` em `medium` com `thinking_level: 30` para reduzir custo/latência). Por segurança (*fail-closed*, `INV-10`), tentar usar `cross-vendor` ou `claude-vertex` com `claude_model_garden_enabled: false` falha antes mesmo de tocar o Hub.
 

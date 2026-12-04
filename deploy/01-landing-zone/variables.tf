@@ -11,6 +11,17 @@ variable "inference_project_id" {
   type        = string
 }
 
+variable "existing_inference_predict_role_id" {
+  description = "Optional existing custom role ID (for example vertexInferencePredict) on a shared or persistent inference_project_id. When set, Stage 01 binds SAs to that role without creating or destroying it (prevents 409 and 7-day IAM soft-delete collisions across parallel factories)."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = can(regex("^$|^[a-zA-Z0-9_.]{3,64}$", trimspace(var.existing_inference_predict_role_id)))
+    error_message = "existing_inference_predict_role_id must be empty or a valid GCP custom role ID (3-64 letters, digits, underscores, or periods)."
+  }
+}
+
 variable "enable_sandbox_project" {
   description = "If true (recommended default), provisions disposable Sandbox project SAs, IAM roles, and staging bindings. Set false for exceptional CI-only or deploy_target=none topologies without a Sandbox project."
   type        = bool

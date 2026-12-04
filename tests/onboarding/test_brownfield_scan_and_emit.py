@@ -219,7 +219,8 @@ def test_emitter_preserves_crlf_parity_merges_non_destructively_and_tracks_day2_
     hp = yaml.safe_load(hub_proj.read_text(encoding="utf-8"))
     assert hp["harnesses"]["claude_model_garden_enabled"] is False
     assert hp["model_routing"]["developer"]["model"] == "extra-large"
-    assert hp["model_routing"]["code-reviewer"]["model"] == "large"
+    # ADR-025: 1P cross-model reviewers use tier `medium` (another family than `extra-large`, zero hardcoded IDs).
+    assert hp["model_routing"]["code-reviewer"]["model"] == "medium"
 
     hp["exclude_skills"] = ["gecx-domain-guardrails"]
     hub_proj.write_text(yaml.safe_dump(hp, sort_keys=False), encoding="utf-8")

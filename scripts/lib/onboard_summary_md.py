@@ -129,6 +129,13 @@ def render_blueprint_markdown(summary: dict[str, Any]) -> str:
         f"- **Pack:** {_md_code(pack_ref)} | **Mode:** {_md_code(ident['mode'])} | **Deploy:** {_md_code(ident['deploy_target'])} | **Autonomy:** {_md_code(ident['autonomy'])}",
         f"- **Hub Topology:** `existing_hub={str(ident['existing_hub']).lower()}` | **Harness Prefix:** {_md_code(ident['harness_config_prefix'])} | **Diversity:** {_md_code(ident['diversity_profile'])}",
         f"- **Default Harness:** {_md_code(summary['harnesses']['default'])} (Claude Model Garden: `{str(summary['harnesses']['claude_model_garden_enabled']).lower()}`)",
+        *(
+            [
+                "- **Diversity Recommendation (`ADR-025`):** `cross-vendor` (Gemini writes + Claude on Vertex Model Garden reviews, zero hardcoded model IDs) is recommended for production. Keep `cross-model` (`extra-large` vs `medium`) when partner models are restricted, or run `fde-factory doctor --mode pre-hub` to verify Claude readiness."
+            ]
+            if ident["diversity_profile"] == "cross-model"
+            else []
+        ),
         f"- **Mission:** {_md_cell(ident['mission'])}",
         f"- **Non-Goals:** {non_goals_txt}",
         f"- **Approver (`confirmed_by`):** {_md_code(ident['confirmed_by'])}",

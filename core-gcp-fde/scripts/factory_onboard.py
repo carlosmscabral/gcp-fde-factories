@@ -22,6 +22,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from scripts.lib.dockerfile_recipes import validate_customer_dockerfile
 from scripts.lib.io_utils import load_yaml
+from scripts.lib.model_routing import describe_spawn_routing
 from scripts.lib.onboard_emitter import check_readiness, emit_layer3_overlay
 from scripts.lib.onboard_factory_v2 import check_v2_readiness, validate_factory_repo
 from scripts.lib.onboard_git_ops import open_onboarding_pr
@@ -40,6 +41,7 @@ from scripts.lib.onboard_tui import (
     run_onboarding_wizard,
     supports_ansi_color,
 )
+from scripts.lib.onboard_validator import discover_factory_configs
 
 
 def _resolve_toolchain_manifest(explicit: pathlib.Path | None, pack: str | None) -> pathlib.Path | None:
@@ -82,6 +84,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p_validate.add_argument("--advisory-dockerfile", action="store_true", help="Downgrade Dockerfile linter findings to advisory.")
     p_validate.add_argument("--json", action="store_true", help="Emit JSON output (default behavior).")
 
+    p_route = sub.add_parser("routing", help="Print the gated per-role scion start model arguments (cross-model gate, ADR-025).")
+    p_route.add_argument("--repo", type=pathlib.Path, required=True)
+    p_route.add_argument("--config", type=pathlib.Path, default=None, help="Optional path to .factory/[<prefix>/]factory.yaml.")
+    p_route.add_argument("--role", default="", help="One role, for example code-reviewer (default: every routed role).")
+
     p_check = sub.add_parser("check")
     p_check.add_argument("--profile", type=pathlib.Path, required=True)
     p_check.add_argument("--json", action="store_true", help="Emit JSON output (default behavior).")
@@ -121,6 +128,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p_wiz.add_argument("--pack-image", default="")
     p_wiz.add_argument("--confirmed-by", default="", help="Human PO or engineer provenance for confirmed_by.")
     p_wiz.add_argument("--mission", default="", help="Optional factory mission string.")
+    p_wiz.add_argument("--diversity-profile", choices=("cross-vendor", "cross-model", "single-family"), default="", help="Optional diversity profile override (default: prompts for recommended cross-vendor).")
+    p_wiz.add_argument("--claude-enabled", action="store_true", help="Confirm Anthropic Claude is enabled in Vertex AI Model Garden on inference_project_id.")
     p_wiz.add_argument("--force-knowledge", action="store_true")
     p_wiz.add_argument("--replace-existing", action="store_true")
     p_wiz.add_argument("--pr", action="store_true", help="Open onboarding PR when used with --yes.")
@@ -155,6 +164,14 @@ def main(argv: list[str] | None = None) -> int:
             )
             print(json.dumps(report, indent=2))
             return 0 if report["ok"] else 1
+
+        if args.cmd == "routing":
+            # Coordinators call this before every spawn, so a gate failure blocks the spawn (ADR-025).
+            configs = discover_factory_configs(args.repo.resolve(), args.config)
+            if len(configs) != 1:
+                raise ValueError(f"Expected one factory config, found {len(configs)}. Pass --config.")
+            print(json.dumps(describe_spawn_routing(load_yaml(configs[0]) or {}, args.role), indent=2))
+            return 0
 
         if args.cmd == "validate-dockerfile":
             report = validate_customer_dockerfile(
@@ -229,6 +246,8 @@ def main(argv: list[str] | None = None) -> int:
                 open_pr=args.pr,
                 confirmed_by=args.confirmed_by,
                 mission=args.mission,
+                diversity_profile=args.diversity_profile,
+                claude_enabled=args.claude_enabled,
             )
             print(json.dumps(outcome, indent=2))
             if outcome["status"] == "applied":

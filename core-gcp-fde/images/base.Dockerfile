@@ -53,6 +53,8 @@ COPY scripts/lib/ "${GCP_FDE_DIR}/scripts/lib/"
 COPY scripts/verify-verdict.py "${GCP_FDE_DIR}/verify-verdict.py"
 COPY schemas/ "${GCP_FDE_DIR}/schemas/"
 COPY WORKAROUNDS.yaml "${GCP_FDE_DIR}/WORKAROUNDS.yaml"
+# Ship the pinned model catalog so the in-image cross-model gate resolves tier aliases (ADR-025).
+COPY compat.yaml "${GCP_FDE_DIR}/compat.yaml"
 # Persist /opt/gcp-fde/.venv/bin on PATH across bash AND zsh login/interactive shells so /etc/profile
 # and /etc/zsh/zprofile never hide PyYAML/pytest inside Scion tmux panes, zsh, or bash -lc (HC14-F2, HC15-F1).
 RUN printf 'export VIRTUAL_ENV=/opt/gcp-fde/.venv\nexport PATH="/opt/gcp-fde/.venv/bin:$PATH"\n' > /etc/profile.d/gcp-fde.sh \

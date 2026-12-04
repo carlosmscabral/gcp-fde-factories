@@ -8,6 +8,7 @@ from __future__ import annotations
 from typing import Any
 
 from scripts.lib.doctor_bq import probe_bigquery_dataset
+from scripts.lib.doctor_claude import probe_vertex_claude_readiness
 from scripts.lib.doctor_probes import (
     HttpGetFn,
     HttpPostFn,
@@ -82,9 +83,9 @@ def check_pre_hub_readiness(
     if plan:
         policies = plan.get("org_policies") or []
     else:
-        triggers = {"lite_vm"} | ({"cross_project"} if len(grouped) > 1 else set())
+        triggers = {"lite_vm"} | ({"cross_project"} if len(grouped) > 1 else set()) | ({"cross_vendor"} if "inference" in role_to_project else set())
         policies = filter_applicable_org_policies(triggers)
-        checks.append(make_check("org_policy_profile_dependent", "skip", "Pass --profile to also inspect github_wif and cross_vendor Vertex AI Org Policies."))
+        checks.append(make_check("org_policy_profile_dependent", "skip", "Pass --profile to also inspect github_wif and pack-specific Org Policies."))
 
     seen_pairs: set[tuple[str, str]] = set()
     for pol in policies:
@@ -110,6 +111,10 @@ def check_pre_hub_readiness(
                         adjustments.append(hint)
                 else:
                     checks.append(make_check(chk_name, "pass", f"{note} ({pid})" if note else f"Not restricting {pid}."))
+    inf_pid = role_to_project.get("inference", "")
+    if inf_pid:
+        claude_required = bool((plan.get("finops_and_licensing") or {}).get("model_garden_partner_opt_in")) if plan else False
+        checks.append(probe_vertex_claude_readiness(inf_pid, token, required=claude_required, check_name="pre_hub_claude_model_garden", http_post_fn=http_post_fn))
     return checks, adjustments
 
 
@@ -149,7 +154,11 @@ def check_post_hub_readiness(
 
     prefix = lz_val(landing_zone, "name_prefix") or plan["identity"]["name_prefix"]
     checks.extend(check_iam_inventory(base, projects, plan.get("service_accounts") or [], ["iam", "service-accounts", "list", "--format=value(email)"], "post_hub_sas", "SAs", lambda sa, pid: f"{sa['account_id'].replace('${var.name_prefix}', prefix)}@{pid}.iam.gserviceaccount.com", run_fn, lambda s: s))
-    checks.extend(check_iam_inventory(base, projects, plan.get("custom_roles") or [], ["iam", "roles", "list", "--format=value(name)"], "post_hub_roles", "Custom Roles", lambda r, _pid: r["role_id"], run_fn, lambda s: s.rsplit("/", 1)[-1]))
+    expected_roles = list(plan.get("custom_roles") or [])
+    reused_role = lz_val(landing_zone, "inference_predict_role_id")
+    if reused_role and not any(r.get("project_role") == "inference" and r.get("role_id") == reused_role.rsplit("/", 1)[-1] for r in expected_roles):
+        expected_roles.append({"project_role": "inference", "role_id": reused_role.rsplit("/", 1)[-1]})
+    checks.extend(check_iam_inventory(base, projects, expected_roles, ["iam", "roles", "list", "--format=value(name)"], "post_hub_roles", "Custom Roles", lambda r, _pid: r["role_id"], run_fn, lambda s: s.rsplit("/", 1)[-1]))
 
     if plan.get("github_ci"):
         wif = lz_val(landing_zone, "github_wif_provider_name")
@@ -171,8 +180,10 @@ def check_post_hub_readiness(
             bq_proj, bq_ds, token, staging_dataset_id=bq_stg_ds, expect_cmek=expect_cmek,
             billing_export_fqn=billing_fqn, http_get_fn=http_get_fn, http_post_fn=http_post_fn,
         ))
-    if (plan.get("finops_and_licensing") or {}).get("model_garden_partner_opt_in"):
-        checks.append(make_check("post_hub_model_garden", "warn", f"Confirm partner models and vertexai.allowedModels are enabled on {projects['inference']}."))
+    if (plan.get("finops_and_licensing") or {}).get("model_garden_partner_opt_in") and projects["inference"]:
+        t_rc, t_out, _ = run_fn([*base, "auth", "print-access-token"])
+        token = t_out.strip().splitlines()[0] if t_rc == 0 and t_out.strip() else ""
+        checks.append(probe_vertex_claude_readiness(projects["inference"], token, required=True, check_name="post_hub_model_garden", http_post_fn=http_post_fn))
     if (plan.get("finops_and_licensing") or {}).get("gemini_enterprise_license"):
         checks.append(make_check("post_hub_ge_license", "warn", f"Run ge_export.py preflight against {projects['sandbox']} to verify an active Gemini Enterprise licenseConfig."))
     return checks

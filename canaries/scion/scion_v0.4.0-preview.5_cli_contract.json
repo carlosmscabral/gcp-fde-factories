@@ -3,7 +3,7 @@
   "tool": "scion",
   "version": "v0.4.0-preview.5",
   "commit": "ff5fe2d0",
-  "captured_from": "live scion v0.4.0-preview.5 binary (--help)",
+  "captured_from": "live scion v0.4.0-preview.5 binary (--help; init --machine harness-config model_aliases)",
   "subcommands": {
     "root": [
       "--agent-log-level", "--broker", "--debug", "--format", "--global", "--help",
@@ -66,6 +66,10 @@
     "doctor": [
       "--help", "--verbose", "-h"
     ]
+  },
+  "model_aliases": {
+    "antigravity": {"small": "gemini-4-hydrogen-low", "medium": "gemini-4-hydrogen-medium", "large": "gemini-4-neon-medium", "extra-large": "gemini-4-neon-high"},
+    "claude": {"small": "claude-haiku-5-5", "medium": "claude-sonnet-5-5", "large": "claude-opus-5-5", "extra-large": "claude-fable-5-1"}
   },
   "service_account_accepts": ["id", "email", "display_name"]
 }

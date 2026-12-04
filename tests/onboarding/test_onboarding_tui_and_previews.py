@@ -85,6 +85,7 @@ def test_wizard_uses_schema_autonomy_enum_and_applies_cleanly(tmp_path: pathlib.
     answers = iter([
         "generic",
         "lean",
+        "cross-model",
         "sample-app",
         "standard",
         "none",

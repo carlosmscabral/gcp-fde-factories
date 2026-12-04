@@ -60,6 +60,7 @@ Stage 03 distinguishes clearly between two container classes so CI stays fast an
 | Variable | Default | Effect |
 | :--- | :--- | :--- |
 | `create_custom_vpc` | `true` | Creates private VPC + Cloud NAT (exporting `vpc_name` for custom Filestore CSI StorageClass). Set `false` + `existing_subnet_self_link` for customer Shared VPC |
+| `existing_inference_predict_role_id` | `""` | Optional existing Custom Role ID (for example `vertexInferencePredict`) on a shared/persistent `inference_project_id`. Stage 01 binds SAs to that role without recreating or destroying it (`ADR-025`) |
 | `enable_sandbox_project` | `true` | Provisions Sandbox project APIs, staging bucket, Sandbox AR, and Sandbox SAs. Set `false` for 2-Project Generic No-Sandbox setups (`deploy_target: none`) |
 | `enable_gecx_sandbox_roles` | `true` | Backward-compatible default for `packs/gecx`: enables CES/TTS APIs, materializes the CES service identity, and creates `gecxSandboxDeployer`, `gecxSandboxEvaluator`, `gecxSandboxJanitor`. Set `false` for `packs/adk` and `packs/generic` |
 | `enable_adk_sandbox_roles` | `false` | Enables Discovery Engine, Cloud Run, and Cloud Build APIs, provisions same-project `adk_runtime` SA (`HC-02 F10`), grants cross-project Hub AR reader to `sandbox_deployer`, `adk_runtime`, and Sandbox service agents, and creates `adkSandboxDeployer`, `adkSandboxEvaluator`, `adkSandboxJanitor`, and `adkSandboxRuntime` |

@@ -1,6 +1,6 @@
 # Engineering Manager Pack Delta (`packs/generic`)
 
-1. Spawn `sw-*` prefixed child specialists only (named `<agent_prefix>-<role>` when `monorepo.enabled` is true) and pass `--harness-config <harness_config_prefix>-<harness> --model <tier-or-id> --thinking-level <N>` using `harness_config_prefix` from the standby brief (default `sw`) and `.factory/[<prefix>/]factory.yaml` (or legacy `.factory/hub-project.yaml`).
+1. Spawn `sw-*` prefixed child specialists only (named `<agent_prefix>-<role>` when `monorepo.enabled` is true). Before every `scion start`, run `python3 /opt/gcp-fde/factory_onboard.py routing --repo . --role <role>` (add `--config .factory/<prefix>/factory.yaml` in a monorepo) and pass `--harness-config <harness_config_prefix>-<harness> --model <model> --thinking-level <N>` from its output, with `harness_config_prefix` from the standby brief (default `sw`). If the command exits non-zero, spawn nothing (ADR-025).
 2. Respect `roster.disabled_roles` and `monorepo.subdir` from `.factory/[<prefix>/]factory.yaml` (or legacy `.factory/hub-project.yaml`) when breaking down Chunky and Large epics into developer and test-engineer briefs.
 3. Write detailed briefs to `/scion-volumes/scratchpad/` linking exact `REQ-NNN` entries from `.factory/knowledge/requirements.md` and invariants from `.factory/knowledge/invariants.md`.
 4. Never allow the same agent instance to author and approve a pull request. Route every completed PR to an independent `sw-code-reviewer` and `sw-security-auditor`.

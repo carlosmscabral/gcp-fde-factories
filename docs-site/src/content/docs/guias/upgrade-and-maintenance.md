@@ -36,6 +36,7 @@ Every upstream bump (`scion`, `agent-team`, `agents-cli`, `cxas-scrapi`, or exte
 3. Run `./build.sh --test --cov` and verify all domain test packages under `tests/` pass.
 4. Run live CLI contract canaries and container probes via `./scripts/ci-l1-smoke.sh --all`:
    - `canaries/scion/check_cli_contract.py --live-scion` verifies the exact SHA-256-checked `scion` binary against `canaries/scion/cli_contract.json`.
+   - The same canary seeds the embedded harness-configs in a throwaway `HOME` and compares their `model_aliases` with `compat.yaml` `models.tier_aliases` (`ADR-025`). If the canary reports drift, update `models.tier_aliases` in every `compat.yaml` file and in the CLI snapshot. Then verify that `cross-model` (`extra-large` vs `medium`) and `cross-vendor` (`antigravity` vs `claude`) still resolve to distinct model families or vendors.
    - Container smoke probes validate non-root execution, read-only `/opt/*` permissions, login shell `PATH`, and `FINAL_USER=root` compatibility.
 5. Verify context budgets (`scripts/lib/budget_engine.py`), `WORKAROUNDS.yaml` 90-day TTLs, `scripts/sanitize-public-check.py`, and Terraform validation across Stage 01 and Stage 02.
 
@@ -47,7 +48,8 @@ Before merging a `scion` or runtime toolchain bump into `main`:
 2. Execute a live ephemeral GCP qualification run (`L2` for targeted pack bumps or `L3` for `scion` bumps and release cuts) following [HILLCLIMBING_CHARTER.md](https://github.com/carlosmscabral/gcp-fde-factories/blob/main/docs/HILLCLIMBING_CHARTER.md).
 3. Verify Gate `M2.6` (`backup -> apply -> rollback` with zero lost project templates or schedules) whenever `scion` changes.
 4. Verify zero unexpected IAM denials (`scripts/audit-silent-403.py`, [INV-18](https://github.com/carlosmscabral/gcp-fde-factories/blob/main/docs/INVARIANTS.md)) and `$0` residual teardown ([INV-08](https://github.com/carlosmscabral/gcp-fde-factories/blob/main/docs/INVARIANTS.md)).
-5. Append a validated `schema_version: "2"` entry to `docs/hillclimbing-runs.jsonl`, regenerate `docs/hillclimbing-dashboard.html`, update `canary:` metadata and `pack_version` in `compat.yaml`, and publish structured upgrade notes in `CHANGELOG.md` for already-deployed customer Hubs.
+5. Verify the cross-model premise live ([INV-24](https://github.com/carlosmscabral/gcp-fde-factories/blob/main/docs/INVARIANTS.md)). `scion usage --by agent,model --json` must show a reviewer model family that differs from the author model family for every benchmark work item.
+6. Append a validated `schema_version: "2"` entry to `docs/hillclimbing-runs.jsonl`, regenerate `docs/hillclimbing-dashboard.html`, update `canary:` metadata and `pack_version` in `compat.yaml`, and publish structured upgrade notes in `CHANGELOG.md` for already-deployed customer Hubs.
 
 ---
 

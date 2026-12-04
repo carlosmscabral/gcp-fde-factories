@@ -181,6 +181,22 @@ def _resolve_repo_rel_file(repo: pathlib.Path, rel: str, field_name: str) -> str
     return clean
 
 
+def _validate_routing_gate(raw: dict[str, Any]) -> list[str]:
+    """Runs the shared cross-model routing gate from `scripts/lib/model_routing.py` (ADR-025).
+
+    The gate lives in scripts/lib, so the parser finds it in the catalog repo, a Release Kit
+    (`SCRIPT_DIR.parent`), or the runtime image. If none holds it, Stage 03 fails closed.
+    """
+    for base in (SCRIPT_DIR.parent, REPO_ROOT, pathlib.Path("/opt/gcp-fde")):
+        if (base / "scripts" / "lib" / "model_routing.py").is_file() and str(base) not in sys.path:
+            sys.path.insert(0, str(base))
+    try:
+        from scripts.lib.model_routing import validate_factory_routing
+    except ImportError as exc:
+        return [f"Cross-model routing gate unavailable ({exc}). Run Stage 03 from a complete Release Kit."]
+    return validate_factory_routing(raw)
+
+
 def parse_hub_project(
     repo_dir: pathlib.Path,
     expected_pack: str = "",
@@ -267,7 +283,7 @@ def parse_hub_project(
             "Claude Vertex AI harness requested while harnesses.claude_model_garden_enabled is false. "
             f"Enable claude-opus-5-5 manually in Vertex AI Model Garden ({MODEL_GARDEN_URL}) and set "
             "harnesses.claude_model_garden_enabled: true, OR switch diversity_profile to 'cross-model' "
-            "(Antigravity extra-large + large)."
+            "(1P Vertex AI Gemini extra-large author + medium reviewer, zero hardcoded model IDs) or single-family."
         )
 
     raw_mono = raw.get("monorepo") if isinstance(raw.get("monorepo"), dict) else {}
@@ -295,6 +311,12 @@ def parse_hub_project(
         "max_wip": int(raw_roster.get("max_wip") or 3),
         "reviewer_replicas": int(raw_roster.get("reviewer_replicas") or 1),
     }
+
+    # Cross-model premise (ADR-025, INV-24): Stage 03 refuses a config whose effective reviewer
+    # routing shares the author model family (or the author vendor under cross-vendor).
+    routing_errors = _validate_routing_gate(raw)
+    if routing_errors:
+        raise ValueError(f"{cfg_path}: " + " | ".join(routing_errors))
 
     # Only wire Stage 03 automatic Dockerfile build/pin for Wave 2 (schema_version == '2') so legacy v1 repos stay intact (M4).
     raw_tc = raw.get("toolchain") if (is_v2 and isinstance(raw.get("toolchain"), dict)) else {}

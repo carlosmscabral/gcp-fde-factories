@@ -172,7 +172,7 @@ Escolha o pack durante o `/grill-me`. Todos são empacotados em **Release Kits 1
 
 - **Zero Chaves Estáticas:** agentes autenticam no GCP via Scion Hub (`assign` + Policy Troubleshooter em modo `enforce`) recebendo tokens OAuth de 1 h; GitHub Actions usa **WIF OIDC** keyless.
 - **Isolamento Split-SA:** quem escreve código (`worker` — só `vertexInferencePredict`) não faz deploy; quem faz deploy (`deployer`) não avalia (`evaluator`); `janitor` nunca entra no Hub; **`DEV / HML / PRD` nunca entram no Hub**.
-- **Roteamento Semântico Vertex AI:** tiers genéricos (`small`, `medium`, `large`, `extra-large`) + `thinking_level (0–100)` sem hardcode de versão. Padrão Dia 1 é **`cross-model`** (100% Vertex AI Gemini 1P); **`cross-vendor`** (Gemini escreve, Claude Opus no Model Garden revisa) é opt-in *fail-closed*.
+- **Roteamento Semântico Vertex AI (Zero Hardcode de Modelos):** tiers genéricos (`small`, `medium`, `large`, `extra-large`) + `thinking_level (0–100)` sem nenhuma string de modelo chumbada nos presets. Nosso **padrão recomendado é `cross-vendor`** (Gemini `extra-large` escreve, Claude `large` no Vertex Model Garden revisa, validado a custo `$0` via `fde-factory doctor --mode pre-hub`). Se o cliente tiver bloqueio de Org Policy ou preferir 100% 1P Gemini, o onboarding oferece saída limpa para **`cross-model`** (`extra-large` vs `medium`, com gate *fail-closed* de família de modelo — [ADR-025](docs/adr/ADR-025-cross-model-review-premise.md)).
 
 <details>
 <summary><strong>Ver diagrama visual de Segurança Split-SA &amp; Matriz de Modelos Vertex AI</strong></summary>
@@ -183,8 +183,8 @@ Escolha o pack durante o `/grill-me`. Todos são empacotados em **Release Kits 1
 
 | Perfil (`diversity_profile`) | Padrão? | Builder / Architect | Reviewer / Security | Pré-Requisito GCP |
 | :--- | :---: | :--- | :--- | :--- |
-| **`cross-model`** | **Sim (Dia 1)** | `antigravity-vertex` · `extra-large` (`100`) | `antigravity-vertex` · `large` (`100`) | Apenas Gemini 1P (`claude_model_garden_enabled: false`) |
-| **`cross-vendor`** | Opt-In | `antigravity-vertex` · `extra-large` (`100`) | `claude-vertex` · `large` (`75`) | Opt-in manual de Claude no Vertex Model Garden (`fail-closed`) |
+| **`cross-vendor`** | **Recomendado** | `antigravity-vertex` · `extra-large` (`100`) | `claude-vertex` · `large` (`75`) | Aceite manual de Claude no Vertex Model Garden + `doctor --mode pre-hub` (`fail-closed`) |
+| **`cross-model`** | Alternativa 1P | `antigravity-vertex` · `extra-large` (`100`) | `antigravity-vertex` · `medium` (`100`, outra família Gemini, gate `INV-24`) | Apenas Gemini 1P (`claude_model_garden_enabled: false`, zero hardcode) |
 | **`single-family`** | Lab | `antigravity-vertex` · `extra-large` (`100`) | Mesma família (aviso humano no PR) | Apenas Gemini 1P |
 
 </details>
@@ -243,8 +243,8 @@ Sim, com o **Plano Analítico BigQuery opt-in** (`ADR-024`, `INV-23`). Ele fica 
 | Recurso | Descrição |
 | :--- | :--- |
 | **[🔐 Landing Zone & Org Policies](docs/CUSTOMER_LANDING_ZONE_REQUIREMENTS.md)** | Topologias 3/2/1 projetos, matriz de APIs, Custom Roles, Split-SA, `fde-factory prereqs` e [Checklist Enterprise](deploy/ENTERPRISE_PREREQUISITES.md). |
-| **[📐 24 Architecture Decision Records (`ADR-001`–`ADR-024`)](docs/adr/README.md)** | Todas as decisões rastreáveis de IAM, Vertex AI, ADK nativo, onboarding Wave 2, Delta Watcher, lockdown de containers, FinOps upstream-first, pirâmide `L0`–`L3` (`ADR-022`), ancoragem/Tokenomics por PR (`ADR-023`) e Plano Analítico BigQuery opt-in (`ADR-024`). |
-| **[⚖️ 23 Invariantes Arquiteturais (`INV-01`–`INV-23`)](docs/INVARIANTS.md)** | Contratos verificáveis ligando ADRs, caminhos de código e pacotes de teste por domínio. |
+| **[📐 25 Architecture Decision Records (`ADR-001`–`ADR-025`)](docs/adr/README.md)** | Todas as decisões rastreáveis de IAM, Vertex AI, ADK nativo, onboarding Wave 2, Delta Watcher, lockdown de containers, FinOps upstream-first, pirâmide `L0`–`L3` (`ADR-022`), ancoragem/Tokenomics por PR (`ADR-023`) e Plano Analítico BigQuery opt-in (`ADR-024`). |
+| **[⚖️ 24 Invariantes Arquiteturais (`INV-01`–`INV-24`)](docs/INVARIANTS.md)** | Contratos verificáveis ligando ADRs, caminhos de código e pacotes de teste por domínio. |
 | **[🏔️ Tiered Qualification & Hillclimbing (`HC-01`–`HC-16` & `Q-01`–`Q-04`)](docs/HILLCLIMBING_CHARTER.md)** | Pirâmide `L0`–`L3`, smoke `L1` `$0` (`scripts/ci-l1-smoke.sh`), matriz de frescor `S1`–`S6` (`6/6 FRESH`), benchmarks Fase 2 (`canaries/benchmarks/tasks.yaml`: `BM-ADK-01` e `BM-GENERIC-01` Pass@1) e 20 campanhas live em GCP com `$0` residual ([Dashboard HTML Interativo](https://carlosmscabral.github.io/gcp-fde-factories/interactive/hillclimbing-dashboard.html)). |
 | **[🧪 Contribuição & Validação Local (`CONTRIBUTING.md`)](CONTRIBUTING.md)** | Setup local (`uv` + `build.sh`), execução da suíte de testes offline, empacotamento de Release Kits e build local do Docs Site. |
 | **Camadas do Repositório** | [`core-gcp-fde/`](core-gcp-fde/README.md) · [`deploy/`](deploy/README.md) · [`schemas/`](schemas/README.md) · [`canaries/`](canaries/README.md) · [`docs/specs/`](docs/specs/SPEC_KAIZEN_AND_BROWNFIELD_ONBOARDING.md) |

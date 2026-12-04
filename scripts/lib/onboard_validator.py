@@ -16,6 +16,7 @@ import yaml
 
 from scripts.lib.dockerfile_recipes import validate_customer_dockerfile
 from scripts.lib.io_utils import assert_no_symlink_escape, assert_read_path_inside_repo
+from scripts.lib.model_routing import validate_factory_routing
 from scripts.lib.onboard_roles import PACK_PREFIXES
 from scripts.lib.onboard_tier_a import scan_tier_a_signals
 from scripts.lib.schema_validator import validate_against_schema
@@ -234,6 +235,9 @@ def _validate_single_config(
     warnings.extend(gate["warnings"])
     if errors:
         return ver, errors, warnings
+
+    # Cross-model premise (ADR-025, INV-24): fail closed when a reviewer shares the author family.
+    errors.extend(validate_factory_routing(raw))
 
     for src in raw.get("knowledge_sources") or []:
         try:

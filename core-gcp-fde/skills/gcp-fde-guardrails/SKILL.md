@@ -11,9 +11,10 @@ description: Core Google Cloud FDE factory guardrails overriding periodic sweeps
 - source: https://github.com/GoogleCloudPlatform/scion
 
 ## Rule 2 — Enforce Model Diversity at Spawn
-- Read `diversity_profile` from `.factory/[<prefix>/]factory.yaml` (or legacy `.factory/hub-project.yaml`) before spawning `code-reviewer`.
-- If `diversity_profile` is `cross-vendor`, spawn `developer` and `code-reviewer` on different model vendors.
-- If `diversity_profile` is `cross-model`, spawn `developer` and `code-reviewer` on distinct models from the same vendor.
+- Before every `scion start`, run `python3 /opt/gcp-fde/factory_onboard.py routing --repo . --role <role>` and pass its `harness`, `model`, and `thinking_level` exactly. Never pick a model yourself.
+- If `diversity_profile` is `cross-model`, `developer` and `code-reviewer` run on different model families. Effort variants of one model (for example `-high` and `-medium`) are one model family.
+- If `diversity_profile` is `cross-vendor`, `developer` and `code-reviewer` run on different model vendors.
+- If the routing command exits non-zero, spawn no reviewer, run `sciontool status blocked`, and report the error (ADR-025).
 - If `diversity_profile` is `single-family`, record a mandatory human review warning in the PR description.
 - source: https://github.com/scion-frontiers/agent-team
 
