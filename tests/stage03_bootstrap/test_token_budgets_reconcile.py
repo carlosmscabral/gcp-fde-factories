@@ -68,7 +68,7 @@ def _start_budget_hub(state: dict[str, Any]) -> tuple[http.server.ThreadingHTTPS
                 self._respond(200, {"items": state["entitlements"].get(lid, [])})
                 return
             if self.path.endswith("/usage/budgets"):
-                self._respond(200, {"items": state.get("usage_budgets", [])})
+                self._respond(200, {"budgets": state.get("usage_budgets", [])})
                 return
             self._respond(404, {"error": "not found"})
 
@@ -254,7 +254,15 @@ def test_reconcile_token_budgets_fail_closed_idempotent_412_and_declarative_clea
         ],
         "entitlements": {"lim-day": [], "lim-month": []},
         "usage_budgets": [
-            {"name": "llm_tokens_per_project_day", "state": "ok", "currentUsage": 0, "limit": 25_000_000, "resetsAt": "2026-12-05T00:00:00Z"},
+            {
+                "id": "bgt-day-1",
+                "limit_name": "llm_tokens_per_project_day",
+                "state": "ok",
+                "token_action": "pause_new",
+                "consumed": 43564,
+                "cap": 25_000_000,
+                "window_end_utc": "2026-12-05T00:00:00Z",
+            },
         ],
     }
     server, port = _start_budget_hub(state)
@@ -288,6 +296,8 @@ def test_reconcile_token_budgets_fail_closed_idempotent_412_and_declarative_clea
         assert not any(m == "POST" and p == "/api/v1/admin/limits" for m, p, _, _ in state["calls"])
         assert "SET TOKEN BUDGET: llm_tokens_per_project_day=25000000 action=pause_new" in r1.stdout
         assert "SET TOKEN BUDGET: llm_tokens_per_project_month=300000000 action=pause_new" in r1.stdout
+        assert "action=pause_new consumed=43564/25000000" in r1.stdout
+        assert "id=bgt-day-1" in r1.stdout
         assert "TOKEN BUDGETS: ENFORCED" in r1.stdout
 
         # 3. Second apply is a pure no-op (zero POST/PUT).

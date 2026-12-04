@@ -361,12 +361,12 @@ reconcile_project_token_budgets() {
     return 1
   fi
 
-  # Read back effective project budget status so operators verify enforcement immediately after apply.
+  # Read back effective project budget status so operators verify enforcement and capture budget IDs for :override.
   if hub_api_request "GET" "/api/v1/projects/${proj_id}/usage/budgets" && [[ "$HUB_HTTP_STATUS" =~ ^2[0-9][0-9]$ ]]; then
     local summary_lines=""
     summary_lines="$(jq -r '
-      (if type == "array" then . else (.items // .budgets // []) end)[]
-      | "  - \(.limitName // .limit_name // .name // .budgetName // .limitId // "budget"): state=\(.state // .status // "unknown") consumed=\(.consumed // .currentUsage // .used // 0)/\(.cap // .limit // .value // 0) reset=\(.windowEndUtc // .window_end_utc // .resetsAt // "00:00Z")"
+      (if type == "array" then . else (.budgets // .items // []) end)[]
+      | "  - \(.limit_name // .limitName // .name // .budgetName // .limitId // "budget"): state=\(.state // .status // "unknown") action=\(.token_action // .tokenAction // "unknown") consumed=\(.consumed // .currentUsage // .used // 0)/\(.cap // .limit // .value // 0) reset=\(.window_end_utc // .windowEndUtc // .resetsAt // "00:00Z") id=\(.id // "pending")"
     ' <<< "$HUB_HTTP_BODY" 2>/dev/null || true)"
     if [[ -n "$summary_lines" ]]; then
       echo "ACTIVE PROJECT TOKEN BUDGETS (project=${proj_id}):"

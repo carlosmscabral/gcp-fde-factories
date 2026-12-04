@@ -422,3 +422,18 @@ def test_q02_live_golden_fixtures_soft_delete_and_pat_review_rounds() -> None:
     status, cp, ids, errs = collect_control_plane("http://127.0.0.1:18080", run_cmd=_fake_run, project_id="proj-uuid-q02")
     assert status == "ok" and errs == [] and cp["agent_count"] == 3 and len(ids) == 3
     assert ["--project", "proj-uuid-q02"] == seen_cmds[0][-2:]
+
+
+@pytest.mark.regression("Q06-F1")
+def test_q06_f1_claude_code_auxiliary_haiku_45_prices_cleanly() -> None:
+    """Locks Q06-F1: Claude Code harness auxiliary claude-haiku-4-5-20251001 calls resolve in model-pricing.yaml."""
+    pricing = load_pricing_card()
+    rates = lookup_model_rates("claude-haiku-4-5-20251001", pricing)
+    assert rates is not None and rates["input"] == 1.00 and rates["output"] == 5.00
+    cost, was_priced, is_partial, note = estimate_row_cost_usd(
+        "claude-haiku-4-5-20251001",
+        {"input": 794, "output": 27, "cache_read": 0, "cache_write": 0, "cache_write_1h": None},
+        pricing,
+    )
+    assert was_priced is True and is_partial is False and note is None
+    assert cost is not None and abs(cost - 0.000929) < 1e-6
