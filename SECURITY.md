@@ -24,6 +24,6 @@ Do not open public GitHub Issues for undisclosed security vulnerabilities.
 The normative security boundaries enforced by automated CI gates are documented in [docs/INVARIANTS.md](docs/INVARIANTS.md), including:
 
 - Split Sandbox IAM identities (`sandbox_deployer`, `sandbox_evaluator`, `sandbox_janitor`) with strict Hub exclusion (`INV-04`).
-- Fail-closed PR Verdict anti-forgery verification bound to immutable commit SHAs and live Sandbox API provenance (`INV-05`, `INV-07`).
-- Digest-pinned runtime images and Scion release SHA-256 verification (`INV-14`, `INV-15`).
+- Fail-closed PR Verdict anti-forgery verification bound to immutable commit SHAs and live Sandbox API provenance (`INV-07`).
+- Offline Release Kit SHA-256 checksums, digest-pinned runtime images, and pinned Scion release verification (`INV-01`, `INV-15`).
 - Zero-silent-403 Cloud Audit Log validation (`INV-18`) and public clean-room sanitization (`scripts/sanitize-public-check.py`).

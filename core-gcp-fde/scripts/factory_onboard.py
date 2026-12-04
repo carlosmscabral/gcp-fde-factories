@@ -4,7 +4,7 @@
 Owns zero-token <2s Tier-A scanning (with zero jsonschema dependency on `scan`), 2-block
 /grill-me draft generation, unified fail-closed `validate` (schema + confirmed_by + AGENTS.md
 <= 6 KB + 4-rule Dockerfile lint + skill collisions), atomic Layer 3 `.factory/[<prefix>/]factory.yaml`
-emission with --dry-run and --pr, plus backward-compatible aliases (`check`, `kp-check`, `validate-dockerfile`).
+emission with --dry-run and --pr, plus utility subcommands (`check`, `validate-dockerfile`).
 """
 from __future__ import annotations
 
@@ -59,7 +59,7 @@ def _resolve_toolchain_manifest(explicit: pathlib.Path | None, pack: str | None)
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    """Parses scan, validate, emit, and legacy check/kp-check/validate-dockerfile subcommands."""
+    """Parses scan, validate, routing, summary, emit, wizard, check, and validate-dockerfile subcommands."""
     parser = argparse.ArgumentParser(description="Universal <2s scanner, unified validate(), and Layer 3 emitter.")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
@@ -144,7 +144,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Dispatches scan, validate, emit, or legacy check/kp-check/validate-dockerfile subcommands."""
+    """Dispatches scan, validate, routing, summary, emit, wizard, check, and validate-dockerfile subcommands."""
     args = parse_args(argv)
     try:
         if args.cmd == "validate":
