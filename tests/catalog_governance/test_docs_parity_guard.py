@@ -80,3 +80,46 @@ def test_handwritten_docs_and_docs_site_match_ledger_adr_and_inv_counts() -> Non
     assert f"`INV-01`–`{latest_inv}`" in ref_mdx
     assert f"Q-01–{latest_q}" in ref_mdx
     assert f"{total_runs} campanhas live v2" in ref_mdx
+
+
+@pytest.mark.regression("LEARN-PORTAL-01")
+def test_html_architecture_walkthrough_parity() -> None:
+    """Locks Infra/Artifact tooltips and active ADR/INV hygiene in docs/gcp-factory-architectures.html."""
+    html = (REPO_ROOT / "docs/gcp-factory-architectures.html").read_text(encoding="utf-8")
+    match = re.search(r"const TOPOLOGIES = (\[.*?\]);", html, flags=re.DOTALL)
+    assert match, "Expected const TOPOLOGIES = [...] JSON array in docs/gcp-factory-architectures.html."
+    topologies = json.loads(match.group(1))
+    assert len(topologies) >= 5
+
+    active_adrs = {p.name[:7] for p in (REPO_ROOT / "docs/adr").glob("ADR-[0-9][0-9][0-9]-*.md")}
+    inv_text = (REPO_ROOT / "docs/INVARIANTS.md").read_text(encoding="utf-8")
+    active_invs = set(re.findall(r"^### (INV-\d+)\b", inv_text, flags=re.MULTILINE))
+
+    retired_tokens = (
+        "bigquery_analytics.tf",
+        "enable_kaizen_gcp_obs",
+        "kaizen_pricing.py",
+        "kaizen-viewer",
+        "4 (+1 opt",
+        "optional BigQuery",
+    )
+
+    # Every clickable box across all tabs must expose a concrete Infra/Artifact label without retired Wave 1 references.
+    for topo in topologies:
+        tid = topo["id"]
+        for group_key in ("OUTSIDE", "CARDS"):
+            for unit in topo.get(group_key, []):
+                artifact = str(unit.get("artifact", "")).strip()
+                assert artifact, f"Missing non-empty 'artifact' infra classification on {tid}:{unit.get('id')}."
+                assert artifact.lower() not in {"card", "outside"}, (
+                    f"Unit {tid}:{unit.get('id')} leaked internal renderer kind '{artifact}'."
+                )
+
+    blob = match.group(1)
+    for token in retired_tokens:
+        assert token not in blob, f"Retired Wave 1 token '{token}' found in docs/gcp-factory-architectures.html."
+
+    cited_adrs = set(re.findall(r"\bADR-\d{3}\b", blob))
+    cited_invs = set(re.findall(r"\bINV-\d{2}\b", blob))
+    assert cited_adrs <= active_adrs, f"Archived ADR IDs cited in HTML walkthrough: {sorted(cited_adrs - active_adrs)}"
+    assert cited_invs <= active_invs, f"Archived INV IDs cited in HTML walkthrough: {sorted(cited_invs - active_invs)}"

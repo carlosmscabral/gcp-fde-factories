@@ -38,6 +38,6 @@ Before opening or merging a PR that changes features, schemas, CLI flags, or Ter
 3. Place new regression tests inside the matching domain package under `tests/<domain>/test_*.py` marked with `@pytest.mark.regression("<ID>")` instead of flat `tests/test_hc*.py` files.
 4. Run `terraform validate` across `deploy/01-landing-zone` and `deploy/02-factory-runtime/lite-vm` after any Terraform edit.
 5. Keep `AGENTS.md` as the single source of truth inside `packs/*/repo-scaffold/` (`CLAUDE.md` and `GEMINI.md` import `@AGENTS.md`).
-6. After editing `scripts/lib/hillclimbing_*` or `docs/*.html`, run `scripts/render-hillclimbing-report.py --check`, verify inline JS with `node --check`, inspect headless Chrome screenshots at `1440px` and `390px`, and rebuild `docs-site/`.
+6. After editing `scripts/lib/hillclimbing_*`, `docs/*.html`, or `docs-site/`, verify inline JS with `node --check`, rebuild `docs-site/`, inspect headless Chrome screenshots (`1440px` + `390px`, including clicked HTML tooltips and rendered portal tables/Mermaid), and keep `PT-BR` guides cleanly separated from `[EN]` governance pages.
 7. Run `scripts/sanitize-public-check.py` before committing any edit to `docs/hillclimbing-runs.jsonl`, docs, or tests.
 8. When adding or modifying optional Stage 01 Terraform outputs, add an L0 producer-to-consumer test passing realistic `landing-zone-outputs.json` directly through `fde-factory doctor` without mocking `check_iam_inventory` (`Q05-F1`). Avoid stacked PRs on this squash-merge repository because `docs.yml` runs only against `main`.

@@ -36,3 +36,52 @@ test('sync-assets.mjs copies diagram PNGs and interactive HTML files into public
   assert.match(out, /\[sync-assets\] Synced \d+ PNG assets and 1 interactive HTML pages/);
   assert.ok(fs.existsSync(path.join(docsSiteDir, 'public', 'interactive', 'gcp-factory-architectures.html')));
 });
+
+test('generated Starlight pages keep explicit PT-BR vs [EN] language parity and valid Mermaid v11 labels', () => {
+  const astroCfg = fs.readFileSync(path.join(docsSiteDir, 'astro.config.mjs'), 'utf8');
+  assert.match(astroCfg, /label:\s*'Guias Operacionais \(PT-BR\)'/);
+  assert.match(astroCfg, /label:\s*'Governance, Specs & Reference \(EN\)'/);
+
+  // Every English reference page must advertise [EN] in its frontmatter title so PT-BR headings never wrap EN prose.
+  const enSlugs = [
+    'guias/platform-hub-setup.md',
+    'guias/enterprise-prerequisites.md',
+    'guias/invariantes.md',
+    'guias/hillclimbing-charter.md',
+    'guias/qualification-status.md',
+    'guias/upgrade-and-maintenance.md',
+    'guias/adrs.md',
+  ];
+  const contentDir = path.join(docsSiteDir, 'src', 'content', 'docs');
+  for (const rel of enSlugs) {
+    const body = fs.readFileSync(path.join(contentDir, rel), 'utf8');
+    assert.match(body, /^---\ntitle: ".*\[EN\]"/, `Expected [EN] marker in frontmatter title of ${rel}`);
+  }
+
+  // Guard every generated Mermaid fence against Mermaid v11 ordered-list parse errors ("0. ") and raw placeholder HTML tags.
+  const walkMd = (dir) => {
+    const out = [];
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) out.push(...walkMd(full));
+      else if (entry.name.endsWith('.md') || entry.name.endsWith('.mdx')) out.push(full);
+    }
+    return out;
+  };
+  for (const file of walkMd(contentDir)) {
+    const text = fs.readFileSync(file, 'utf8');
+    for (const m of text.matchAll(/```mermaid\n([\s\S]*?)```/g)) {
+      const block = m[1];
+      assert.doesNotMatch(
+        block,
+        /\["\d+\.\s+/,
+        `Mermaid node label starting with "<N>. " triggers Mermaid v11 "Unsupported markdown: list" in ${file}`,
+      );
+      assert.doesNotMatch(
+        block,
+        /<pfx>/,
+        `Raw <pfx> tag gets stripped as HTML inside Mermaid label in ${file}`,
+      );
+    }
+  }
+});
