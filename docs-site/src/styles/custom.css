@@ -68,8 +68,46 @@
   color: #d2e3fc;
 }
 
-.sl-markdown-content table {
-  font-size: 0.92rem;
+/* Prevent Starlight tables from crushing identifier columns mid-word; allow smooth horizontal scroll instead. */
+.sl-markdown-content table:not(:where(.not-content *)) {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  font-size: 0.9rem;
+  line-height: 1.5;
+  border-collapse: collapse;
+}
+
+.sl-markdown-content :is(th, td):not(:where(.not-content *)) {
+  overflow-wrap: normal;
+  word-break: normal;
+  vertical-align: top;
+  padding: 0.55rem 0.85rem;
+}
+
+.sl-markdown-content :is(th:first-child, td:first-child):not(:where(.not-content *)) {
+  padding-inline-start: 0.25rem;
+}
+
+.sl-markdown-content :is(th:last-child, td:last-child):not(:where(.not-content *)) {
+  padding-inline-end: 0.25rem;
+}
+
+.sl-markdown-content th:not(:where(.not-content *)) {
+  white-space: normal;
+}
+
+.sl-markdown-content :is(th, td) code:not(:where(.not-content *)) {
+  white-space: normal;
+  word-break: normal;
+  overflow-wrap: normal;
+  font-size: 0.84em;
+}
+
+.sl-markdown-content :is(th, td):first-child code:not(:where(.not-content *)) {
+  white-space: nowrap;
 }
 
 /* Full-width balanced hero on splash landing page (pulls badges + diagram above the fold). */

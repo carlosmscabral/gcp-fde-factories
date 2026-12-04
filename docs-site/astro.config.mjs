@@ -71,8 +71,16 @@ export default defineConfig({
                     try {
                       const { svg } = await mermaid.render('mmd-svg-' + idx, src);
                       wrap.innerHTML = svg;
-                      const figure = pre.closest('.expressive-code') || pre;
-                      figure.replaceWith(wrap);
+                      const ecWrapper = pre.closest('.expressive-code');
+                      if (ecWrapper) {
+                        // Preserve Expressive Code stylesheet/script tags injected in the first block on the page.
+                        ecWrapper.querySelectorAll('link[rel="stylesheet"], script').forEach((asset) => {
+                          document.head.appendChild(asset);
+                        });
+                        ecWrapper.replaceWith(wrap);
+                      } else {
+                        pre.replaceWith(wrap);
+                      }
                     } catch (err) {
                       console.warn('Mermaid render fallback:', err);
                     }
