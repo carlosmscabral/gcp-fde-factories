@@ -12,6 +12,7 @@ Provider-agnostic, zero-token intake bridge running on private **Cloud Run + Clo
 - `watcher.py`: Idempotent `run_tick` orchestrator with Hub off-hours rollback plus backward-compatible CLI diff helper.
 - `server.py`: Thin Cloud Run HTTP composition root (`GET /healthz`, `POST /tick`) emitting structured JSON telemetry logs.
 - `Dockerfile`: Non-root `python:3.12-slim` image with zero external pip dependencies.
+- `cloudbuild.yaml`: Least-privilege Cloud Build recipe with `logging: CLOUD_LOGGING_ONLY` so Stage 01 builder SAs build without creating default GCS log buckets (`gcloud builds submit scripts/delta-watcher --config=scripts/delta-watcher/cloudbuild.yaml --substitutions=_IMAGE_TAG=<AR_URL>/delta-watcher:<ver>`).
 
 ## When to Use Delta Watcher vs Native Scion GitHub Triggers (`WK-003`)
 

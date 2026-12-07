@@ -166,6 +166,9 @@ def check_post_hub_readiness(
     if plan.get("github_ci"):
         wif = lz_val(landing_zone, "github_wif_provider_name")
         checks.append(make_check("post_hub_wif", "pass" if wif else "fail", f"WIF provider present: {wif}" if wif else "enable_github_wif expected github_wif_provider_name in landing-zone outputs."))
+    if (plan.get("iap_proxy") or {}).get("enabled"):
+        iap_sa = lz_val(landing_zone, "iap_proxy_sa_email")
+        checks.append(make_check("post_hub_iap_proxy_sa", "pass" if iap_sa else "fail", f"IAP proxy SA present: {iap_sa}" if iap_sa else "enable_iap_proxy expected iap_proxy_sa_email in landing-zone outputs."))
     if (plan.get("finops_and_licensing") or {}).get("model_garden_partner_opt_in") and projects["inference"]:
         t_rc, t_out, _ = run_fn([*base, "auth", "print-access-token"])
         token = t_out.strip().splitlines()[0] if t_rc == 0 and t_out.strip() else ""

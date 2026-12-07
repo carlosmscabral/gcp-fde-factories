@@ -76,8 +76,19 @@ def render_scan_sanity_check_markdown(scan_facts: dict[str, Any]) -> str:
     miss_bins = ", ".join(_strip_unsafe_chars(b) for b in (scan_facts.get("missing_binaries") or [])) or "none"
     heavy_bins = ", ".join(_strip_unsafe_chars(b) for b in (scan_facts.get("heavy_test_binaries") or [])) or "none"
 
+    is_greenfield = bool(scan_facts.get("is_greenfield"))
+    heading = (
+        f"# Greenfield Target Check ({_md_code(repo_name)})"
+        if is_greenfield
+        else f"# Brownfield Discovery Sanity Check ({_md_code(repo_name)})"
+    )
+    check_prompt = (
+        "- **PO / Tech Lead Greenfield Check:** Repository has no existing stack manifests or CI workflows yet. Confirm the target stack, commands, deploy target, and Wave-0 scaffold before answering Block 1 and Block 2."
+        if is_greenfield
+        else "- **PO / Tech Lead Sanity Check:** Confirm whether any inferred stack, Git/CI structure, binary, or AI file above is wrong or missing before answering Block 1 and Block 2."
+    )
     lines = [
-        f"# Brownfield Discovery Sanity Check ({_md_code(repo_name)})",
+        heading,
         "",
         "| Signal | Inferred by Tier-A Scan |",
         "| :--- | :--- |",
@@ -90,7 +101,7 @@ def render_scan_sanity_check_markdown(scan_facts: dict[str, Any]) -> str:
         f"| **Workspace Hazards & Warnings** | blocking hazards: `{len(hazards)}` · local services: {_md_code(_compact_list(tier_a.get('local_services') or [], 5), in_table=True)} · private registries: {_md_code(_compact_list(tier_a.get('private_registries') or [], 5), in_table=True)} · Tier-C warnings: `{len(tier_a.get('tier_c_warnings') or [])}` |",
         f"| **Knowledge Sources** | {_md_code(_compact_list(scan_facts.get('knowledge_sources') or [], 6), in_table=True)} |",
         "",
-        "- **PO / Tech Lead Sanity Check:** Confirm whether any inferred stack, Git/CI structure, binary, or AI file above is wrong or missing before answering Block 1 and Block 2.",
+        check_prompt,
     ]
     return "\n".join(lines) + "\n"
 
@@ -198,11 +209,20 @@ def render_blueprint_markdown(summary: dict[str, Any]) -> str:
         )
 
     verify_bins = [_strip_unsafe_chars(v) for v in (vt["toolchain"].get("verify_binaries") or [])]
+    tester_verify_bins = [_strip_unsafe_chars(v) for v in (vt["toolchain"].get("tester_verify_binaries") or [])]
+    tester_df = vt["toolchain"].get("tester_dockerfile")
     lines.extend([
         "",
         "## 6. Commands, Toolchain, Backlog, and Planned Outputs",
         f"- **Commands:** lint {_md_code(cmds.get('lint', ''))} | test {_md_code(cmds.get('test', ''))} | build {_md_code(cmds.get('build') or 'none')} | e2e {_md_code(cmds.get('e2e') or 'none')}",
-        f"- **Custom Dockerfile:** {_md_code(vt['toolchain'].get('dockerfile') or 'none (pack runtime image)')} | **Verify Binaries:** {_md_code(verify_bins)}",
+        f"- **Custom Dockerfile (`antigravity-vertex` only; `claude-vertex` uses pack image):** {_md_code(vt['toolchain'].get('dockerfile') or 'none (pack runtime image)')} | **Verify Binaries:** {_md_code(verify_bins)}",
+        *(
+            [
+                f"- **Tester Dockerfile (`qa-tester` / `test-engineer`):** {_md_code(tester_df)} | **Tester Verify Binaries:** {_md_code(tester_verify_bins)}"
+            ]
+            if tester_df
+            else []
+        ),
         f"- **Backlog & Guardrails:** `wave_0` open={bl['wave_0_open']} | `wave_1` tasks={bl['wave_1_tasks']} | invariants={len(bl['invariants'])}",
         f"- **Files To Emit:** {', '.join(_md_code(p) for p in summary['planned_outputs'])}",
         "",

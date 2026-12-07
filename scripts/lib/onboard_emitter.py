@@ -80,9 +80,10 @@ def compute_merged_agents_md(existing: str | None, block_body: str, scope_id: st
     return existing.rstrip("\r\n") + eol + eol + wrapped
 
 
-def _render_conventions_skill(profile: dict[str, Any]) -> str:
-    """Renders skills/<slug>-repo-conventions/SKILL.md within the 300-line skill budget."""
+def _render_conventions_skill(profile: dict[str, Any], *, skill_name: str = "") -> str:
+    """Renders skills/<slug>[-<prefix>]-repo-conventions/SKILL.md matching its directory name."""
     slug = profile["slug"]
+    resolved_name = skill_name or f"{slug}-repo-conventions"
     gf = profile["git_flow"]
     cmds = profile["commands"]
     ai_list = ", ".join(profile.get("ai_files_detected") or []) or "none"
@@ -93,7 +94,7 @@ def _render_conventions_skill(profile: dict[str, Any]) -> str:
         else "- Reconcile pre-existing repository AI files against SEP guardrails before execution. If a repo rule conflicts with PR-only workflow or Verification Gates, SEP guardrails win.\n"
     )
     return (
-        f"---\nname: {slug}-repo-conventions\n"
+        f"---\nname: {resolved_name}\n"
         f"description: Repository commands, Git Flow rules, and absorbed conventions for {slug}.\n---\n\n"
         f"# Repository Conventions (`{slug}`)\n\n"
         f"## 1. Canonical Repository Commands\n"
@@ -120,15 +121,25 @@ def _content_semver(skill_text: str) -> str:
 
 
 def _ensure_scion_gitignore_bytes(existing: bytes | None) -> bytes | None:
-    """Appends .scion/agents/ to .gitignore idempotently while preserving CRLF/LF endings (HC-05 F5)."""
+    """Appends Scion local runtime metadata paths to .gitignore idempotently while preserving CRLF/LF (HC-05 F5)."""
+    required_entries = (".scion/agents/", ".scion/harness-configs/")
     if existing is None:
-        return b"# Scion project-local agent runtime metadata\n.scion/agents/\n"
+        return (
+            "# Scion project-local agent runtime metadata\n"
+            ".scion/agents/\n"
+            ".scion/harness-configs/\n"
+        ).encode("utf-8")
     text = existing.decode("utf-8", errors="replace")
-    if any(ln.strip() in (".scion/agents/", ".scion/agents") for ln in text.splitlines()):
+    present = {ln.strip().rstrip("/") for ln in text.splitlines()}
+    if ".scion" in present:
+        return None
+    missing = [entry for entry in required_entries if entry.rstrip("/") not in present]
+    if not missing:
         return None
     eol = "\r\n" if "\r\n" in text else "\n"
     suffix = "" if (not text or text.endswith(("\n", "\r"))) else eol
-    return (text + suffix + f"# Scion project-local agent runtime metadata{eol}.scion/agents/{eol}").encode("utf-8")
+    header = "" if ".scion/agents" in present else f"# Scion project-local agent runtime metadata{eol}"
+    return (text + suffix + header + eol.join(missing) + eol).encode("utf-8")
 
 
 def emit_layer3_overlay(
@@ -186,27 +197,43 @@ def emit_layer3_overlay(
 
     slug = profile["slug"]
     factory_dir_rel = resolve_factory_dir_rel(profile)
-    # Only auto-generate recipe Dockerfiles for allowlisted binaries when no custom toolchain.dockerfile exists.
-    custom_df_declared = bool((profile.get("toolchain") or {}).get("dockerfile"))
-    recipe_missing = [b for b in (profile.get("missing_binaries") or []) if not custom_df_declared]
-    recipe_heavy = [b for b in (profile.get("heavy_test_binaries") or []) if not custom_df_declared]
+    tc_cfg = profile.get("toolchain") if isinstance(profile.get("toolchain"), dict) else {}
+    default_core_rel = f"{factory_dir_rel}/Dockerfile.customer"
+    default_tester_rel = f"{factory_dir_rel}/Dockerfile.customer-tester"
+    decl_core = str(tc_cfg.get("dockerfile") or "").strip()
+    decl_tester = str(tc_cfg.get("tester_dockerfile") or "").strip()
+
+    def _has_hand_authored_dockerfile(rel_path: str) -> bool:
+        """Returns True when a non-generated custom Dockerfile already exists on disk."""
+        cand = assert_no_symlink_escape(repo, repo / rel_path)
+        if not cand.is_file():
+            return False
+        return not cand.read_text(encoding="utf-8", errors="ignore").startswith(GENERATED_DOCKERFILE_HEADER)
+
+    # Generate recipe Dockerfiles unless a hand-authored file exists on disk or a custom non-default path is declared.
+    skip_core_recipe = bool(decl_core and (decl_core != default_core_rel or _has_hand_authored_dockerfile(decl_core)))
+    skip_tester_recipe = bool(
+        decl_tester and (decl_tester != default_tester_rel or _has_hand_authored_dockerfile(decl_tester))
+    )
+    recipe_missing = [b for b in (profile.get("missing_binaries") or []) if not skip_core_recipe]
+    recipe_heavy = [b for b in (profile.get("heavy_test_binaries") or []) if not skip_tester_recipe]
     if (recipe_missing or recipe_heavy) and not pack_image_ref:
         raise ValueError(
             "--pack-image (<registry>/<image>@sha256:<64-hex>) is required when missing_binaries or heavy_test_binaries generates a Layer-3 Dockerfile."
         )
     core_df_text = render_conditional_dockerfile(pack_image_ref, recipe_missing, tester_only=False) if recipe_missing else None
-    core_df_rel = f"{factory_dir_rel}/Dockerfile.customer" if core_df_text else None
-    tester_base = f"{slug}-customer:local" if core_df_text else pack_image_ref
+    core_df_rel = default_core_rel if core_df_text else None
+    # Emit ARG BASE_IMAGE + FROM ${BASE_IMAGE} for tester Dockerfiles so Stage 03 chains onto the built core image cleanly.
     tester_df_text = (
-        render_conditional_dockerfile(tester_base, recipe_heavy, tester_only=True, allow_local_stage_ref=bool(core_df_text))
+        render_conditional_dockerfile(pack_image_ref, recipe_heavy, tester_only=True, allow_local_stage_ref=False)
         if recipe_heavy
         else None
     )
-    tester_df_rel = f"{factory_dir_rel}/Dockerfile.customer-tester" if tester_df_text else None
+    tester_df_rel = default_tester_rel if tester_df_text else None
 
-    skill_text = _render_conventions_skill(profile)
-    skill_ver = _content_semver(skill_text)
     conv_dir_rel = resolve_conventions_skill_dir(profile)
+    skill_text = _render_conventions_skill(profile, skill_name=pathlib.PurePosixPath(conv_dir_rel).name)
+    skill_ver = _content_semver(skill_text)
 
     # Phase 1: Validate all paths/symlinks and compute every payload BEFORE writing any file on disk.
     writes: list[tuple[pathlib.Path, bytes, str]] = []
@@ -258,7 +285,10 @@ def emit_layer3_overlay(
     gitignore_path = assert_no_symlink_escape(repo, repo / ".gitignore")
     updated_gi_bytes = _ensure_scion_gitignore_bytes(gitignore_path.read_bytes() if gitignore_path.exists() else None)
 
-    for rel_df, content in ((f"{factory_dir_rel}/Dockerfile.customer", core_df_text), (f"{factory_dir_rel}/Dockerfile.customer-tester", tester_df_text)):
+    for rel_df, content, skip_custom in (
+        (default_core_rel, core_df_text, skip_core_recipe),
+        (default_tester_rel, tester_df_text, skip_tester_recipe),
+    ):
         df_path = assert_no_symlink_escape(repo, repo / rel_df)
         is_generated = df_path.is_file() and df_path.read_text(encoding="utf-8", errors="ignore").startswith(GENERATED_DOCKERFILE_HEADER)
         if content:
@@ -266,12 +296,32 @@ def emit_layer3_overlay(
                 preserved_custom_dockerfiles.append(rel_df)
             else:
                 writes.append((df_path, content.encode("utf-8"), rel_df))
-        elif is_generated and not custom_df_declared:
+        elif is_generated and not skip_custom:
             unlinks.append(df_path)
 
     skill_path = assert_no_symlink_escape(repo, repo / conv_dir_rel / "SKILL.md")
     writes.append((skill_path, skill_text.encode("utf-8"), f"{conv_dir_rel}/SKILL.md"))
     writes.extend(kp_plan["writes"])
+
+    # Emit the pack verdict-gate workflow on greenfield GitHub Actions repos with no existing workflows directory.
+    gf_cfg = unified_cfg.get("git_flow") if isinstance(unified_cfg.get("git_flow"), dict) else {}
+    if (
+        str(unified_cfg.get("git_support_tier") or "native_github") == "native_github"
+        and str(gf_cfg.get("ci_platform") or "") == "github-actions"
+        and not (repo / ".github" / "workflows").exists()
+    ):
+        pack_name = str(unified_cfg.get("pack") or "")
+        wf_name = f"{pack_name}-verdict-gate.yml"
+        parents = pathlib.Path(__file__).resolve().parents
+        catalog_root = parents[2] if len(parents) > 2 else parents[-1]
+        for wf_src in (
+            catalog_root / "packs" / pack_name / "repo-scaffold" / ".github" / "workflows" / wf_name,
+            catalog_root / "repo-scaffold" / ".github" / "workflows" / wf_name,
+        ):
+            if wf_src.is_file():
+                wf_rel = f".github/workflows/{wf_name}"
+                writes.append((assert_no_symlink_escape(repo, repo / wf_rel), wf_src.read_bytes(), wf_rel))
+                break
 
     writes.append((agents_path, merged_agents_bytes, "AGENTS.md"))
     if updated_gi_bytes is not None:
@@ -281,7 +331,7 @@ def emit_layer3_overlay(
         for sib in ("CLAUDE.md", "GEMINI.md"):
             writes.append((assert_no_symlink_escape(repo, repo / sib), merged_agents_bytes, sib))
     else:
-        # Bridge standalone pre-existing CLAUDE.md strictly as raw UTF-8 bytes preserving CRLF/LF (BG-H6, H5).
+        # Bridge pre-existing CLAUDE.md preserving CRLF/LF (BG-H6, H5), or create @AGENTS.md when absent (greenfield cross-vendor).
         claude_path = repo / "CLAUDE.md"
         if claude_path.is_file() and not claude_path.is_symlink():
             claude_raw_bytes = claude_path.read_bytes()
@@ -296,6 +346,8 @@ def emit_layer3_overlay(
                     if "@AGENTS.md" not in claude_raw:
                         bridged_claude = compute_merged_agents_md(claude_raw, "@AGENTS.md").encode("utf-8")
                         writes.append((assert_no_symlink_escape(repo, claude_path), bridged_claude, "CLAUDE.md"))
+        elif not claude_path.exists() and not claude_path.is_symlink():
+            writes.append((assert_no_symlink_escape(repo, claude_path), b"@AGENTS.md\n", "CLAUDE.md"))
 
     config_rel = f"{factory_dir_rel}/factory.yaml"
     if dry_run:

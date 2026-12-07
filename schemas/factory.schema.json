@@ -147,6 +147,14 @@
           },
           "default": []
         },
+        "tester_verify_binaries": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9._+-]{0,31}( (--version|-version|version|--help|playwright --version))?$"
+          },
+          "default": []
+        },
         "pinned_image": { "type": ["string", "null"], "pattern": "^[a-z0-9][a-z0-9./:_-]*@sha256:[0-9a-f]{64}$" }
       }
     },
@@ -298,7 +306,12 @@
         "additionalProperties": false,
         "properties": {
           "dir": { "type": "string", "pattern": "^skills/[a-z0-9-]+$" },
-          "version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$" }
+          "version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$" },
+          "roles": {
+            "type": "array",
+            "items": { "type": "string", "pattern": "^[a-z0-9-]+$" },
+            "default": []
+          }
         }
       },
       "default": []

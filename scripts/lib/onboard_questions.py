@@ -12,7 +12,7 @@ from typing import Any
 
 from scripts.lib.dockerfile_recipes import INSTALL_RECIPES
 from scripts.lib.io_utils import load_yaml
-from scripts.lib.model_routing import build_default_harnesses_and_routing
+from scripts.lib.model_routing import RECOMMENDED_DIVERSITY_PROFILE, build_default_harnesses_and_routing
 from scripts.lib.onboard_factory_v2 import default_token_budgets
 from scripts.lib.onboard_roles import (
     default_pack_version,
@@ -116,6 +116,7 @@ def _prefill_for_field(field_path: str, scan_facts: dict[str, Any], pack: str, r
             "mode": "sandbox-direct",
             "deploy_target": scan_facts.get("suggested_deploy_target"),
             "diversity_profile": "cross-model",
+            "recommended_diversity_profile": RECOMMENDED_DIVERSITY_PROFILE,
             "harnesses": default_harnesses,
             "model_routing": default_routing,
             "limits": {
@@ -223,7 +224,7 @@ def build_draft_profile(
     if schema_version != "2":
         raise ValueError(f"Unsupported schema_version '{schema_version}'. Only schema_version '2' is supported.")
 
-    # Derive verify_binaries strictly from known recipe smoke commands so strict Dockerfile linting matches (M5).
+    # Derive verify_binaries and tester_verify_binaries strictly from known recipe smoke commands so strict Dockerfile linting matches (M5).
     verify_bins: list[str] = []
     for b in list(scan_facts.get("missing_binaries") or []):
         recipe = INSTALL_RECIPES.get(b)
@@ -232,6 +233,14 @@ def build_draft_profile(
                 cmd = " ".join(part.strip().split())
                 if cmd and cmd not in verify_bins:
                     verify_bins.append(cmd)
+    tester_verify_bins: list[str] = []
+    for b in list(scan_facts.get("heavy_test_binaries") or []):
+        recipe = INSTALL_RECIPES.get(b)
+        if recipe:
+            for part in recipe.smoke_cmd.split("&&"):
+                cmd = " ".join(part.strip().split())
+                if cmd and cmd not in tester_verify_bins:
+                    tester_verify_bins.append(cmd)
     default_harnesses, default_routing = build_default_harnesses_and_routing("cross-model")
     draft: dict[str, Any] = {
         "schema_version": "2",
@@ -253,6 +262,7 @@ def build_draft_profile(
             "dockerfile": None,
             "tester_dockerfile": None,
             "verify_binaries": verify_bins,
+            **({"tester_verify_binaries": tester_verify_bins} if tester_verify_bins else {}),
             "pinned_image": None,
         },
         "detected_binaries": list(scan_facts.get("detected_binaries") or []),

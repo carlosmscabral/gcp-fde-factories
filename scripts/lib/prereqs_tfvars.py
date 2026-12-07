@@ -47,8 +47,15 @@ def parse_github_slug(origin: str) -> str:
 
 
 def default_prefix(slug: str, pack: str) -> str:
-    """Builds a GCP-valid 4-14 char lowercase `name_prefix` from slug or pack fallback."""
-    cleaned = _SLUG_CLEAN_RE.sub("-", (slug or "").lower()).strip("-")[:14].rstrip("-")
+    """Builds a GCP-valid 4-14 char lowercase `name_prefix`, truncating on hyphen boundaries when possible."""
+    raw = _SLUG_CLEAN_RE.sub("-", (slug or "").lower()).strip("-")
+    if len(raw) > 14:
+        # Prefer the longest clean hyphen-delimited prefix <= 14 chars so slugs do not end mid-word.
+        cut = raw.rfind("-", 0, 15)
+        candidate = raw[:cut].rstrip("-") if cut >= 4 else raw[:14].rstrip("-")
+        if _PREFIX_RE.fullmatch(candidate):
+            return candidate
+    cleaned = raw[:14].rstrip("-")
     if _PREFIX_RE.fullmatch(cleaned):
         return cleaned
     clean_pack = _SLUG_CLEAN_RE.sub("", (pack or "fac").lower())[:6] or "fac"
@@ -189,6 +196,10 @@ def render_stage02_tfvars(plan: dict[str, Any]) -> str:
         f'enable_delta_watcher  = {_hcl_bool(flags["enable_delta_watcher"])}',
     ]
     if flags["enable_delta_watcher"]:
+        dw_cfg = plan.get("delta_watcher") if isinstance(plan.get("delta_watcher"), dict) else {}
+        coord_agent = sanitize_comment(str(dw_cfg.get("coordinator_agent") or ""))
+        max_issues = int(dw_cfg.get("max_concurrent_issues") or 2)
+        scope_label = sanitize_comment(str(dw_cfg.get("scope_label") or ""))
         lines.extend([
             'delta_watcher_image            = "<DIGEST_PINNED_DELTA_WATCHER_IMAGE>"',
             'delta_watcher_sa_email         = "<FROM_STAGE01:delta_watcher_sa_email>"',
@@ -196,6 +207,9 @@ def render_stage02_tfvars(plan: dict[str, Any]) -> str:
             'delta_watcher_state_bucket     = "<FROM_STAGE01:delta_watcher_state_bucket>"',
             f'delta_watcher_tracker_repo     = "{flags["github_repository"]}"',
             f'delta_watcher_token_secret_id  = "{flags["delta_watcher_token_secret_id"]}"',
+            *([f'delta_watcher_coordinator_agent = "{coord_agent}"'] if coord_agent else []),
+            f"delta_watcher_max_concurrent_issues = {max_issues}",
+            *([f'delta_watcher_scope_label      = "{scope_label}"'] if scope_label else []),
         ])
     lines.append(f'enable_scheduled_janitor = {_hcl_bool(flags["enable_scheduled_janitor"])}')
     if flags["enable_scheduled_janitor"]:
@@ -205,6 +219,15 @@ def render_stage02_tfvars(plan: dict[str, Any]) -> str:
             'sandbox_janitor_invoker_sa_email = "<FROM_STAGE01:sandbox_janitor_invoker_sa_email>"',
             f'scheduled_janitor_pack           = "{ident["pack"]}"',
             'scheduled_janitor_image          = "<DIGEST_PINNED_PACK_RUNTIME_IMAGE>"',
+        ])
+    iap_enabled = bool((plan.get("iap_proxy") or {}).get("enabled", False))
+    lines.append(f"enable_iap_proxy         = {_hcl_bool(iap_enabled)}")
+    if iap_enabled:
+        lines.extend([
+            'iap_proxy_image          = "<DIGEST_PINNED_CLOUDRUN_IAP_PROXY_IMAGE>"',
+            'iap_proxy_sa_email       = "<FROM_STAGE01:iap_proxy_sa_email>"',
+            'iap_proxy_members        = ["group:<CUSTOMER_OPERATORS_GROUP>@<CUSTOMER_DOMAIN>"]',
+            'iap_authorized_domains   = ["<CUSTOMER_DOMAIN>"]',
         ])
     if probe.get("trusted_img_enforced"):
         lines.append('boot_image                  = "<CORPORATE_GOLDEN_IMAGE>"')

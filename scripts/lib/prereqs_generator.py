@@ -9,6 +9,7 @@ import pathlib
 from typing import Any
 
 from scripts.lib.gcp_org_policies import filter_applicable_org_policies
+from scripts.lib.onboard_roles import PACK_PREFIXES
 from scripts.lib.prereqs_tfvars import (
     default_prefix,
     parse_github_slug,
@@ -109,7 +110,7 @@ def generate_prereqs_plan(
     hub_project_id: str = "", inference_project_id: str = "", sandbox_project_id: str = "",
     region: str = "us-central1", zone: str = "", name_prefix: str = "", create_custom_vpc: bool = True,
     enable_delta_watcher: bool | None = None, enable_scheduled_janitor: bool | None = None,
-    enable_github_wif: bool | None = None,
+    enable_github_wif: bool | None = None, enable_iap_proxy: bool | None = None,
     github_repo: str = "", live_probe: dict[str, Any] | None = None, strict_project_ids: bool = True,
 ) -> dict[str, Any]:
     """Builds a complete least-privilege GCP prerequisite plan from Terraform and a factory profile."""
@@ -126,11 +127,22 @@ def generate_prereqs_plan(
     finops_cfg = profile.get("finops") if isinstance(profile.get("finops"), dict) else {}
     ci_cfg = profile.get("ci") if isinstance(profile.get("ci"), dict) else {}
     mono_cfg = profile.get("monorepo") if isinstance(profile.get("monorepo"), dict) else {}
+    kaizen_cfg = profile.get("kaizen") if isinstance(profile.get("kaizen"), dict) else {}
     git_tier = str(profile.get("git_support_tier") or "native_github")
+    pack_prefix = PACK_PREFIXES.get(pack, pack)
+    default_coord_prefix = (
+        str(mono_cfg.get("agent_prefix") or pack_prefix).strip()
+        if mono_cfg.get("enabled")
+        else pack_prefix
+    )
+    dw_coordinator_agent = str(kaizen_cfg.get("coordinator_agent") or f"{default_coord_prefix}-coordinator").strip()
+    dw_max_issues = int(intake.get("max_concurrent_issues") or 2)
+    dw_scope_label = str(intake.get("scope_label") or "").strip()
 
     using_default_rt_jan = runtime is None and enable_scheduled_janitor is None and not hub_cfg.get("runtime") and finops_cfg.get("scheduled_janitor") is None
     eff_runtime = str(runtime or hub_cfg.get("runtime") or "lite-vm")
     eff_janitor_req = enable_scheduled_janitor if enable_scheduled_janitor is not None else bool(finops_cfg.get("scheduled_janitor", False))
+    eff_iap_proxy = enable_iap_proxy if enable_iap_proxy is not None else bool(hub_cfg.get("enable_iap_proxy", False))
     clean_region, clean_zone = validate_region_and_zone(region, zone)
     eff_prefix = validate_name_prefix(name_prefix) if name_prefix else default_prefix(slug, pack)
     clean_gh_repo = validate_github_repo(github_repo)
@@ -223,6 +235,15 @@ def generate_prereqs_plan(
         "probe_overrides": probe,
         "finops_and_licensing": {"model_garden_partner_opt_in": claude_enabled, "gemini_enterprise_license": enable_sandbox and pack == "adk", "native_token_budgets_guidance": True, "tpm_quota_guidance": True},
         "github_ci": github_ci if flags["enable_github_wif"] else None,
+        "delta_watcher": {
+            "enabled": dw_enabled,
+            "coordinator_agent": dw_coordinator_agent,
+            "max_concurrent_issues": dw_max_issues,
+            "scope_label": dw_scope_label,
+        },
+        "iap_proxy": {
+            "enabled": eff_iap_proxy,
+        },
         "ignored_flags": ignored_flags, "warnings": warnings,
         "all_stage01_variables": sorted(catalog["stage01_variables"].keys()),
         "stage02_required_variables": sorted(k for k, v in stage02_vars.items() if v.get("required")),

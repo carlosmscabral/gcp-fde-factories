@@ -176,9 +176,9 @@ O `gcp-fde-factories` organiza imagens imutáveis (`@sha256:`) em **3 camadas**:
 | Balde do Scanner | Critério | O Que Acontece no `emit` |
 | :--- | :--- | :--- |
 | **`baked_binaries`** | Já incluído na Camada 2 (`python`, `uv`, `pytest`, `git`, `jq`, `curl`; no `adk`: `adk`, `agents-cli`, `a2a-sdk`). | Nada a fazer — nenhum `Dockerfile.customer` é criado. |
-| **`missing_binaries`** | Ausente na Camada 2 e presente nas **12 receitas pinadas** (`poetry`, `ruff`, `mypy`, `node`, `npm`, `pnpm`, `eslint`, `playwright`, `playwright-node`, `go`, `jdk`, `mvn`). | Gera `.factory/Dockerfile.customer` em ordem topológica (ex.: `pnpm` instala `node` antes). |
-| **`heavy_test_binaries`** | Ferramentas pesadas de QA/E2E (`playwright`, `playwright-node`; no `adk`, também `jdk`/`mvn`). | Isola em `.factory/Dockerfile.customer-tester` atribuído apenas a `qa-tester` e `test-engineer`. |
-| **`unsupported_binaries`** | Fora das 12 receitas (ex.: `protoc`, `cargo`, `terraform`). | Registra `GAP-TOOLCHAIN-<BIN>` para receita manual + `toolchain.verify_binaries`. |
+| **`missing_binaries`** | Ausente na Camada 2 e presente nas **13 receitas pinadas** (`poetry`, `ruff`, `mypy`, `node`, `npm`, `pnpm`, `eslint`, `playwright`, `playwright-node`, `playwright-cli`, `go`, `jdk`, `mvn`). | Gera `.factory/Dockerfile.customer` (`ARG BASE_IMAGE` + `FROM ${BASE_IMAGE}`) em ordem topológica (ex.: `pnpm` instala `node` antes; `node` é idempotente). |
+| **`heavy_test_binaries`** | Ferramentas pesadas de QA/E2E (`playwright`, `playwright-node`, `playwright-cli`; no `adk`, também `jdk`/`mvn`). | Isola em `.factory/Dockerfile.customer-tester` (encadeado sobre a imagem core no Stage 03) atribuído apenas a `qa-tester` e `test-engineer` via `routing`. |
+| **`unsupported_binaries`** | Fora das 13 receitas (ex.: `protoc`, `cargo`, `terraform`). | Registra `GAP-TOOLCHAIN-<BIN>` para receita manual + `toolchain.verify_binaries`. |
 
 Exemplo válido sob o **linter fail-closed de 4 regras** (`scripts/lib/dockerfile_linter.py`):
 
@@ -272,7 +272,7 @@ python3 core-gcp-fde/scripts/factory_onboard.py scan \
   --repo ~/loja-pagamentos --pack generic --summary
 ```
 
-Antes de fazer qualquer pergunta, o agente lê os workflows de CI detectados e te mostra a tabela **Brownfield Discovery Sanity Check** (stacks, pins de versão, comandos `lint`/`test`, binários faltantes, `AGENTS.md` existente e eventuais hazards). Se alguma inferência estiver errada, você corrige ali mesmo.
+Antes de fazer qualquer pergunta, o agente lê os workflows de CI detectados e te mostra a tabela **Brownfield Discovery Sanity Check** (ou **Greenfield Target Check** quando `is_greenfield: true`, com `GAP-W0-SCAFFOLD` em vez de ruído brownfield). Se alguma inferência estiver errada, você corrige ali mesmo.
 
 #### Passo 2 — Entrevista `/grill-me` Enxuta (2 Blocos · 8 Perguntas)
 O agente nunca re-pergunta o que já descobriu no CI. Ele conduz 2 blocos curtos:
@@ -280,7 +280,7 @@ O agente nunca re-pergunta o que já descobriu no CI. Ele conduz 2 blocos curtos
   1. Missão em 1 frase + pelo menos 1 não-objetivo explícito + escopo (repo inteiro ou subpasta de monorepo).
   2. Tamanho do time: **`lean` (5 papéis — padrão, mais rápido e barato)** ou `full` (15–16 papéis, mais completo e mais caro).
   3. Invariantes que nenhum PR pode quebrar + 1–3 tarefas iniciais da Wave-1.
-  4. Autonomia (`supervised` ou `standard`), `max_wip` e se quer ligar o External Delta Watcher (`factory:ready`).
+  4. Autonomia (`supervised`: Depth-1 executa direto e Depth-3 pausa em `web.decisions` aguardando aprovação humana; `standard`: `factory:ready` e chat despacham Depth-1 e Depth-3 direto; standby Dia 0 e merge humano seguem ativos em ambos), `max_wip` e se quer ligar o External Delta Watcher (`factory:ready`).
 - **Bloco 2 (Engenharia — 4 perguntas já pré-preenchidas):**
   5. Confirmação dos comandos (`build`, `lint`, `test`, `e2e`) e pontos cegos do Sandbox (ex.: ERP interno atrás de VPN).
   6. Ferramentas extras → precisa de `.factory/Dockerfile.customer`?
@@ -568,7 +568,7 @@ Ao finalizar a análise, `kaizen-2026-12-01` grava **3 entregáveis padronizados
 
 Em seguida, **`@sw-coordinator` encerra (`stop`) o `kaizen-2026-12-01`** e apresenta o resumo no Chat. Nenhuma alteração entra sozinha em produção:
 - **Permissões × Governança GitOps:** embora no Scion `v0.4` o Coordinator (`--role full`) possua tecnicamente `project:template:write` e `project:skill:write` no escopo do projeto (nunca no catálogo global e sem `delete`), na nossa plataforma **toda mudança permanente nasce via no máximo 1 PR focado** com o trailer **`Kaizen-Ref: KZ-2026-12-01-01`** aguardando **aprovação/merge humano**. Assim preservamos o Git como fonte única da verdade (zero drift) e permitimos que o `kaizen_verifier.py` detecte o merge e meça o impacto real automaticamente na noite seguinte.
-- **Regras exclusivas do time sem forkar o pack (`overlay_skills`):** quando o time aprova uma skill específica (ex.: `skills/pix-bacen-rules/SKILL.md`), basta declará-la em `overlay_skills` no `.factory/factory.yaml` e rodar `bootstrap-hub-project.sh overlay-sync` para publicá-la no Hub sem tocar nos packs L1/L2.
+- **Regras exclusivas do time ou por papel sem forkar o pack (`overlay_skills`):** quando o time aprova uma skill específica (ex.: `skills/pix-bacen-rules/SKILL.md` ou `skills/playwright-cli/SKILL.md`), declare-a em `overlay_skills` no `.factory/factory.yaml` — omita `roles` para injeção no projeto inteiro, ou informe `roles: [qa-tester]` para injetar somente nos templates selecionados (`--scope project`, zero vazamento para outros papéis ou projetos; sem teto rígido de 300 linhas, apenas aviso consultivo acima de `500` linhas) — e rode `bootstrap-hub-project.sh overlay-sync`.
 - **E sugerir novos agentes / papéis?** O Kaizen já sugere ativar papéis existentes do pack (`roster.enabled_roles`) ou escalar `reviewer_replicas` (Degrau 2); propor a criação de um **template inédito do zero** fica hoje como recomendação textual no relatório/Artifact para decisão e autoria humana.
 
 ### 7.4 Painel de Bolso & Triage Rápido do Dia 2

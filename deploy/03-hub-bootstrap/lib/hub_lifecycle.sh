@@ -474,10 +474,12 @@ do_apply() {
 
 do_overlay_sync() {
   [[ -n "$TARGET_REPO" ]] || { echo "--repo is required for overlay-sync" >&2; exit 2; }
-  local pack_name repo_cfg pack_skills_json proj_id existing_skills_json count=0
+  local pack_name pack_prefix repo_cfg pack_skills_json disabled_roles_json proj_id existing_skills_json count=0
   pack_name="$(jq -re '.pack' "$KIT_DIR/manifest.json")"
+  pack_prefix="$(jq -re '.pack_prefix // .pack' "$KIT_DIR/manifest.json")"
   pack_skills_json="$(jq -c '[.skills[].name]' "$KIT_DIR/manifest.json")"
   repo_cfg="$(parse_repo_cfg "$pack_name")"
+  disabled_roles_json="$(jq -c '.roster.disabled_roles // []' <<< "$repo_cfg")"
 
   # Scion v0.4 requires the Hub project UUID in project-scoped skill URIs:
   # skill://scion/project/<project_id>/<name>@<version> (HC-03 F2).
@@ -491,14 +493,22 @@ do_overlay_sync() {
   fi
   existing_skills_json="$(scion --format json project skills list "${ov_proj_flags[@]}" --hub "$HUB_URL" 2>/dev/null || echo '[]')"
 
-  while IFS=$'\t' read -r rel_dir sver; do
+  local role_map_dir role_map_tsv
+  role_map_dir="$(mktemp -d)"
+  TMP_CLEANUP_DIRS+=("$role_map_dir")
+  role_map_tsv="${role_map_dir}/role_uris.tsv"
+  : > "$role_map_tsv"
+
+  while IFS=$'\t' read -r rel_dir sver roles_json; do
     [[ -n "$rel_dir" ]] || continue
     local sdir="$TARGET_REPO/$rel_dir"
     [[ -d "$sdir" ]] || { echo "Missing declared overlay skill directory: $sdir" >&2; exit 1; }
     python3 "$SCRIPT_DIR/parse_hub_project.py" \
       --check-overlay-skill "$sdir" \
-      --pack-skills-json "$pack_skills_json"
-    local sname uri
+      --pack-skills-json "$pack_skills_json" \
+      --roles-json "${roles_json:-[]}" \
+      --pack "$pack_name"
+    local sname uri role_count
     sname="$(basename "$sdir")"
     if [[ -n "$proj_id" ]]; then
       uri="skill://scion/project/${proj_id}/${sname}@${sver}"
@@ -510,13 +520,62 @@ do_overlay_sync() {
     else
       scion skills publish "$sdir" --scope project --version "$sver" "${ov_proj_flags[@]}" --hub "$HUB_URL"
     fi
-    if ! jq -e --arg u "$uri" --arg n "$sname" '(if type == "array" then . else (.entries // .skills // .items // []) end) | any((.skillUri? // .uri? // "") == $u or (.skillName? // .name? // "") == $n)' <<< "$existing_skills_json" >/dev/null 2>&1; then
-      scion project skills add "$uri" "${ov_proj_flags[@]}" --hub "$HUB_URL"
+    role_count="$(jq 'length' <<< "${roles_json:-[]}")"
+    if [[ "$role_count" -eq 0 ]]; then
+      if ! jq -e --arg u "$uri" --arg n "$sname" '(if type == "array" then . else (.entries // .skills // .items // []) end) | any((.skillUri? // .uri? // "") == $u or (.skillName? // .name? // "") == $n)' <<< "$existing_skills_json" >/dev/null 2>&1; then
+        scion project skills add "$uri" "${ov_proj_flags[@]}" --hub "$HUB_URL"
+      else
+        echo "SKIP overlay attach: ${uri} already attached."
+      fi
     else
-      echo "SKIP overlay attach: ${uri} already attached."
+      # Role-scoped overlay skills stay out of project-wide injection and bind only to matching templates (--scope project).
+      local target_role
+      while IFS= read -r target_role; do
+        [[ -n "$target_role" ]] || continue
+        printf '%s\t%s\n' "$target_role" "$uri" >> "$role_map_tsv"
+      done < <(jq -r '.[]' <<< "$roles_json")
     fi
     count=$((count + 1))
-  done < <(jq -r '.overlay_skills[] | [.dir, .version] | @tsv' <<< "$repo_cfg")
+  done < <(jq -r '.overlay_skills[] | [.dir, .version, ((.roles // []) | tojson)] | @tsv' <<< "$repo_cfg")
+
+  if [[ -s "$role_map_tsv" ]]; then
+    local target_role uris_json tname is_disabled staged_tpl
+    while IFS=$'\t' read -r target_role uris_json; do
+      [[ -n "$target_role" ]] || continue
+      if [[ "$target_role" == "${pack_prefix}-"* ]]; then
+        tname="$target_role"
+      else
+        tname="${pack_prefix}-${target_role}"
+      fi
+      is_disabled="$(jq -r --arg full "$tname" --arg short "$target_role" 'index($full) != null or index($short) != null' <<< "$disabled_roles_json")"
+      if [[ "$is_disabled" == "true" ]]; then
+        echo "SKIP role-scoped overlay sync (disabled in roster): $tname"
+        continue
+      fi
+      if [[ ! -d "$KIT_DIR/templates/$tname" ]]; then
+        echo "WARNING: Role-scoped overlay target template '$tname' not found in Release Kit; skipping." >&2
+        continue
+      fi
+      staged_tpl="${role_map_dir}/templates/${tname}"
+      python3 "$SCRIPT_DIR/parse_hub_project.py" \
+        --inject-template-src "$KIT_DIR/templates/$tname" \
+        --inject-template-dst "$staged_tpl" \
+        --extra-skill-uris-json "$uris_json"
+      scion templates sync "$staged_tpl" --name "$tname" --scope project "${PROJ_FLAGS[@]}" --hub "$HUB_URL"
+      echo "ATTACHED ROLE-SCOPED OVERLAY SKILLS: ${tname} <- ${uris_json}"
+    done < <(python3 - "$role_map_tsv" <<'PYEOF'
+import collections, json, sys
+by_role = collections.defaultdict(list)
+with open(sys.argv[1], encoding="utf-8") as fh:
+    for line in fh:
+        parts = line.rstrip("\n").split("\t")
+        if len(parts) == 2 and parts[1] not in by_role[parts[0]]:
+            by_role[parts[0]].append(parts[1])
+for role, uris in sorted(by_role.items()):
+    print(f"{role}\t{json.dumps(uris)}")
+PYEOF
+    )
+  fi
 
   echo "OVERLAY SYNC COMPLETE (skills_synced=$count)."
 }

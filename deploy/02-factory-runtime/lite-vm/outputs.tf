@@ -40,3 +40,13 @@ output "scheduled_janitor_scheduler_job" {
   description = "Cloud Scheduler job name invoking the hourly Sandbox Janitor Cloud Run Job when enabled."
   value       = var.enable_scheduled_janitor ? google_cloud_scheduler_job.sandbox_janitor_hourly[0].name : null
 }
+
+output "iap_proxy_service_uri" {
+  description = "HTTPS URI of the IAP-protected Cloud Run Web UI proxy when enable_iap_proxy is true."
+  value       = var.enable_iap_proxy ? google_cloud_run_v2_service.iap_proxy[0].uri : null
+}
+
+output "iap_proxy_audience" {
+  description = "Deterministic Cloud Run IAP JWT audience configured in Scion Hub server.auth.proxy.iap.audience when enable_iap_proxy is true."
+  value       = var.enable_iap_proxy ? "/projects/${data.google_project.hub[0].number}/locations/${var.region}/services/${var.name_prefix}-iap-proxy" : null
+}

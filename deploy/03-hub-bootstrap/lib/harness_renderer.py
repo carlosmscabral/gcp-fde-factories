@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import pathlib
 import re
+import shutil
 import sys
 from typing import Any
 
@@ -19,7 +20,8 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 ZERO_DIGEST = "@sha256:" + ("0" * 64)
-MAX_OVERLAY_SKILL_LINES = 300
+ADVISORY_OVERLAY_SKILL_LINES = 500
+MAX_OVERLAY_SKILL_LINES = ADVISORY_OVERLAY_SKILL_LINES
 
 def _assert_real_container_image(image_ref: str, src_path: pathlib.Path) -> None:
     """Fails closed when a harness-config image still holds a placeholder or zero digest."""
@@ -108,20 +110,63 @@ def render_harness_config(
     dst_yaml.write_text(yaml.safe_dump(data, sort_keys=False, width=120), encoding="utf-8")
 
 
-def check_overlay_skill(skill_dir: pathlib.Path, pack_skill_names: set[str]) -> None:
-    """Verifies an overlay skill directory has SKILL.md <= 300 lines and zero pack name collision."""
-    skill_md = skill_dir / "SKILL.md"
-    if not skill_md.is_file():
-        raise ValueError(f"Overlay skill missing SKILL.md: {skill_dir}")
-    sname = skill_dir.name
-    if sname in pack_skill_names:
-        raise ValueError(f"Overlay skill '{sname}' collides with an installed pack skill name.")
-    text = skill_md.read_text(encoding="utf-8")
-    lines = len(text.splitlines())
-    if lines > MAX_OVERLAY_SKILL_LINES:
-        raise ValueError(f"Overlay skill '{sname}' has {lines} lines (budget max: {MAX_OVERLAY_SKILL_LINES}).")
-    if re.search(r"(?:^|\s)gh://", text):
-        raise ValueError(f"Overlay skill '{sname}' contains a forbidden floating gh:// URI.")
+def check_overlay_skill(
+    skill_dir: pathlib.Path,
+    pack_skill_names: set[str],
+    *,
+    declared_roles: list[str] | None = None,
+    pack: str = "",
+) -> list[str]:
+    """Validates an overlay skill directory using the shared onboard_validator contract.
+
+    Raises ValueError on structural or safety errors and returns advisory warnings
+    (for example when SKILL.md exceeds 500 lines) without blocking Stage 03 apply.
+    """
+    for base in (SCRIPT_DIR.parent, REPO_ROOT, pathlib.Path("/opt/gcp-fde")):
+        if (base / "scripts" / "lib" / "onboard_validator.py").is_file() and str(base) not in sys.path:
+            sys.path.insert(0, str(base))
+    from scripts.lib.onboard_validator import validate_overlay_skill_dir
+
+    errors, warnings = validate_overlay_skill_dir(
+        skill_dir,
+        pack_skill_names,
+        declared_roles=declared_roles,
+        pack=pack,
+    )
+    if errors:
+        raise ValueError(" | ".join(errors))
+    return warnings
+
+
+def inject_template_overlay_skills(
+    src_tpl_dir: pathlib.Path,
+    dst_tpl_dir: pathlib.Path,
+    extra_skill_uris: list[str],
+) -> None:
+    """Stages a copy of a Release Kit template with project-scoped overlay skill URIs appended.
+
+    Leaves the source Release Kit directory untouched so repeated runs and sibling projects
+    never leak role-scoped overlay skills across Hub projects.
+    """
+    if dst_tpl_dir.exists():
+        shutil.rmtree(dst_tpl_dir)
+    shutil.copytree(src_tpl_dir, dst_tpl_dir)
+    agent_yaml_path = dst_tpl_dir / "scion-agent.yaml"
+    data = yaml.safe_load(agent_yaml_path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError(f"Expected YAML mapping in {agent_yaml_path}")
+    existing_skills = list(data.get("skills") or [])
+    seen_uris = {
+        str(item.get("uri") if isinstance(item, dict) else item)
+        for item in existing_skills
+    }
+    for uri in extra_skill_uris:
+        clean_uri = str(uri or "").strip()
+        if clean_uri and clean_uri not in seen_uris:
+            existing_skills.append({"uri": clean_uri})
+            seen_uris.add(clean_uri)
+    data["skills"] = existing_skills
+    agent_yaml_path.write_text(yaml.safe_dump(data, sort_keys=False, width=120), encoding="utf-8")
 
 
 def _lint_dockerfile_cli(dockerfile_path: pathlib.Path, verify_binaries_json: str) -> int:

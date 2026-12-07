@@ -24,7 +24,7 @@ from scripts.lib.onboard_security import detect_hooks_and_ai_divergence
 from scripts.lib.onboard_stack_detectors import detect_extended_signals
 from scripts.lib.onboard_tier_a import scan_tier_a_signals
 
-HEAVY_TEST_BINARIES = {"playwright", "playwright-node"}
+HEAVY_TEST_BINARIES = {"playwright", "playwright-node", "playwright-cli"}
 SUPPORTED_RECIPE_BINARIES = frozenset(INSTALL_RECIPES.keys())
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent.parent
 
@@ -85,9 +85,29 @@ def scan_repository_facts(
         git_ci["ci_platform"] = "jenkins"
         git_ci["workflows"] = sorted(set(git_ci.get("workflows") or []) | {"Jenkinsfile"})
 
+    # Merge extended monorepo layouts (5 canonical layouts from Tier-A) with legacy ext monorepo object.
+    monorepo = {
+        "detected": bool(tier_a["monorepo"]["detected"] or ext["monorepo"]["detected"]),
+        "tool": tier_a["monorepo"]["tool"] or ext["monorepo"]["tool"],
+        "layouts": tier_a["monorepo"]["layouts"],
+        "candidates": sorted(set(tier_a["monorepo"]["candidates"]) | set(ext["monorepo"]["candidates"]))[:25],
+    }
+
+    is_greenfield = (
+        not merged_stacks
+        and not git_ci.get("workflows")
+        and not merged_binaries
+        and not monorepo["detected"]
+    )
     knowledge = detect_knowledge_sources(repo)
     untrusted_hooks, ai_divergence, advisory_findings = detect_hooks_and_ai_divergence(repo)
-    gaps = detect_modernization_gaps(repo, git_ci, untrusted_hooks=untrusted_hooks, ai_divergence=ai_divergence)
+    gaps = detect_modernization_gaps(
+        repo,
+        git_ci,
+        untrusted_hooks=untrusted_hooks,
+        ai_divergence=ai_divergence,
+        is_greenfield=is_greenfield,
+    )
 
     if tier_a["skill_collisions"]:
         advisory_findings.append({
@@ -114,14 +134,6 @@ def scan_repository_facts(
                 "Scion clones HTTPS via project GITHUB_TOKEN secret; PR automation and Delta Watcher run in best-effort mode."
             ),
         })
-
-    # Merge extended monorepo layouts (5 canonical layouts from Tier-A) with legacy ext monorepo object.
-    monorepo = {
-        "detected": bool(tier_a["monorepo"]["detected"] or ext["monorepo"]["detected"]),
-        "tool": tier_a["monorepo"]["tool"] or ext["monorepo"]["tool"],
-        "layouts": tier_a["monorepo"]["layouts"],
-        "candidates": sorted(set(tier_a["monorepo"]["candidates"]) | set(ext["monorepo"]["candidates"]))[:25],
-    }
 
     pack_rec = recommend_pack({"stacks": merged_stacks})
     chosen_pack = pack or pack_rec["pack"]
@@ -153,6 +165,7 @@ def scan_repository_facts(
 
     facts: dict[str, Any] = {
         "repo_path": str(repo),
+        "is_greenfield": is_greenfield,
         "stacks": merged_stacks,
         "runtime_versions": merged_versions,
         "detected_binaries": merged_binaries,

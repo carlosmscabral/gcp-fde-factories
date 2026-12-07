@@ -547,3 +547,112 @@ def test_post_hub_doctor_producer_consumer_contract_with_all_optional_stage01_ou
     ):
         assert req_key in by_name, f"Missing expected post-hub check: {req_key}"
         assert by_name[req_key]["status"] == "pass", f"{req_key} failed: {by_name[req_key]}"
+
+
+@pytest.mark.regression("DOGFOOD-01")
+def test_dogfood_prereqs_prefix_delta_watcher_iap_proxy_and_l0_doctor_parity(tmp_path: pathlib.Path) -> None:
+    """Locks DOGFOOD-01: hyphen-boundary prefix, Delta Watcher coordinator/cap tfvars, IAP proxy toggle, and L0 doctor parity (Q05-F1)."""
+    from scripts.lib.prereqs_tfvars import render_stage02_tfvars
+
+    assert default_prefix("jogo-de-navinha-2-0", "generic") == "jogo-de"
+    assert default_prefix("payments-api-gateway", "generic") == "payments-api"
+    assert default_prefix("a", "adk") == "adk-fac"
+
+    profile = {
+        "schema_version": "2",
+        "slug": "navinha-app",
+        "pack": "generic",
+        "mode": "sandbox-direct",
+        "deploy_target": "cloud-run",
+        "diversity_profile": "cross-model",
+        "existing_hub": False,
+        "kaizen": {"enabled": True, "coordinator_agent": "sw-coordinator"},
+        "intake": {"enabled": True, "provider": "github", "max_concurrent_issues": 3, "scope_label": "team:arcade"},
+        "hub": {"enable_iap_proxy": True},
+    }
+    plan_on = generate_prereqs_plan(
+        REPO_ROOT,
+        profile,
+        topology="1-project",
+        hub_project_id="ephem-hub-01",
+        github_repo="acme/navinha",
+    )
+    s02_on = render_stage02_tfvars(plan_on)
+    assert 'delta_watcher_coordinator_agent = "sw-coordinator"' in s02_on
+    assert "delta_watcher_max_concurrent_issues = 3" in s02_on
+    assert 'delta_watcher_scope_label      = "team:arcade"' in s02_on
+    assert "enable_iap_proxy         = true" in s02_on
+    assert 'iap_proxy_sa_email       = "<FROM_STAGE01:iap_proxy_sa_email>"' in s02_on
+
+    plan_off = generate_prereqs_plan(
+        REPO_ROOT,
+        {**profile, "hub": {"enable_iap_proxy": False}},
+        topology="1-project",
+        hub_project_id="ephem-hub-01",
+        github_repo="acme/navinha",
+    )
+    s02_off = render_stage02_tfvars(plan_off)
+    assert "enable_iap_proxy         = false" in s02_off
+    assert "iap_proxy_sa_email" not in s02_off
+
+    # L0 producer-to-consumer parity: realistic Stage 01 landing-zone-outputs.json through run_doctor without mocking check_iam_inventory.
+    prefix = plan_on["identity"]["name_prefix"]
+    lz_path = tmp_path / "landing-zone-outputs.json"
+    prof_path = tmp_path / "factory.yaml"
+    prof_path.write_text(json.dumps(profile), encoding="utf-8")
+    lz_payload = {
+        "hub_project_id": {"value": "ephem-hub-01"},
+        "inference_project_id": {"value": "ephem-hub-01"},
+        "sandbox_project_id": {"value": "ephem-hub-01"},
+        "name_prefix": {"value": prefix},
+        "iap_proxy_sa_email": {"value": f"{prefix}-iap@ephem-hub-01.iam.gserviceaccount.com"},
+        "github_wif_provider_name": {"value": "projects/123/locations/global/workloadIdentityPools/p/providers/g"},
+    }
+    lz_path.write_text(json.dumps(lz_payload), encoding="utf-8")
+
+    expected_apis = sorted({a for lst in plan_on["apis_by_project"].values() for a in lst})
+    expected_sas = [
+        f"{sa['account_id'].replace('${var.name_prefix}', prefix)}@ephem-hub-01.iam.gserviceaccount.com"
+        for sa in plan_on["service_accounts"]
+    ]
+    expected_roles = [f"projects/ephem-hub-01/roles/{r['role_id']}" for r in plan_on["custom_roles"]]
+    fake_scion = create_fake_scion(tmp_path / "bin")
+
+    def fake_run(cmd: list[str]) -> tuple[int, str, str]:
+        if pathlib.Path(cmd[0]).name == "scion":
+            return 0, "scion v0.4.0-preview.5\n", ""
+        if "auth" in cmd and "list" in cmd:
+            return 0, "ops@example.com\n", ""
+        if "services" in cmd and "list" in cmd:
+            return 0, "\n".join(expected_apis) + "\n", ""
+        if "service-accounts" in cmd and "list" in cmd:
+            return 0, "\n".join(expected_sas) + "\n", ""
+        if "roles" in cmd and "list" in cmd:
+            return 0, "\n".join(expected_roles) + "\n", ""
+        return 0, "", ""
+
+    report_ok = run_doctor(
+        REPO_ROOT,
+        mode="post-hub",
+        landing_zone_path=lz_path,
+        profile_path=prof_path,
+        scion_bin=str(fake_scion),
+        run_fn=fake_run,
+    )
+    by_name = {c["name"]: c for c in report_ok["checks"]}
+    assert by_name["post_hub_iap_proxy_sa"]["status"] == "pass"
+    assert by_name["post_hub_sas:ephem-hub-01"]["status"] == "pass"
+
+    lz_missing = dict(lz_payload)
+    lz_missing.pop("iap_proxy_sa_email")
+    lz_path.write_text(json.dumps(lz_missing), encoding="utf-8")
+    report_miss = run_doctor(
+        REPO_ROOT,
+        mode="post-hub",
+        landing_zone_path=lz_path,
+        profile_path=prof_path,
+        scion_bin=str(fake_scion),
+        run_fn=fake_run,
+    )
+    miss_by_name = {c["name"]: c for c in report_miss["checks"]}
+    assert miss_by_name["post_hub_iap_proxy_sa"]["status"] == "fail"

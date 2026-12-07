@@ -17,12 +17,14 @@ import yaml
 from scripts.lib.dockerfile_recipes import validate_customer_dockerfile
 from scripts.lib.io_utils import assert_no_symlink_escape, assert_read_path_inside_repo
 from scripts.lib.model_routing import validate_factory_routing
-from scripts.lib.onboard_roles import PACK_PREFIXES
+from scripts.lib.onboard_roles import PACK_PREFIXES, normalize_overlay_role, valid_roles_for_pack
 from scripts.lib.onboard_tier_a import scan_tier_a_signals
 from scripts.lib.schema_validator import validate_against_schema
 
 AGENTS_MD_MAX_BYTES = 6144
 FACTORY_BLOCK_MAX_BYTES = 2048
+ADVISORY_OVERLAY_SKILL_LINES = 500
+_FRONTMATTER_RE = re.compile(r"^---\s*\n(.*?)\n---\s*(?:\n|$)", re.DOTALL)
 FORBIDDEN_PROVENANCE_TOKENS = frozenset({
     "llm",
     "ai",
@@ -47,6 +49,91 @@ FACTORY_BLOCK_RE = re.compile(
     r"<!-- gcp-fde-factory(?::[a-z0-9-]+)?:start -->.*?<!-- gcp-fde-factory(?::[a-z0-9-]+)?:end -->",
     re.DOTALL,
 )
+
+
+def _load_pack_skill_names(pack: str) -> set[str]:
+    """Reads installed pack skill names from packs/<pack>/pack.yaml when present on disk."""
+    if not pack:
+        return set()
+    parents = pathlib.Path(__file__).resolve().parents
+    repo_root = parents[2] if len(parents) > 2 else parents[-1]
+    manifest = repo_root / "packs" / pack / "pack.yaml"
+    if not manifest.is_file():
+        return set()
+    try:
+        raw = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError):
+        return set()
+    if not isinstance(raw, dict):
+        return set()
+    return {
+        str(item["name"])
+        for item in (raw.get("project_skills") or [])
+        if isinstance(item, dict) and item.get("name")
+    }
+
+
+def validate_overlay_skill_dir(
+    skill_dir: pathlib.Path,
+    pack_skill_names: set[str],
+    *,
+    declared_roles: list[str] | None = None,
+    valid_roles: set[str] | frozenset[str] | None = None,
+    disabled_roles: set[str] | frozenset[str] | None = None,
+    pack: str = "",
+) -> tuple[list[str], list[str]]:
+    """Validates an overlay skill directory for both Shift-Left validate and Stage 03 apply.
+
+    Fails closed on missing SKILL.md, pack skill name collision, YAML frontmatter `name`
+    mismatching the directory basename, floating `gh://` URIs, or unknown target roles.
+    Emits advisory warnings when SKILL.md exceeds 500 lines or targets a disabled role.
+    """
+    errors: list[str] = []
+    warnings: list[str] = []
+    skill_md = skill_dir / "SKILL.md"
+    if not skill_md.is_file():
+        return [f"Overlay skill missing SKILL.md: {skill_dir}"], warnings
+    sname = skill_dir.name
+    if sname in pack_skill_names:
+        errors.append(f"Overlay skill '{sname}' collides with an installed pack skill name.")
+    text = skill_md.read_text(encoding="utf-8")
+    fm_match = _FRONTMATTER_RE.match(text)
+    if fm_match:
+        try:
+            fm = yaml.safe_load(fm_match.group(1))
+        except yaml.YAMLError as exc:
+            errors.append(f"Overlay skill '{sname}' has invalid YAML frontmatter: {exc}")
+            fm = None
+        if isinstance(fm, dict) and fm.get("name") is not None:
+            fm_name = str(fm["name"]).strip()
+            if fm_name and fm_name != sname:
+                errors.append(
+                    f"Overlay skill '{sname}' frontmatter name '{fm_name}' does not match directory name '{sname}'."
+                )
+    if re.search(r"(?:^|\s)gh://", text):
+        errors.append(f"Overlay skill '{sname}' contains a forbidden floating gh:// URI.")
+    line_count = len(text.splitlines())
+    if line_count > ADVISORY_OVERLAY_SKILL_LINES:
+        warnings.append(
+            f"Overlay skill '{sname}' has {line_count} lines (advisory guideline: <= {ADVISORY_OVERLAY_SKILL_LINES}; keep detailed references in sibling files)."
+        )
+    if declared_roles:
+        effective_valid = valid_roles if valid_roles is not None else (valid_roles_for_pack(pack) if pack else None)
+        norm_disabled = {
+            normalize_overlay_role(r, pack) if pack else str(r).strip()
+            for r in (disabled_roles or set())
+        }
+        for raw_r in declared_roles:
+            norm_r = normalize_overlay_role(raw_r, pack) if pack else str(raw_r).strip()
+            if effective_valid is not None and norm_r not in effective_valid:
+                errors.append(
+                    f"Overlay skill '{sname}' targets unknown role '{raw_r}' for pack '{pack or 'unknown'}'."
+                )
+            elif norm_r in norm_disabled:
+                warnings.append(
+                    f"Overlay skill '{sname}' targets role '{norm_r}' which is currently in roster.disabled_roles."
+                )
+    return errors, warnings
 
 
 def validate_confirmed_by(profile: dict[str, Any]) -> list[str]:
@@ -218,7 +305,10 @@ def _validate_single_config(
                 errors.append(f"Wave task '{tid}' references unknown requirement ID '{ref}'.")
 
     tc = raw.get("toolchain") if isinstance(raw.get("toolchain"), dict) else {}
-    for df_key, bins in (("dockerfile", list(tc.get("verify_binaries") or [])), ("tester_dockerfile", [])):
+    for df_key, bins in (
+        ("dockerfile", list(tc.get("verify_binaries") or [])),
+        ("tester_dockerfile", list(tc.get("tester_verify_binaries") or [])),
+    ):
         df_rel = tc.get(df_key)
         if not df_rel:
             continue
@@ -231,6 +321,32 @@ def _validate_single_config(
         if not df_rep["ok"]:
             errors.extend(df_rep["structural_errors"])
             errors.extend(f"[{f['code']}] {f['message']}" for f in df_rep["advisory_findings"])
+
+    pack = str(raw.get("pack") or "")
+    pack_skill_names = _load_pack_skill_names(pack)
+    roster = raw.get("roster") if isinstance(raw.get("roster"), dict) else {}
+    disabled_roles = {
+        str(d["role"] if isinstance(d, dict) else d)
+        for d in (roster.get("disabled_roles") or [])
+    }
+    for ov in raw.get("overlay_skills") or []:
+        if not isinstance(ov, dict) or not ov.get("dir"):
+            continue
+        try:
+            ov_dir = assert_read_path_inside_repo(repo, repo / str(ov["dir"]))
+        except ValueError as exc:
+            errors.append(str(exc))
+            continue
+        ov_roles = [str(r) for r in (ov.get("roles") or []) if str(r).strip()]
+        ov_errs, ov_warns = validate_overlay_skill_dir(
+            ov_dir,
+            pack_skill_names,
+            declared_roles=ov_roles or None,
+            disabled_roles=disabled_roles,
+            pack=pack,
+        )
+        errors.extend(ov_errs)
+        warnings.extend(ov_warns)
 
     return ver, errors, warnings
 

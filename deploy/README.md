@@ -69,6 +69,14 @@ Stage 03 distinguishes clearly between two container classes so CI stays fast an
 | `staging_bucket_kms_key_name` / `delta_watcher_bucket_kms_key_name` | `""` | Optional Cloud KMS CryptoKey resource names for CMEK encryption when `constraints/gcp.restrictNonCmekServices` is enforced |
 | `enable_vpc_flow_logs` / `enable_nat_logging` | `false` | Enables VPC Flow Logs on the custom Hub subnet and Cloud NAT error logging |
 
+### Stage 02 Optional Cloud Run IAP Proxy (`deploy/02-factory-runtime/lite-vm/iap_proxy.tf`)
+
+To expose the Scion Hub Web UI over HTTPS without opening SSH tunnels or adding a public IP to the Hub VM, build the pinned upstream `GoogleCloudPlatform/scion` `extras/cloudrun-iap-proxy` image into your Hub Artifact Registry and enable `enable_iap_proxy = true` in Stage 02 (`lite-vm`):
+
+- Uses native Cloud Run IAP (`iap_enabled = true`, `launch_stage = "BETA"`) over Direct VPC Egress to `http://<hub_internal_ip>:8080`, granting `roles/run.invoker` exclusively to `service-<HUB_NUM>@gcp-sa-iap.iam.gserviceaccount.com` (**zero `allUsers` window**, compliant with `constraints/iam.allowedPolicyMemberDomains`).
+- Binds `roles/iap.httpsResourceAccessor` strictly to `iap_proxy_members` (`user:`, `group:`, `serviceAccount:`, or `domain:`) and configures `server.auth` (`mode: proxy`, `provider: iap`, deterministic `iap.audience`) inside `cloud-init.tftpl`.
+- Uses the zero-project-role `iap_proxy_sa_email` already provisioned by Stage 01 and `fde-factory prereqs --enable-iap-proxy`.
+
 ---
 
 ## 4. Stage 03 Canonical Execution Sequence

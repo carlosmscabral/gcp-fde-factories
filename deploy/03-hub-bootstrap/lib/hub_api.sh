@@ -141,13 +141,14 @@ resolve_project_id() {
       echo "ERROR: Failed to query Hub projects while resolving --project '${PROJECT_SLUG}' (refusing fallback to inherited SCION_HUB_PROJECT_ID)." >&2
       return 1
     fi
-    matches="$(jq -c --arg s "$PROJECT_SLUG" '[.[] | select((.slug // "") == $s)]' <<< "$all_projs")"
+    # Match either exact project slug or exact Hub project UUID so operators can pass either to --project.
+    matches="$(jq -c --arg s "$PROJECT_SLUG" '[.[] | select((.slug // "") == $s or (.id // "") == $s)]' <<< "$all_projs")"
     mcount="$(jq 'length' <<< "$matches")"
     if [[ "$mcount" -gt 1 ]]; then
-      echo "ERROR: Hub returned ${mcount} ambiguous projects matching slug '${PROJECT_SLUG}'." >&2
+      echo "ERROR: Hub returned ${mcount} ambiguous projects matching '${PROJECT_SLUG}'." >&2
       return 1
     elif [[ "$mcount" -eq 0 ]]; then
-      echo "ERROR: Project slug '${PROJECT_SLUG}' was not found on Hub (refusing fallback to inherited SCION_HUB_PROJECT_ID)." >&2
+      echo "ERROR: Project '${PROJECT_SLUG}' was not found on Hub (refusing fallback to inherited SCION_HUB_PROJECT_ID)." >&2
       return 1
     fi
     slug_pid="$(jq -r '.[0].id // empty' <<< "$matches")"
@@ -288,8 +289,8 @@ ensure_remote_hub_project() {
   fi
 
   projects_json="$(fetch_all_hub_projects)" || exit 1
-  # Match strictly on exact slug only, preventing monorepo sibling or foreign-project hijacking (H2).
-  matches_json="$(jq -c --arg s "$slug" '[.[] | select((.slug // "") == $s)]' <<< "$projects_json")"
+  # Match strictly on exact slug or exact UUID, preventing monorepo sibling or foreign-project hijacking (H2).
+  matches_json="$(jq -c --arg s "$slug" '[.[] | select((.slug // "") == $s or (.id // "") == $s)]' <<< "$projects_json")"
   match_count="$(jq 'length' <<< "$matches_json")"
 
   if [[ "$match_count" -gt 1 ]]; then

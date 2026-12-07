@@ -6,6 +6,7 @@ import pathlib
 import subprocess
 import sys
 
+import pytest
 import yaml
 
 from scripts.lib.onboard_emitter import emit_layer3_overlay
@@ -532,3 +533,130 @@ def test_wave2_adversarial_hardening_regressions(tmp_path: pathlib.Path) -> None
     assert any("Duplicate monorepo.agent_prefix" in e for e in v_dup["errors"])
     assert any("Duplicate kaizen.coordinator_agent" in e for e in v_dup["errors"])
     assert any("Duplicate overlay_skills dir" in e for e in v_dup["errors"])
+
+
+@pytest.mark.regression("DOGFOOD-01")
+def test_dogfood_greenfield_scan_emit_routing_and_overlay_role_parity(tmp_path: pathlib.Path) -> None:
+    """Locks DOGFOOD-01: greenfield flow, Trixie Playwright/idempotent node recipes, routing harness_config, autonomy, and overlay_skills[*].roles."""
+    repo = tmp_path / "space-shooter-2-0"
+    (repo / ".git").mkdir(parents=True)
+    (repo / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    (repo / ".git" / "config").write_text(
+        '[remote "origin"]\n\turl = https://github.com/example-org/space-shooter-2-0.git\n',
+        encoding="utf-8",
+    )
+
+    scan = scan_repository_facts(repo, pack="generic", roster_preset="lean")
+    assert scan["is_greenfield"] is True
+    gap_ids = {g["id"] for g in scan["modernization_gaps"]}
+    assert "GAP-W0-SCAFFOLD" in gap_ids
+    assert "GAP-EVALS" not in gap_ids and "GAP-CODEOWNERS" not in gap_ids
+    gf_md = render_scan_sanity_check_markdown(scan)
+    assert gf_md.startswith("# Greenfield Target Check")
+    assert "PO / Tech Lead Greenfield Check" in gf_md
+
+    draft = build_draft_profile(scan, pack="generic", roster_preset="lean", schema_version="2")
+    draft.update({
+        "confirmed_by": "Ana Silva",
+        "mission": "Build a deterministic canvas arcade shooter with Playwright E2E checks.",
+        "non_goals": ["No backend multiplayer server."],
+        "git_flow": {**draft["git_flow"], "ci_platform": "github-actions"},
+        "commands": {"build": "npm run build", "lint": "npm run lint", "test": "npm test", "e2e": "npx playwright test"},
+        "missing_binaries": ["node"],
+        "heavy_test_binaries": ["playwright-cli"],
+        "toolchain": {
+            "dockerfile": ".factory/Dockerfile.customer",
+            "tester_dockerfile": ".factory/Dockerfile.customer-tester",
+            "verify_binaries": ["node --version", "npm --version"],
+            "tester_verify_binaries": ["playwright-cli --version"],
+            "pinned_image": None,
+        },
+        "roster": {
+            "preset": "full",
+            "enabled_roles": ["coordinator", "developer", "code-reviewer", "security-auditor", "test-engineer", "qa-tester"],
+            "disabled_roles": ["web-builder"],
+            "max_wip": 3,
+            "reviewer_replicas": 1,
+        },
+        "overlay_skills": [
+            {"dir": "skills/playwright-cli", "version": "1.0.0", "roles": ["qa-tester"]},
+        ],
+    })
+
+    # Seed a 497-line vetted external skill (above old 300-line cap, below 500-line advisory).
+    pw_skill = repo / "skills" / "playwright-cli"
+    pw_skill.mkdir(parents=True)
+    pw_lines = ["---", "name: playwright-cli", "description: Headless browser verification.", "---", "# Playwright CLI"]
+    pw_lines.extend(f"- rule {idx}" for idx in range(492))
+    (pw_skill / "SKILL.md").write_text("\n".join(pw_lines) + "\n", encoding="utf-8")
+
+    # Even with pre-filled default dockerfile paths, emit generates both Dockerfiles, CLAUDE.md, .gitignore, and verdict gate.
+    res = emit_layer3_overlay(repo, draft, PINNED_IMG, PROFILE_SCHEMA)
+    assert ".factory/Dockerfile.customer" in res["emitted_files"]
+    assert ".factory/Dockerfile.customer-tester" in res["emitted_files"]
+    assert "CLAUDE.md" in res["emitted_files"]
+    assert ".github/workflows/generic-verdict-gate.yml" in res["emitted_files"]
+    assert (repo / "CLAUDE.md").read_text(encoding="utf-8") == "@AGENTS.md\n"
+    gi_txt = (repo / ".gitignore").read_text(encoding="utf-8")
+    assert ".scion/agents/" in gi_txt and ".scion/harness-configs/" in gi_txt
+
+    core_df = (repo / ".factory" / "Dockerfile.customer").read_text(encoding="utf-8")
+    assert f"ARG BASE_IMAGE={PINNED_IMG}" in core_df
+    assert "FROM ${BASE_IMAGE}" in core_df
+    assert "command -v node" in core_df
+
+    tester_df = (repo / ".factory" / "Dockerfile.customer-tester").read_text(encoding="utf-8")
+    assert f"ARG BASE_IMAGE={PINNED_IMG}" in tester_df
+    assert "FROM ${BASE_IMAGE}" in tester_df
+    assert "@playwright/test@1.65.2" in tester_df
+    assert "@playwright/cli@0.1.25" in tester_df
+    assert "libgl1" in tester_df
+
+    brief_txt = (repo / ".factory" / "coordinator-bootstrap-brief.md").read_text(encoding="utf-8")
+    assert "Dispatch gate:" in brief_txt and "web.decisions" in brief_txt
+
+    # Validate passes with 0 warnings for 497-line skill.
+    v_ok = validate_factory_repo(repo)
+    assert v_ok["ok"] is True, v_ok
+    assert not any("playwright-cli" in w for w in v_ok["warnings"])
+
+    # Routing returns exact harness_config including -tester- for qa-tester and autonomy mode.
+    r_qa = subprocess.run(
+        [sys.executable, str(ONBOARD_CLI), "routing", "--repo", str(repo), "--role", "qa-tester"],
+        capture_output=True, text=True, check=True,
+    )
+    qa_data = json.loads(r_qa.stdout)
+    assert qa_data["roles"]["qa-tester"]["harness_config"].endswith("-tester-antigravity-vertex")
+    assert qa_data["autonomy"] == "supervised"
+    r_dev = subprocess.run(
+        [sys.executable, str(ONBOARD_CLI), "routing", "--repo", str(repo), "--role", "developer"],
+        capture_output=True, text=True, check=True,
+    )
+    dev_data = json.loads(r_dev.stdout)
+    assert dev_data["roles"]["developer"]["harness_config"].endswith("-antigravity-vertex")
+    assert "-tester-" not in dev_data["roles"]["developer"]["harness_config"]
+
+    # Blueprint summary displays role-scoped overlays clearly.
+    summary = build_blueprint_summary(draft, repo_dir=repo)
+    assert "skills/playwright-cli (roles: qa-tester)" in summary["skills"]["overlay_skills"]
+    assert "playwright-cli [overlay]" in summary["skills"]["role_skills"]["qa-tester"]
+    md_sum = render_blueprint_markdown(summary)
+    assert "Tester Dockerfile (`qa-tester` / `test-engineer`)" in md_sum
+
+    # 520-line overlay skill produces advisory warning (ok=True), while frontmatter mismatch and invalid role fail closed.
+    (pw_skill / "SKILL.md").write_text("\n".join(pw_lines + ["- extra"] * 30) + "\n", encoding="utf-8")
+    v_warn = validate_factory_repo(repo)
+    assert v_warn["ok"] is True, v_warn
+    assert any("advisory guideline: <= 500" in w for w in v_warn["warnings"])
+
+    (pw_skill / "SKILL.md").write_text("---\nname: wrong-name\n---\n# Bad\n", encoding="utf-8")
+    v_bad_fm = validate_factory_repo(repo)
+    assert v_bad_fm["ok"] is False
+    assert any("frontmatter name 'wrong-name'" in e for e in v_bad_fm["errors"])
+
+    # All 3 pack Coordinator deltas wire autonomy (Depth-1 direct, Depth-3 web.decisions) and harness_config.
+    for pack_name in ("generic", "adk", "gecx"):
+        delta = (REPO_ROOT / "packs" / pack_name / "templates" / "coordinator" / "delta.md").read_text(encoding="utf-8")
+        assert "web.decisions" in delta
+        assert "overriding upstream" in delta
+        assert "harness_config" in delta

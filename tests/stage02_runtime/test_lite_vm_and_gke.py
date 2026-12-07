@@ -215,3 +215,39 @@ def test_q04_a_f2_iam_propagation_budgets_cover_live_latency() -> None:
     deploy_readme = (REPO_ROOT / "deploy/README.md").read_text(encoding="utf-8")
     assert "Workload Identity bindings propagate in 1-5 min" in deploy_readme
     assert "retry for up to 5 min" in deploy_readme
+
+
+@pytest.mark.regression("DOGFOOD-01")
+def test_dogfood_stage02_iap_proxy_and_delta_watcher_cloudbuild() -> None:
+    """Locks DOGFOOD-01: additive Stage 02 Cloud Run IAP Proxy (zero allUsers) and Delta Watcher cloudbuild.yaml."""
+    lite_dir = REPO_ROOT / "deploy" / "02-factory-runtime" / "lite-vm"
+    iap_tf = (lite_dir / "iap_proxy.tf").read_text(encoding="utf-8")
+    assert 'provider            = google-beta' in iap_tf
+    assert 'launch_stage        = "BETA"' in iap_tf
+    assert "iap_enabled         = true" in iap_tf
+    assert 'service  = "iap.googleapis.com"' in iap_tf
+    assert 'role     = "roles/run.invoker"' in iap_tf
+    assert "google_project_service_identity.iap_sa[0].email" in iap_tf
+    assert 'role                   = "roles/iap.httpsResourceAccessor"' in iap_tf
+    hcl_non_comment = "\n".join(ln for ln in iap_tf.splitlines() if not ln.lstrip().startswith("#"))
+    assert "allUsers" not in hcl_non_comment and "allAuthenticatedUsers" not in hcl_non_comment
+    assert 'path = "/proxy-healthz"' in iap_tf
+    assert 'timeout = "3600s"' in iap_tf
+    assert "ignore_changes = [scaling]" in iap_tf
+
+    vars_tf = (lite_dir / "variables.tf").read_text(encoding="utf-8")
+    assert 'variable "enable_iap_proxy"' in vars_tf
+    assert 'm != "allUsers" && m != "allAuthenticatedUsers"' in vars_tf
+    assert 'variable "iap_proxy_image"' in vars_tf and "@sha256:[0-9a-f]{64}" in vars_tf
+
+    cloud_init = (lite_dir / "cloud-init.tftpl").read_text(encoding="utf-8")
+    assert 'mode: "proxy"' in cloud_init
+    assert 'provider: "iap"' in cloud_init
+    assert 'audience: "${iap_proxy_audience}"' in cloud_init
+
+    outputs_tf = (lite_dir / "outputs.tf").read_text(encoding="utf-8")
+    assert 'output "iap_proxy_service_uri"' in outputs_tf
+    assert 'output "iap_proxy_audience"' in outputs_tf
+
+    dw_cb = yaml.safe_load((REPO_ROOT / "scripts" / "delta-watcher" / "cloudbuild.yaml").read_text(encoding="utf-8"))
+    assert dw_cb["options"]["logging"] == "CLOUD_LOGGING_ONLY"

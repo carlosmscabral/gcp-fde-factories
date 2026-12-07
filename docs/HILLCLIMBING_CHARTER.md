@@ -102,3 +102,13 @@ The operator records the evidence under the suite that runs the benchmark (`S1` 
 
 Live campaigns may share one persistent Inference project with Claude already enabled in Model Garden. Pass `existing_inference_predict_role_id = "vertexInferencePredict"` in Stage 01 and `--principal-filter <prefix>` to `scripts/audit-silent-403.py`. Hub and Sandbox projects stay 100% ephemeral (`$0` residual). If the live model families collide, the operator records the benchmark suite as `FAIL` and opens a finding with layer `factory-runtime`.
 
+### 8.2 Optional Stage 02 Cloud Run IAP Proxy (`enable_iap_proxy = true`)
+
+Standard `S1`–`S6` suites validate private IAP TCP/SSH tunneling (`35.235.240.0/20`) on the Hub VM. When a campaign or customer enables the additive Stage 02 Cloud Run HTTPS Web UI proxy (`deploy/02-factory-runtime/lite-vm/iap_proxy.tf`), verify these live checks:
+
+| Check | Procedure | Pass Criterion |
+| :--- | :--- | :--- |
+| **Zero `allUsers` exposure** | Run `gcloud run services get-iam-policy <prefix>-iap-proxy --region <REG> --project <HUB>`. | Only `service-<HUB_NUM>@gcp-sa-iap.iam.gserviceaccount.com` holds `roles/run.invoker`. Neither `allUsers` nor `allAuthenticatedUsers` appears. |
+| **Native IAP gate** | Request `GET https://<iap_proxy_service_uri>/` without credentials, then with an authorized principal's IAP identity token. | Unauthenticated call returns `302`/`401`/`403` from IAP. Authorized principal reaches Scion Hub and resolves identity via `server.auth.proxy.iap.audience`. |
+| **Direct VPC Egress reachability** | Check `/proxy-healthz` and Web UI login/WebSocket session. | Proxy reaches `http://<hub_internal_ip>:8080` through Stage 01 `allow_proxy_hub` firewall with zero public IP on the VM. |
+

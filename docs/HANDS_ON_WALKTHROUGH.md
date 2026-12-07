@@ -71,9 +71,9 @@ uv pip install --python .venv/bin/python -e ".[dev]"
 ./build.sh --release-kit "packs/${PACK}" --out "/tmp/${PACK}-kit"
 ```
 
-### Etapa E1 (Para Repos Brownfield — **Antes** do Stage 01) — Scan 0-Token & `/grill-me`
+### Etapa E1 (Repos Brownfield ou Greenfield — **Antes** do Stage 01) — Scan 0-Token & `/grill-me`
 
-Para repositórios já existentes, rode o `scan` e conduza a entrevista `/grill-me` **antes do Stage 01**, pois as respostas do PO (`deploy_target`, `mode`, `enable_sandbox_project`, `existing_hub`) definem os toggles do Terraform:
+Para repositórios brownfield **ou greenfield** (`is_greenfield: true` gera `Greenfield Target Check` e `GAP-W0-SCAFFOLD`), rode o `scan` e conduza a entrevista `/grill-me` **antes do Stage 01**, pois as respostas do PO (`deploy_target`, `mode`, `enable_sandbox_project`, `existing_hub`) definem os toggles do Terraform:
 
 ```bash
 python3 core-gcp-fde/scripts/factory_onboard.py scan \
@@ -134,6 +134,9 @@ jq '{
 terraform -chdir=deploy/02-factory-runtime/lite-vm init
 terraform -chdir=deploy/02-factory-runtime/lite-vm apply -var-file=/tmp/stage02.tfvars.json
 ```
+
+> [!TIP]
+> **Web UI HTTPS sem túnel SSH (`enable_iap_proxy = true`):** para acessar o Scion Web UI direto pelo navegador sob IAP (zero `allUsers`), passe `--enable-iap-proxy` no `fde-factory prereqs` e preencha `iap_proxy_image` (build de `extras/cloudrun-iap-proxy` do upstream Scion), `iap_proxy_sa_email` (output do Stage 01) e `iap_proxy_members` no `stage02.tfvars`. O módulo `iap_proxy.tf` ativa `iap_enabled = true` no Cloud Run v2 e configura `server.auth` no Hub automaticamente.
 
 ### Etapa D — Construir Imagens por Digest (`stage-release-kit.sh`)
 

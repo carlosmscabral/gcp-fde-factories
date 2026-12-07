@@ -24,10 +24,15 @@ from scripts.lib.dockerfile_recipes import validate_customer_dockerfile
 from scripts.lib.io_utils import load_yaml
 from scripts.lib.model_routing import describe_spawn_routing
 from scripts.lib.onboard_emitter import emit_layer3_overlay
-from scripts.lib.onboard_factory_v2 import check_v2_readiness, validate_factory_repo
+from scripts.lib.onboard_factory_v2 import (
+    check_v2_readiness,
+    compute_harness_config_prefix,
+    validate_factory_repo,
+)
 from scripts.lib.onboard_git_ops import open_onboarding_pr
 from scripts.lib.onboard_questions import build_draft_profile
 from scripts.lib.onboard_scanner import detect_repo_drift, scan_repository_facts
+from scripts.lib.onboard_tier_a import read_git_origin_url
 from scripts.lib.onboard_summary import (
     build_blueprint_summary,
     render_blueprint_markdown,
@@ -161,10 +166,26 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.cmd == "routing":
             # Coordinators call this before every spawn, so a gate failure blocks the spawn (ADR-025).
-            configs = discover_factory_configs(args.repo.resolve(), args.config)
+            repo_abs = args.repo.resolve()
+            configs = discover_factory_configs(repo_abs, args.config)
             if len(configs) != 1:
                 raise ValueError(f"Expected one factory config, found {len(configs)}. Pass --config.")
-            print(json.dumps(describe_spawn_routing(load_yaml(configs[0]) or {}, args.role), indent=2))
+            cfg_data = load_yaml(configs[0]) or {}
+            tc = cfg_data.get("toolchain") if isinstance(cfg_data.get("toolchain"), dict) else {}
+            has_custom_df = bool(
+                tc.get("dockerfile")
+                or tc.get("tester_dockerfile")
+                or cfg_data.get("missing_binaries")
+                or cfg_data.get("heavy_test_binaries")
+            )
+            hc_prefix = compute_harness_config_prefix(
+                str(cfg_data.get("pack") or "generic"),
+                str(cfg_data.get("slug") or "customer"),
+                cfg_data.get("monorepo") if isinstance(cfg_data.get("monorepo"), dict) else None,
+                has_custom_df,
+                origin_url=read_git_origin_url(repo_abs),
+            )
+            print(json.dumps(describe_spawn_routing(cfg_data, args.role, harness_config_prefix=hc_prefix), indent=2))
             return 0
 
         if args.cmd == "validate-dockerfile":
@@ -303,7 +324,21 @@ def main(argv: list[str] | None = None) -> int:
             result["pr_landing"] = {"status": "skipped", "reason": "dry_run"}
         elif open_pr:
             base_branch = str((emit_profile.get("git_flow") or {}).get("base_branch") or "main")
-            result["pr_landing"] = open_onboarding_pr(args.repo.resolve(), str(emit_profile["slug"]), base_branch, result["emitted_files"])
+            repo_abs = args.repo.resolve()
+            extra_stage: list[str] = []
+            for ov in emit_profile.get("overlay_skills") or []:
+                if isinstance(ov, dict) and ov.get("dir") and (repo_abs / str(ov["dir"])).exists():
+                    extra_stage.append(str(ov["dir"]))
+            tc = emit_profile.get("toolchain") if isinstance(emit_profile.get("toolchain"), dict) else {}
+            for df_key in ("dockerfile", "tester_dockerfile"):
+                if tc.get(df_key) and (repo_abs / str(tc[df_key])).is_file():
+                    extra_stage.append(str(tc[df_key]))
+            result["pr_landing"] = open_onboarding_pr(
+                repo_abs,
+                str(emit_profile["slug"]),
+                base_branch,
+                list(dict.fromkeys([*result["emitted_files"], *extra_stage])),
+            )
         if args.dry_run and args.preview and not args.json:
             print(render_diff_preview(result, color=use_color), end="")
         else:

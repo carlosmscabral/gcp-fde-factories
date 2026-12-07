@@ -182,7 +182,7 @@ def test_dockerfile_recipes_topological_order_and_injection_refusal() -> None:
     img = "us-central1-docker.pkg.dev/demo/repo/gecx-runtime@sha256:" + ("a" * 64)
     df = render_conditional_dockerfile(img, ["eslint", "node", "ruff"])
     assert df is not None
-    assert f"\nFROM {img}\n" in df
+    assert f"\nARG BASE_IMAGE={img}\nFROM ${{BASE_IMAGE}}\n" in df
     assert df.index("nodejs") < df.index("eslint")
     assert "USER root" in df and "USER scion" in df
     assert "RUN echo" not in df

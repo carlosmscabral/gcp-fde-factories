@@ -138,7 +138,7 @@ A arquitetura proíbe chaves estáticas JSON de Service Account. O Scion Hub emi
 ## 5. Rede, Acesso, Entrega de Imagens, GitHub e Modelos Vertex AI
 
 1. **Rede sem VPC `default`:** Stage 01 cria VPC customizada + Private Google Access + Cloud NAT ou conecta a uma **Shared VPC** existente (`create_custom_vpc = false`). A VM `lite-vm` é Shielded e possui **zero IP público**.
-2. **Acesso de Controle (IAP):** acesso administrativo exclusivamente via IAP TCP forwarding (`35.235.240.0/20`, porta 22) no perfil `lite-vm`, ou proxy HTTPS protegido por IAP restrito à organização do cliente.
+2. **Acesso de Controle (IAP):** acesso administrativo via IAP TCP forwarding (`35.235.240.0/20`, porta 22) no perfil `lite-vm`, ou proxy HTTPS Cloud Run v2 nativo com IAP (`deploy/02-factory-runtime/lite-vm/iap_proxy.tf`, `enable_iap_proxy = true`, `iap_enabled = true`, zero `allUsers`) restrito aos principais explícitos em `iap_proxy_members`.
 3. **Entrega Híbrida do Release Kit (`stage-release-kit.sh`):**
    - **Modo `rebuild` (padrão — SecOps / Binary Authorization):** reconstrói a imagem lean de CI (`<pack>-runtime`) e, quando `--antigravity-base-image` / `--claude-base-image` são informados, reconstrói também as imagens completas de agente Scion com `sciontool` e carimba os `@sha256:` reais no `manifest.json` e nos `harness-configs/*/config.yaml`.
    - **Modo `mirror`:** espelha imagens já construídas por `@sha256:` via `crane`/`gcrane` (recusa placeholders `REPLACE_` ou digests zerados).
