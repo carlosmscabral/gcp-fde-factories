@@ -23,6 +23,9 @@ from scripts.lib.model_family import (
 # Recommended platform default shown in onboarding, docs, and pre-hub readiness checks.
 RECOMMENDED_DIVERSITY_PROFILE = "cross-vendor"
 
+# Roles that receive the isolated heavy tester image when toolchain.tester_dockerfile is declared.
+HEAVY_TESTER_ROLES = frozenset({"qa-tester", "test-engineer"})
+
 # Releases before ADR-025 emitted this reviewer spec for `cross-model`. Upstream maps `large`
 # to the same model family as `extra-large`, so re-emit upgrades untouched copies to `medium`.
 LEGACY_CROSS_MODEL_REVIEWER = {"harness": "antigravity-vertex", "model": "large", "thinking_level": 100}
@@ -147,24 +150,48 @@ def validate_factory_routing(raw: dict[str, Any]) -> list[str]:
     return []
 
 
-def describe_spawn_routing(raw: dict[str, Any], role: str = "") -> dict[str, Any]:
-    """Returns the gated `scion start` model arguments per role (ADR-025).
+def describe_spawn_routing(
+    raw: dict[str, Any],
+    role: str = "",
+    *,
+    harness_config_prefix: str = "",
+) -> dict[str, Any]:
+    """Returns the gated `scion start` model and harness-config arguments per role (ADR-025).
 
-    Coordinators and eng-managers pass these exact values instead of picking models themselves.
-    A role without an explicit entry inherits `default`. Fails closed when the gate fails.
+    Coordinators and eng-managers pass these exact values instead of picking models or
+    assembling `-tester-` harness-config names manually. A role without an explicit entry
+    inherits `default`. Fails closed when the gate fails.
     """
     diversity, harnesses, routing = effective_routing(raw)
     aliases = load_model_catalog().get("tier_aliases") or {}
+    tc = raw.get("toolchain") if isinstance(raw.get("toolchain"), dict) else {}
+    has_tester_df = bool(tc.get("tester_dockerfile") or raw.get("heavy_test_binaries"))
     roles: dict[str, dict[str, Any]] = {}
     for name in [role] if role else sorted(routing):
         spec = routing.get(name) or routing["default"]
+        harness = str(spec.get("harness") or harnesses["default"])
         resolved = resolve_model(spec, harnesses["default"], aliases)
-        roles[name] = {
-            "harness": str(spec.get("harness") or harnesses["default"]),
+        entry: dict[str, Any] = {
+            "harness": harness,
             "model": str(spec["model"]),
             "thinking_level": spec.get("thinking_level"),
             "resolved_model": resolved["model_id"],
             "family": resolved["family"],
             "source": "routing" if name in routing else "default",
         }
-    return {"diversity_profile": diversity, "gate": "pass", "roles": roles}
+        if harness_config_prefix:
+            # Route qa-tester and test-engineer to the isolated heavy tester harness-config when declared.
+            if name in HEAVY_TESTER_ROLES and has_tester_df and harness == "antigravity-vertex":
+                entry["harness_config"] = f"{harness_config_prefix}-tester-{harness}"
+            else:
+                entry["harness_config"] = f"{harness_config_prefix}-{harness}"
+        roles[name] = entry
+    out: dict[str, Any] = {
+        "diversity_profile": diversity,
+        "autonomy": str(raw.get("autonomy") or "supervised"),
+        "gate": "pass",
+        "roles": roles,
+    }
+    if harness_config_prefix:
+        out["harness_config_prefix"] = harness_config_prefix
+    return out

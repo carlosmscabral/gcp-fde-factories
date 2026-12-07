@@ -225,10 +225,21 @@ def detect_modernization_gaps(
     git_ci: dict[str, Any],
     untrusted_hooks: list[str] | None = None,
     ai_divergence: list[str] | None = None,
+    *,
+    is_greenfield: bool = False,
 ) -> list[dict[str, str]]:
-    """Identifies non-blocking brownfield maturity gaps with severity and effort."""
+    """Identifies non-blocking modernization gaps (brownfield) or Wave-0 bootstrap tasks (greenfield)."""
     gaps: list[dict[str, str]] = []
-    if not (repo / "evals").is_dir():
+    if is_greenfield:
+        gaps.append({
+            "id": "GAP-W0-SCAFFOLD",
+            "title": "Bootstrap target stack manifest, lint/test/build scripts, and smoke test",
+            "severity": "high",
+            "effort": "S",
+            "status": "open",
+            "benefit": "Gives agents deterministic lint, test, and build gates from the first Wave-1 PR.",
+        })
+    elif not (repo / "evals").is_dir():
         gaps.append({
             "id": "GAP-EVALS",
             "title": "Add synthetic evaluation suite under evals/",
@@ -246,7 +257,7 @@ def detect_modernization_gaps(
             "status": "open",
             "benefit": "Prevents forged verdicts and unapproved eval modifications.",
         })
-    if not git_ci.get("has_codeowners"):
+    if not is_greenfield and not git_ci.get("has_codeowners"):
         gaps.append({
             "id": "GAP-CODEOWNERS",
             "title": "Add CODEOWNERS for protected paths and evals/",

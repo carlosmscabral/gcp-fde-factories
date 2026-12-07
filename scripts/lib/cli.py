@@ -82,6 +82,7 @@ def _handle_prereqs(repo_root: pathlib.Path, args: argparse.Namespace) -> int:
             enable_delta_watcher=args.enable_delta_watcher,
             enable_scheduled_janitor=args.enable_scheduled_janitor,
             enable_github_wif=args.enable_github_wif,
+            enable_iap_proxy=args.enable_iap_proxy,
             github_repo=github_repo,
             live_probe=live_probe,
         )
@@ -147,6 +148,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_pre.add_argument("--enable-delta-watcher", action=argparse.BooleanOptionalAction, default=None)
     p_pre.add_argument("--enable-scheduled-janitor", action=argparse.BooleanOptionalAction, default=None)
     p_pre.add_argument("--enable-github-wif", action=argparse.BooleanOptionalAction, default=None)
+    p_pre.add_argument("--enable-iap-proxy", action=argparse.BooleanOptionalAction, default=None)
     p_pre.add_argument("--live-probe-json", type=pathlib.Path, default=None)
     p_pre.add_argument("--out-dir", type=pathlib.Path, default=None)
     p_pre.add_argument("--json", action="store_true", dest="as_json")

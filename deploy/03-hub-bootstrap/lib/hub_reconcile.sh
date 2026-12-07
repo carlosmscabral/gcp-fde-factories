@@ -32,6 +32,16 @@ print_delta_watcher_alignment() {
   echo "  delta_watcher_cadence_cron          = \"${dw_cron}\""
   echo "  delta_watcher_time_zone             = \"${dw_tz}\""
   echo "  delta_watcher_paused                = ${dw_paused}"
+  if [[ -n "$proj_id" ]]; then
+    local dw_proj="<HUB_PROJECT_ID>" dw_reg="<REGION>" dw_pfx="<NAME_PREFIX>"
+    if [[ -n "${LANDING_ZONE_JSON:-}" && -f "$LANDING_ZONE_JSON" ]]; then
+      dw_proj="$(jq -r '.hub_project_id.value // "<HUB_PROJECT_ID>"' "$LANDING_ZONE_JSON")"
+      dw_reg="$(jq -r '.region.value // "<REGION>"' "$LANDING_ZONE_JSON")"
+      dw_pfx="$(jq -r '.name_prefix.value // "<NAME_PREFIX>"' "$LANDING_ZONE_JSON")"
+    fi
+    echo "  # Quick Day-0 env sync (avoids waiting for a full Stage 02 terraform apply):"
+    echo "  # gcloud run services update ${dw_pfx}-delta-watcher --project=${dw_proj} --region=${dw_reg} --update-env-vars=SCION_HUB_PROJECT_ID=${proj_id},DELTA_WATCHER_COORDINATOR_AGENT=${coord_name}"
+  fi
 }
 
 ensure_delta_watcher_hub_rbac() {
@@ -338,6 +348,11 @@ ensure_coordinator_started() {
   # Protect the long-lived Coordinator from bulk `scion suspend --all` when running Scion v0.4.0-preview.4+ (L3).
   if scion_supports_never_suspend; then
     start_args+=(--never-suspend)
+  fi
+
+  if [[ "${GITHUB_TOKEN_MISSING_WARNING:-false}" == "true" ]]; then
+    echo "WARNING: Starting Coordinator '${coord_name}' without an active GitHub App or project GITHUB_TOKEN (injection-mode=always)." >&2
+    echo "  Private repository clones will fail until you configure Scion GitHub App or project secret GITHUB_TOKEN (or re-run with --no-start-coordinator first)." >&2
   fi
 
   scion "${start_args[@]}"

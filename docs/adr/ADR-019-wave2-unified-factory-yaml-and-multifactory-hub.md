@@ -1,7 +1,7 @@
 # ADR-019: Brownfield Onboarding, Unified `factory.yaml`, Generic Pack, `1 Hub -> N Factories`, and Strict Dockerfile Gate
 
 - **Status:** Accepted (consolidates former ADR-008, ADR-015, ADR-016, and Dockerfile gate rules from ADR-020)
-- **Date:** 2026-11-28 (Consolidated: 2026-12-04)
+- **Date:** 2026-11-28 (Updated: 2026-12-07)
 - **Invariants:** [INV-12](../INVARIANTS.md#inv-12-non-destructive-brownfield-onboarding-unified-factoryyaml-and-strict-day-0-validators)
 
 ## Context
@@ -12,21 +12,23 @@ Hosting multiple repositories or monorepo subprojects on one shared Scion Hub al
 
 ## Decision
 
-1. **Adopt brownfield repositories non-destructively across all packs (`generic`, `adk`, `gecx`):**
-   - `core-gcp-fde/scripts/factory_onboard.py scan` detects repo stack, commands, CI workflows, and toolchain gaps in under `2` seconds on bare `python3` without moving, renaming, or deleting customer files.
+1. **Adopt brownfield and greenfield repositories non-destructively across all packs (`generic`, `adk`, `gecx`):**
+   - `core-gcp-fde/scripts/factory_onboard.py scan` detects repo stack, commands, CI workflows, toolchain gaps, and `is_greenfield` state in under `2` seconds on bare `python3` without moving, renaming, or deleting customer files. Greenfield targets emit `GAP-W0-SCAFFOLD` and optional `.github/workflows/<pack>-verdict-gate.yml` when `ci_platform` is `github-actions`.
    - `packs/generic` (`sw-*`) reuses `schemas/pack.schema.json`, `scripts/lib/release_kit.py`, and `vendor/agent-team/` without duplicating the pack engine, supporting `deploy_target: none|cloud-run|custom`.
-   - `scripts/lib/onboard_emitter.py` and `scripts/lib/onboard_factory_v2.py` refuse symlink escapes before writing and preserve existing `.factory/Dockerfile.customer*`, `.factory/knowledge/*`, and `.factory/waves/wave-1.yaml` files unless explicitly overwritten.
+   - `scripts/lib/onboard_emitter.py` and `scripts/lib/onboard_factory_v2.py` refuse symlink escapes before writing and preserve existing hand-authored `.factory/Dockerfile.customer*`, `.factory/knowledge/*`, and `.factory/waves/wave-1.yaml` files unless explicitly overwritten.
 2. **Use unified `.factory/[<prefix>/]factory.yaml` (`schema_version: "2"`) exclusively:**
    - Validate all factory configs against `schemas/factory.schema.json`.
    - Wave 1A retired legacy v1 schemas and shims. `deploy/03-hub-bootstrap/parse_hub_project.py` fails closed on `.factory/hub-project.yaml` with explicit migration guidance to `.factory/factory.yaml`.
    - Streamline `/grill-me` (`core-gcp-fde/data/grill-questions.yaml`) to a 2-block, 8-question interview, default `roster.preset` to `lean` (`5` roles: `coordinator`, `developer`, `code-reviewer`, `security-auditor`, `test-engineer`), require Blueprint Summary confirmation (`confirmed_by`), and enforce `AGENTS.md <= 6 KB`.
+   - Enforce `autonomy` in all pack Coordinators (`packs/*/templates/coordinator/delta.md`): under `supervised`, Small (Depth-1) tasks dispatch directly while Chunky or Large (Depth-3) tasks pause on `web.decisions` until human approval. Under `standard`, `factory:ready` or direct chat authorizes immediate Depth-1 and Depth-3 dispatch.
 3. **Separate `1 Hub -> N Factories` into Phase A (`platform-init`) and Phase B (`apply`):**
    - Operators run `bootstrap-hub-project.sh platform-init` once per Hub to lock Hub-global IAM, limits, lifecycle experiments, and `server.hub.soft_delete_retention 168h` (`docs/PLATFORM_HUB_SETUP.md`).
-   - Each factory runs `bootstrap-hub-project.sh apply` with `existing_hub: true` matching strictly by exact `.slug`, filtering templates by `roster.disabled_roles`, omitting Sandbox SAs when `deploy_target` is `none`, and isolating monorepo subprojects under `.factory/<prefix>/factory.yaml` with non-colliding harness configs and schedules (`daily-kaizen-<coordinator>`).
+   - Each factory runs `bootstrap-hub-project.sh apply` with `existing_hub: true` matching strictly by exact `.slug` or Hub project UUID, filtering templates by `roster.disabled_roles`, omitting Sandbox SAs when `deploy_target` is `none`, and isolating monorepo subprojects under `.factory/<prefix>/factory.yaml` with non-colliding harness configs and schedules (`daily-kaizen-<coordinator>`).
+   - Stage 03 publishes `overlay_skills` at `--scope project`. Entries without `roles` attach project-wide via `scion project skills add`. Entries with `roles` attach exclusively to matching `--scope project` templates via `scion-agent.yaml` without mutating the Release Kit.
    - Stage 03 `apply` omits `-w` on Coordinator start, verifies idempotency fail-closed via `scion --format json list`, and starts the lead Coordinator in PO-gated standby mode only when `.factory/[<prefix>/]coordinator-bootstrap-brief.md` exists (or `--start-coordinator` is passed) unless `--no-start-coordinator` is set.
 4. **Enforce unified validation and the strict 4-rule Dockerfile gate:**
-   - `core-gcp-fde/scripts/factory_onboard.py validate` (`scripts/lib/onboard_validator.py`) checks schema conformance, `AGENTS.md` size, Knowledge Plane links, duplicate task IDs, orphan `REQ-NNN` refs, and the 4-rule Dockerfile linter (`scripts/lib/dockerfile_linter.py` — pinned base or `ARG BASE_IMAGE`, zero `curl|sh` or secrets, literal `USER scion`, and post-`USER scion` `verify_binaries` smoke check).
-   - Stage 03 builds customer images from clean `git archive` contexts using `sandbox_builder`, verifies binaries offline under `--network=none`, wraps a metadata-only `USER root` layer (`zero RUN`) for `sciontool init` privilege drop, and pins `@sha256:` into per-factory harness configs.
+   - `core-gcp-fde/scripts/factory_onboard.py validate` (`scripts/lib/onboard_validator.py`) shares overlay skill checks with Stage 03 (missing `SKILL.md`, frontmatter `name` parity, pack skill collision, floating `gh://`, invalid `roles`, and a `500`-line advisory warning instead of a hard 300-line failure) alongside schema conformance, `AGENTS.md` size, Knowledge Plane links, duplicate task IDs, orphan `REQ-NNN` refs, and the 4-rule Dockerfile linter (`scripts/lib/dockerfile_linter.py` — pinned base or `ARG BASE_IMAGE`, zero `curl|sh` or secrets, literal `USER scion`, and post-`USER scion` `verify_binaries` / `tester_verify_binaries` smoke checks).
+   - Stage 03 builds customer images from clean `git archive` contexts using `sandbox_builder`, chains `Dockerfile.customer-tester` onto the built core customer image when present, verifies binaries offline under `--network=none`, wraps a metadata-only `USER root` layer (`zero RUN`) for `sciontool init` privilege drop, and pins `@sha256:` into per-factory harness configs.
 
 ## Consequences
 

@@ -1039,3 +1039,142 @@ exit 0
     )
     assert r3.returncode == 0, r3.stderr
     assert "hub settings set server.hub.gcp_iam_deny_unknown_policy fail-closed --hub" in log_file.read_text(encoding="utf-8")
+
+
+@pytest.mark.regression("DOGFOOD-01")
+def test_dogfood_stage03_uuid_project_role_scoped_overlays_and_advisory_500_lines(tmp_path: pathlib.Path) -> None:
+    """Locks DOGFOOD-01: --project UUID match, role-scoped overlay_skills injection, 500-line advisory, and tester chaining."""
+    import http.server
+    import threading
+
+    mod = _load_parse_hub_project()
+    proj_uuid = "550e8400-e29b-41d4-a716-446655440000"
+
+    kit_dir = tmp_path / "kit"
+    build_release_kit(REPO_ROOT, REPO_ROOT / "packs/generic", kit_dir)
+    bootstrap = kit_dir / "bootstrap" / "bootstrap-hub-project.sh"
+
+    repo = tmp_path / "demo-repo"
+    (repo / ".factory").mkdir(parents=True)
+    (repo / "skills" / "demo-repo-conventions").mkdir(parents=True)
+    (repo / "skills" / "demo-repo-conventions" / "SKILL.md").write_text(
+        "---\nname: demo-repo-conventions\ndescription: Repo conventions.\n---\n# Conventions\n",
+        encoding="utf-8",
+    )
+    pw_dir = repo / "skills" / "playwright-cli"
+    pw_dir.mkdir(parents=True)
+    pw_lines = ["---", "name: playwright-cli", "description: Browser QA.", "---"] + [f"- step {i}" for i in range(510)]
+    (pw_dir / "SKILL.md").write_text("\n".join(pw_lines) + "\n", encoding="utf-8")
+
+    # check_overlay_skill warns on >500 lines instead of failing closed, and fails closed on frontmatter mismatch.
+    warns = mod.check_overlay_skill(pw_dir, {"gcp-fde-guardrails"}, declared_roles=["qa-tester"], pack="generic")
+    assert any("advisory guideline: <= 500" in w for w in warns)
+
+    cfg = {
+        "schema_version": "2",
+        "slug": "demo-repo",
+        "pack": "generic",
+        "pack_version": "0.9.0",
+        "confirmed_by": "Ana Silva",
+        "mode": "sandbox-direct",
+        "deploy_target": "none",
+        "diversity_profile": "cross-model",
+        "autonomy": "supervised",
+        "git_flow": {"base_branch": "main", "branch_pattern": "feat/<issue>-<slug>", "commit_convention": "conventional-commits", "ci_platform": "none"},
+        "commands": {"build": "", "lint": "ruff check .", "test": "pytest -q", "e2e": ""},
+        "roster": {
+            "preset": "full",
+            "enabled_roles": ["coordinator", "developer", "code-reviewer", "security-auditor", "test-engineer", "qa-tester"],
+            "disabled_roles": ["web-builder"],
+            "max_wip": 3,
+            "reviewer_replicas": 1,
+        },
+        "overlay_skills": [
+            {"dir": "skills/demo-repo-conventions", "version": "1.0.0"},
+            {"dir": "skills/playwright-cli", "version": "1.0.0", "roles": ["qa-tester", "web-builder"]},
+        ],
+    }
+    (repo / ".factory" / "factory.yaml").write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
+
+    class _HubHandler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            if self.path.startswith("/api/v1/projects"):
+                body = json.dumps({"projects": [{"id": proj_uuid, "slug": "demo-repo"}]}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            self.send_response(404)
+            self.end_headers()
+
+        def log_message(self, fmt: str, *args: object) -> None:
+            return
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _HubHandler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    log_file = tmp_path / "scion.log"
+    synced_yaml_copy = tmp_path / "synced-qa-agent.yaml"
+    fake_scion = bin_dir / "scion"
+    fake_scion.write_text(
+        f"""#!/usr/bin/env bash
+echo "$*" >> "{log_file}"
+if [[ "$1" == "skills" && "$2" == "resolve" ]]; then exit 1; fi
+if [[ "$1" == "--format" && "$3" == "project" && "$4" == "skills" && "$5" == "list" ]]; then echo "[]"; exit 0; fi
+if [[ "$1" == "templates" && "$2" == "sync" ]]; then
+  cp "$3/scion-agent.yaml" "{synced_yaml_copy}"
+  exit 0
+fi
+exit 0
+""",
+        encoding="utf-8",
+    )
+    fake_scion.chmod(fake_scion.stat().st_mode | stat.S_IEXEC)
+
+    try:
+        env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "SCION_HUB_TOKEN": "synthetic-token"}
+        env.pop("SCION_HUB_PROJECT_ID", None)
+        res = subprocess.run(
+            [
+                str(bootstrap),
+                "overlay-sync",
+                "--kit", str(kit_dir),
+                "--hub", f"http://127.0.0.1:{port}",
+                "--repo", str(repo),
+                "--project", proj_uuid,
+            ],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert res.returncode == 0, f"stdout={res.stdout}\nstderr={res.stderr}"
+    assert "advisory guideline: <= 500" in res.stderr
+    assert "SKIP role-scoped overlay sync (disabled in roster): sw-web-builder" in res.stdout
+    log_lines = log_file.read_text(encoding="utf-8").splitlines()
+    # Project-wide conventions skill is attached via `project skills add`, while role-scoped playwright-cli is NOT.
+    assert any(f"project skills add skill://scion/project/{proj_uuid}/demo-repo-conventions@1.0.0" in ln for ln in log_lines)
+    assert not any("project skills add" in ln and "playwright-cli" in ln for ln in log_lines)
+    assert any("templates sync" in ln and "--name sw-qa-tester --scope project" in ln for ln in log_lines)
+    synced_cfg = yaml.safe_load(synced_yaml_copy.read_text(encoding="utf-8"))
+    uris = [s["uri"] for s in synced_cfg["skills"]]
+    assert f"skill://scion/project/{proj_uuid}/playwright-cli@1.0.0" in uris
+    # Source Release Kit template was NOT mutated.
+    orig_cfg = yaml.safe_load((kit_dir / "templates" / "sw-qa-tester" / "scion-agent.yaml").read_text(encoding="utf-8"))
+    assert all("playwright-cli" not in str(s) for s in orig_cfg["skills"])
+
+    # Tester chaining + tester_verify_binaries + gcloud update hint stay wired in Stage 03 libs.
+    ci_sh = (REPO_ROOT / "deploy" / "03-hub-bootstrap" / "lib" / "customer_image.sh").read_text(encoding="utf-8")
+    assert 'tester_base_img="${HARNESS_IMAGE_ANTIGRAVITY:-$base_img}"' in ci_sh
+    assert 'tester_verify_json="$(jq -c' in ci_sh
+    rec_sh = (REPO_ROOT / "deploy" / "03-hub-bootstrap" / "lib" / "hub_reconcile.sh").read_text(encoding="utf-8")
+    assert "gcloud run services update" in rec_sh

@@ -48,6 +48,10 @@ resource "google_compute_instance" "scion_hub_vm" {
       admin_emails                = var.admin_emails
       oidc_allowed_domains        = var.oidc_allowed_domains
       oidc_allowed_gcp_projects   = distinct(concat(var.oidc_allowed_gcp_projects, var.enable_delta_watcher ? [var.hub_project_id] : []))
+      enable_iap_proxy            = var.enable_iap_proxy
+      iap_proxy_audience          = var.enable_iap_proxy ? "/projects/${data.google_project.hub[0].number}/locations/${var.region}/services/${var.name_prefix}-iap-proxy" : ""
+      iap_authorized_domains      = var.iap_authorized_domains
+      iap_default_user_role       = var.iap_default_user_role
     })
   }
 

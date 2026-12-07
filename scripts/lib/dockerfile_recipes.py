@@ -27,22 +27,27 @@ INSTALL_RECIPES: dict[str, BinaryRecipe] = {
     "ruff": BinaryRecipe("pip install --no-cache-dir ruff==0.9.9", "ruff --version"),
     "mypy": BinaryRecipe("pip install --no-cache-dir mypy==1.15.0", "mypy --version"),
     "node": BinaryRecipe(
-        "apt-get update && apt-get install -y --no-install-recommends nodejs npm && rm -rf /var/lib/apt/lists/*",
+        "(command -v node >/dev/null 2>&1 && command -v npm >/dev/null 2>&1) || (apt-get update && apt-get install -y --no-install-recommends nodejs npm && rm -rf /var/lib/apt/lists/*)",
         "node --version && npm --version",
     ),
     "npm": BinaryRecipe("npm --version >/dev/null", "npm --version", requires=("node",)),
     "pnpm": BinaryRecipe("npm install -g pnpm@10.6.0", "pnpm --version", requires=("node",)),
     "eslint": BinaryRecipe("npm install -g eslint@9.22.0", "eslint --version", requires=("node",)),
     "playwright": BinaryRecipe(
-        "pip install --no-cache-dir playwright==1.50.0 && playwright install --with-deps chromium && chmod -R a+rX /opt/playwright-browsers",
+        "apt-get update && apt-get install -y --no-install-recommends libgl1 libegl1 libgl1-mesa-dri fonts-liberation && rm -rf /var/lib/apt/lists/* && pip install --no-cache-dir playwright==1.65.3 && playwright install --with-deps chromium && chmod -R a+rX /opt/playwright-browsers",
         "playwright --version",
         env_lines=("ENV PLAYWRIGHT_BROWSERS_PATH=/opt/playwright-browsers",),
     ),
     "playwright-node": BinaryRecipe(
-        "npm install -g @playwright/test@1.50.0 && npx playwright install --with-deps chromium && chmod -R a+rX /opt/playwright-browsers",
+        "apt-get update && apt-get install -y --no-install-recommends libgl1 libegl1 libgl1-mesa-dri fonts-liberation && rm -rf /var/lib/apt/lists/* && npm install -g @playwright/test@1.65.2 && npx playwright install --with-deps chromium && chmod -R a+rX /opt/playwright-browsers",
         "npx playwright --version",
         requires=("node",),
         env_lines=("ENV PLAYWRIGHT_BROWSERS_PATH=/opt/playwright-browsers",),
+    ),
+    "playwright-cli": BinaryRecipe(
+        "npm install -g @playwright/cli@0.1.25",
+        "playwright-cli --version",
+        requires=("playwright-node",),
     ),
     "go": BinaryRecipe(
         "apt-get update && apt-get install -y --no-install-recommends golang-go && rm -rf /var/lib/apt/lists/*",
@@ -96,8 +101,9 @@ def render_conditional_dockerfile(
 ) -> str | None:
     """Renders a digest-pinned Layer 3 derived Dockerfile when missing_binaries is non-empty.
 
-    Emits ARG BASE_IMAGE=<pinned-digest> alongside FROM <pinned-digest> so Stage 03 can
-    inject alternate harness digests without losing digest verification.
+    Emits ARG BASE_IMAGE=<pinned-digest> paired with FROM ${BASE_IMAGE} so Stage 03 can
+    inject alternate or chained harness digests via --build-arg BASE_IMAGE without losing
+    digest verification.
     """
     ordered = resolve_recipe_order(missing_binaries)
     if not ordered:
@@ -119,10 +125,11 @@ def render_conditional_dockerfile(
         install_lines.append(f"RUN {recipe.install_cmd}")
         smoke_checks.append(recipe.smoke_cmd)
 
+    # Always use ARG BASE_IMAGE + FROM ${BASE_IMAGE} so Stage 03 can chain tester images onto core images cleanly.
     from_block = (
         [f"FROM {pack_image_ref}"]
         if allow_local_stage_ref
-        else [f"ARG BASE_IMAGE={pack_image_ref}", f"FROM {pack_image_ref}"]
+        else [f"ARG BASE_IMAGE={pack_image_ref}", "FROM ${BASE_IMAGE}"]
     )
     lines = [
         f"# Conditional Layer 3 derived customer image ({role_note}).",

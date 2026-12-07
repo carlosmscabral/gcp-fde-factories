@@ -5,6 +5,7 @@
 warn_github_token_injection_mode() {
   # Checks whether the Hub project already uses an active Scion GitHub App (zero-PAT short-lived tokens)
   # before warning about missing GITHUB_TOKEN with injectionMode=always (HC-10 F4, Scion v0.4.0-preview.4, H3).
+  GITHUB_TOKEN_MISSING_WARNING="false"
   local proj_id="$1"
   [[ -n "$proj_id" && -n "${SCION_HUB_TOKEN:-}" ]] || return 0
   validate_uuid_or_fail "$proj_id" "warn_github_token_injection_mode" || return 0
@@ -30,6 +31,7 @@ warn_github_token_injection_mode() {
   [[ -n "$sec_json" ]] || return 0
   mode="$(jq -r '((.secrets // .)[]? | select(.key == "GITHUB_TOKEN") | (.injectionMode // .injection_mode)) // empty' <<< "$sec_json" | head -n 1 || true)"
   if [[ "$mode" != "always" ]]; then
+    GITHUB_TOKEN_MISSING_WARNING="true"
     echo "WARNING: Project has no active GitHub App (state='${gh_app_state:-unset}') and GITHUB_TOKEN has injectionMode='${mode:-missing}' (expected 'always' for private clones)." >&2
     echo "  Recommended (zero-PAT): configure Scion GitHub App in Hub Admin UI (/admin/server-config -> GitHub App)." >&2
     echo "  Fallback (PAT): scion hub secret set --project GITHUB_TOKEN \"\$(gh auth token)\" --hub \"$HUB_URL\"" >&2
@@ -221,7 +223,7 @@ build_and_pin_customer_dockerfile() {
   # using the isolated Sandbox Cloud Build SA when available, or fails closed on 2-project Hubs unless
   # --allow-hub-customer-image-build is explicitly passed (C1, costela H3).
   local repo_cfg="$1" pack_name="$2" pack_prefix="$3"
-  local schema_ver df_rel tester_df_rel verify_json
+  local schema_ver df_rel tester_df_rel verify_json tester_verify_json
   schema_ver="$(jq -r '.schema_version // "2"' <<< "$repo_cfg")"
   [[ "$schema_ver" == "2" ]] || return 0
   df_rel="$(jq -r '.toolchain.dockerfile // ""' <<< "$repo_cfg")"
@@ -229,15 +231,16 @@ build_and_pin_customer_dockerfile() {
   [[ ( -n "$df_rel" || -n "$tester_df_rel" ) && -n "$TARGET_REPO" ]] || return 0
 
   verify_json="$(jq -c '.toolchain.verify_binaries // []' <<< "$repo_cfg")"
+  tester_verify_json="$(jq -c '.toolchain.tester_verify_binaries // []' <<< "$repo_cfg")"
   if [[ "$SKIP_CUSTOMER_IMAGE_BUILD" == "true" ]]; then
     [[ -n "$df_rel" ]] && python3 "$SCRIPT_DIR/parse_hub_project.py" --lint-dockerfile "$TARGET_REPO/$df_rel" --verify-binaries-json "$verify_json"
-    [[ -n "$tester_df_rel" ]] && python3 "$SCRIPT_DIR/parse_hub_project.py" --lint-dockerfile "$TARGET_REPO/$tester_df_rel" --verify-binaries-json "[]"
+    [[ -n "$tester_df_rel" ]] && python3 "$SCRIPT_DIR/parse_hub_project.py" --lint-dockerfile "$TARGET_REPO/$tester_df_rel" --verify-binaries-json "$tester_verify_json"
     echo "SKIP customer image build (--skip-customer-image-build set)."
     return 0
   fi
   if [[ -z "$LANDING_ZONE_JSON" || ! -f "$LANDING_ZONE_JSON" ]]; then
     [[ -n "$df_rel" ]] && python3 "$SCRIPT_DIR/parse_hub_project.py" --lint-dockerfile "$TARGET_REPO/$df_rel" --verify-binaries-json "$verify_json"
-    [[ -n "$tester_df_rel" ]] && python3 "$SCRIPT_DIR/parse_hub_project.py" --lint-dockerfile "$TARGET_REPO/$tester_df_rel" --verify-binaries-json "[]"
+    [[ -n "$tester_df_rel" ]] && python3 "$SCRIPT_DIR/parse_hub_project.py" --lint-dockerfile "$TARGET_REPO/$tester_df_rel" --verify-binaries-json "$tester_verify_json"
     echo "WARNING: Skipping customer Dockerfile Cloud Build (no --landing-zone outputs JSON provided)." >&2
     return 0
   fi
@@ -296,7 +299,9 @@ build_and_pin_customer_dockerfile() {
     echo "PINNED CUSTOMER RUNTIME IMAGE: ${HARNESS_IMAGE_ANTIGRAVITY}"
   fi
   if [[ -n "$tester_df_rel" ]]; then
-    HARNESS_IMAGE_TESTER="$(_build_one_customer_dockerfile "$tester_df_rel" "[]" "$base_img" "$build_project" "$region" "$build_ar" "$build_sa" "$sa_project" "$staging_bkt" "${img_slug}-tester-antigravity" "$base_branch")"
+    # Chain the tester image onto the built core customer runtime when present so core tools are inherited.
+    local tester_base_img="${HARNESS_IMAGE_ANTIGRAVITY:-$base_img}"
+    HARNESS_IMAGE_TESTER="$(_build_one_customer_dockerfile "$tester_df_rel" "$tester_verify_json" "$tester_base_img" "$build_project" "$region" "$build_ar" "$build_sa" "$sa_project" "$staging_bkt" "${img_slug}-tester-antigravity" "$base_branch")"
     echo "PINNED CUSTOMER TESTER IMAGE: ${HARNESS_IMAGE_TESTER}"
   fi
 }

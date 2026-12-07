@@ -20,7 +20,7 @@ if str(REPO_ROOT) not in sys.path:
 
 MODEL_GARDEN_URL = "https://console.cloud.google.com/vertex-ai/publishers/anthropic/model-garden/claude-opus-5-5"
 ZERO_DIGEST = "@sha256:" + ("0" * 64)
-MAX_OVERLAY_SKILL_LINES = 300
+ADVISORY_OVERLAY_SKILL_LINES = 500
 UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 
 LEAN_CORE_ROLES = frozenset({"coordinator", "developer", "code-reviewer", "security-auditor", "test-engineer"})
@@ -95,7 +95,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "deploy_target": "",
     "monorepo": {"enabled": False, "subdir": "", "agent_prefix": ""},
     "roster": {"preset": "lean", "enabled_roles": [], "disabled_roles": [], "max_wip": 3, "reviewer_replicas": 1},
-    "toolchain": {"dockerfile": "", "tester_dockerfile": "", "verify_binaries": [], "pinned_image": ""},
+    "toolchain": {"dockerfile": "", "tester_dockerfile": "", "verify_binaries": [], "tester_verify_binaries": [], "pinned_image": ""},
     "intake": {
         "enabled": False,
         "provider": "github",
@@ -300,12 +300,23 @@ def parse_hub_project(
         "token_budgets": token_budgets,
     }
 
-    overlays: list[dict[str, str]] = []
+    from scripts.lib.onboard_roles import normalize_overlay_role, valid_roles_for_pack
+    valid_pack_roles = valid_roles_for_pack(pack) if pack else None
+    overlays: list[dict[str, Any]] = []
     for item in raw.get("overlay_skills") or []:
         if not isinstance(item, dict) or not item.get("dir"):
             raise ValueError(f"Invalid overlay_skills entry in {cfg_path}: {item!r}")
         rel = _resolve_repo_rel_file(repo, str(item["dir"]), "Overlay skill path")
-        overlays.append({"dir": rel, "version": str(item.get("version") or "1.0.0")})
+        norm_roles: list[str] = []
+        for raw_r in item.get("roles") or []:
+            r_clean = normalize_overlay_role(str(raw_r), pack) if pack else str(raw_r).strip()
+            if valid_pack_roles is not None and r_clean not in valid_pack_roles:
+                raise ValueError(
+                    f"Overlay skill '{rel}' in {cfg_path} targets unknown role '{raw_r}' for pack '{pack}'."
+                )
+            if r_clean and r_clean not in norm_roles:
+                norm_roles.append(r_clean)
+        overlays.append({"dir": rel, "version": str(item.get("version") or "1.0.0"), "roles": norm_roles})
 
     raw_kz = raw.get("kaizen") if isinstance(raw.get("kaizen"), dict) else {}
     kaizen = {
@@ -380,6 +391,7 @@ def parse_hub_project(
         "dockerfile": df_rel,
         "tester_dockerfile": tester_df_rel,
         "verify_binaries": [str(x) for x in (raw_tc.get("verify_binaries") or []) if str(x).strip()],
+        "tester_verify_binaries": [str(x) for x in (raw_tc.get("tester_verify_binaries") or []) if str(x).strip()],
         "pinned_image": str(raw_tc.get("pinned_image") or ""),
     }
 

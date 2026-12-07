@@ -177,6 +177,22 @@ runcmd:
 %{ endif ~}
       broker:
         container_hub_endpoint: "http://scion-hub.internal:8080"
+%{ if enable_iap_proxy ~}
+      auth:
+        mode: "proxy"
+        user_access_mode: "${length(iap_authorized_domains) > 0 ? "domain_restricted" : "open"}"
+%{ if length(iap_authorized_domains) > 0 ~}
+        authorized_domains:
+%{ for dom in iap_authorized_domains ~}
+          - "${dom}"
+%{ endfor ~}
+%{ endif ~}
+        default_user_role: "${iap_default_user_role}"
+        proxy:
+          provider: "iap"
+          iap:
+            audience: "${iap_proxy_audience}"
+%{ endif ~}
 %{ if length(oidc_allowed_domains) > 0 || length(oidc_allowed_gcp_projects) > 0 ~}
       federation:
         enabled: true

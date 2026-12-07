@@ -21,7 +21,7 @@ from scripts.lib.onboard_factory_v2 import (
     resolve_conventions_skill_dir,
     resolve_factory_dir_rel,
 )
-from scripts.lib.onboard_roles import PACK_PREFIXES
+from scripts.lib.onboard_roles import PACK_PREFIXES, normalize_overlay_role
 from scripts.lib.onboard_summary_md import (
     render_blueprint_markdown,
     render_scan_sanity_check_markdown,
@@ -268,17 +268,28 @@ def build_blueprint_summary(
     excluded = [str(s) for s in (effective.get("exclude_skills") or [])]
     excluded_set = set(excluded)
     active_project_skills = [s for s in catalog["project_skills"] if s not in excluded_set]
-    active_role_skills = {
+    active_role_skills: dict[str, list[str]] = {
         role: [s for s in catalog["role_skills"].get(role, []) if s not in excluded_set]
         for role in enabled_roles
         if catalog["role_skills"].get(role)
     }
 
-    custom_overlays = [
-        str(ov["dir"])
-        for ov in (effective.get("overlay_skills") or [])
-        if isinstance(ov, dict) and ov.get("dir") and str(ov["dir"]) != conv_dir_rel
-    ]
+    custom_overlays: list[str] = []
+    role_scoped_overlays: dict[str, list[str]] = {}
+    for ov in effective.get("overlay_skills") or []:
+        if not isinstance(ov, dict) or not ov.get("dir") or str(ov["dir"]) == conv_dir_rel:
+            continue
+        ov_dir = str(ov["dir"])
+        ov_name = pathlib.PurePosixPath(ov_dir).name
+        ov_roles = [normalize_overlay_role(str(r), pack) for r in (ov.get("roles") or []) if str(r).strip()]
+        if ov_roles:
+            custom_overlays.append(f"{ov_dir} (roles: {', '.join(ov_roles)})")
+            for role in ov_roles:
+                role_scoped_overlays.setdefault(role, []).append(ov_dir)
+                if role in enabled_roles:
+                    active_role_skills.setdefault(role, []).append(f"{ov_name} [overlay]")
+        else:
+            custom_overlays.append(ov_dir)
     overlay_skills = [f"{conv_dir_rel} (auto)", *custom_overlays]
 
     tc = effective.get("toolchain") if isinstance(effective.get("toolchain"), dict) else {}
@@ -305,6 +316,15 @@ def build_blueprint_summary(
     for key, fname in (("requirements", "requirements.md"), ("decisions", "decisions.md"), ("glossary", "glossary.md")):
         if effective.get(key):
             planned_outputs.append(f"{factory_dir_rel}/knowledge/{fname}")
+    gf_eff = effective.get("git_flow") if isinstance(effective.get("git_flow"), dict) else {}
+    if (
+        repo_dir
+        and repo_dir.is_dir()
+        and str(effective.get("git_support_tier") or "native_github") == "native_github"
+        and str(gf_eff.get("ci_platform") or "") == "github-actions"
+        and not (repo_dir / ".github" / "workflows").exists()
+    ):
+        planned_outputs.append(f".github/workflows/{pack}-verdict-gate.yml")
 
     existing_hub = _safe_bool(effective.get("existing_hub"), default=False)
     # Reflect Stage 03 per-project limit and token budget enforcement vs Hub-inherited auto_suspend_idle (L7, ADR-026).
@@ -404,6 +424,7 @@ def build_blueprint_summary(
             "project_skills": active_project_skills,
             "role_skills": active_role_skills,
             "overlay_skills": overlay_skills,
+            "role_scoped_overlays": role_scoped_overlays,
             "excluded_skills": excluded,
         },
         "verification_and_toolchain": {

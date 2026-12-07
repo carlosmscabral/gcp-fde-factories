@@ -352,3 +352,57 @@ variable "scheduled_janitor_skip_ge_agents" {
   type        = list(string)
   default     = []
 }
+
+variable "enable_iap_proxy" {
+  description = "If true, deploys the upstream Scion Cloud Run v2 IAP Proxy (iap_enabled = true, zero allUsers) fronting the private Lite Single-VM Scion Hub Web UI."
+  type        = bool
+  default     = false
+}
+
+variable "iap_proxy_image" {
+  description = "Digest-pinned Artifact Registry image built from upstream GoogleCloudPlatform/scion extras/cloudrun-iap-proxy (INV-06)."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.iap_proxy_image == "" || can(regex("^[a-z0-9-]+-docker\\.pkg\\.dev/.+@sha256:[0-9a-f]{64}$", var.iap_proxy_image))
+    error_message = "iap_proxy_image must be empty or a digest-pinned Artifact Registry image (<region>-docker.pkg.dev/...@sha256:<64-hex>, INV-06)."
+  }
+}
+
+variable "iap_proxy_sa_email" {
+  description = "Zero-project-role IAP Proxy Cloud Run runtime Service Account email from Stage 01 (output iap_proxy_sa_email)."
+  type        = string
+  default     = ""
+}
+
+variable "iap_proxy_members" {
+  description = "Explicit IAM principals (user:, group:, serviceAccount:, or domain:) granted roles/iap.httpsResourceAccessor on the Cloud Run IAP Proxy. Never accepts allUsers or allAuthenticatedUsers."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition = alltrue([
+      for m in var.iap_proxy_members :
+      m != "allUsers" && m != "allAuthenticatedUsers" && can(regex("^(user|group|serviceAccount|domain):[^[:space:]]+$", m))
+    ])
+    error_message = "iap_proxy_members entries must use user:, group:, serviceAccount:, or domain: prefixes and never allUsers or allAuthenticatedUsers."
+  }
+}
+
+variable "iap_authorized_domains" {
+  description = "Optional list of Google Workspace or Cloud Identity domains accepted by Scion Hub server.auth when enable_iap_proxy is true. Leave empty only for single-user testing."
+  type        = list(string)
+  default     = []
+}
+
+variable "iap_default_user_role" {
+  description = "Default Scion Hub role assigned to authenticated IAP users not listed in admin_emails (viewer, member, or admin)."
+  type        = string
+  default     = "member"
+
+  validation {
+    condition     = contains(["viewer", "member", "admin"], var.iap_default_user_role)
+    error_message = "iap_default_user_role must be viewer, member, or admin."
+  }
+}

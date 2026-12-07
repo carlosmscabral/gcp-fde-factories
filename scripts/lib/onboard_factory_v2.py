@@ -231,13 +231,21 @@ def merge_factory_v2_config(
     for ov in (existing.get("overlay_skills") or []):
         if isinstance(ov, dict) and ov.get("dir") and str(ov["dir"]) != conv_dir_rel:
             ov_dir = str(ov["dir"])
-            merged_overlays_map[ov_dir] = {"dir": ov_dir, "version": str(ov.get("version") or "1.0.0")}
+            entry: dict[str, Any] = {"dir": ov_dir, "version": str(ov.get("version") or "1.0.0")}
+            ov_roles = [str(r).strip() for r in (ov.get("roles") or []) if str(r).strip()]
+            if ov_roles:
+                entry["roles"] = ov_roles
+            merged_overlays_map[ov_dir] = entry
             if ov_dir not in profile_overlay_dirs:
                 preserved_notes.append(f"overlay_skills: kept Day-2 '{ov_dir}' from existing factory.yaml")
     for ov in (profile.get("overlay_skills") or []):
         if isinstance(ov, dict) and ov.get("dir") and str(ov["dir"]) != conv_dir_rel:
             ov_dir = str(ov["dir"])
-            merged_overlays_map[ov_dir] = {"dir": ov_dir, "version": str(ov.get("version") or "1.0.0")}
+            entry = {"dir": ov_dir, "version": str(ov.get("version") or "1.0.0")}
+            ov_roles = [str(r).strip() for r in (ov.get("roles") or []) if str(r).strip()]
+            if ov_roles:
+                entry["roles"] = ov_roles
+            merged_overlays_map[ov_dir] = entry
     preserved_overlays = list(merged_overlays_map.values())
     preserved_overlays.append({"dir": conv_dir_rel, "version": skill_ver})
 
@@ -346,12 +354,15 @@ def merge_factory_v2_config(
 
     existing_tc = existing.get("toolchain") if isinstance(existing.get("toolchain"), dict) else {}
     profile_tc = profile.get("toolchain") if isinstance(profile.get("toolchain"), dict) else {}
-    toolchain_cfg = {
+    tester_verify_bins = list(profile_tc.get("tester_verify_binaries") or existing_tc.get("tester_verify_binaries") or [])
+    toolchain_cfg: dict[str, Any] = {
         "dockerfile": profile_tc.get("dockerfile") or core_df_rel or existing_tc.get("dockerfile"),
         "tester_dockerfile": profile_tc.get("tester_dockerfile") or tester_df_rel or existing_tc.get("tester_dockerfile"),
         "verify_binaries": list(profile_tc.get("verify_binaries") or existing_tc.get("verify_binaries") or []),
         "pinned_image": profile_tc.get("pinned_image") or existing_tc.get("pinned_image"),
     }
+    if tester_verify_bins:
+        toolchain_cfg["tester_verify_binaries"] = tester_verify_bins
 
     existing_kz = existing.get("kaizen") if isinstance(existing.get("kaizen"), dict) else {}
     profile_kz = profile.get("kaizen") if isinstance(profile.get("kaizen"), dict) else {}
@@ -499,11 +510,18 @@ def plan_optional_v2_knowledge_files(
         origin_url=origin_url,
     )
 
+    autonomy_mode = str(profile.get("autonomy") or "supervised")
+    dispatch_gate_note = (
+        "Small (Depth-1) issues dispatch directly; Chunky or Large (Depth-3) issues pause on `web.decisions` until human approval."
+        if autonomy_mode == "supervised"
+        else "`factory:ready` or direct chat requests authorize immediate Depth-1 and Depth-3 dispatch (Day-0 standby and human PR merge still apply)."
+    )
     brief_lines = [
         f"# Coordinator Standby Brief (`{coordinator_name}`)",
         "",
         f"- Factory config: `{factory_dir_rel}/factory.yaml` (confirmed by `{profile['confirmed_by']}`)",
-        f"- Pack: `{profile['pack']}@{profile['pack_version']}` | Preset: `{preset}` | Autonomy: `{profile['autonomy']}` | Deploy: `{profile.get('deploy_target', 'default')}`",
+        f"- Pack: `{profile['pack']}@{profile['pack_version']}` | Preset: `{preset}` | Autonomy: `{autonomy_mode}` | Deploy: `{profile.get('deploy_target', 'default')}`",
+        f"- Dispatch gate: {dispatch_gate_note}",
         f"- Harness config prefix for ALL spawned workers: `harness_config_prefix={hc_prefix}` (pass `--harness-config {hc_prefix}-<harness>` on every `scion start`)",
     ]
     if tc.get("tester_dockerfile"):

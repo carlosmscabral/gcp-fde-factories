@@ -56,6 +56,35 @@ PACK_PREFIXES: dict[str, str] = {
     "generic": "sw",
 }
 
+
+def valid_roles_for_pack(pack: str) -> frozenset[str]:
+    """Returns the canonical set of short template role names valid for a Factory Pack."""
+    roles = (
+        set(LEAN_CORE_ROLES)
+        | set(CORE_SEP_ROLES)
+        | {role for role, _ in FULL_ONLY_ROLES}
+        | {"web-builder", "qa-tester"}
+    )
+    if pack in PACK_DEPLOYER_ROLES:
+        roles.add(PACK_DEPLOYER_ROLES[pack])
+    if pack in PACK_EVAL_ROLES:
+        roles.add(PACK_EVAL_ROLES[pack])
+    return frozenset(roles)
+
+
+def normalize_overlay_role(raw_role: str, pack: str) -> str:
+    """Normalizes a short role or pack-prefixed template name to its canonical short role."""
+    clean = str(raw_role or "").strip()
+    valid = valid_roles_for_pack(pack)
+    if clean in valid:
+        return clean
+    prefix = PACK_PREFIXES.get(pack, pack)
+    if prefix and clean.startswith(f"{prefix}-"):
+        short = clean[len(prefix) + 1 :]
+        if short in valid:
+            return short
+    return clean
+
 PACK_DEFAULT_VERSIONS: dict[str, str] = {
     "adk": "0.9.0",
     "gecx": "0.9.0",

@@ -18,11 +18,13 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from lib.harness_renderer import (  # noqa: E402
+    ADVISORY_OVERLAY_SKILL_LINES,
     MAX_OVERLAY_SKILL_LINES,
     ZERO_DIGEST,
     _assert_real_container_image,
     _lint_dockerfile_cli,
     check_overlay_skill,
+    inject_template_overlay_skills,
     render_harness_config,
 )
 from lib.hub_project_parser import (  # noqa: E402
@@ -50,6 +52,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--pin-image", default="")
     parser.add_argument("--check-overlay-skill", type=pathlib.Path)
     parser.add_argument("--pack-skills-json", default="[]")
+    parser.add_argument("--roles-json", default="[]")
+    parser.add_argument("--pack", default="")
+    parser.add_argument("--inject-template-src", type=pathlib.Path)
+    parser.add_argument("--inject-template-dst", type=pathlib.Path)
+    parser.add_argument("--extra-skill-uris-json", default="[]")
     parser.add_argument("--read-scion-project-id", type=pathlib.Path)
     parser.add_argument("--lint-dockerfile", type=pathlib.Path)
     parser.add_argument("--verify-binaries-json", default="[]")
@@ -60,9 +67,21 @@ def main(argv: list[str] | None = None) -> int:
         if args.read_scion_project_id:
             print(read_scion_project_id(args.read_scion_project_id))
             return 0
+        if args.inject_template_src and args.inject_template_dst:
+            extra_uris = [str(u) for u in json.loads(args.extra_skill_uris_json)]
+            inject_template_overlay_skills(args.inject_template_src, args.inject_template_dst, extra_uris)
+            return 0
         if args.check_overlay_skill:
             pack_names = set(json.loads(args.pack_skills_json))
-            check_overlay_skill(args.check_overlay_skill, pack_names)
+            declared_roles = [str(r) for r in json.loads(args.roles_json)]
+            advisories = check_overlay_skill(
+                args.check_overlay_skill,
+                pack_names,
+                declared_roles=declared_roles or None,
+                pack=args.pack,
+            )
+            for adv in advisories:
+                print(f"WARNING: {adv}", file=sys.stderr)
             return 0
         if args.render_harness_src and args.render_harness_dst:
             render_harness_config(

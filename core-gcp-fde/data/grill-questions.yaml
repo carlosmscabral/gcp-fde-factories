@@ -37,7 +37,7 @@ questions:
     pillar: "Block 1 (Product Owner): Autonomy, WIP, and GitHub Intake"
     field_path: intake
     applies_to_packs: ["all"]
-    prompt: "Confirm autonomy (supervised or standard), max_wip (set reviewer_replicas: 2 when max_wip >= 4), and whether to enable the opt-in GitHub External Delta Watcher (factory:ready, max_concurrent_issues 1-3). Non-GitHub hosts run in best_effort manual trigger mode."
+    prompt: "Confirm autonomy (supervised: Small/Depth-1 dispatches directly while Chunky/Large Depth-3 waits for human web.decisions approval; or standard: factory:ready and chat dispatch Depth-1 and Depth-3 directly; Day-0 standby and human PR merge stay active in both), max_wip (set reviewer_replicas: 2 when max_wip >= 4), and whether to enable the opt-in GitHub External Delta Watcher (factory:ready, max_concurrent_issues 1-3). Non-GitHub hosts run in best_effort manual trigger mode."
     why_we_ask: "Controls PR concurrency, human approval boundaries, and zero-token issue polling on IAP-protected Hubs."
     challenge_prompt: "Keep max_concurrent_issues between 1 and 3 and record the human confirmer name in confirmed_by."
 
@@ -74,6 +74,6 @@ questions:
     pillar: "Block 2 (Engineering): Skills, AI Conventions, Collisions, and Hazards"
     field_path: absorbed_conventions
     applies_to_packs: ["all"]
-    prompt: "Review the pack's attached project skills, confirm any custom overlay_skills or exclude_skills, confirm absorbed_conventions synthesized from existing AI files (AGENTS.md, CLAUDE.md, .cursor/rules/, Copilot instructions), resolve any flagged skill_collisions, and explicitly acknowledge blocking workspace hazards (path@sha256)."
+    prompt: "Review the pack's attached project skills, confirm any custom overlay_skills (optional roles: [qa-tester, ...] for role-only injection; omit for project-wide) or exclude_skills, confirm absorbed_conventions synthesized from existing AI files (AGENTS.md, CLAUDE.md, .cursor/rules/, Copilot instructions), resolve any flagged skill_collisions, and explicitly acknowledge blocking workspace hazards (path@sha256)."
     why_we_ask: "Makes every active and excluded skill transparent before emit, preserves team conventions without bloating AGENTS.md (>6 KB), and neutralizes untrusted hooks/MCP."
     challenge_prompt: "Confirm which pack skills stay active or excluded, list exact path@sha256 digests for every blocking workspace hazard, and resolve any pack skill name collision."
