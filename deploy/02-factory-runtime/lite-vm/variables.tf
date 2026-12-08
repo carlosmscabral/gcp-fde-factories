@@ -48,13 +48,13 @@ variable "machine_type" {
 variable "scion_version" {
   description = "Pinned Scion release tag matching compat.yaml (never floating latest)."
   type        = string
-  default     = "v0.4.0-preview.5"
+  default     = "v0.4.0"
 }
 
 variable "scion_binary_sha256" {
   description = "Pinned SHA-256 hex digest of scion-linux-amd64.tar.gz matching compat.yaml (verified offline before extraction)."
   type        = string
-  default     = "156b3fe2c4c60f7d8d9e0489c80e6ada441029d31e6566157611f7c04e0984a6"
+  default     = "1ab0b3aa9de8d70ad3c4e145344b1b4b8f1ad41cea49e30450a7f540a3901c31"
 
   validation {
     condition     = can(regex("^[0-9a-f]{64}$", var.scion_binary_sha256))

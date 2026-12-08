@@ -1,4 +1,4 @@
-# Runtime container layer for packs/adk (ADK 2.15.0 + google-agents-cli 1.16.0 + Gemini Enterprise export).
+# Runtime container layer for packs/adk (ADK 2.15.0 + google-agents-cli 1.17.0 + Gemini Enterprise export).
 # Pins verified co-installable via `uv pip compile --python-version 3.12`.
 # Keeps /opt/gcp-fde and /opt/adk-factory root-owned (0555/0444) so agent containers cannot tamper with gates.
 ARG CORE_BASE_IMAGE=core-gcp-fde-base:0.9.0
@@ -9,7 +9,7 @@ ARG FINAL_USER=scion
 ARG ADK_VERSION=2.15.0
 ARG AIPLATFORM_VERSION=2.10.0
 ARG A2A_SDK_VERSION=1.3.1
-ARG AGENTS_CLI_VERSION=1.16.0
+ARG AGENTS_CLI_VERSION=1.17.0
 ARG FASTAPI_VERSION=0.141.0
 ARG PYTEST_VERSION=9.2.0
 

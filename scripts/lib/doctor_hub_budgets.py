@@ -46,6 +46,20 @@ def _has_active_caps(profile: dict[str, Any] | None) -> bool:
     return int(tb.get("project_daily_tokens") or 0) > 0 or int(tb.get("project_monthly_tokens") or 0) > 0
 
 
+def _uses_antigravity_with_deny(profile: dict[str, Any] | None) -> bool:
+    """Returns True when a profile pairs antigravity-vertex with unmeasured_harness_policy=deny."""
+    if not isinstance(profile, dict):
+        return False
+    tb = (profile.get("limits") or {}).get("token_budgets")
+    if not isinstance(tb, dict) or str(tb.get("unmeasured_harness_policy") or "allow").strip().lower() != "deny":
+        return False
+    harnesses = profile.get("harnesses") or {}
+    if str(harnesses.get("default") or "antigravity-vertex") == "antigravity-vertex":
+        return True
+    routing = profile.get("model_routing") or {}
+    return any(isinstance(v, dict) and v.get("harness") == "antigravity-vertex" for v in routing.values())
+
+
 def check_hub_token_budgets_readiness(
     scion_bin: str,
     hub_url: str,
@@ -59,6 +73,14 @@ def check_hub_token_budgets_readiness(
     if not hub_url:
         return []
     checks: list[dict[str, Any]] = []
+    if _uses_antigravity_with_deny(profile):
+        checks.append(
+            make_check(
+                "post_hub_wk008_agy_unmeasured_policy",
+                "warn",
+                "WK-008: Antigravity on Scion v0.4.0 degrades Track 1 usage to calls_only until upstream agydecode accepts agy 1.5.20+. Set unmeasured_harness_policy to allow to avoid blocking Antigravity runs.",
+            )
+        )
     caps_active = _has_active_caps(profile)
     if scion_bin:
         rc, out, err = run_fn([scion_bin, "hub", "experiments", "list", "--format", "json", "--hub", hub_url])

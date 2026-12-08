@@ -161,15 +161,15 @@ def test_workflows_dockerfiles_cloud_init_and_oss_disclaimer_hardening() -> None
     assert "Vulnerability Rewards Program" in readme
 
 
-def test_compat_scion_preview5_pins_and_stage02_defaults() -> None:
-    """Confirms single root compat.yaml pins Scion v0.4.0-preview.5 with matching Stage 02 defaults."""
-    expected_tag = "v0.4.0-preview.5"
-    expected_sha = "156b3fe2c4c60f7d8d9e0489c80e6ada441029d31e6566157611f7c04e0984a6"
+def test_compat_scion_v040_pins_and_stage02_defaults() -> None:
+    """Confirms single root compat.yaml pins Scion v0.4.0 with matching Stage 02 defaults."""
+    expected_tag = "v0.4.0"
+    expected_sha = "1ab0b3aa9de8d70ad3c4e145344b1b4b8f1ad41cea49e30450a7f540a3901c31"
     root_compat = REPO_ROOT / "compat.yaml"
     data = yaml.safe_load(root_compat.read_text(encoding="utf-8"))
     scion_cfg = data["scion"]
     assert expected_tag in scion_cfg["tested"], f"{root_compat} missing {expected_tag}"
-    assert "v0.4.0-preview.4" in scion_cfg["tested"], f"{root_compat} dropped backward compat for v0.4.0-preview.4"
+    assert "v0.4.0-preview.5" in scion_cfg["tested"], f"{root_compat} dropped backward compat for v0.4.0-preview.5"
     assert scion_cfg["binary_sha256"] == expected_sha, f"{root_compat} sha mismatch"
     assert expected_tag in scion_cfg["binary_url"], f"{root_compat} binary_url mismatch"
     for pack_name in ("adk", "gecx", "generic", "_template-pack"):

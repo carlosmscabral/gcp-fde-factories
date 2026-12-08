@@ -102,7 +102,7 @@ def test_zero_hardcode_presets_and_fail_closed_family_gate() -> None:
     # Legacy `large` reviewer collides with `extra-large` author and must fail closed.
     with pytest.raises(ValueError, match="ADR-025") as exc:
         build_default_harnesses_and_routing("cross-model", raw_routing={"code-reviewer": dict(LEGACY_CROSS_MODEL_REVIEWER)})
-    assert "gemini-4-neon-medium" in str(exc.value) and "model_routing.developer" in str(exc.value)
+    assert "gemini-4-neon" in str(exc.value) and "model_routing.developer" in str(exc.value)
 
     # Explicit same-family override fails; explicit cross-family override passes.
     same_family_id = {"harness": "antigravity-vertex", "model": "gemini-4-neon-low", "thinking_level": 25}
@@ -267,7 +267,7 @@ def test_renderer_canary_scaffolds_and_shallow_import(tmp_path) -> None:
 
     from canaries.scion.check_cli_contract import check_contract_snapshot
 
-    snapshot = REPO_ROOT / "canaries/scion/scion_v0.4.0-preview.5_cli_contract.json"
+    snapshot = REPO_ROOT / "canaries/scion/scion_v0.4.0_cli_contract.json"
     contract = REPO_ROOT / "canaries/scion/cli_contract.json"
     assert check_contract_snapshot(snapshot, contract, compat_path=REPO_ROOT / "compat.yaml") == []
 

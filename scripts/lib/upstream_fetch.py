@@ -18,7 +18,7 @@ from typing import Any
 
 from scripts.lib.io_utils import load_yaml
 
-ALLOWED_HOSTS = {"api.github.com", "github.com", "raw.githubusercontent.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"}
+ALLOWED_HOSTS = {"api.github.com", "github.com", "codeload.github.com", "raw.githubusercontent.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"}
 SHA40_RE = re.compile(r"^[0-9a-f]{40}$")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 SCION_SEMVER_RE = re.compile(r"^v(\d+)\.(\d+)\.(\d+)(?:-(preview|alpha|beta|rc)\.(\d+))?$")

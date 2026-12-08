@@ -16,7 +16,7 @@ import yaml
 from scripts.lib.release_kit import build_release_kit
 from tests.helpers.paths import REPO_ROOT
 
-SCION_CONTRACT = REPO_ROOT / "canaries/scion/scion_v0.4.0-preview.5_cli_contract.json"
+SCION_CONTRACT = REPO_ROOT / "canaries/scion/scion_v0.4.0_cli_contract.json"
 
 
 def _load_parse_hub_project():
@@ -398,7 +398,7 @@ def test_hc13_f4_f5_f6_f7_stage03_preview4_ordering_never_suspend_isolation_and_
     stub.write_text(
         f"""#!/usr/bin/env bash
 echo "$*" >> "{log_file}"
-if [[ "$1" == "version" ]]; then echo "scion version v0.4.0-preview.4"; exit 0; fi
+if [[ "$1" == "version" ]]; then echo "scion version v0.4.0"; exit 0; fi
 if [[ "$1" == "help" && "$2" == "start" ]]; then echo "  --never-suspend  Keep alive"; exit 0; fi
 if [[ "$*" == *"service-accounts list"* || "$*" == *"schedule list"* || "$*" == *"project skills list"* || "$*" == *"--format json list"* ]]; then echo "[]"; exit 0; fi
 if [[ "$*" == *"service-accounts add"* ]]; then echo '{{"id":"sa-1"}}'; exit 0; fi
@@ -877,7 +877,7 @@ def test_stage03_github_app_object_status_pre_mutation_remote_gate_and_phase_res
     stub.write_text(
         f"""#!/usr/bin/env bash
 echo "$*" >> "{log_file}"
-if [[ "$1" == "version" ]]; then echo "scion version v0.4.0-preview.4"; exit 0; fi
+if [[ "$1" == "version" ]]; then echo "scion version v0.4.0"; exit 0; fi
 if [[ "$*" == *"service-accounts list"* || "$*" == *"schedule list"* || "$*" == *"project skills list"* ]]; then echo "[]"; exit 0; fi
 if [[ "$*" == *"--format json list"* ]]; then echo '[{{"name":"sw-coordinator","projectId":"d17e9e44-3c26-404a-88c5-6ddba83820c1","phase":"suspended"}}]'; exit 0; fi
 if [[ "$*" == *"service-accounts add"* ]]; then echo '{{"id":"sa-1"}}'; exit 0; fi

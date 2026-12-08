@@ -373,3 +373,38 @@ def test_reconcile_token_budgets_fail_closed_idempotent_412_and_declarative_clea
     finally:
         server.shutdown()
         server.server_close()
+
+
+@pytest.mark.regression("WK-008")
+def test_post_hub_doctor_warns_on_wk008_antigravity_deny_policy() -> None:
+    """Locks WK-008 doctor warning when Antigravity runs under unmeasured_harness_policy=deny on Scion v0.4.0."""
+    from scripts.lib.doctor_hub_budgets import check_hub_token_budgets_readiness
+
+    def _run_ok(_cmd: list[str]) -> tuple[int, str, str]:
+        return 0, json.dumps([
+            {"key": "tokenomics.usage_ledger", "enabled": True},
+            {"key": "tokenomics.token_budgets", "enabled": True},
+        ]), ""
+
+    def _http_ok(_url: str, _tok: str) -> tuple[int, dict[str, Any]]:
+        return 200, {"items": [{"name": "llm_tokens_per_project_day"}, {"name": "llm_tokens_per_project_month"}]}
+
+    deny_profile = {
+        "harnesses": {"default": "antigravity-vertex"},
+        "limits": {"token_budgets": {"project_daily_tokens": 25_000_000, "unmeasured_harness_policy": "deny"}},
+    }
+    res = check_hub_token_budgets_readiness(
+        "scion", "https://hub.example", profile=deny_profile, run_fn=_run_ok, http_get_fn=_http_ok, hub_token="tok"
+    )
+    by_name = {c["name"]: c for c in res}
+    assert by_name["post_hub_wk008_agy_unmeasured_policy"]["status"] == "warn"
+    assert "WK-008" in by_name["post_hub_wk008_agy_unmeasured_policy"]["detail"]
+
+    allow_profile = {
+        "harnesses": {"default": "antigravity-vertex"},
+        "limits": {"token_budgets": {"project_daily_tokens": 25_000_000, "unmeasured_harness_policy": "allow"}},
+    }
+    res_allow = check_hub_token_budgets_readiness(
+        "scion", "https://hub.example", profile=allow_profile, run_fn=_run_ok, http_get_fn=_http_ok, hub_token="tok"
+    )
+    assert "post_hub_wk008_agy_unmeasured_policy" not in {c["name"] for c in res_allow}

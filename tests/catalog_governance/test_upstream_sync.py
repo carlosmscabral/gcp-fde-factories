@@ -74,8 +74,8 @@ def test_transactional_bump_syncs_single_compat_and_all_pin_sites(tmp_path: path
 
     snapshot = {
         "scion": {
-            "tag": "v0.4.0-preview.6",
-            "binary_url": "https://github.com/GoogleCloudPlatform/scion/releases/download/v0.4.0-preview.6/scion-linux-amd64.tar.gz",
+            "tag": "v0.4.1",
+            "binary_url": "https://github.com/GoogleCloudPlatform/scion/releases/download/v0.4.1/scion-linux-amd64.tar.gz",
             "binary_sha256": new_scion_sha,
         },
         "agent-team": {
@@ -87,7 +87,7 @@ def test_transactional_bump_syncs_single_compat_and_all_pin_sites(tmp_path: path
         },
         "agents-cli": {
             "repository": "google/agents-cli",
-            "tag": "v1.17.0",
+            "tag": "v1.18.0",
             "commit": new_cli_sha,
             "license": "Apache-2.0",
             "skill_files": _collect_repo_skill_files(repo, "google/agents-cli"),
@@ -106,18 +106,18 @@ def test_transactional_bump_syncs_single_compat_and_all_pin_sites(tmp_path: path
     assert res["validation_errors"] == []
     assert check_upstream_pin_consistency(repo) == []
 
-    assert "ARG AGENTS_CLI_VERSION=1.17.0" in (repo / "packs/adk/Dockerfile").read_text(encoding="utf-8")
+    assert "ARG AGENTS_CLI_VERSION=1.18.0" in (repo / "packs/adk/Dockerfile").read_text(encoding="utf-8")
     gecx_df = (repo / "packs/gecx/Dockerfile").read_text(encoding="utf-8")
     assert f"ARG FOUNDRY_COMMIT={new_cxas_sha}" in gecx_df
     assert f"ARG FOUNDRY_TARBALL_SHA256={new_tar_sha}" in gecx_df
     notice = (repo / "NOTICE").read_text(encoding="utf-8")
-    assert "v0.4.0-preview.6" in notice and new_team_sha in notice and new_cli_sha in notice and new_cxas_sha in notice
+    assert "v0.4.1" in notice and new_team_sha in notice and new_cli_sha in notice and new_cxas_sha in notice
 
     after_comments = [ln for ln in (repo / "packs/gecx/pack.yaml").read_text(encoding="utf-8").splitlines() if ln.strip().startswith("#")]
     assert after_comments == orig_pack_comments
     root_compat = yaml.safe_load((repo / "compat.yaml").read_text(encoding="utf-8"))
-    assert root_compat["scion"]["tested"] == ["v0.4.0-preview.6", "v0.4.0-preview.5"]
-    assert root_compat["packs"]["adk"]["toolchain"]["google_agents_cli"]["pip_version"] == "1.17.0"
+    assert root_compat["scion"]["tested"] == ["v0.4.1", "v0.4.0"]
+    assert root_compat["packs"]["adk"]["toolchain"]["google_agents_cli"]["pip_version"] == "1.18.0"
     assert root_compat["packs"]["adk"]["toolchain"]["google_agents_cli"]["skill_commit"] == new_cli_sha
     assert root_compat["packs"]["gecx"]["toolchain"]["cxas_scrapi"]["skill_commit"] == new_cxas_sha
     assert root_compat["packs"]["generic"]["toolchain"]["core_base"]["skill_commit"] == new_team_sha
@@ -164,12 +164,17 @@ def test_upstream_bump_guards_partial_artifacts_downgrades_baselines_and_redirec
     assert yaml.safe_load((repo / "skills.lock").read_text(encoding="utf-8"))["layer0_baseline_lines"] == before_baselines
 
     assert find_impacted_workarounds(repo, ["agent-team"]) == []
-    assert {w["id"] for w in find_impacted_workarounds(repo, ["scion"])} == {"WK-003", "WK-004", "WK-006", "WK-007"}
+    assert {w["id"] for w in find_impacted_workarounds(repo, ["scion"])} == {"WK-003", "WK-004", "WK-006", "WK-007", "WK-008"}
 
     import urllib.request
     req = urllib.request.Request("https://api.github.com/repos/foo/bar", headers={"Authorization": "Bearer secret-tok"})
     redir = _AllowlistedRedirectHandler().redirect_request(req, None, 302, "Found", {}, "https://objects.githubusercontent.com/file")
     assert redir.get_header("Authorization") is None
+    codeload_redir = _AllowlistedRedirectHandler().redirect_request(
+        req, None, 302, "Found", {}, "https://codeload.github.com/GoogleCloudPlatform/cxas-scrapi/tar.gz/deadbeef"
+    )
+    assert codeload_redir.get_header("Authorization") is None
+    _assert_allowed_url("https://codeload.github.com/GoogleCloudPlatform/cxas-scrapi/tar.gz/deadbeef")
 
     with pytest.raises(ValueError, match="allowlist"):
         _assert_allowed_url("http://api.github.com/repos/foo/bar")
@@ -199,13 +204,13 @@ def test_slim_weekly_drift_workflow_security_cli_and_release_kit_exclusion(tmp_p
     snap_in = tmp_path / "snap_in.json"
     snap_out = tmp_path / "snap_out.json"
     issue_md = tmp_path / "drift.md"
-    snap_in.write_text(json.dumps({"scion": {"tag": "v0.4.0-preview.6", "binary_url": "https://github.com/GoogleCloudPlatform/scion/releases/download/v0.4.0-preview.6/scion-linux-amd64.tar.gz", "binary_sha256": "c" * 64}}), encoding="utf-8")
+    snap_in.write_text(json.dumps({"scion": {"tag": "v0.4.1", "binary_url": "https://github.com/GoogleCloudPlatform/scion/releases/download/v0.4.1/scion-linux-amd64.tar.gz", "binary_sha256": "c" * 64}}), encoding="utf-8")
     proc = subprocess.run(
         [sys.executable, "-m", "scripts.lib.cli", "bump", "--repo-root", str(repo), "--check", "--component", "scion", "--snapshot", str(snap_in), "--snapshot-out", str(snap_out), "--issue-body-out", str(issue_md), "--fail-on-drift", "--json"],
         cwd=str(REPO_ROOT), capture_output=True, text=True, check=False,
     )
     assert proc.returncode == 3, proc.stderr
-    assert json.loads(snap_out.read_text(encoding="utf-8"))["scion"]["tag"] == "v0.4.0-preview.6"
+    assert json.loads(snap_out.read_text(encoding="utf-8"))["scion"]["tag"] == "v0.4.1"
     assert "fde-factory bump --apply" in issue_md.read_text(encoding="utf-8")
 
 
