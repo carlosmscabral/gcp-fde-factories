@@ -227,6 +227,7 @@ def render_stage02_tfvars(plan: dict[str, Any]) -> str:
         lines.extend([
             'iap_proxy_image          = "<DIGEST_PINNED_CLOUDRUN_IAP_PROXY_IMAGE>"',
             'iap_proxy_sa_email       = "<FROM_STAGE01:iap_proxy_sa_email>"',
+            'hub_admin_sa_email       = "<FROM_STAGE01:hub_admin_sa_email>"',
             'iap_proxy_members        = ["group:<CUSTOMER_OPERATORS_GROUP>@<CUSTOMER_DOMAIN>"]',
             'iap_authorized_domains   = ["<CUSTOMER_DOMAIN>"]',
         ])

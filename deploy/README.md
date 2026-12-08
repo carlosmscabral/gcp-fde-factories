@@ -13,7 +13,7 @@ flowchart LR
     subgraph S1["Stage 01: 01-landing-zone (Platform / SecOps)"]
         NET["Custom VPC + Cloud NAT<br/>or Shared VPC"]
         AR["Artifact Registry<br/>(factory-images)"]
-        IAM["5-11 Service Accounts<br/>+ 6 Explicit Custom Roles<br/>+ Optional GitHub WIF"]
+        IAM["6-12 Service Accounts<br/>+ 6 Explicit Custom Roles<br/>+ Optional GitHub WIF"]
         STGB["Sandbox Staging Bucket<br/>(Optional CMEK, 7d TTL)"]
     end
 
@@ -74,8 +74,8 @@ Stage 03 distinguishes clearly between two container classes so CI stays fast an
 To expose the Scion Hub Web UI over HTTPS without opening SSH tunnels or adding a public IP to the Hub VM, build the pinned upstream `GoogleCloudPlatform/scion` `extras/cloudrun-iap-proxy` image into your Hub Artifact Registry and enable `enable_iap_proxy = true` in Stage 02 (`lite-vm`):
 
 - Uses native Cloud Run IAP (`iap_enabled = true`, `launch_stage = "BETA"`) over Direct VPC Egress to `http://<hub_internal_ip>:8080`, granting `roles/run.invoker` exclusively to `service-<HUB_NUM>@gcp-sa-iap.iam.gserviceaccount.com` (**zero `allUsers` window**, compliant with `constraints/iam.allowedPolicyMemberDomains`).
-- Binds `roles/iap.httpsResourceAccessor` strictly to `iap_proxy_members` (`user:`, `group:`, `serviceAccount:`, or `domain:`) and configures `server.auth` (`mode: proxy`, `provider: iap`, deterministic `iap.audience`) inside `cloud-init.tftpl`.
-- Uses the zero-project-role `iap_proxy_sa_email` already provisioned by Stage 01 and `fde-factory prereqs --enable-iap-proxy`.
+- Binds `roles/iap.httpsResourceAccessor` strictly to `iap_proxy_members` (`user:`, `group:`, `serviceAccount:`, or `domain:`) plus optional zero-project-role `hub_admin_sa_email` (`<prefix>-hub-admin@`, appended to `server.hub.admin_emails`) and configures `server.auth` (`mode: proxy`, `provider: iap`, deterministic `iap.audience`) inside `cloud-init.tftpl`.
+- Uses the zero-project-role `iap_proxy_sa_email` and `hub_admin_sa_email` already provisioned by Stage 01 and `fde-factory prereqs --enable-iap-proxy`, enabling zero-click headless Stage 03 and `doctor` runs via `--auth-mode iap-sa` (`signJwt` + `Proxy-Authorization`, Issue `#53`).
 
 ---
 
@@ -91,6 +91,7 @@ To expose the Scion Hub Web UI over HTTPS without opening SSH tunnels or adding 
 
 # 2a. Phase A (1x per Hub): lock Hub-global governance, Decisions/Artifacts, lifecycle, and telemetry
 # Pass --stage02-outputs <stage02-outputs.json> so Stage 03 inherits gcp_iam_deny_unknown_policy from Stage 02 (B-1)
+# Behind Cloud Run IAP (enable_iap_proxy = true), replace --hub with https://<iap-proxy>.run.app and add --auth-mode iap-sa (zero browser login, zero SSH tunnel)
 /tmp/adk-kit/bootstrap/bootstrap-hub-project.sh platform-init \
   --kit /tmp/adk-kit --hub http://127.0.0.1:8080 \
   --landing-zone /tmp/landing-zone-outputs.json \

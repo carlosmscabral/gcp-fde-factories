@@ -370,7 +370,16 @@ def test_issue41_simplified_split_sa_custom_roles_and_retired_invoker_sas() -> N
     sas = [name for _, name, _ in iter_blocks(code_lz, "resource", "google_service_account")]
     assert "delta_watcher_invoker" not in sas
     assert "sandbox_janitor_invoker" not in sas
-    assert len(sas) == 11
+    assert "hub_admin" in sas
+    assert len(sas) == 12
+
+    # Issue #53: hub_admin holds zero GCP project roles and is never impersonated by scion_hub or coordinator.
+    for _, res_name, body in iter_blocks(code_lz, "resource", "google_project_iam_member"):
+        assert "google_service_account.hub_admin" not in body, f"hub_admin must hold zero project IAM roles ({res_name})"
+    for _, res_name, body in iter_blocks(code_lz, "resource", "google_service_account_iam_member"):
+        if "google_service_account.hub_admin" in body:
+            assert "google_service_account.scion_hub" not in body, f"scion_hub must not sign for hub_admin ({res_name})"
+            assert "google_service_account.coordinator" not in body, f"coordinator must not actAs hub_admin ({res_name})"
 
     # Upgrade safety: retired Custom Roles and invoker SAs use removed { destroy = false } handover blocks.
     for retired in (

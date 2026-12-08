@@ -14,10 +14,10 @@ do_preflight() {
   fi
   echo "PREFLIGHT OK: Scion $version_out matched compat.yaml tested list."
   if [[ ! -d ".scion" && ( -z "$TARGET_REPO" || ! -d "$TARGET_REPO/.scion" ) ]]; then
-    if [[ -n "$TARGET_REPO" && -n "${SCION_HUB_TOKEN:-}" ]]; then
+    if [[ -n "$TARGET_REPO" ]] && has_hub_api_auth; then
       echo "PREFLIGHT NOTE: No local .scion grove detected in $(pwd). Apply will register and link the remote Hub project via API (Dockerless mode)."
     else
-      echo "PREFLIGHT NOTE: No local .scion grove detected in $(pwd). Run apply from a linked Scion project directory or export SCION_HUB_TOKEN for Dockerless remote linking."
+      echo "PREFLIGHT NOTE: No local .scion grove detected in $(pwd). Run apply from a linked Scion project directory, pass --auth-mode iap-sa, or export SCION_HUB_TOKEN for Dockerless remote linking."
     fi
   fi
   scion hub status --hub "$HUB_URL"
@@ -43,7 +43,7 @@ do_preflight() {
         local pre_slug pre_pid
         pre_slug="$(compute_target_project_slug "$pre_cfg")"
         pre_pid="$(read_root_scion_project_id "$TARGET_REPO" || true)"
-        if [[ -z "${SCION_HUB_TOKEN:-}" ]] && ! root_scion_tokenless_owned "$TARGET_REPO" "$pre_slug" "$pre_pid"; then
+        if ! has_hub_api_auth && ! root_scion_tokenless_owned "$TARGET_REPO" "$pre_slug" "$pre_pid"; then
           if ! ( [[ -n "$PROJECT_SLUG" ]] && is_valid_uuid "$PROJECT_SLUG" ); then
             echo "PREFLIGHT FAILED: Monorepo factory '${pre_slug}' detected root ${TARGET_REPO}/.scion (${pre_pid:-unknown}), but SCION_HUB_TOKEN is unset and ownership does not match (P1-9, P0-2)." >&2
             echo "  Export SCION_HUB_TOKEN or pass --project <hub-project-uuid> explicitly before running apply." >&2
@@ -681,7 +681,7 @@ do_rollback() {
     # Never let cwd ./.scion override an explicit --project <slug> when running rollback without --repo (N-3).
     if is_valid_uuid "$PROJECT_SLUG"; then
       rb_proj_id="$PROJECT_SLUG"
-    elif [[ -n "${SCION_HUB_TOKEN:-}" ]]; then
+    elif has_hub_api_auth; then
       rb_proj_id="$(SIBLING_ROOT_SETTINGS_IGNORED="true" resolve_project_id)"
     fi
   fi

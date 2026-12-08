@@ -45,7 +45,7 @@ resource "google_compute_instance" "scion_hub_vm" {
       artifact_registry_url       = var.artifact_registry_url
       hub_public_url              = var.hub_public_url
       gcp_iam_deny_unknown_policy = var.gcp_iam_deny_unknown_policy
-      admin_emails                = var.admin_emails
+      admin_emails                = distinct(concat(var.admin_emails, var.enable_iap_proxy && length(trimspace(var.hub_admin_sa_email)) > 0 ? [trimspace(var.hub_admin_sa_email)] : []))
       oidc_allowed_domains        = var.oidc_allowed_domains
       oidc_allowed_gcp_projects   = distinct(concat(var.oidc_allowed_gcp_projects, var.enable_delta_watcher ? [var.hub_project_id] : []))
       enable_iap_proxy            = var.enable_iap_proxy

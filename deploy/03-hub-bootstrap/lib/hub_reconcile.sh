@@ -48,7 +48,7 @@ ensure_delta_watcher_hub_rbac() {
   # Pre-registers the External Delta Watcher SA as a Hub user and grants a 2-permission project role
   # (agent.message and agent.read only) strictly when intake.enabled=true, revoking all stale bindings on opt-out (HC13-F7, P1-7, M5).
   local proj_id="$1" intake_enabled="${2:-false}"
-  if [[ -z "$proj_id" || -z "${SCION_HUB_TOKEN:-}" || -z "$LANDING_ZONE_JSON" || ! -f "$LANDING_ZONE_JSON" ]]; then
+  if [[ -z "$proj_id" || -z "$LANDING_ZONE_JSON" || ! -f "$LANDING_ZONE_JSON" ]] || ! has_hub_api_auth; then
     if [[ "$intake_enabled" != "true" && -n "$proj_id" ]]; then
       echo "NOTE: intake.enabled=false on project ${proj_id}. Pass --landing-zone and SCION_HUB_TOKEN if revoking any prior Delta Watcher RBAC bindings."
     fi

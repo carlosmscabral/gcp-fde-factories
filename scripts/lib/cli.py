@@ -120,6 +120,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p_doc.add_argument("--enable-iap-proxy", action=argparse.BooleanOptionalAction, default=None)
     p_doc.add_argument("--fail-on-delta", action="store_true")
     p_doc.add_argument("--hub", default="")
+    p_doc.add_argument("--auth-mode", choices=("token", "iap-sa"), default="token")
+    p_doc.add_argument("--hub-admin-sa", default="")
     p_doc.add_argument("--gcp-project", default="")
     p_doc.add_argument("--hub-project", default="")
     p_doc.add_argument("--inference-project", default="")
@@ -199,6 +201,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "doctor":
         report = run_doctor(
             repo_root, mode=args.mode, target_repo=args.repo, config_name=args.config, hub_url=args.hub,
+            auth_mode=args.auth_mode, hub_admin_sa=args.hub_admin_sa,
             gcp_project=args.gcp_project, hub_project=args.hub_project, inference_project=args.inference_project,
             sandbox_project=args.sandbox_project, profile_path=args.profile, landing_zone_path=args.landing_zone,
             existing_hub=args.existing_hub, runtime=args.runtime, enable_github_wif=args.enable_github_wif,

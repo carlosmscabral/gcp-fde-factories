@@ -104,3 +104,15 @@ resource "google_iap_web_cloud_run_service_iam_member" "iap_proxy_accessors" {
   role                   = "roles/iap.httpsResourceAccessor"
   member                 = each.value
 }
+
+# Optionally authorize the zero-project-role headless Hub admin SA strictly on this IAP proxy (Issue #53).
+resource "google_iap_web_cloud_run_service_iam_member" "iap_proxy_hub_admin" {
+  count = var.enable_iap_proxy && length(trimspace(var.hub_admin_sa_email)) > 0 ? 1 : 0
+
+  provider               = google-beta
+  project                = google_cloud_run_v2_service.iap_proxy[0].project
+  location               = google_cloud_run_v2_service.iap_proxy[0].location
+  cloud_run_service_name = google_cloud_run_v2_service.iap_proxy[0].name
+  role                   = "roles/iap.httpsResourceAccessor"
+  member                 = "serviceAccount:${trimspace(var.hub_admin_sa_email)}"
+}

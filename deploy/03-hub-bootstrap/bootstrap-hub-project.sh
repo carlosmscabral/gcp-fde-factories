@@ -33,6 +33,12 @@ KIT_DIR=""
 LANDING_ZONE_JSON=""
 STAGE02_OUTPUTS_JSON="${STAGE02_OUTPUTS_JSON:-}"
 HUB_URL=""
+CANONICAL_HUB_URL=""
+AUTH_MODE="token"
+HUB_ADMIN_SA=""
+IAP_PROXY_PID=""
+IAP_JWT_CACHE_FILE=""
+IAP_JWT_CACHE_EXP=0
 PROJECT_SLUG=""
 TARGET_REPO=""
 CONFIG_PATH=""
@@ -56,6 +62,11 @@ PROJ_FLAGS=()
 
 cleanup_tmp() {
   local d
+  if [[ -n "${IAP_PROXY_PID:-}" ]]; then
+    kill "$IAP_PROXY_PID" >/dev/null 2>&1 || true
+    wait "$IAP_PROXY_PID" >/dev/null 2>&1 || true
+    IAP_PROXY_PID=""
+  fi
   for d in "${TMP_CLEANUP_DIRS[@]:-}"; do
     [[ -n "$d" && -d "$d" ]] && rm -rf "$d"
   done
@@ -67,6 +78,7 @@ usage() {
   cat <<'EOF'
 Usage: bootstrap-hub-project.sh <platform-init|preflight|plan|backup|apply|rollback|overlay-sync> \
   --kit <release-kit-dir> --hub <https-or-loopback-url> \
+  [--auth-mode <token|iap-sa>] [--hub-admin-sa <sa-email>] \
   [--landing-zone <landing-zone-outputs.json>] [--stage02-outputs <stage02-outputs.json>] [--repo <target-repo-dir>] [--config <.factory/[<prefix>/]factory.yaml>] \
   [--project <slug>] [--broker <broker-id>] [--backup-dir <dir>] [--gcloud-config <name>] \
   [--skip-customer-image-build] [--allow-hub-customer-image-build] [--allow-hub-experiment-enable] [--allow-missing-project-limits] \
@@ -85,6 +97,8 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --kit) require_flag_val "$@"; KIT_DIR="$2"; shift 2 ;;
     --hub) require_flag_val "$@"; HUB_URL="$2"; shift 2 ;;
+    --auth-mode) require_flag_val "$@"; AUTH_MODE="$2"; shift 2 ;;
+    --hub-admin-sa) require_flag_val "$@"; HUB_ADMIN_SA="$2"; shift 2 ;;
     --project) require_flag_val "$@"; PROJECT_SLUG="$2"; shift 2 ;;
     --landing-zone) require_flag_val "$@"; LANDING_ZONE_JSON="$2"; shift 2 ;;
     --stage02-outputs) require_flag_val "$@"; STAGE02_OUTPUTS_JSON="$2"; shift 2 ;;
@@ -107,6 +121,10 @@ while [[ $# -gt 0 ]]; do
 done
 
 [[ -n "$KIT_DIR" && -n "$HUB_URL" ]] || usage
+case "$ACTION" in
+  platform-init|preflight|plan|backup|apply|overlay-sync|rollback) ;;
+  *) usage ;;
+esac
 KIT_DIR="$(cd "$KIT_DIR" && pwd)"
 if [[ -n "$LANDING_ZONE_JSON" && -f "$LANDING_ZONE_JSON" ]]; then
   LANDING_ZONE_JSON="$(cd "$(dirname "$LANDING_ZONE_JSON")" && pwd)/$(basename "$LANDING_ZONE_JSON")"
@@ -135,6 +153,14 @@ PYEOF
 )"
   fi
   cd "$TARGET_REPO"
+fi
+export CANONICAL_HUB_URL="$HUB_URL"
+if [[ "$AUTH_MODE" != "token" && "$AUTH_MODE" != "iap-sa" ]]; then
+  echo "ERROR: Invalid --auth-mode '${AUTH_MODE}'. Expected 'token' or 'iap-sa'." >&2
+  exit 2
+fi
+if [[ "$AUTH_MODE" == "iap-sa" ]]; then
+  init_iap_sa_auth_session
 fi
 export SCION_HUB_ENDPOINT="$HUB_URL"
 [[ -n "$PROJECT_SLUG" ]] && PROJ_FLAGS=(--project "$PROJECT_SLUG")

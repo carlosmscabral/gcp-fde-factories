@@ -9,7 +9,7 @@
 
 ```mermaid
 flowchart LR
-    P0["Passo 0 · Pré-requisitos + E1<br/>Binários pinados + scan<br/>+ /grill-me + prereqs"] -->|"Toggles tfvars"| B["Passo 1 · Estágios 01 + 02<br/>Terraform GCP<br/>(VPC, AR, 5-11 SAs, Hub VM)"]
+    P0["Passo 0 · Pré-requisitos + E1<br/>Binários pinados + scan<br/>+ /grill-me + prereqs"] -->|"Toggles tfvars"| B["Passo 1 · Estágios 01 + 02<br/>Terraform GCP<br/>(VPC, AR, 6-12 SAs, Hub VM)"]
     B -->|"landing-zone-outputs.json<br/>+ Túnel IAP + Login"| C["Passo 2 · Imagens + E2 + Stage 03<br/>stage-release-kit -> emit (@sha256)<br/>-> bootstrap apply"]
     C -->|"Standby coordinator<br/>+ PR + Veredito"| D["Passo 3 · Ciclo PR & Teardown<br/>L1/L2 -> CI Verdict Gate<br/>-> always() Janitor -> Destroy"]
 ```
@@ -45,12 +45,12 @@ Para inspecionar uma Hub VM já implantada via IAP SSH (**Step 6**):
 
 ### Etapa 0 — Pré-Requisitos Locais & Binário `scion` Pinado
 
-Garanta os binários locais antes de começar: `gcloud`, `terraform` (`>= 1.6`, conforme `deploy/01-landing-zone/versions.tf`), `jq`, `uv`, `python3` com `PyYAML` instalado (usado por `parse_hub_project.py` no Stage 03), `crane` (apenas se usar `--mode mirror`) e o **CLI `scion` exato listado em `compat.yaml`** (`v0.4.0-preview.5` — o `preflight` do Stage 03 aborta se a versão divergir):
+Garanta os binários locais antes de começar: `gcloud`, `terraform` (`>= 1.6`, conforme `deploy/01-landing-zone/versions.tf`), `jq`, `uv`, `python3` com `PyYAML` instalado (usado por `parse_hub_project.py` no Stage 03), `crane` (apenas se usar `--mode mirror`) e o **CLI `scion` exato listado em `compat.yaml`** (`v0.4.0` — o `preflight` do Stage 03 aborta se a versão divergir):
 
 ```bash
-# Instale o scion v0.4.0-preview.5 verificando o SHA-256 exato de compat.yaml
-SCION_VER="v0.4.0-preview.5"
-SCION_SHA="156b3fe2c4c60f7d8d9e0489c80e6ada441029d31e6566157611f7c04e0984a6"
+# Instale o scion v0.4.0 verificando o SHA-256 exato de compat.yaml
+SCION_VER="v0.4.0"
+SCION_SHA="1ab0b3aa9de8d70ad3c4e145344b1b4b8f1ad41cea49e30450a7f540a3901c31"
 curl -fsSLO "https://github.com/GoogleCloudPlatform/scion/releases/download/${SCION_VER}/scion-linux-amd64.tar.gz"
 echo "${SCION_SHA}  scion-linux-amd64.tar.gz" | sha256sum -c -
 tar -xzf scion-linux-amd64.tar.gz -C ~/.local/bin scion && rm -f scion-linux-amd64.tar.gz
@@ -136,7 +136,7 @@ terraform -chdir=deploy/02-factory-runtime/lite-vm apply -var-file=/tmp/stage02.
 ```
 
 > [!TIP]
-> **Web UI HTTPS sem túnel SSH (`enable_iap_proxy = true`):** para acessar o Scion Web UI direto pelo navegador sob IAP (zero `allUsers`), passe `--enable-iap-proxy` no `fde-factory prereqs` (e no `fde-factory doctor --mode post-hub`), preencha `admin_emails` / `oidc_allowed_domains` (já gerados em `stage02.suggested.tfvars`), `iap_proxy_image` (build de `extras/cloudrun-iap-proxy` do upstream Scion), `iap_proxy_sa_email` (output do Stage 01) e `iap_proxy_members` no `stage02.tfvars`. O módulo `iap_proxy.tf` ativa `iap_enabled = true` no Cloud Run v2 e configura `server.auth` no Hub automaticamente.
+> **Web UI HTTPS e Stage 03 headless sem túnel SSH (`enable_iap_proxy = true`):** para acessar o Scion Web UI direto pelo navegador sob IAP (zero `allUsers`) e rodar Stage 03 / `doctor` headless sem túnel SSH nem login interativo, passe `--enable-iap-proxy` no `fde-factory prereqs` (e no `fde-factory doctor --mode post-hub`), preencha `admin_emails` / `oidc_allowed_domains`, `iap_proxy_image`, `iap_proxy_sa_email`, `hub_admin_sa_email` (outputs do Stage 01) e `iap_proxy_members` no `stage02.tfvars`. Depois rode Stage 03 (`platform-init`, `apply`) e `doctor` diretamente contra `https://<iap-proxy>.run.app` com `--auth-mode iap-sa --stage02-outputs /tmp/stage02-outputs.json` (Issue `#53`).
 
 ### Etapa D — Construir Imagens por Digest (`stage-release-kit.sh`)
 
@@ -148,10 +148,10 @@ Constrói **a imagem lean de CI (`<pack>-runtime`)** e **a imagem de agente Scio
   --gcloud-config <CONFIG> \
   --kit "/tmp/${PACK}-kit" \
   --landing-zone /tmp/landing-zone-outputs.json \
-  --antigravity-base-image ghcr.io/homebrew-scion/scion-antigravity:v0.4.0-preview.5
+  --antigravity-base-image ghcr.io/homebrew-scion/scion-antigravity:v0.4.0
 ```
 
-*(Adicione `--claude-base-image ghcr.io/homebrew-scion/scion-claude:v0.4.0-preview.5` quando `harnesses.claude_model_garden_enabled: true`.)*
+*(Adicione `--claude-base-image ghcr.io/homebrew-scion/scion-claude:v0.4.0` quando `harnesses.claude_model_garden_enabled: true`.)*
 
 ### Etapa E2 — Emitir `.factory/[<prefix>/]factory.yaml` & Abrir Acesso ao Hub
 

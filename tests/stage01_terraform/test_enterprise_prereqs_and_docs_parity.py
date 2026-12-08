@@ -52,7 +52,7 @@ def _assert_readonly_gcloud_commands(commands: list[list[str]]) -> None:
 def test_terraform_catalog_prereqs_and_docs_parity() -> None:
     """Verifies every Stage 01 API, SA, Custom Role table count, and Stage 02 var parity against docs."""
     cat = parse_terraform_catalog(REPO_ROOT)
-    assert len(cat["service_accounts"]) == 11
+    assert len(cat["service_accounts"]) == 12
     assert len(cat["custom_roles"]) == 6
 
     req_doc = (REPO_ROOT / "docs" / "CUSTOMER_LANDING_ZONE_REQUIREMENTS.md").read_text(encoding="utf-8")
@@ -248,6 +248,7 @@ def test_doctor_modes_a_b_c_read_only_h3_h6_m5_m9(tmp_path: pathlib.Path) -> Non
         if "service-accounts" in cmd:
             return 0, "\n".join([
                 "fac-01-hub@hub-proj-01.iam.gserviceaccount.com", "fac-01-iap@hub-proj-01.iam.gserviceaccount.com",
+                "fac-01-hub-admin@hub-proj-01.iam.gserviceaccount.com",
                 "fac-01-builder@hub-proj-01.iam.gserviceaccount.com",
                 "fac-01-coordinator@inf-proj-01.iam.gserviceaccount.com", "fac-01-worker@inf-proj-01.iam.gserviceaccount.com",
                 "fac-01-deployer@sbx-proj-01.iam.gserviceaccount.com", "fac-01-eval@sbx-proj-01.iam.gserviceaccount.com",
@@ -586,6 +587,7 @@ def test_dogfood_prereqs_prefix_delta_watcher_iap_proxy_and_l0_doctor_parity(tmp
     assert 'delta_watcher_scope_label      = "team:arcade"' in s02_on
     assert "enable_iap_proxy         = true" in s02_on
     assert 'iap_proxy_sa_email       = "<FROM_STAGE01:iap_proxy_sa_email>"' in s02_on
+    assert 'hub_admin_sa_email       = "<FROM_STAGE01:hub_admin_sa_email>"' in s02_on
 
     plan_off = generate_prereqs_plan(
         REPO_ROOT,
@@ -610,6 +612,7 @@ def test_dogfood_prereqs_prefix_delta_watcher_iap_proxy_and_l0_doctor_parity(tmp
         "sandbox_project_id": {"value": "ephem-hub-01"},
         "name_prefix": {"value": prefix},
         "iap_proxy_sa_email": {"value": f"{prefix}-iap@ephem-hub-01.iam.gserviceaccount.com"},
+        "hub_admin_sa_email": {"value": f"{prefix}-hub-admin@ephem-hub-01.iam.gserviceaccount.com"},
         "github_wif_provider_name": {"value": "projects/123/locations/global/workloadIdentityPools/p/providers/g"},
     }
     lz_path.write_text(json.dumps(lz_payload), encoding="utf-8")
@@ -646,6 +649,7 @@ def test_dogfood_prereqs_prefix_delta_watcher_iap_proxy_and_l0_doctor_parity(tmp
     )
     by_name = {c["name"]: c for c in report_ok["checks"]}
     assert by_name["post_hub_iap_proxy_sa"]["status"] == "pass"
+    assert by_name["post_hub_iap_hub_admin_sa"]["status"] == "pass"
     assert by_name["post_hub_sas:ephem-hub-01"]["status"] == "pass"
 
     lz_missing = dict(lz_payload)

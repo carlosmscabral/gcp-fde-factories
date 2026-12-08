@@ -21,6 +21,14 @@ from scripts.lib.doctor_delta import compute_shared_hub_delta
 from scripts.lib.doctor_gcp import HttpGetFn, HttpPostFn, RunFn, check_post_hub_readiness, check_pre_hub_readiness, lz_bool, lz_val, make_check
 from scripts.lib.doctor_hub_budgets import check_hub_token_budgets_readiness
 from scripts.lib.doctor_probes import is_remote_hub_local_docker_only_fail
+from scripts.lib.iap_sa_auth import (
+    IAPLoopbackProxy,
+    SignFn,
+    mint_iap_sa_jwt,
+    redact_auth_secrets,
+    validate_https_hub_url,
+    validate_service_account_email,
+)
 from scripts.lib.io_utils import assert_read_path_inside_repo, load_json, load_yaml
 from scripts.lib.lock_verifier import verify_skills_lock
 from scripts.lib.onboard_factory_v2 import resolve_factory_dir_rel
@@ -139,11 +147,13 @@ def _resolve_mode(requested: str, *, existing_hub: bool, profile: dict[str, Any]
 
 def run_doctor(
     repo_root: pathlib.Path, *, mode: str = "auto", target_repo: pathlib.Path | None = None, config_name: str = "",
-    hub_url: str = "", gcp_project: str = "", hub_project: str = "", inference_project: str = "", sandbox_project: str = "",
+    hub_url: str = "", auth_mode: str = "token", hub_admin_sa: str = "",
+    gcp_project: str = "", hub_project: str = "", inference_project: str = "", sandbox_project: str = "",
     profile_path: pathlib.Path | None = None, landing_zone_path: pathlib.Path | None = None, existing_hub: bool = False,
     runtime: str | None = None, enable_github_wif: bool | None = None, enable_iap_proxy: bool | None = None,
     github_repo: str = "", gcloud_config: str = "", scion_bin: str = "", run_sanitize: bool = False,
     run_fn: RunFn = default_run, http_post_fn: HttpPostFn | None = None, http_get_fn: HttpGetFn | None = None,
+    sign_fn: SignFn | None = None,
 ) -> dict[str, Any]:
     """Executes factory diagnostics in `catalog`, `pre-hub`, `post-hub`, or `delta` mode."""
     checks: list[dict[str, Any]] = []
@@ -204,55 +214,96 @@ def run_doctor(
             rep = validate_factory_repo(target_repo, schemas_dir=repo_root / "schemas")
             checks.append(make_check("target_repo_factory_config", "pass" if rep["ok"] else "fail", f"Validated {target_repo} factory config." if rep["ok"] else "; ".join(rep.get("errors", [])[:3])))
 
-    skip_native = resolved_mode in ("pre-hub", "post-hub", "delta") and not hub_url
-    scion_checks, native_doctor = _check_scion_cli(repo_root, scion_bin, hub_url, run_fn, skip_native_doctor=skip_native)
-    checks.extend(scion_checks)
+    eff_hub_admin_sa = hub_admin_sa or (lz_val(landing_zone, "hub_admin_sa_email") if landing_zone is not None else "")
+    cli_hub_url = hub_url
+    prefetched_iap_jwt = ""
+    iap_auth_failed = False
+    iap_proxy: IAPLoopbackProxy | None = None
 
-    tfvars_adjustments: list[str] = []
-    shared_hub_delta: dict[str, Any] | None = None
+    if auth_mode not in ("token", "iap-sa"):
+        checks.append(make_check("post_hub_auth_mode", "fail", f"Invalid --auth-mode '{auth_mode}'. Expected 'token' or 'iap-sa'."))
+        iap_auth_failed = True
+    elif auth_mode == "iap-sa" and hub_url:
+        try:
+            clean_hub = validate_https_hub_url(hub_url)
+            clean_sa = validate_service_account_email(eff_hub_admin_sa)
+            prefetched_iap_jwt, _ = mint_iap_sa_jwt(clean_hub, clean_sa, gcloud_config=gcloud_config, sign_fn=sign_fn)
+            checks.append(make_check("post_hub_iap_sa_auth", "pass", f"Minted short-lived IAP JWT for {clean_sa} targeting {clean_hub}."))
+            # Route real scion CLI invocations (`scion doctor` and `scion hub experiments`) through one loopback forwarder.
+            if run_fn is default_run and sign_fn is None:
+                iap_proxy = IAPLoopbackProxy(clean_hub, clean_sa, gcloud_config=gcloud_config)
+                cli_hub_url = iap_proxy.start()
+        except (ValueError, RuntimeError) as exc:
+            checks.append(make_check("post_hub_iap_sa_auth", "fail", redact_auth_secrets(str(exc))))
+            iap_auth_failed = True
 
-    if resolved_mode == "pre-hub":
-        if not has_projects:
-            checks.append(make_check("mode_input", "fail", "pre-hub mode requires --hub-project, --inference-project, --sandbox-project, or --gcp-project."))
-        else:
-            try:
-                plan = generate_prereqs_plan(repo_root, profile, runtime=runtime, hub_project_id=eff_hub, inference_project_id=eff_inf, sandbox_project_id=eff_sbx, github_repo=github_repo, enable_github_wif=enable_github_wif, enable_iap_proxy=enable_iap_proxy, strict_project_ids=False) if profile else None
-                post_kw = {"http_post_fn": http_post_fn} if http_post_fn is not None else {}
-                gcp_checks, tfvars_adjustments = check_pre_hub_readiness(eff_hub, eff_inf, eff_sbx, plan=plan, gcloud_config=gcloud_config, run_fn=run_fn, **post_kw)
-                checks.extend(gcp_checks)
-            except ValueError as exc:
-                checks.append(make_check("pre_hub_input", "fail", str(exc)))
-    elif resolved_mode == "post-hub":
-        if landing_zone is None:
-            checks.append(make_check("mode_input", "fail", "post-hub mode requires a readable --landing-zone JSON file."))
-        elif profile is None:
-            checks.append(make_check("post_hub_profile", "fail", "post-hub mode requires --profile or a single factory config under --repo."))
-        else:
-            try:
-                eff_rt = runtime or "lite-vm"
-                eff_jan = True if (lz_bool(landing_zone, "scheduled_janitor_enabled") or lz_val(landing_zone, "sandbox_janitor_invoker_sa_email")) else None
-                eff_iap = enable_iap_proxy if enable_iap_proxy is not None else (True if lz_val(landing_zone, "iap_proxy_sa_email") else None)
-                plan = generate_prereqs_plan(repo_root, profile, runtime=eff_rt, hub_project_id=lz_val(landing_zone, "hub_project_id"), inference_project_id=lz_val(landing_zone, "inference_project_id"), sandbox_project_id=lz_val(landing_zone, "sandbox_project_id"), enable_scheduled_janitor=eff_jan, enable_github_wif=enable_github_wif, enable_iap_proxy=eff_iap, github_repo=github_repo, strict_project_ids=False)
-                http_kw: dict[str, Any] = {}
-                if http_get_fn is not None:
-                    http_kw["http_get_fn"] = http_get_fn
-                if http_post_fn is not None:
-                    http_kw["http_post_fn"] = http_post_fn
-                checks.extend(check_post_hub_readiness(landing_zone, plan, gcloud_config=gcloud_config, run_fn=run_fn, **http_kw))
-                if hub_url:
-                    resolved_scion = scion_bin or (shutil.which("scion") or "")
-                    checks.extend(check_hub_token_budgets_readiness(resolved_scion, hub_url, profile=profile, run_fn=run_fn, http_get_fn=http_get_fn))
-            except ValueError as exc:
-                checks.append(make_check("post_hub_input", "fail", str(exc)))
-    elif resolved_mode == "delta":
-        if landing_zone is None:
-            checks.append(make_check("mode_input", "fail", "delta mode requires a readable --landing-zone JSON file."))
-        else:
-            try:
-                shared_hub_delta = compute_shared_hub_delta(repo_root, landing_zone, profile or {"pack": "generic", "existing_hub": True}, target_repo=target_repo, profile_path=eff_prof_path, github_repo=github_repo, enable_github_wif=enable_github_wif)
-                checks.extend(shared_hub_delta["checks"])
-            except ValueError as exc:
-                checks.append(make_check("delta_input", "fail", str(exc)))
+    try:
+        skip_native = (resolved_mode in ("pre-hub", "post-hub", "delta") and not hub_url) or iap_auth_failed
+        scion_checks, native_doctor = _check_scion_cli(repo_root, scion_bin, cli_hub_url, run_fn, skip_native_doctor=skip_native)
+        checks.extend(scion_checks)
+
+        tfvars_adjustments: list[str] = []
+        shared_hub_delta: dict[str, Any] | None = None
+
+        if resolved_mode == "pre-hub":
+            if not has_projects:
+                checks.append(make_check("mode_input", "fail", "pre-hub mode requires --hub-project, --inference-project, --sandbox-project, or --gcp-project."))
+            else:
+                try:
+                    plan = generate_prereqs_plan(repo_root, profile, runtime=runtime, hub_project_id=eff_hub, inference_project_id=eff_inf, sandbox_project_id=eff_sbx, github_repo=github_repo, enable_github_wif=enable_github_wif, enable_iap_proxy=enable_iap_proxy, strict_project_ids=False) if profile else None
+                    post_kw = {"http_post_fn": http_post_fn} if http_post_fn is not None else {}
+                    gcp_checks, tfvars_adjustments = check_pre_hub_readiness(eff_hub, eff_inf, eff_sbx, plan=plan, gcloud_config=gcloud_config, run_fn=run_fn, **post_kw)
+                    checks.extend(gcp_checks)
+                except ValueError as exc:
+                    checks.append(make_check("pre_hub_input", "fail", str(exc)))
+        elif resolved_mode == "post-hub":
+            if landing_zone is None:
+                checks.append(make_check("mode_input", "fail", "post-hub mode requires a readable --landing-zone JSON file."))
+            elif profile is None:
+                checks.append(make_check("post_hub_profile", "fail", "post-hub mode requires --profile or a single factory config under --repo."))
+            else:
+                try:
+                    eff_rt = runtime or "lite-vm"
+                    eff_jan = True if (lz_bool(landing_zone, "scheduled_janitor_enabled") or lz_val(landing_zone, "sandbox_janitor_invoker_sa_email")) else None
+                    eff_iap = enable_iap_proxy if enable_iap_proxy is not None else (True if lz_val(landing_zone, "iap_proxy_sa_email") else None)
+                    plan = generate_prereqs_plan(repo_root, profile, runtime=eff_rt, hub_project_id=lz_val(landing_zone, "hub_project_id"), inference_project_id=lz_val(landing_zone, "inference_project_id"), sandbox_project_id=lz_val(landing_zone, "sandbox_project_id"), enable_scheduled_janitor=eff_jan, enable_github_wif=enable_github_wif, enable_iap_proxy=eff_iap, github_repo=github_repo, strict_project_ids=False)
+                    http_kw: dict[str, Any] = {}
+                    if http_get_fn is not None:
+                        http_kw["http_get_fn"] = http_get_fn
+                    if http_post_fn is not None:
+                        http_kw["http_post_fn"] = http_post_fn
+                    checks.extend(check_post_hub_readiness(landing_zone, plan, gcloud_config=gcloud_config, run_fn=run_fn, **http_kw))
+                    if hub_url and not iap_auth_failed:
+                        resolved_scion = scion_bin or (shutil.which("scion") or "")
+                        checks.extend(
+                            check_hub_token_budgets_readiness(
+                                resolved_scion,
+                                hub_url,
+                                profile=profile,
+                                run_fn=run_fn,
+                                http_get_fn=http_get_fn,
+                                auth_mode=auth_mode,
+                                hub_admin_sa=eff_hub_admin_sa,
+                                gcloud_config=gcloud_config,
+                                sign_fn=sign_fn,
+                                cli_hub_url=cli_hub_url,
+                                prefetched_iap_jwt=prefetched_iap_jwt,
+                            )
+                        )
+                except ValueError as exc:
+                    checks.append(make_check("post_hub_input", "fail", str(exc)))
+        elif resolved_mode == "delta":
+            if landing_zone is None:
+                checks.append(make_check("mode_input", "fail", "delta mode requires a readable --landing-zone JSON file."))
+            else:
+                try:
+                    shared_hub_delta = compute_shared_hub_delta(repo_root, landing_zone, profile or {"pack": "generic", "existing_hub": True}, target_repo=target_repo, profile_path=eff_prof_path, github_repo=github_repo, enable_github_wif=enable_github_wif)
+                    checks.extend(shared_hub_delta["checks"])
+                except ValueError as exc:
+                    checks.append(make_check("delta_input", "fail", str(exc)))
+    finally:
+        if iap_proxy is not None:
+            iap_proxy.stop()
 
     statuses = {c["status"] for c in checks}
     overall = "fail" if "fail" in statuses else ("warn" if "warn" in statuses else "pass")

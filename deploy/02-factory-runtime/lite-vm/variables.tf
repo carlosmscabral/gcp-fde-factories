@@ -374,6 +374,17 @@ variable "iap_proxy_sa_email" {
   default     = ""
 }
 
+variable "hub_admin_sa_email" {
+  description = "Optional zero-project-role headless Hub admin Service Account email from Stage 01 (output hub_admin_sa_email) granted IAP access and Scion admin_emails when enable_iap_proxy is true (Issue #53)."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = trimspace(var.hub_admin_sa_email) == "" || can(regex("^[a-z][a-z0-9-]{4,29}@[a-z][a-z0-9-]{4,28}[a-z0-9]\\.iam\\.gserviceaccount\\.com$", trimspace(var.hub_admin_sa_email)))
+    error_message = "hub_admin_sa_email must be empty or a canonical GCP Service Account email (<id>@<project>.iam.gserviceaccount.com)."
+  }
+}
+
 variable "iap_proxy_members" {
   description = "Explicit IAM principals (user:, group:, serviceAccount:, or domain:) granted roles/iap.httpsResourceAccessor on the Cloud Run IAP Proxy. Never accepts allUsers or allAuthenticatedUsers."
   type        = list(string)

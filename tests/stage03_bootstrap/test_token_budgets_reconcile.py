@@ -386,7 +386,7 @@ def test_post_hub_doctor_warns_on_wk008_antigravity_deny_policy() -> None:
             {"key": "tokenomics.token_budgets", "enabled": True},
         ]), ""
 
-    def _http_ok(_url: str, _tok: str) -> tuple[int, dict[str, Any]]:
+    def _http_ok(_url: str, _headers: dict[str, str]) -> tuple[int, dict[str, Any]]:
         return 200, {"items": [{"name": "llm_tokens_per_project_day"}, {"name": "llm_tokens_per_project_month"}]}
 
     deny_profile = {
