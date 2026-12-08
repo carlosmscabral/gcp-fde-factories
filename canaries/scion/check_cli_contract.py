@@ -178,7 +178,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--snapshot",
         type=pathlib.Path,
-        default=base_dir / "scion_v0.4.0-preview.5_cli_contract.json",
+        default=base_dir / "scion_v0.4.0_cli_contract.json",
     )
     parser.add_argument(
         "--contract",

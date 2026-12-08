@@ -1,7 +1,7 @@
 <p align="center">
   <a href="https://carlosmscabral.github.io/gcp-fde-factories/"><img src="https://img.shields.io/badge/Docs_Site-Starlight_Live-1A73E8?style=for-the-badge&logo=astro&logoColor=white" alt="Docs Site" /></a>
   <a href="docs/AGENT_AUTHORING_AND_OPERATIONS.md"><img src="https://img.shields.io/badge/Guia_Didático-0_→_100_(12_Caps)-1E8E3E?style=for-the-badge&logo=bookstack&logoColor=white" alt="Guia Didático" /></a>
-  <img src="https://img.shields.io/badge/Scion-v0.4.0--preview.5-4285F4?style=for-the-badge&logo=googlecloud&logoColor=white" alt="Scion v0.4.0-preview.5" />
+  <img src="https://img.shields.io/badge/Scion-v0.4.0-4285F4?style=for-the-badge&logo=googlecloud&logoColor=white" alt="Scion v0.4.0" />
   <img src="https://img.shields.io/badge/Release-v0.9.0-E37400?style=for-the-badge" alt="Release v0.9.0" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-34A853?style=for-the-badge" alt="License Apache-2.0" /></a>
 </p>

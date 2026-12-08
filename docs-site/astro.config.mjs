@@ -18,7 +18,7 @@ export default defineConfig({
     starlight({
       title: 'gcp-fde-factories',
       description:
-        'Guia didático visual (0 → 100) do Google Cloud Scion v0.4.0-preview.5 e da plataforma gcp-fde-factories.',
+        'Guia didático visual (0 → 100) do Google Cloud Scion v0.4.0 e da plataforma gcp-fde-factories.',
       defaultLocale: 'root',
       locales: {
         root: {

@@ -45,8 +45,8 @@ Stage 03 distinguishes clearly between two container classes so CI stays fast an
 | Image Class | Base Image (`--base-image` / flags) | Contains | Used By |
 | :--- | :--- | :--- | :--- |
 | **Lean CI Runtime (`<pack>-runtime`)** | `python:3.12-slim-bookworm` (default) | `/opt/gcp-fde/`, pack SDK (`cxas` or `google-adk` + `agents-cli`), schemas | GitHub Actions Verdict Gate (`docker run`), offline Level 1 checks |
-| **Scion Antigravity Harness (`<pack>-antigravity-runtime`)** | Upstream `scion-antigravity:v0.4.0-preview.5` (`--antigravity-base-image`) | `sciontool`, `git >= 2.48`, Antigravity CLI + `/opt/gcp-fde/` + pack SDK | Scion Hub agents spawned with `<prefix>-antigravity-vertex` |
-| **Scion Claude Harness (`<pack>-claude-runtime`)** | Upstream `scion-claude:v0.4.0-preview.5` (`--claude-base-image`) | `sciontool`, `git >= 2.48`, Claude Code CLI + `/opt/gcp-fde/` + pack SDK | Scion Hub agents spawned with `<prefix>-claude-vertex` (when `claude_model_garden_enabled: true`) |
+| **Scion Antigravity Harness (`<pack>-antigravity-runtime`)** | Upstream `scion-antigravity:v0.4.0` (`--antigravity-base-image`) | `sciontool`, `git >= 2.48`, Antigravity CLI + `/opt/gcp-fde/` + pack SDK | Scion Hub agents spawned with `<prefix>-antigravity-vertex` |
+| **Scion Claude Harness (`<pack>-claude-runtime`)** | Upstream `scion-claude:v0.4.0` (`--claude-base-image`) | `sciontool`, `git >= 2.48`, Claude Code CLI + `/opt/gcp-fde/` + pack SDK | Scion Hub agents spawned with `<prefix>-claude-vertex` (when `claude_model_garden_enabled: true`) |
 
 > **Fail-Closed Guard:** `bootstrap-hub-project.sh apply` rejects any harness-config whose `image:` still contains `REPLACE_` or an all-zero `@sha256:0000...` placeholder. Either pass `--antigravity-base-image` / `--claude-base-image` to `stage-release-kit.sh --mode rebuild` (which stamps the pushed `@sha256:` digests automatically) or pass explicit `--harness-image-antigravity` / `--harness-image-claude` refs to `bootstrap-hub-project.sh apply`.
 
@@ -87,7 +87,7 @@ To expose the Scion Hub Web UI over HTTPS without opening SSH tunnels or adding 
   --mode rebuild \
   --kit /tmp/adk-kit \
   --landing-zone /tmp/landing-zone-outputs.json \
-  --antigravity-base-image ghcr.io/homebrew-scion/scion-antigravity:v0.4.0-preview.5
+  --antigravity-base-image ghcr.io/homebrew-scion/scion-antigravity:v0.4.0
 
 # 2a. Phase A (1x per Hub): lock Hub-global governance, Decisions/Artifacts, lifecycle, and telemetry
 # Pass --stage02-outputs <stage02-outputs.json> so Stage 03 inherits gcp_iam_deny_unknown_policy from Stage 02 (B-1)
@@ -107,10 +107,10 @@ To expose the Scion Hub Web UI over HTTPS without opening SSH tunnels or adding 
 
 ### Production HA GKE (Upstream Scion)
 
-For high-availability multi-replica GKE Hubs, deploy the official upstream `GoogleCloudPlatform/scion` stacks directly (pinned to `v0.4.0-preview.5` from `compat.yaml`):
+For high-availability multi-replica GKE Hubs, deploy the official upstream `GoogleCloudPlatform/scion` stacks directly (pinned to `v0.4.0` from `compat.yaml`):
 
-- **Helm chart:** `https://github.com/GoogleCloudPlatform/scion/tree/v0.4.0-preview.5/deploy/helm/scion-hub`
-- **Terraform hub-gke:** `git::https://github.com/GoogleCloudPlatform/scion.git//deploy/terraform/configurations/hub-gke?ref=v0.4.0-preview.5`
-- **Non-root GKE Hub image spec:** `https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0-preview.5/image-build/cloudbuild-hub-gke.yaml`
+- **Helm chart:** `https://github.com/GoogleCloudPlatform/scion/tree/v0.4.0/deploy/helm/scion-hub`
+- **Terraform hub-gke:** `git::https://github.com/GoogleCloudPlatform/scion.git//deploy/terraform/configurations/hub-gke?ref=v0.4.0`
+- **Non-root GKE Hub image spec:** `https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0/image-build/cloudbuild-hub-gke.yaml`
 
 Apply the same security posture as `lite-vm`: `gcp_iam_check_mode=enforce`, `default_gcp_identity_mode=block`, `default_agent_role=baseline`, in-cluster TLS, ReadWriteMany StorageClass (`scion-filestore-rwx`), dedicated Workload Identity KSAs (`factory-coordinator`, `factory-worker`, `pack-deployer`, `pack-evaluator`; keep `sandbox-janitor` excluded from agent pods), and remember that Workload Identity bindings propagate in 1-5 min (retry for up to 5 min after binding).

@@ -6,22 +6,22 @@ pack: gecx
 pack_version: 0.9.0
 scion:
   tested:
+  - v0.4.0
   - v0.4.0-preview.5
-  - v0.4.0-preview.4
-  binary_url: https://github.com/GoogleCloudPlatform/scion/releases/download/v0.4.0-preview.5/scion-linux-amd64.tar.gz
-  binary_sha256: 156b3fe2c4c60f7d8d9e0489c80e6ada441029d31e6566157611f7c04e0984a6
+  binary_url: https://github.com/GoogleCloudPlatform/scion/releases/download/v0.4.0/scion-linux-amd64.tar.gz
+  binary_sha256: 1ab0b3aa9de8d70ad3c4e145344b1b4b8f1ad41cea49e30450a7f540a3901c31
   downgrade_floor: nightly-20261129
   experiments_required: []
 agent_team:
   repository: scion-frontiers/agent-team
-  commit: 94e41614c8a679b4e59b1967f7a5c53229506556
+  commit: ed3296f9276a2c6285b9062f4ec3f6271daff680
   license: Apache-2.0
   skills_lock: skills.lock
 toolchain:
   cxas_scrapi:
     pip_version: 1.11.0
     repository: GoogleCloudPlatform/cxas-scrapi
-    skill_commit: f55e877638dfc07879aad4082abc35c34f18359c
+    skill_commit: 48a1597ba4e24bc66782ecb7b0758158bff84e23
     license: Apache-2.0
 images:
   core-gcp-fde-base: us-central1-docker.pkg.dev/REPLACE_HUB_PROJECT/factory-images/core-gcp-fde-base@sha256:a1cbe2bd7401cff34b6da924428f57646c66004c1024d26e6f38e8c0ecdf9333
@@ -35,10 +35,10 @@ models:
   # Pinned copy of the upstream Scion harness-config model_aliases (verified by L1 canary, ADR-025).
   tier_aliases:
     antigravity:
-      small: gemini-4-hydrogen-low
-      medium: gemini-4-hydrogen-medium
-      large: gemini-4-neon-medium
-      extra-large: gemini-4-neon-high
+      small: gemini-4-hydrogen
+      medium: gemini-4-hydrogen
+      large: gemini-4-neon
+      extra-large: gemini-4-neon
     claude:
       small: claude-haiku-5-5
       medium: claude-sonnet-5-5
@@ -55,7 +55,7 @@ packs:
       cxas_scrapi:
         pip_version: 1.11.0
         repository: GoogleCloudPlatform/cxas-scrapi
-        skill_commit: f55e877638dfc07879aad4082abc35c34f18359c
+        skill_commit: 48a1597ba4e24bc66782ecb7b0758158bff84e23
         license: Apache-2.0
     images:
       gecx-runtime: us-central1-docker.pkg.dev/REPLACE_HUB_PROJECT/factory-images/gecx-runtime@sha256:730282ce9892339455780aaefb68c7d53cc9daa7bb2e9ea0d146e1626510ec1b
@@ -72,9 +72,9 @@ packs:
         skill_commit: 802db43abdc6344096967e8ad24ba5e4ae64836b
         license: Apache-2.0
       google_agents_cli:
-        pip_version: 1.16.0
+        pip_version: 1.17.0
         repository: google/agents-cli
-        skill_commit: ea7a3c9003d11514c5ba5a46a7ceaffb333e5b76
+        skill_commit: 75e3caa3ef729da3bcde6bf3cb8f572f2bd47f4d
         license: Apache-2.0
     images:
       adk-runtime: us-central1-docker.pkg.dev/REPLACE_HUB_PROJECT/factory-images/adk-runtime@sha256:0000000000000000000000000000000000000000000000000000000000000000
@@ -88,7 +88,7 @@ packs:
       core_base:
         pip_version: 0.9.0
         repository: scion-frontiers/agent-team
-        skill_commit: 94e41614c8a679b4e59b1967f7a5c53229506556
+        skill_commit: ed3296f9276a2c6285b9062f4ec3f6271daff680
         license: Apache-2.0
     images:
       generic-runtime: us-central1-docker.pkg.dev/REPLACE_HUB_PROJECT/factory-images/generic-runtime@sha256:0000000000000000000000000000000000000000000000000000000000000000
