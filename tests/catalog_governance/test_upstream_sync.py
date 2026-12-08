@@ -233,3 +233,21 @@ def test_upstream_fetch_semver_selection_ignores_backport_dates(monkeypatch: pyt
     monkeypatch.setattr(uf, "fetch_json", fake_fetch_json)
     scion = uf.fetch_latest_scion_release(include_nightly=False)
     assert scion["tag"] == "v0.4.0-preview.6" and scion["binary_sha256"] == sha_p6
+
+
+@pytest.mark.regression("Q07-F2")
+def test_compat_and_docs_pin_upstream_harness_base_images_by_digest() -> None:
+    """Verifies compat.yaml and operator docs pin upstream GHCR harness base images by immutable @sha256 digest."""
+    compat = yaml.safe_load((REPO_ROOT / "compat.yaml").read_text(encoding="utf-8"))
+    base_imgs = compat["scion"].get("harness_base_images") or {}
+    assert set(base_imgs) == {"antigravity", "claude"}
+    for key, ref in base_imgs.items():
+        assert "@sha256:" in ref, f"compat.yaml scion.harness_base_images.{key} must pin @sha256 digest"
+        assert ":latest" not in ref and ":v0.4.0" not in ref
+
+    for doc_rel in ("deploy/README.md", "docs/HANDS_ON_WALKTHROUGH.md"):
+        text = (REPO_ROOT / doc_rel).read_text(encoding="utf-8")
+        assert "scion-antigravity:v0.4.0" not in text, f"{doc_rel} must not use missing :v0.4.0 GHCR tag"
+        assert "scion-claude:v0.4.0" not in text, f"{doc_rel} must not use missing :v0.4.0 GHCR tag"
+        assert base_imgs["antigravity"] in text, f"{doc_rel} must reference compat.yaml antigravity digest"
+

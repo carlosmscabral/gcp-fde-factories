@@ -12,6 +12,10 @@ scion:
   binary_sha256: 1ab0b3aa9de8d70ad3c4e145344b1b4b8f1ad41cea49e30450a7f540a3901c31
   downgrade_floor: nightly-20261129
   experiments_required: []
+  # Upstream Scion v0.4.0 GA points to commit 8333e761 (GHCR published :8333e761 and :v0.4.0-preview.6, not :v0.4.0).
+  harness_base_images:
+    antigravity: ghcr.io/homebrew-scion/scion-antigravity@sha256:614d496fa9b409bbcddc4bbdefdfcc258390c416fb1af8c0adbb8814a9d5cc4f
+    claude: ghcr.io/homebrew-scion/scion-claude@sha256:b4ab31da587dfde3f3f42667aaad1fdbf5b0393aba9738ba16cef191c9020555
 agent_team:
   repository: scion-frontiers/agent-team
   commit: ed3296f9276a2c6285b9062f4ec3f6271daff680

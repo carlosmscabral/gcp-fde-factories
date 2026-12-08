@@ -582,7 +582,7 @@ def test_doctor_iap_sa_admin_role_no_redirect_skip_msg_and_terraform_invariants(
 
     def _http_get_admin(url: str, headers: dict[str, str]) -> tuple[int, dict[str, Any]]:
         seen_urls.append((url, dict(headers)))
-        if url.endswith("/api/v1/users/me"):
+        if url.endswith("/api/v1/auth/me"):
             return 200, {"email": SAMPLE_SA, "role": "admin"}
         return 200, {"items": [{"name": "llm_tokens_per_project_day"}, {"name": "llm_tokens_per_project_month"}]}
 
@@ -601,14 +601,14 @@ def test_doctor_iap_sa_admin_role_no_redirect_skip_msg_and_terraform_invariants(
     assert by_name["post_hub_iap_admin_role"]["status"] == "pass"
     assert by_name["post_hub_token_budget_experiments"]["status"] == "pass"
     assert by_name["post_hub_token_budget_limits"]["status"] == "pass"
-    assert [u for u, _ in seen_urls] == [f"{SAMPLE_HUB}/api/v1/users/me", f"{SAMPLE_HUB}/api/v1/admin/limits"]
+    assert [u for u, _ in seen_urls] == [f"{SAMPLE_HUB}/api/v1/auth/me", f"{SAMPLE_HUB}/api/v1/admin/limits"]
 
-    # ADV-M2: Non-admin role on /api/v1/users/me fails closed with Day-2 admin_emails guidance.
+    # ADV-M2 / Q07-F3: Non-admin role on /api/v1/auth/me fails closed with Day-2 admin_emails guidance.
     checks_non_admin = check_hub_token_budgets_readiness(
         str(fake_scion),
         SAMPLE_HUB,
         run_fn=_run_ok,
-        http_get_fn=lambda u, _h: (200, {"role": "member"}) if u.endswith("/users/me") else (403, {}),
+        http_get_fn=lambda u, _h: (200, {"role": "member"}) if u.endswith("/auth/me") else (403, {}),
         auth_mode="iap-sa",
         hub_admin_sa=SAMPLE_SA,
         sign_fn=lambda *_a: SYNTH_JWT_1,
@@ -617,13 +617,13 @@ def test_doctor_iap_sa_admin_role_no_redirect_skip_msg_and_terraform_invariants(
     assert non_admin_by["post_hub_iap_admin_role"]["status"] == "fail"
     assert "admin_emails" in non_admin_by["post_hub_iap_admin_role"]["detail"]
 
-    # ADV-R2: /api/v1/users/me returning 404, 500, 0, or 200 without role emits an explicit warn check (INV-18).
+    # ADV-R2 / Q07-F3: /api/v1/auth/me returning 404, 500, 0, or 200 without role emits an explicit warn check (INV-18).
     for probe_status, probe_body in ((404, {}), (500, {}), (0, {"error": "down"}), (200, {})):
         checks_warn = check_hub_token_budgets_readiness(
             str(fake_scion),
             SAMPLE_HUB,
             run_fn=_run_ok,
-            http_get_fn=lambda u, _h, st=probe_status, bd=probe_body: (st, bd) if u.endswith("/users/me") else (200, {"items": []}),
+            http_get_fn=lambda u, _h, st=probe_status, bd=probe_body: (st, bd) if u.endswith("/auth/me") else (200, {"items": []}),
             auth_mode="iap-sa",
             hub_admin_sa=SAMPLE_SA,
             sign_fn=lambda *_a: SYNTH_JWT_1,
@@ -696,7 +696,19 @@ def test_doctor_iap_sa_admin_role_no_redirect_skip_msg_and_terraform_invariants(
     lz_tf = strip_hcl_comments(load_tf_tree(REPO_ROOT / "deploy" / "01-landing-zone", "*.tf"))
     assert 'resource "google_service_account" "hub_admin"' in lz_tf
     assert 'resource "google_service_account_iam_member" "operator_hub_admin_sign_jwt"' in lz_tf
+    assert 'resource "google_service_account_iam_member" "hub_admin_act_as"' in lz_tf
     assert "hub_admin_self_sign_jwt" not in lz_tf
+    # Q07-F7: hub_admin gets actAs strictly on assignable_sa_map (never janitor/hub/builder) and holds zero project IAM roles.
+    hub_admin_act_as_blocks = [
+        body for _, name, body in iter_blocks(lz_tf, "resource", "google_service_account_iam_member")
+        if name == "hub_admin_act_as"
+    ]
+    assert len(hub_admin_act_as_blocks) == 1
+    assert "for_each = local.assignable_sa_map" in hub_admin_act_as_blocks[0]
+    assert '"roles/iam.serviceAccountUser"' in hub_admin_act_as_blocks[0]
+    assert "janitor" not in hub_admin_act_as_blocks[0]
+    for _, res_name, body in iter_blocks(lz_tf, "resource", "google_project_iam_member"):
+        assert "google_service_account.hub_admin" not in body, f"hub_admin must hold zero project roles ({res_name})"
     assert 'output "hub_admin_sa_email"' in lz_tf
 
     s02_tf = strip_hcl_comments(load_tf_tree(REPO_ROOT / "deploy" / "02-factory-runtime" / "lite-vm", "*.tf"))
@@ -713,3 +725,137 @@ def test_doctor_iap_sa_admin_role_no_redirect_skip_msg_and_terraform_invariants(
     ]
     assert len(iap_blocks) == 1
     assert "var.enable_iap_proxy && length(trimspace(var.hub_admin_sa_email)) > 0" in iap_blocks[0]
+
+
+@pytest.mark.regression("Q07-F4")
+def test_iap_loopback_proxy_rewrites_hub_local_upload_urls_and_preserves_external_gcs() -> None:
+    """Verifies IAPLoopbackProxy rewrites Hub-local uploadUrls/downloadUrls through the proxy while keeping GCS URLs intact."""
+    received: list[tuple[str, str, str | None, bytes]] = []
+
+    class _UploadHub(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_a: Any) -> None:
+            return
+
+        def do_POST(self) -> None:
+            n = int(self.headers.get("Content-Length") or "0")
+            body = self.rfile.read(n) if n else b""
+            received.append(("POST", self.path, self.headers.get("Proxy-Authorization"), body))
+            payload = json.dumps({
+                "id": "sk-1",
+                "uploadUrls": [
+                    {"path": "SKILL.md", "url": "http://10.42.0.2:8080/api/v1/skills/sk-1/files/SKILL.md?version=0.4.0", "method": "PUT"},
+                    {"path": "README.md", "url": f"{SAMPLE_HUB}/api/v1/skills/sk-1/files/README.md", "method": "PUT"},
+                    {"path": "blob.bin", "url": "https://storage.googleapis.com/bucket/blob.bin?X-Goog-Signature=abc", "method": "PUT"},
+                    {"path": "evil.bin", "url": "https://evil.example.com/api/v1/skills/sk-1/files/evil.bin", "method": "PUT"},
+                ],
+                "downloadUrl": "http://10.42.0.2:8080/api/v1/templates/tpl-1/files/prompt.md",
+                "manifestUrl": "http://10.42.0.2:8080/api/v1/templates/tpl-1/files/scion-agent.yaml?raw=1",
+                "files": [
+                    {"path": "agents.md", "url": "http://10.42.0.2:8080/api/v1/templates/tpl-1/files/agents.md?raw=1"},
+                    {"path": "gcs.md", "url": "https://storage.googleapis.com/bucket/gcs.md?X-Goog-Signature=xyz"},
+                ],
+            }).encode("utf-8")
+            self.send_response(201)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def do_PUT(self) -> None:
+            n = int(self.headers.get("Content-Length") or "0")
+            body = self.rfile.read(n) if n else b""
+            received.append(("PUT", self.path, self.headers.get("Proxy-Authorization"), body))
+            out = b'{"ok":true}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+
+    hub = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _UploadHub)
+    th = threading.Thread(target=hub.serve_forever, daemon=True)
+    th.start()
+    try:
+        override = f"http://127.0.0.1:{hub.server_address[1]}"
+        with IAPLoopbackProxy(
+            SAMPLE_HUB,
+            SAMPLE_SA,
+            sign_fn=lambda *_a: SYNTH_JWT_1,
+            upstream_override_url=override,
+        ) as proxy:
+            req = urllib.request.Request(f"{proxy.local_url}/api/v1/skills", data=b"{}", method="POST")
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            by_path = {it["path"]: it["url"] for it in data["uploadUrls"]}
+            assert by_path["SKILL.md"] == f"{proxy.local_url}/api/v1/skills/sk-1/files/SKILL.md?version=0.4.0"
+            assert by_path["README.md"] == f"{proxy.local_url}/api/v1/skills/sk-1/files/README.md"
+            assert by_path["blob.bin"] == "https://storage.googleapis.com/bucket/blob.bin?X-Goog-Signature=abc"
+            assert by_path["evil.bin"] == "https://evil.example.com/api/v1/skills/sk-1/files/evil.bin"
+            assert data["downloadUrl"] == f"{proxy.local_url}/api/v1/templates/tpl-1/files/prompt.md"
+            assert data["manifestUrl"] == f"{proxy.local_url}/api/v1/templates/tpl-1/files/scion-agent.yaml?raw=1"
+            files_by_path = {it["path"]: it["url"] for it in data["files"]}
+            assert files_by_path["agents.md"] == f"{proxy.local_url}/api/v1/templates/tpl-1/files/agents.md?raw=1"
+            assert files_by_path["gcs.md"] == "https://storage.googleapis.com/bucket/gcs.md?X-Goog-Signature=xyz"
+
+            # Step 2: follow the rewritten upload URL — Proxy-Authorization must be injected on the PUT!
+            put_req = urllib.request.Request(by_path["SKILL.md"], data=b"# skill body", method="PUT")
+            with urllib.request.urlopen(put_req, timeout=10) as put_resp:
+                assert put_resp.status == 200
+            assert len(received) == 2
+            assert received[1][0] == "PUT"
+            assert received[1][1] == "/api/v1/skills/sk-1/files/SKILL.md?version=0.4.0"
+            assert received[1][2] == f"Bearer {SYNTH_JWT_1}"
+            assert received[1][3] == b"# skill body"
+    finally:
+        hub.shutdown()
+        hub.server_close()
+
+
+@pytest.mark.regression("Q07-F5")
+def test_iap_loopback_proxy_sends_zero_content_length_on_empty_post_put_patch() -> None:
+    """Verifies empty POST/PUT/PATCH emits Content-Length: 0 so Cloud Run Google Frontend never returns HTTP 411."""
+    seen: list[tuple[str, str | None]] = []
+
+    class _StrictGFE(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_a: Any) -> None:
+            return
+
+        def _handle(self) -> None:
+            cl = self.headers.get("Content-Length")
+            seen.append((self.command, cl))
+            if self.command in ("POST", "PUT", "PATCH") and cl is None:
+                self.send_response(411)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        do_GET = _handle
+        do_POST = _handle
+        do_PUT = _handle
+        do_PATCH = _handle
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _StrictGFE)
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    try:
+        override = f"http://127.0.0.1:{srv.server_address[1]}"
+        with IAPLoopbackProxy(
+            SAMPLE_HUB,
+            SAMPLE_SA,
+            sign_fn=lambda *_a: SYNTH_JWT_1,
+            upstream_override_url=override,
+        ) as proxy:
+            for method in ("POST", "PUT", "PATCH", "GET"):
+                req = urllib.request.Request(f"{proxy.local_url}/api/v1/verify", method=method)
+                with urllib.request.urlopen(req, timeout=10) as resp:
+                    assert resp.status == 200
+        assert seen == [("POST", "0"), ("PUT", "0"), ("PATCH", "0"), ("GET", None)]
+    finally:
+        srv.shutdown()
+        srv.server_close()
+

@@ -221,6 +221,16 @@ resource "google_service_account_iam_member" "operator_hub_admin_sign_jwt" {
   member             = each.value
 }
 
+# Grant actAs on the assignable agent SAs (coordinator, worker, and optional deployer/evaluator — never janitor or builder)
+# so headless Stage 03 (--auth-mode iap-sa) passes Scion Policy Troubleshooter actAs checks on scion start (Q07-F7).
+resource "google_service_account_iam_member" "hub_admin_act_as" {
+  for_each = local.assignable_sa_map
+
+  service_account_id = each.value
+  role               = "roles/iam.serviceAccountUser"
+  member             = "serviceAccount:${google_service_account.hub_admin.email}"
+}
+
 resource "google_project_iam_member" "operator_cloudbuild_editor" {
   for_each = toset(var.factory_operator_members)
 
