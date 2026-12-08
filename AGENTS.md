@@ -11,8 +11,8 @@
 ## Upstream-First Design Gate
 
 1. Before implementing any runtime, FinOps, policy, or telemetry feature, inspect the pinned upstream `scion` binary (`--help` and `scion hub experiments list`), `vendor/agent-team/`, and `vendor/agents-cli/`.
-2. Reuse native upstream primitives first and document any unavoidable gap in the relevant ADR before adding custom code.
-3. When bumping the pinned `scion` version in root `compat.yaml`, verify CLI contracts (`canaries/scion/check_cli_contract.py --live-scion`) and Hub startup/API guards (`cloud-init.tftpl`, cold-project schedules), and regenerate `docs/QUALIFICATION_STATUS.md` via `scripts/render-hillclimbing-report.py`.
+2. Reuse native upstream primitives first, check open upstream Scion PRs before designing workarounds for pinned-binary gaps, and document any unavoidable gap in the relevant ADR before adding custom code.
+3. When bumping the pinned `scion` version in root `compat.yaml`, verify CLI contracts (`canaries/scion/check_cli_contract.py` offline and `./scripts/ci-l1-smoke.sh --live-scion` for live binary checks) and Hub startup/API guards (`cloud-init.tftpl`, cold-project schedules), and regenerate `docs/QUALIFICATION_STATUS.md` via `scripts/render-hillclimbing-report.py`.
 
 ## Security and Clean-Room Boundaries
 
@@ -41,3 +41,5 @@ Before opening or merging a PR that changes features, schemas, CLI flags, or Ter
 6. After editing `scripts/lib/hillclimbing_*`, `docs/*.html`, or `docs-site/`, verify inline JS with `node --check`, rebuild `docs-site/`, inspect headless Chrome screenshots (`1440px` + `390px`, including clicked HTML tooltips and rendered portal tables/Mermaid), and keep `PT-BR` guides cleanly separated from `[EN]` governance pages.
 7. Run `scripts/sanitize-public-check.py` before committing any edit to `docs/hillclimbing-runs.jsonl`, docs, or tests.
 8. When adding or modifying optional Stage 01 Terraform outputs, add an L0 producer-to-consumer test passing realistic `landing-zone-outputs.json` directly through `fde-factory doctor` without mocking `check_iam_inventory` (`Q05-F1`). Avoid stacked PRs on this squash-merge repository because `docs.yml` runs only against `main`.
+9. When changing schemas, CLI flags, or Stage 03 toggles (`kaizen.enabled`, `intake.enabled`, `existing_hub`, `--pr`), test both fresh setup and Day-2 transitions (`true -> false` cleanup, re-run after squash-merge, backward compatibility with existing `v0.9.0` profiles) and enforce single-source-of-truth parity across `scripts/lib/` and `deploy/03-hub-bootstrap/`.
+10. Keep subprocess tests portable across CI runners without `REPO_ROOT/.venv` (stage an isolated temp repo with an `exec "$sys.executable"` wrapper) and avoid 13-19-digit numeric strings or Google OAuth token prefixes (`ya29`-style) in test fixtures (flagged by `sanitize-public-check.py` and `git-secrets`).
