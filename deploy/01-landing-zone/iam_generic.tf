@@ -26,14 +26,7 @@ resource "google_project_iam_member" "evaluator_generic_run_viewer" {
   member  = "serviceAccount:${google_service_account.sandbox_evaluator[0].email}"
 }
 
-# sandbox_janitor stays excluded from Scion Hub and Coordinator delegation (INV-04).
-resource "google_project_iam_member" "janitor_generic_run_developer" {
-  count = var.enable_sandbox_project && local.enable_generic_sandbox_roles ? 1 : 0
-
-  project = var.sandbox_project_id
-  role    = "roles/run.developer"
-  member  = "serviceAccount:${google_service_account.sandbox_janitor[0].email}"
-}
+# sandbox_janitor stays excluded from Scion Hub and Coordinator delegation (INV-04) and receives delete-only sandboxJanitor in iam_adk_roles.tf (ADV-M3).
 
 # Forget retired Generic Custom Roles from Terraform state without triggering 7-day IAM soft-delete collisions (Issue #41).
 removed {

@@ -20,7 +20,13 @@ do_preflight() {
       echo "PREFLIGHT NOTE: No local .scion grove detected in $(pwd). Run apply from a linked Scion project directory, pass --auth-mode iap-sa, or export SCION_HUB_TOKEN for Dockerless remote linking."
     fi
   fi
-  scion hub status --hub "$HUB_URL"
+  if [[ "${AUTH_MODE:-token}" == "iap-sa" && -n "${CANONICAL_HUB_URL:-}" && "$HUB_URL" != "$CANONICAL_HUB_URL" ]]; then
+    local status_out=""
+    status_out="$(scion hub status --hub "$HUB_URL")"
+    printf '%s\n' "${status_out//"$HUB_URL"/"$CANONICAL_HUB_URL"}"
+  else
+    scion hub status --hub "$HUB_URL"
+  fi
   if [[ "$ACTION" == "preflight" || "$ACTION" == "apply" ]]; then
     local pre_pack pre_cfg pre_existing_hub
     pre_pack="$(jq -re '.pack' "$KIT_DIR/manifest.json")"

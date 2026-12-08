@@ -67,3 +67,12 @@ workarounds:
     reason: "Upstream GoogleCloudPlatform/scion#6828 (PR #6829 open) pins agydecode.VerifiedVersions to 1.5.18 while scion-antigravity:v0.4.0 installs agy >= 1.5.20 from the floating installer, tripping schema_drift_detected in AntigravitySQLiteTailer."
     mitigation: "Keep unmeasured_harness_policy default set to allow in factory.yaml, rely on max_duration/max_turns/max_model_calls for Antigravity run caps, preserve honest null USD on calls_only rows (ADR-026), and rely on measured tokens for claude-vertex."
     removal_test: "Run one live Antigravity agent turn on the next Scion release and verify scion usage --by agent,model --json reports measured non-null input/output tokens (not calls_only)."
+
+  - id: "WK-009"
+    component: "scion==v0.4.0"
+    added_date: "2026-12-08"
+    expires_date: "2027-03-08"
+    summary: "Run an ephemeral loopback forwarder (scripts/lib/iap_sa_auth.py) for headless Stage 03 and doctor scion CLI calls behind Cloud Run IAP."
+    reason: "Scion v0.4.0 CLI supports IAP transport only for test-identity profiles and does not attach Proxy-Authorization signed SA JWTs on standard hub admin commands."
+    mitigation: "scripts/lib/iap_sa_auth.py signs short-lived JWTs via gcloud sign-jwt and serves a session-token, Host, CSRF, Linux peer-UID, and parent-PID hardened 127.0.0.1:0 forwarder (4h max lifetime) for --auth-mode iap-sa (Issue #53). On shared macOS hosts lacking /proc/net/tcp peer-UID checks, avoid untrusted multi-user workstations because scion --hub argv exposes the ephemeral session prefix."
+    removal_test: "Verify native scion CLI supports programmatic IAP Proxy-Authorization SA JWT authentication on hub settings/templates/skills commands without a local forwarder."

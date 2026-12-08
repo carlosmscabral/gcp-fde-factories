@@ -2,17 +2,22 @@
 
 Signs short-lived self-signed JWTs via IAM Credentials `signJwt` and optionally runs an
 ephemeral loopback-only (`127.0.0.1:0`) reverse forwarder that injects `Proxy-Authorization`
-headers for `scion` CLI subprocesses talking to an IAP-protected Hub. Uses Python stdlib only.
+headers for `scion` CLI subprocesses talking to an IAP-protected Hub. Hardened against
+CSRF, DNS rebinding, local cross-UID snooping, orphan processes, and framing smuggling.
+Uses Python stdlib only.
 """
 from __future__ import annotations
 
 import argparse
+import ctypes
+import hmac
 import http.client
 import http.server
 import json
 import os
 import pathlib
 import re
+import secrets
 import signal
 import ssl
 import subprocess
@@ -26,6 +31,11 @@ from typing import Callable
 SA_EMAIL_RE = re.compile(r"^[a-z][a-z0-9-]{4,29}@[a-z][a-z0-9-]{4,28}[a-z0-9]\.iam\.gserviceaccount\.com$")
 GCLOUD_CFG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 JWT_COMPACT_RE = re.compile(r"^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$")
+STRICT_UINT_RE = re.compile(r"^[0-9]+$")
+MAX_BODY_BYTES = 64 * 1024 * 1024  # 64 MiB defensive cap against local OOM/DoS (ADV-L2).
+DEFAULT_MAX_LIFETIME_SECONDS = 14400  # 4 hours ceiling for long Stage 03 builds and orphan safety (ADV-M1, ADV-R3).
+PR_SET_PDEATHSIG = 1
+
 HOP_BY_HOP_HEADERS = frozenset({
     "connection",
     "keep-alive",
@@ -36,6 +46,26 @@ HOP_BY_HOP_HEADERS = frozenset({
     "transfer-encoding",
     "upgrade",
     "host",
+})
+# Browser-originated headers rejected on loopback requests to defeat CSRF (ADV-H1).
+BROWSER_CSRF_HEADERS = frozenset({
+    "origin",
+    "referer",
+    "sec-fetch-site",
+    "sec-fetch-mode",
+    "sec-fetch-dest",
+})
+# Inbound auth/identity headers stripped so local callers never spoof upstream credentials (ADV-H1, ADV-L3).
+STRIP_INBOUND_HEADERS = frozenset({
+    "authorization",
+    "cookie",
+    "content-length",
+})
+# Upstream response headers emitted automatically by BaseHTTPRequestHandler (ADV-L4).
+SKIP_RESPONSE_HEADERS = frozenset({
+    "server",
+    "date",
+    "content-length",
 })
 SignFn = Callable[[str, dict[str, object], str], str]
 
@@ -49,7 +79,7 @@ def redact_auth_secrets(text: str) -> str:
 
 
 def validate_https_hub_url(url: str) -> str:
-    """Validates that the Hub endpoint uses strict HTTPS with no whitespace, CR/LF, or embedded credentials."""
+    """Validates strict HTTPS Hub URL with no whitespace, CR/LF, credentials, query, or fragment (ADV-L11)."""
     raw = str(url or "")
     if "\r" in raw or "\n" in raw:
         raise ValueError("Hub URL contains CR/LF characters. Provide a single-line https:// URL.")
@@ -59,7 +89,16 @@ def validate_https_hub_url(url: str) -> str:
     parsed = urllib.parse.urlsplit(clean)
     if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
         raise ValueError("Headless IAP SA auth requires an https:// Hub URL without embedded credentials.")
-    return clean
+    if parsed.query or parsed.fragment:
+        raise ValueError("Hub URL must not contain query parameters or fragments.")
+    # Normalize explicit default :443 port out of netloc so IAP aud and curl paths stay canonical (ADV-L11).
+    host = parsed.hostname.lower()
+    if ":" in host:
+        host = f"[{host}]"
+    port = parsed.port
+    norm_netloc = f"{host}:{port}" if (port is not None and port != 443) else host
+    norm_path = parsed.path.rstrip("/")
+    return f"https://{norm_netloc}{norm_path}"
 
 
 def validate_service_account_email(email: str) -> str:
@@ -145,8 +184,65 @@ def mint_iap_sa_jwt(
     return token, exp_ts
 
 
+def _lookup_linux_loopback_peer_uid(client_port: int, server_port: int) -> int | None:
+    """Returns the owning UID of a 127.0.0.1 TCP client socket from `/proc/net/tcp`, or None if unavailable."""
+    proc_tcp = pathlib.Path("/proc/net/tcp")
+    if not proc_tcp.is_file():
+        return None
+    # On little-endian Linux, 127.0.0.1 encodes as 0100007F; also accept big-endian 7F000001.
+    loop_ips = ("0100007F", "7F000001")
+    c_hex = f"{client_port:04X}"
+    s_hex = f"{server_port:04X}"
+    try:
+        for line in proc_tcp.read_text(encoding="utf-8").splitlines()[1:]:
+            cols = line.split()
+            if len(cols) < 8:
+                continue
+            local_ip, local_port = cols[1].split(":", 1)
+            rem_ip, rem_port = cols[2].split(":", 1)
+            if local_ip in loop_ips and rem_ip in loop_ips and local_port == c_hex and rem_port == s_hex:
+                return int(cols[7])
+    except (OSError, ValueError):
+        return None
+    return None
+
+
+def _install_linux_pdeathsig() -> None:
+    """Requests SIGTERM from the Linux kernel when the spawning parent process dies (ADV-M1)."""
+    if not sys.platform.startswith("linux"):
+        return
+    try:
+        libc = ctypes.CDLL("libc.so.6", use_errno=True)
+        libc.prctl(PR_SET_PDEATHSIG, signal.SIGTERM, 0, 0, 0)
+    except OSError:
+        return
+
+
+def _parent_is_alive(expected_parent_pid: int | None) -> bool:
+    """Returns False when the parent process has exited or reparented the proxy process (ADV-M1)."""
+    if expected_parent_pid is None or expected_parent_pid <= 0:
+        return True
+    if os.getppid() != expected_parent_pid:
+        return False
+    try:
+        os.kill(expected_parent_pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
 class IAPLoopbackProxy:
-    """Loopback-only HTTP forwarder that injects fresh IAP Proxy-Authorization JWTs for CLI tools."""
+    """Loopback-only HTTP forwarder injecting fresh IAP Proxy-Authorization JWTs for CLI tools.
+
+    Enforces four local security controls (ADV-H1, ADV-M1):
+    1. Per-session 128-bit random URL path prefix verified in constant time.
+    2. Strict `Host` allowlist (`127.0.0.1:<port>` or `localhost:<port>`) blocking DNS rebinding.
+    3. Rejection of browser CSRF headers (`Origin`, `Referer`, `Sec-Fetch-*`) and stripping of
+       inbound `Authorization`, `Cookie`, and `X-Goog-*` headers.
+    4. Linux `/proc/net/tcp` peer UID check matching `os.getuid()` plus a hard lifetime ceiling.
+    """
 
     def __init__(
         self,
@@ -154,34 +250,53 @@ class IAPLoopbackProxy:
         hub_admin_sa: str,
         *,
         ttl_seconds: int = 300,
+        max_lifetime_seconds: int = DEFAULT_MAX_LIFETIME_SECONDS,
         gcloud_config: str = "",
         sign_fn: SignFn | None = None,
         ssl_context: ssl.SSLContext | None = None,
         timeout_seconds: int = 60,
         upstream_override_url: str | None = None,
         now_fn: Callable[[], float] = time.time,
+        enforce_peer_uid: bool = True,
     ) -> None:
         self.hub_url = validate_https_hub_url(hub_url)
         self.hub_admin_sa = validate_service_account_email(hub_admin_sa)
         self.ttl_seconds = int(ttl_seconds)
+        if not (60 <= int(max_lifetime_seconds) <= 14400):
+            raise ValueError("max_lifetime_seconds must stay between 60 and 14400 seconds.")
+        self.max_lifetime_seconds = int(max_lifetime_seconds)
         self.gcloud_config = gcloud_config
         self.sign_fn = sign_fn
         self.ssl_context = ssl_context or ssl.create_default_context()
         self.timeout_seconds = int(timeout_seconds)
         self.now_fn = now_fn
+        self.enforce_peer_uid = enforce_peer_uid
+        self._owner_uid = os.getuid() if hasattr(os, "getuid") else None
+        self._session_token = secrets.token_hex(16)
+        self._started_at = int(self.now_fn())
+        self._deadline_ts = self._started_at + self.max_lifetime_seconds
         # Allow unit tests to redirect socket traffic to a local test server while keeping HTTPS claim checks strict.
         self._connect_target = urllib.parse.urlsplit(upstream_override_url or self.hub_url)
         self._lock = threading.Lock()
         self._cached_jwt = ""
         self._cached_exp = 0
+        self._port = 0
         self._server: http.server.ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
         self.local_url = ""
 
+    def is_expired(self) -> bool:
+        """Returns True once this ephemeral forwarder has exceeded its hard lifetime ceiling."""
+        return int(self.now_fn()) >= self._deadline_ts
+
     def get_jwt(self) -> str:
-        """Returns a cached signed IAP JWT or mints a fresh one when less than 60 seconds remain."""
+        """Returns a cached signed IAP JWT or mints a fresh one before expiry while within max lifetime."""
         with self._lock:
             now = int(self.now_fn())
+            if now >= self._deadline_ts:
+                self._cached_jwt = ""
+                self._cached_exp = 0
+                raise RuntimeError("Headless IAP loopback forwarder exceeded its maximum session lifetime.")
             if self._cached_jwt and (self._cached_exp - now) >= 60:
                 return self._cached_jwt
             token, exp = mint_iap_sa_jwt(
@@ -197,14 +312,16 @@ class IAPLoopbackProxy:
             return token
 
     def _build_handler(self) -> type[http.server.BaseHTTPRequestHandler]:
-        """Builds a request handler bound to this proxy instance without sharing mutable module globals."""
+        """Builds a hardened request handler bound to this proxy instance without shared globals."""
         proxy = self
 
         class _ForwardHandler(http.server.BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
+            # Bound idle/slowloris local sockets to 30 seconds (ADV-L2).
+            timeout = 30
 
             def log_message(self, format: str, *args: object) -> None:  # noqa: A002
-                """Suppresses stderr request logging so signed credentials never appear in logs."""
+                """Suppresses stderr request logging so signed credentials and session tokens never log."""
                 return
 
             def _send_plain(self, status: int, text: str) -> None:
@@ -215,26 +332,80 @@ class IAPLoopbackProxy:
                 self.send_header("Content-Length", str(len(msg)))
                 self.send_header("Connection", "close")
                 self.end_headers()
-                self.wfile.write(msg)
+                if self.command != "HEAD":
+                    self.wfile.write(msg)
+
+            def _strip_session_prefix(self, raw_path: str) -> str | None:
+                """Validates and strips the per-session random URL path prefix in constant time (ADV-H1)."""
+                expected_prefix = f"/{proxy._session_token}"
+                if not raw_path.startswith("/"):
+                    return None
+                candidate = raw_path[: len(expected_prefix)]
+                if not hmac.compare_digest(candidate, expected_prefix):
+                    return None
+                rest = raw_path[len(expected_prefix) :]
+                if rest == "":
+                    return "/"
+                if rest.startswith("/") and not rest.startswith("//"):
+                    return rest
+                return None
 
             def _forward(self) -> None:
-                """Forwards one HTTP request to the upstream IAP endpoint with Proxy-Authorization injected."""
-                # Reject absolute-form or protocol-relative paths so the forwarder never acts as an open proxy.
+                """Validates local caller invariants and forwards one HTTP request with IAP JWT injected."""
+                # 1. Enforce hard lifetime cap so orphaned forwarders never mint indefinitely (ADV-M1).
+                if proxy.is_expired():
+                    self._send_plain(410, "Loopback IAP forwarder session expired.")
+                    return
+
+                # 2. Enforce strict Host allowlist to defeat DNS rebinding (ADV-H1).
+                req_host = (self.headers.get("Host") or "").strip().lower()
+                allowed_hosts = {f"127.0.0.1:{proxy._port}", f"localhost:{proxy._port}"}
+                if req_host not in allowed_hosts:
+                    self._send_plain(421, "Loopback forwarder rejects non-loopback Host headers.")
+                    return
+
+                # 3. Reject browser-originated CSRF headers unconditionally (ADV-H1).
+                for hdr in BROWSER_CSRF_HEADERS:
+                    if self.headers.get(hdr) is not None:
+                        self._send_plain(403, f"Loopback forwarder rejects browser header '{hdr}'.")
+                        return
+
+                # 4. Enforce Linux peer UID isolation when /proc/net/tcp reports the socket owner (ADV-H1).
+                if proxy.enforce_peer_uid and proxy._owner_uid is not None:
+                    peer_port = int(self.client_address[1])
+                    peer_uid = _lookup_linux_loopback_peer_uid(peer_port, proxy._port)
+                    if peer_uid is not None and peer_uid != proxy._owner_uid:
+                        self._send_plain(403, "Loopback forwarder rejects connections from other local UIDs.")
+                        return
+
+                # 5. Reject absolute-form / open-proxy paths and verify per-session URL prefix (ADV-H1).
                 if not self.path.startswith("/") or self.path.startswith("//"):
                     self._send_plain(400, "Loopback forwarder accepts origin-form paths only.")
                     return
+                upstream_rel_path = self._strip_session_prefix(self.path)
+                if upstream_rel_path is None:
+                    self._send_plain(403, "Missing or invalid loopback forwarder session token.")
+                    return
+
+                # 6. Validate framing strictly: reject chunked, duplicate/malformed Content-Length, and >64 MiB (ADV-L1, L2).
                 if "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():
                     self._send_plain(501, "Chunked request bodies are unsupported by the loopback IAP forwarder.")
                     return
-                raw_cl = self.headers.get("Content-Length")
-                try:
-                    content_len = int(raw_cl) if raw_cl is not None else 0
-                except ValueError:
-                    self._send_plain(400, "Invalid Content-Length header.")
+                cl_values = self.headers.get_all("Content-Length") or []
+                if len(cl_values) > 1:
+                    self._send_plain(400, "Duplicate Content-Length headers rejected.")
                     return
-                if content_len < 0:
-                    self._send_plain(400, "Negative Content-Length header.")
+                content_len = 0
+                if len(cl_values) == 1:
+                    raw_cl = cl_values[0].strip()
+                    if not STRICT_UINT_RE.fullmatch(raw_cl):
+                        self._send_plain(400, "Malformed Content-Length header.")
+                        return
+                    content_len = int(raw_cl)
+                if content_len > MAX_BODY_BYTES:
+                    self._send_plain(413, f"Request body exceeds {MAX_BODY_BYTES} byte limit.")
                     return
+
                 try:
                     jwt_tok = proxy.get_jwt()
                 except Exception as exc:
@@ -242,17 +413,8 @@ class IAPLoopbackProxy:
                     return
 
                 req_body = self.rfile.read(content_len) if content_len > 0 else None
-                out_headers: dict[str, str] = {}
-                for key, val in self.headers.items():
-                    if key.lower() in HOP_BY_HOP_HEADERS:
-                        continue
-                    out_headers[key] = val
-                out_headers["Host"] = proxy._connect_target.netloc
-                out_headers["Proxy-Authorization"] = f"Bearer {jwt_tok}"
-                out_headers["Connection"] = "close"
-
                 base_path = proxy._connect_target.path.rstrip("/")
-                req_path = f"{base_path}{self.path}" if base_path else self.path
+                req_path = f"{base_path}{upstream_rel_path}" if base_path else upstream_rel_path
                 conn: http.client.HTTPConnection | None = None
                 try:
                     if proxy._connect_target.scheme == "https":
@@ -268,19 +430,40 @@ class IAPLoopbackProxy:
                             proxy._connect_target.port or 80,
                             timeout=proxy.timeout_seconds,
                         )
-                    conn.request(self.command, req_path, body=req_body, headers=out_headers)
+                    # Emit headers via putheader so repeated non-auth headers survive without collapsing (ADV-L3).
+                    conn.putrequest(self.command, req_path, skip_host=True, skip_accept_encoding=True)
+                    conn.putheader("Host", proxy._connect_target.netloc)
+                    conn.putheader("Proxy-Authorization", f"Bearer {jwt_tok}")
+                    conn.putheader("Connection", "close")
+                    if req_body is not None:
+                        conn.putheader("Content-Length", str(len(req_body)))
+                    for key, val in self.headers.items():
+                        low = key.lower()
+                        if low in HOP_BY_HOP_HEADERS or low in STRIP_INBOUND_HEADERS or low.startswith("x-goog-"):
+                            continue
+                        conn.putheader(key, val)
+                    conn.endheaders(req_body)
+
                     resp = conn.getresponse()
-                    resp_body = resp.read()
+                    no_body_status = (100 <= resp.status < 200) or resp.status in (204, 304)
+                    resp_body = b"" if (self.command == "HEAD" or no_body_status) else resp.read()
+                    upstream_cl = resp.getheader("Content-Length")
+
                     self.send_response(resp.status, resp.reason)
                     for key, val in resp.getheaders():
                         low = key.lower()
-                        if low in HOP_BY_HOP_HEADERS or low == "content-length":
+                        if low in HOP_BY_HOP_HEADERS or low in SKIP_RESPONSE_HEADERS:
                             continue
                         self.send_header(key, val)
-                    self.send_header("Content-Length", str(len(resp_body)))
+                    # Preserve RFC 9110 framing for 1xx/204/304 and HEAD responses (ADV-L4).
+                    if self.command == "HEAD":
+                        if upstream_cl is not None:
+                            self.send_header("Content-Length", upstream_cl)
+                    elif not no_body_status:
+                        self.send_header("Content-Length", str(len(resp_body)))
                     self.send_header("Connection", "close")
                     self.end_headers()
-                    if self.command != "HEAD" and resp_body:
+                    if self.command != "HEAD" and not no_body_status and resp_body:
                         self.wfile.write(resp_body)
                 except Exception as exc:
                     self._send_plain(502, f"IAP upstream forward error: {exc}")
@@ -305,8 +488,9 @@ class IAPLoopbackProxy:
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), self._build_handler())
         server.daemon_threads = True
         port = int(server.server_address[1])
+        self._port = port
         self._server = server
-        self.local_url = f"http://127.0.0.1:{port}"
+        self.local_url = f"http://127.0.0.1:{port}/{self._session_token}"
         self._thread = threading.Thread(target=server.serve_forever, daemon=True)
         self._thread.start()
         return self.local_url
@@ -364,6 +548,8 @@ def main(argv: list[str] | None = None) -> int:
     p_proxy.add_argument("--hub", required=True)
     p_proxy.add_argument("--sa", required=True)
     p_proxy.add_argument("--ttl", type=int, default=300)
+    p_proxy.add_argument("--max-lifetime", type=int, default=DEFAULT_MAX_LIFETIME_SECONDS)
+    p_proxy.add_argument("--parent-pid", type=int, default=0)
     p_proxy.add_argument("--gcloud-config", default="")
     p_proxy.add_argument("--ready-file", required=True, type=pathlib.Path)
 
@@ -382,21 +568,29 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.cmd == "proxy":
             stop_evt = threading.Event()
+            parent_pid = int(args.parent_pid) if int(args.parent_pid) > 0 else None
 
             def _handle_signal(_signum: int, _frame: object) -> None:
                 stop_evt.set()
 
             signal.signal(signal.SIGTERM, _handle_signal)
             signal.signal(signal.SIGINT, _handle_signal)
+            if parent_pid is not None:
+                _install_linux_pdeathsig()
+                if not _parent_is_alive(parent_pid):
+                    return 0
+
             with IAPLoopbackProxy(
                 args.hub,
                 args.sa,
                 ttl_seconds=args.ttl,
+                max_lifetime_seconds=args.max_lifetime,
                 gcloud_config=args.gcloud_config,
             ) as proxy:
                 _write_0600(args.ready_file, proxy.local_url + "\n")
-                while not stop_evt.wait(timeout=0.5):
-                    continue
+                while not stop_evt.wait(timeout=0.25):
+                    if proxy.is_expired() or not _parent_is_alive(parent_pid):
+                        break
             return 0
     except Exception as exc:
         print(f"ERROR: {redact_auth_secrets(str(exc))}", file=sys.stderr)

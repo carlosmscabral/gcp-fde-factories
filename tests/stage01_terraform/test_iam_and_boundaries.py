@@ -59,17 +59,18 @@ def test_stage01_cross_project_iam_and_apis_hc01_hardening() -> None:
     assert 'resource "google_project_service_identity" "ces_service_agent"' in finops_tf
     assert 'resource "google_storage_bucket_iam_member" "builder_staging_rw"' in finops_tf
 
-    # F27 / Issue #41: worker, evaluator, adk_runtime, and ALL inference_project_id bindings must NEVER receive roles/aiplatform.user.
-    # On disposable sandbox_project_id, sandbox_deployer and sandbox_janitor may use predefined roles/aiplatform.user when ADK is enabled.
+    # F27 / Issue #41 / ADV-M3: worker, evaluator, adk_runtime, sandbox_janitor, and ALL inference_project_id bindings must NEVER receive roles/aiplatform.user.
+    # Only sandbox_deployer on disposable sandbox_project_id may use predefined roles/aiplatform.user when ADK is enabled.
     aiplatform_user_blocks = [
         (name, body) for _, name, body in iter_blocks(iam_tf, "resource", "google_project_iam_member")
         if '"roles/aiplatform.user"' in body
     ]
-    assert {name for name, _ in aiplatform_user_blocks} == {"deployer_adk_aiplatform_user", "janitor_adk_aiplatform_user"}
+    assert {name for name, _ in aiplatform_user_blocks} == {"deployer_adk_aiplatform_user"}
     for name, body in aiplatform_user_blocks:
         assert "project = var.sandbox_project_id" in body, f"{name} must target disposable sandbox_project_id only"
         assert "google_service_account.worker" not in body
         assert "google_service_account.sandbox_evaluator" not in body
+        assert "google_service_account.sandbox_janitor" not in body
         assert "google_service_account.adk_runtime" not in body
     assert 'role_id     = "vertexInferencePredict"' in iam_tf
     for res_name in (
@@ -114,7 +115,7 @@ def test_hc02_stage01_gke_node_adk_runtime_and_ge_manage_iam() -> None:
     ):
         assert res_name in iam_tf, f"Missing HC-02 IAM block: {res_name}"
 
-    assert iam_tf.count('"discoveryengine.agents.manage"') == 1
+    assert iam_tf.count('"discoveryengine.agents.manage"') == 2
     assert 'role    = google_project_iam_custom_role.adk_sandbox_deployer[0].id' in iam_tf
 
     for out_name in ("vpc_name", "sandbox_project_number", "adk_runtime_sa_email"):
@@ -343,7 +344,7 @@ def test_stage01_hcl_structural_invariants() -> None:
 
     all_lz = load_tf_tree(LZ_DIR, "*.tf")
     custom_roles = iter_blocks(all_lz, "resource", "google_project_iam_custom_role")
-    assert len(custom_roles) == 6
+    assert len(custom_roles) == 7
     for _, role_name, body in custom_roles:
         assert '".*"' not in body and '"*"' not in body, f"Wildcard permission forbidden in custom role {role_name}"
         assert "ces.conversations." not in body and "contactcenterinsights." not in body, f"PII perm in {role_name}"
@@ -351,8 +352,9 @@ def test_stage01_hcl_structural_invariants() -> None:
 
 
 @pytest.mark.regression("ISSUE-41")
+@pytest.mark.regression("ADV-M3")
 def test_issue41_simplified_split_sa_custom_roles_and_retired_invoker_sas() -> None:
-    """Locks Issue #41: 6 max Custom Roles, 11 max SAs, zero arrow invoker SAs, and upgrade-safe removed blocks."""
+    """Locks Issue #41 + ADV-M3: 7 max Custom Roles (incl. delete-only sandboxJanitor), 12 max SAs, zero invoker SAs, and removed blocks."""
     all_lz = load_tf_tree(LZ_DIR, "*.tf")
     code_lz = strip_hcl_comments(all_lz)
 
@@ -364,8 +366,23 @@ def test_issue41_simplified_split_sa_custom_roles_and_retired_invoker_sas() -> N
         "gecx_sandbox_evaluator",
         "gecx_sandbox_janitor",
         "adk_sandbox_deployer",
+        "sandbox_janitor",
     }
-    assert len(custom_roles) <= 6
+    assert len(custom_roles) <= 7
+
+    # ADV-M3: sandboxJanitor stays strictly delete/get/list only (zero create, update, predict, customJobs, or PII).
+    jan_role = [body for _, name, body in iter_blocks(code_lz, "resource", "google_project_iam_custom_role") if name == "sandbox_janitor"][0]
+    jan_perms = re.findall(r'"([a-z0-9_]+\.[A-Za-z0-9_]+\.[A-Za-z0-9_]+)"', jan_role)
+    assert len(jan_perms) == 11
+    for p in jan_perms:
+        verb = p.rsplit(".", 1)[-1]
+        assert verb in ("delete", "get", "list", "manage"), f"Forbidden non-delete/read verb in sandboxJanitor: {p}"
+        assert "predict" not in p and "customJobs" not in p and "userStores" not in p
+    for _, res_name, body in iter_blocks(code_lz, "resource", "google_project_iam_member"):
+        if "google_service_account.sandbox_janitor" in body:
+            assert '"roles/aiplatform.user"' not in body, f"sandbox_janitor must not hold aiplatform.user ({res_name})"
+            assert '"roles/run.developer"' not in body, f"sandbox_janitor must not hold run.developer ({res_name})"
+            assert "adk_sandbox_deployer" not in body, f"sandbox_janitor must not hold adkSandboxDeployer ({res_name})"
 
     sas = [name for _, name, _ in iter_blocks(code_lz, "resource", "google_service_account")]
     assert "delta_watcher_invoker" not in sas

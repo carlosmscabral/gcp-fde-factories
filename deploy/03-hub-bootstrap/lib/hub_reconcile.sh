@@ -301,14 +301,26 @@ ensure_kaizen_schedule() {
     coord_exists="$(jq -r --arg n "$kz_coord" '((if type == "array" then . else (.agents // .items // []) end)[] | select(.name == $n or .slug == $n) | .name // .slug) // empty' <<< "$agents_json" 2>/dev/null | head -n 1 || true)"
     if [[ -z "$coord_exists" ]]; then
       echo "SKIP schedule: ${sched_name} deferred because coordinator '${kz_coord}' does not exist yet (--no-start-coordinator). After starting ${kz_coord}, re-run apply or execute:"
-      printf '  scion'
-      printf ' %q' "${sched_cmd[@]}"
-      printf '\n'
+      print_canonical_scion_cmd "${sched_cmd[@]}"
       return 0
     fi
   fi
   scion "${sched_cmd[@]}"
   echo "SCHEDULED KAIZEN: ${sched_name} (${kz_cron} ${kz_tz} -> ${kz_coord} --wake)"
+}
+
+print_canonical_scion_cmd() {
+  # Prints a copy-pasteable `scion` command substituting the canonical Hub URL so loopback session URLs never print (ADV-L7).
+  local arg canonical="${CANONICAL_HUB_URL:-$HUB_URL}"
+  printf '  scion'
+  for arg in "$@"; do
+    if [[ "$arg" == "$HUB_URL" ]]; then
+      printf ' %q' "$canonical"
+    else
+      printf ' %q' "$arg"
+    fi
+  done
+  printf '\n'
 }
 
 ensure_coordinator_started() {
@@ -373,9 +385,7 @@ ensure_coordinator_started() {
   if [[ "$START_COORDINATOR" == "false" || -z "$TARGET_REPO" || ( "$START_COORDINATOR" == "auto" && "$has_brief" != "true" ) ]]; then
     COORDINATOR_START_SKIPPED="true"
     echo "COORDINATOR START SKIPPED (opt-out, no --repo, or legacy repo without .factory/coordinator-bootstrap-brief.md). Ready command:"
-    printf '  scion'
-    printf ' %q' "${start_args[@]}"
-    printf '\n'
+    print_canonical_scion_cmd "${start_args[@]}"
     return 0
   fi
 
@@ -384,9 +394,7 @@ ensure_coordinator_started() {
   list_json="$(scion --format json list ${PROJ_FLAGS[@]+"${PROJ_FLAGS[@]}"} --hub "$HUB_URL" 2>/dev/null)" || list_rc=$?
   if [[ "$list_rc" -ne 0 ]] || ! jq -e 'type == "array" or type == "object"' <<< "$list_json" >/dev/null 2>&1; then
     echo "WARNING: scion list failed or returned non-JSON (rc=${list_rc}). Skipping automatic coordinator start to prevent duplicate spawns. Run manually:" >&2
-    printf '  scion' >&2
-    printf ' %q' "${start_args[@]}" >&2
-    printf '\n' >&2
+    print_canonical_scion_cmd "${start_args[@]}" >&2
     return 0
   fi
 
@@ -419,7 +427,7 @@ ensure_coordinator_started() {
           ))
         | (.phase // .status // .state // "")) // empty' <<< "$list_json" | head -n 1 | tr '[:upper:]' '[:lower:]' || true)"
     if [[ "$existing_status" == "stopped" || "$existing_status" == "suspended" ]]; then
-      echo "EXISTING COORDINATOR (${existing_status}): ${coord_name} -> revive via 'scion resume ${coord_name} --hub \"${HUB_URL}\"' (v0.4.0-preview.4 returns 409 on start)."
+      echo "EXISTING COORDINATOR (${existing_status}): ${coord_name} -> revive via 'scion resume ${coord_name} --hub \"${CANONICAL_HUB_URL:-$HUB_URL}\"' (Scion v0.4 returns 409 on start)."
     else
       echo "SKIP coordinator start: ${coord_name} already exists on Hub."
     fi
@@ -476,21 +484,21 @@ apply_hub_global_governance() {
   scion hub settings set server.hub.auto_suspend_idle "$auto_susp" --hub "$HUB_URL"
   # Retain soft-deleted agent metadata for 7d so `scion list --deleted` preserves work_item labels (ADR-023, Q02-F2).
   scion hub settings set server.hub.soft_delete_retention "${SOFT_DELETE_RETENTION:-168h}" --hub "$HUB_URL" \
-    || echo "WARNING: Could not set server.hub.soft_delete_retention on ${HUB_URL}." >&2
+    || echo "WARNING: Could not set server.hub.soft_delete_retention on ${CANONICAL_HUB_URL:-$HUB_URL}." >&2
   if [[ "$auto_susp" == "true" ]]; then
     scion hub experiments enable lifecycle.idle_suspend --hub "$HUB_URL"
   fi
   scion hub experiments enable lifecycle.never_suspend --hub "$HUB_URL" \
-    || echo "WARNING: Could not enable lifecycle.never_suspend on ${HUB_URL}." >&2
+    || echo "WARNING: Could not enable lifecycle.never_suspend on ${CANONICAL_HUB_URL:-$HUB_URL}." >&2
   # Require core Decisions/Artifacts experiments fail-closed (ADV-M19).
   for _core_exp in web.decisions hub.artifacts; do
     scion hub experiments enable "$_core_exp" --hub "$HUB_URL"
   done
   for _opt_exp in web.artifact_review_editor hub.artifact_archive; do
     scion hub experiments enable "$_opt_exp" --hub "$HUB_URL" \
-      || echo "WARNING: Optional experiment ${_opt_exp} unavailable on ${HUB_URL}." >&2
+      || echo "WARNING: Optional experiment ${_opt_exp} unavailable on ${CANONICAL_HUB_URL:-$HUB_URL}." >&2
   done
-  # Enable Scion native Tokenomics & agent_policy run controls when supported by Hub (ADR-021, v0.4.0-preview.5+).
+  # Enable Scion native Tokenomics & agent_policy run controls when supported by Hub (ADR-021, v0.4.0+).
   for _fin_exp in tokenomics.usage_ledger tokenomics.token_budgets agent_policy.limit_ceilings agent_policy.duration_backstop; do
     if scion hub experiments enable "$_fin_exp" --hub "$HUB_URL" >/dev/null 2>&1; then
       echo "ENABLED NATIVE FINOPS EXPERIMENT: ${_fin_exp}"
@@ -500,9 +508,66 @@ apply_hub_global_governance() {
   done
   scion hub experiments list --format json --hub "$HUB_URL" >/dev/null 2>&1 || true
   scion hub experiments enable hub.admin_managed_brokers --hub "$HUB_URL" \
-    || echo "WARNING: Could not enable hub.admin_managed_brokers on ${HUB_URL}." >&2
+    || echo "WARNING: Could not enable hub.admin_managed_brokers on ${CANONICAL_HUB_URL:-$HUB_URL}." >&2
   if [[ "${ENFORCE_ADMIN_MANAGED_BROKERS:-false}" == "true" ]]; then
     scion hub settings set broker_policy.admin_managed_only true --hub "$HUB_URL"
+  fi
+  # Reconcile server.hub.admin_emails for Day-2 IAP upgrades and enable_iap_proxy true -> false downgrades (ADV-M2, ADV-R1).
+  if [[ -n "${STAGE02_OUTPUTS_JSON:-}" && -f "$STAGE02_OUTPUTS_JSON" ]]; then
+    local s02_hub_admin="" lz_hub_admin="" cur_admins_raw="" get_rc=0 py_rc=0 desired_admins_json=""
+    s02_hub_admin="$(jq -r '.hub_admin_sa_email.value // empty' "$STAGE02_OUTPUTS_JSON")"
+    if [[ -n "${LANDING_ZONE_JSON:-}" && -f "$LANDING_ZONE_JSON" ]]; then
+      lz_hub_admin="$(jq -r '.hub_admin_sa_email.value // empty' "$LANDING_ZONE_JSON")"
+    fi
+    if [[ -n "$s02_hub_admin" || -n "$lz_hub_admin" ]]; then
+      cur_admins_raw="$(scion hub settings get server.hub.admin_emails --format json --hub "$HUB_URL" 2>/dev/null)" || get_rc=$?
+      if [[ "$get_rc" -ne 0 || -z "${cur_admins_raw//[[:space:]]/}" ]]; then
+        echo "WARNING: Could not read server.hub.admin_emails from ${CANONICAL_HUB_URL:-$HUB_URL} (rc=${get_rc}). Skipping admin_emails reconciliation fail-closed so existing human admins are preserved (ADV-R1)." >&2
+      else
+        desired_admins_json="$(python3 - "$cur_admins_raw" "$s02_hub_admin" "$lz_hub_admin" <<'PYEOF'
+import json, sys
+raw, want_add, known_sa = sys.argv[1].strip(), sys.argv[2].strip(), sys.argv[3].strip()
+try:
+    parsed = json.loads(raw)
+except json.JSONDecodeError:
+    raise SystemExit(1)
+if isinstance(parsed, list):
+    raw_list = parsed
+elif isinstance(parsed, dict):
+    if isinstance(parsed.get("value"), list):
+        raw_list = parsed["value"]
+    elif isinstance(parsed.get("admin_emails"), list):
+        raw_list = parsed["admin_emails"]
+    else:
+        raise SystemExit(1)
+else:
+    raise SystemExit(1)
+cur = [str(x).strip() for x in raw_list if isinstance(x, str) and x.strip()]
+updated = list(cur)
+if want_add:
+    if want_add not in updated:
+        updated.append(want_add)
+elif known_sa and known_sa in updated:
+    updated = [e for e in updated if e != known_sa]
+# Fail closed if any pre-existing admin outside known_sa would be dropped (ADV-R1).
+preserved = {e for e in cur if e != known_sa}
+if not preserved.issubset(set(updated)):
+    raise SystemExit(1)
+if updated != cur:
+    print(json.dumps(updated))
+PYEOF
+)" || py_rc=$?
+        if [[ "$py_rc" -ne 0 ]]; then
+          echo "WARNING: Unrecognized server.hub.admin_emails JSON payload on ${CANONICAL_HUB_URL:-$HUB_URL}. Skipping admin_emails reconciliation fail-closed to protect existing admins (ADV-R1)." >&2
+        elif [[ -n "$desired_admins_json" ]]; then
+          if scion hub settings set server.hub.admin_emails "$desired_admins_json" --hub "$HUB_URL" >/dev/null 2>&1; then
+            echo "RECONCILED HUB SETTING: server.hub.admin_emails=${desired_admins_json}"
+          else
+            echo "WARNING: Could not update server.hub.admin_emails via API on ${CANONICAL_HUB_URL:-$HUB_URL} (recreate VM or update /home/scion/.scion/settings.yaml for Day-2 IAP changes, ADV-M2)." >&2
+          fi
+        fi
+      fi
+    fi
   fi
   if [[ -n "$LANDING_ZONE_JSON" && -f "$LANDING_ZONE_JSON" ]]; then
     local hub_p

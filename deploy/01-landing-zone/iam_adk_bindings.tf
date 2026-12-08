@@ -143,31 +143,7 @@ resource "google_project_iam_member" "evaluator_adk_run_viewer" {
   member  = "serviceAccount:${google_service_account.sandbox_evaluator[0].email}"
 }
 
-# Out-of-band ADK Sandbox Janitor bindings (sandbox_janitor stays excluded from Scion Hub, INV-04).
-resource "google_project_iam_member" "janitor_adk_custom_role" {
-  count = var.enable_sandbox_project && local.enable_adk_sandbox_roles ? 1 : 0
-
-  project = var.sandbox_project_id
-  role    = google_project_iam_custom_role.adk_sandbox_deployer[0].id
-  member  = "serviceAccount:${google_service_account.sandbox_janitor[0].email}"
-}
-
-resource "google_project_iam_member" "janitor_adk_aiplatform_user" {
-  count = var.enable_sandbox_project && local.enable_adk_sandbox_roles ? 1 : 0
-
-  project = var.sandbox_project_id
-  role    = "roles/aiplatform.user"
-  member  = "serviceAccount:${google_service_account.sandbox_janitor[0].email}"
-}
-
-resource "google_project_iam_member" "janitor_adk_run_developer" {
-  count = var.enable_sandbox_project && local.enable_adk_sandbox_roles ? 1 : 0
-
-  project = var.sandbox_project_id
-  role    = "roles/run.developer"
-  member  = "serviceAccount:${google_service_account.sandbox_janitor[0].email}"
-}
-
+# Out-of-band ADK/Generic Sandbox Janitor uses the delete-only sandboxJanitor role in iam_adk_roles.tf (INV-04, ADV-M3).
 # Predefined Agent Registry and App Hub roles on disposable Sandbox for agent registration, readback, and cleanup.
 resource "google_project_iam_member" "deployer_sandbox_agentregistry_editor" {
   count = var.enable_sandbox_project ? 1 : 0
