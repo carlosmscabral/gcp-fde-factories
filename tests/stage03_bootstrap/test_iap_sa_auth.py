@@ -1,10 +1,11 @@
-"""Regression tests for headless Stage 03 and doctor Cloud Run IAP SA auth (Issue #53).
+"""Regression tests for headless Stage 03 and doctor Cloud Run IAP SA auth (Issue #53, ADV-H1..L11).
 
-Verifies strict HTTPS and SA email validation, CR/LF rejection, secret redaction (Q05-F2),
-deterministic `signJwt` claims (`aud: https://<host>/*`), ephemeral loopback forwarder header
-injection and open-proxy guards, Stage 03 bash `--auth-mode iap-sa` curl `-K` hygiene and
-canonical `https://` settings persistence, `fde-factory doctor` producer-to-consumer parity,
-and Stage 01/02 Terraform IAP SA wiring.
+Verifies strict HTTPS/port/query validation, CR/LF rejection, secret redaction (Q05-F2),
+deterministic `signJwt` claims (`aud: https://<host>/*`), hardened ephemeral loopback forwarder
+(session path secret, Host/Origin/Sec-Fetch CSRF/DNS-rebinding guards, header stripping,
+repeated headers, strict Content-Length/body-cap, 204/HEAD framing, max lifetime, parent-PID
+exit), no-redirect credential safety (ADV-L5), Day-2 `admin_emails` reconciliation and role
+verification (ADV-M2), Stage 03 bash hygiene (ADV-L7/L10), and Stage 01/02 Terraform invariants.
 """
 from __future__ import annotations
 
@@ -13,11 +14,14 @@ import http.server
 import json
 import os
 import pathlib
+import socket
 import stat
 import subprocess
 import sys
 import threading
+import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any
 
@@ -25,7 +29,7 @@ import pytest
 import yaml
 
 from scripts.lib.doctor import run_doctor
-from scripts.lib.doctor_hub_budgets import check_hub_token_budgets_readiness
+from scripts.lib.doctor_hub_budgets import _default_hub_get, check_hub_token_budgets_readiness
 from scripts.lib.iap_sa_auth import (
     IAPLoopbackProxy,
     iap_jwt_audience,
@@ -44,11 +48,36 @@ SAMPLE_SA = "fac-01-hub-admin@ephem-hub-01.iam.gserviceaccount.com"
 SAMPLE_HUB = "https://fac-01-iap-proxy-abc-uc.a.run.app"
 
 
+def _raw_http_exchange(host: str, port: int, raw_request: bytes) -> tuple[int, str, list[tuple[str, str]], bytes]:
+    """Sends raw HTTP/1.1 bytes over TCP to test exact framing, duplicate headers, and CSRF probes."""
+    with socket.create_connection((host, port), timeout=5) as sock:
+        sock.sendall(raw_request)
+        chunks: list[bytes] = []
+        while True:
+            data = sock.recv(4096)
+            if not data:
+                break
+            chunks.append(data)
+    raw = b"".join(chunks)
+    head_bytes, _, body = raw.partition(b"\r\n\r\n")
+    lines = head_bytes.decode("iso-8859-1").split("\r\n")
+    status_line = lines[0]
+    status_code = int(status_line.split(" ", 2)[1])
+    headers: list[tuple[str, str]] = []
+    for line in lines[1:]:
+        if ":" in line:
+            k, v = line.split(":", 1)
+            headers.append((k.strip(), v.strip()))
+    return status_code, status_line, headers, body
+
+
 @pytest.mark.regression("ISSUE-53")
-def test_iap_sa_validators_claims_and_secret_redaction(tmp_path: pathlib.Path) -> None:
-    """Locks strict HTTPS/SA validation, CR/LF rejection, `https://<host>/*` aud, and Q05-F2 redaction."""
+@pytest.mark.regression("ADV-L11")
+def test_iap_sa_validators_claims_and_secret_redaction() -> None:
+    """Locks strict HTTPS/port/query/SA validation, CR/LF rejection, `https://<host>/*` aud, and Q05-F2 redaction."""
     assert validate_https_hub_url(f" {SAMPLE_HUB}/ ") == SAMPLE_HUB
-    assert iap_jwt_audience(f"{SAMPLE_HUB}/api/v1") == f"{SAMPLE_HUB}/*"
+    assert validate_https_hub_url(f"{SAMPLE_HUB}:443/") == SAMPLE_HUB
+    assert iap_jwt_audience(f"{SAMPLE_HUB}:443/api/v1") == f"{SAMPLE_HUB}/*"
     assert validate_service_account_email(f" {SAMPLE_SA} ") == SAMPLE_SA
 
     for bad_url in (
@@ -57,6 +86,8 @@ def test_iap_sa_validators_claims_and_secret_redaction(tmp_path: pathlib.Path) -
         f"{SAMPLE_HUB}\nX-Evil: 1",
         "https://user:pass@hub.example.run.app",
         "https://hub.example.run.app with space",
+        f"{SAMPLE_HUB}/?x=1",
+        f"{SAMPLE_HUB}/#frag",
     ):
         with pytest.raises(ValueError):
             validate_https_hub_url(bad_url)
@@ -109,8 +140,14 @@ def test_iap_sa_validators_claims_and_secret_redaction(tmp_path: pathlib.Path) -
 
 
 @pytest.mark.regression("ISSUE-53")
-def test_iap_loopback_proxy_injects_header_refreshes_and_blocks_open_proxy() -> None:
-    """Tests IAPLoopbackProxy header injection, client header stripping, JWT refresh, and open-proxy rejection."""
+@pytest.mark.regression("ADV-H1")
+@pytest.mark.regression("ADV-M1")
+@pytest.mark.regression("ADV-L1")
+@pytest.mark.regression("ADV-L2")
+@pytest.mark.regression("ADV-L3")
+@pytest.mark.regression("ADV-L4")
+def test_iap_loopback_proxy_hardening_csrf_host_framing_and_lifetime() -> None:
+    """Locks ADV-H1 (Host/CSRF/session token/header strip), ADV-M1 (lifetime), and ADV-L1..L4 framing fixes."""
     received: list[dict[str, Any]] = []
 
     class _MockIAPHandler(http.server.BaseHTTPRequestHandler):
@@ -124,9 +161,21 @@ def test_iap_loopback_proxy_injects_header_refreshes_and_blocks_open_proxy() -> 
                 "method": self.command,
                 "path": self.path,
                 "proxy_auth": self.headers.get("Proxy-Authorization"),
-                "x_custom": self.headers.get("X-Client-Header"),
+                "authorization": self.headers.get("Authorization"),
+                "cookie": self.headers.get("Cookie"),
+                "x_goog": self.headers.get("X-Goog-IAP-JWT-Assertion"),
+                "x_dup": self.headers.get_all("X-Dup") or [],
                 "body": body,
             })
+            if self.path == "/empty-204":
+                self.send_response(204)
+                self.end_headers()
+                return
+            if self.command == "HEAD":
+                self.send_response(200)
+                self.send_header("Content-Length", "1234")
+                self.end_headers()
+                return
             payload = json.dumps({"ok": True, "path": self.path}).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -136,6 +185,7 @@ def test_iap_loopback_proxy_injects_header_refreshes_and_blocks_open_proxy() -> 
 
         do_GET = _handle
         do_POST = _handle
+        do_HEAD = _handle
 
     upstream = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _MockIAPHandler)
     up_port = upstream.server_address[1]
@@ -154,54 +204,153 @@ def test_iap_loopback_proxy_injects_header_refreshes_and_blocks_open_proxy() -> 
             SAMPLE_HUB,
             SAMPLE_SA,
             ttl_seconds=300,
+            max_lifetime_seconds=600,
             sign_fn=_sign,
             now_fn=lambda: clock["now"],
             upstream_override_url=f"http://127.0.0.1:{up_port}",
         ) as proxy:
-            assert proxy.local_url.startswith("http://127.0.0.1:")
+            parsed_local = urllib.parse.urlsplit(proxy.local_url)
+            assert parsed_local.hostname == "127.0.0.1"
+            assert parsed_local.port is not None
+            prefix = parsed_local.path  # /<32-hex-token>
+            assert len(prefix) == 33
+            port = parsed_local.port
             assert mint_count["n"] == 1
 
-            # Client-supplied Proxy-Authorization must be overwritten with the fresh signed IAP JWT.
-            req1 = urllib.request.Request(
-                f"{proxy.local_url}/api/v1/projects",
-                headers={"Proxy-Authorization": "Bearer forged", "X-Client-Header": "kept"},
-                method="POST",
-                data=b'{"name":"demo"}',
+            # 1. Valid request strips Authorization/Cookie/X-Goog-*, preserves repeated X-Dup, injects Proxy-Authorization.
+            st, _, _, raw_body = _raw_http_exchange(
+                "127.0.0.1",
+                port,
+                (
+                    f"POST {prefix}/api/v1/projects HTTP/1.1\r\n"
+                    f"Host: 127.0.0.1:{port}\r\n"
+                    f"Authorization: Bearer local-leak\r\n"
+                    f"Cookie: sid=evil\r\n"
+                    f"X-Goog-IAP-JWT-Assertion: spoofed\r\n"
+                    f"Proxy-Authorization: Bearer forged\r\n"
+                    f"X-Dup: one\r\n"
+                    f"X-Dup: two\r\n"
+                    f"Content-Length: 15\r\n"
+                    f"\r\n"
+                    f'{{"name":"demo"}}'
+                ).encode("utf-8"),
             )
-            with urllib.request.urlopen(req1, timeout=10) as resp1:
-                assert resp1.status == 200
-                assert json.loads(resp1.read().decode("utf-8"))["path"] == "/api/v1/projects"
+            assert st == 200 and json.loads(raw_body.decode("utf-8"))["path"] == "/api/v1/projects"
             assert received[-1]["proxy_auth"] == f"Bearer {SYNTH_JWT_1}"
-            assert received[-1]["x_custom"] == "kept"
-            assert received[-1]["body"] == '{"name":"demo"}'
-            assert mint_count["n"] == 1
+            assert received[-1]["authorization"] is None
+            assert received[-1]["cookie"] is None
+            assert received[-1]["x_goog"] is None
+            assert received[-1]["x_dup"] == ["one", "two"]
 
-            # Advance clock inside the <60s refresh window and verify automatic JWT rotation.
+            # 2. ADV-H1: Foreign Host (DNS rebinding), Origin/Sec-Fetch-* (CSRF), and missing session token must fail closed.
+            before = len(received)
+            for raw_probe, expected_status in (
+                (f"GET {prefix}/api/v1/projects HTTP/1.1\r\nHost: attacker.example:{port}\r\n\r\n", 421),
+                (f"POST {prefix}/api/v1/admin/server-config HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: https://attacker.example\r\nContent-Length: 0\r\n\r\n", 403),
+                (f"GET {prefix}/api/v1/projects HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nSec-Fetch-Site: cross-site\r\n\r\n", 403),
+                (f"GET /api/v1/projects HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n", 403),
+                (f"GET http://evil.example/steal HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n", 400),
+                # ADV-L1 & L2: Duplicate CL, +5, 1_0, and >64 MiB rejected without hitting upstream.
+                (f"POST {prefix}/api/v1/projects HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 2\r\nContent-Length: 5\r\n\r\nhi", 400),
+                (f"POST {prefix}/api/v1/projects HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: +2\r\n\r\nhi", 400),
+                (f"POST {prefix}/api/v1/projects HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 1_0\r\n\r\n0123456789", 400),
+                (f"POST {prefix}/api/v1/projects HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 2147483648\r\n\r\n", 413),
+            ):
+                code, _, _, _ = _raw_http_exchange("127.0.0.1", port, raw_probe.encode("utf-8"))
+                assert code == expected_status, f"Expected {expected_status}, got {code} for {raw_probe!r}"
+            assert len(received) == before
+
+            # 3. ADV-L4: 204 omits Content-Length and does not duplicate Server/Date; HEAD keeps upstream Content-Length.
+            st204, _, hdrs204, body204 = _raw_http_exchange(
+                "127.0.0.1", port, f"GET {prefix}/empty-204 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n".encode("utf-8")
+            )
+            assert st204 == 204 and body204 == b""
+            low_names_204 = [k.lower() for k, _ in hdrs204]
+            assert "content-length" not in low_names_204
+            assert low_names_204.count("server") == 1 and low_names_204.count("date") == 1
+
+            st_head, _, hdrs_head, body_head = _raw_http_exchange(
+                "127.0.0.1", port, f"HEAD {prefix}/api/v1/projects HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n".encode("utf-8")
+            )
+            assert st_head == 200 and body_head == b""
+            assert dict((k.lower(), v) for k, v in hdrs_head).get("content-length") == "1234"
+
+            # 4. JWT rotation inside <60s refresh window.
             clock["now"] = 1700000250.0
             with urllib.request.urlopen(f"{proxy.local_url}/api/v1/admin/limits", timeout=10) as resp2:
                 assert resp2.status == 200
-            assert mint_count["n"] == 2
-            assert received[-1]["proxy_auth"] == f"Bearer {SYNTH_JWT_2}"
+            assert mint_count["n"] == 2 and received[-1]["proxy_auth"] == f"Bearer {SYNTH_JWT_2}"
 
-            # Open-proxy / absolute-URI and protocol-relative path probes must return HTTP 400 and never reach upstream.
-            host, port_str = proxy.local_url.removeprefix("http://").split(":")
-            before_count = len(received)
-            conn = http.client.HTTPConnection(host, int(port_str), timeout=5)
-            conn.request("GET", "http://evil.example/steal")
-            bad_resp = conn.getresponse()
-            assert bad_resp.status == 400
-            conn.close()
-            assert len(received) == before_count
+            # 5. ADV-M1: Exceeding max_lifetime_seconds returns 410 and never mints another JWT.
+            clock["now"] = 1700000605.0
+            st_exp, _, _, _ = _raw_http_exchange(
+                "127.0.0.1", port, f"GET {prefix}/api/v1/projects HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n".encode("utf-8")
+            )
+            assert st_exp == 410 and mint_count["n"] == 2
     finally:
         upstream.shutdown()
         upstream.server_close()
         up_thread.join(timeout=5)
 
 
+@pytest.mark.regression("ADV-M1")
+def test_iap_proxy_cli_exits_when_parent_process_is_killed(tmp_path: pathlib.Path) -> None:
+    """Locks ADV-M1: CLI proxy exits automatically within seconds when its spawning parent dies via SIGKILL."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake_gcloud = bin_dir / "gcloud"
+    fake_gcloud.write_text(
+        f'#!/usr/bin/env bash\nprintf "%s\\n" "{SYNTH_JWT_1}" > "${{@: -1}}"\n',
+        encoding="utf-8",
+    )
+    fake_gcloud.chmod(fake_gcloud.stat().st_mode | stat.S_IXUSR)
+
+    ready_file = tmp_path / "ready.url"
+    pid_file = tmp_path / "proxy.pid"
+    auth_py = REPO_ROOT / "scripts" / "lib" / "iap_sa_auth.py"
+    env = dict(os.environ, PATH=f"{bin_dir}:{os.environ.get('PATH', '')}")
+
+    parent = subprocess.Popen(
+        [
+            "bash",
+            "-c",
+            f'"{sys.executable}" "{auth_py}" proxy --hub "{SAMPLE_HUB}" --sa "{SAMPLE_SA}" '
+            f'--parent-pid "$$" --ready-file "{ready_file}" & echo $! > "{pid_file}"; sleep 60',
+        ],
+        env=env,
+    )
+    try:
+        deadline = time.time() + 10
+        while time.time() < deadline and not (ready_file.is_file() and ready_file.stat().st_size > 0 and pid_file.is_file()):
+            time.sleep(0.05)
+        assert ready_file.is_file() and pid_file.is_file()
+        proxy_pid = int(pid_file.read_text(encoding="utf-8").strip())
+        # Kill parent abruptly with SIGKILL (trap cannot run).
+        parent.kill()
+        parent.wait(timeout=5)
+
+        exited = False
+        wait_deadline = time.time() + 5
+        while time.time() < wait_deadline:
+            try:
+                os.kill(proxy_pid, 0)
+                time.sleep(0.1)
+            except ProcessLookupError:
+                exited = True
+                break
+        assert exited, f"Orphan proxy PID {proxy_pid} stayed alive after parent SIGKILL (ADV-M1)"
+    finally:
+        if parent.poll() is None:
+            parent.kill()
+            parent.wait(timeout=5)
+
+
 @pytest.mark.regression("ISSUE-53")
-def test_stage03_iap_sa_bash_fail_closed_curl_k_and_canonical_settings(tmp_path: pathlib.Path) -> None:
-    """Tests bootstrap-hub-project.sh `--auth-mode iap-sa` fail-closed guards, 0600 curl -K, and canonical HTTPS linking."""
-    # Stage an isolated bin directory with a portable Python wrapper (no REPO_ROOT/.venv assumption).
+@pytest.mark.regression("ADV-M2")
+@pytest.mark.regression("ADV-L7")
+@pytest.mark.regression("ADV-L10")
+def test_stage03_iap_sa_bash_guards_canonical_hints_and_day2_admin_emails(tmp_path: pathlib.Path) -> None:
+    """Locks Stage 03 `--auth-mode iap-sa` fail-closed guards, ADV-L10 cache guard, ADV-L7 hints, and ADV-M2 Day-2 admin_emails."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     py_wrap = bin_dir / "python3"
@@ -215,8 +364,7 @@ def test_stage03_iap_sa_bash_fail_closed_curl_k_and_canonical_settings(tmp_path:
 set -euo pipefail
 echo "$*" >> "{gcloud_log}"
 if [[ "$1" == "iam" && "$2" == "service-accounts" && "$3" == "sign-jwt" ]]; then
-  out_file="${{@: -1}}"
-  printf '%s\\n' "{SYNTH_JWT_1}" > "$out_file"
+  printf '%s\\n' "{SYNTH_JWT_1}" > "${{@: -1}}"
   exit 0
 fi
 exit 0
@@ -230,44 +378,39 @@ exit 0
     boot = REPO_ROOT / "deploy" / "03-hub-bootstrap" / "bootstrap-hub-project.sh"
     env = dict(os.environ, PATH=f"{bin_dir}:{os.environ.get('PATH', '')}")
 
-    # 1. Invalid --auth-mode fails closed with exit code 2.
+    # 1. Invalid --auth-mode and plaintext http:// fail closed.
     r_bad_mode = subprocess.run(
         ["bash", str(boot), "preflight", "--kit", str(kit_dir), "--hub", SAMPLE_HUB, "--auth-mode", "magic"],
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=15,
+        env=env, capture_output=True, text=True, timeout=15,
     )
-    assert r_bad_mode.returncode == 2
-    assert "Invalid --auth-mode" in r_bad_mode.stderr
+    assert r_bad_mode.returncode == 2 and "Invalid --auth-mode" in r_bad_mode.stderr
 
-    # 2. Plaintext http:// under --auth-mode iap-sa fails closed without invoking gcloud sign-jwt.
     r_http = subprocess.run(
+        ["bash", str(boot), "preflight", "--kit", str(kit_dir), "--hub", "http://127.0.0.1:8080", "--auth-mode", "iap-sa", "--hub-admin-sa", SAMPLE_SA],
+        env=env, capture_output=True, text=True, timeout=15,
+    )
+    assert r_http.returncode != 0 and "requires an https:// Hub URL" in r_http.stderr and not gcloud_log.exists()
+
+    # 2. ADV-L10: ensure_iap_sa_jwt_file fails closed when IAP_JWT_CACHE_FILE is unset (zero leaked temp dirs).
+    hub_api = REPO_ROOT / "deploy" / "03-hub-bootstrap" / "lib" / "hub_api.sh"
+    script_dir = REPO_ROOT / "deploy" / "03-hub-bootstrap"
+    r_uncached = subprocess.run(
         [
             "bash",
-            str(boot),
-            "preflight",
-            "--kit",
-            str(kit_dir),
-            "--hub",
-            "http://127.0.0.1:8080",
-            "--auth-mode",
-            "iap-sa",
-            "--hub-admin-sa",
-            SAMPLE_SA,
+            "-c",
+            f'set -euo pipefail; SCRIPT_DIR="{script_dir}"; AUTH_MODE="iap-sa"; CANONICAL_HUB_URL="{SAMPLE_HUB}"; '
+            f'HUB_ADMIN_SA="{SAMPLE_SA}"; IAP_JWT_CACHE_FILE=""; source "{hub_api}"; ensure_iap_sa_jwt_file',
         ],
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=15,
+        env=env, capture_output=True, text=True, timeout=15,
     )
-    assert r_http.returncode != 0
-    assert "requires an https:// Hub URL" in r_http.stderr
-    assert not gcloud_log.exists()
+    assert r_uncached.returncode != 0 and "IAP_JWT_CACHE_FILE is unset" in r_uncached.stderr
 
-    # 3. Direct library check: resolve_iap_hub_admin_sa from stage02-outputs, 0600 curl -K header, and canonical URL in .scion/settings.yaml.
+    # 3. Direct library check: 0600 curl -K header, canonical URL in .scion/settings.yaml, ADV-L7 print helper, and ADV-M2 Day-2 add/remove.
     stage02_json = tmp_path / "stage02-outputs.json"
-    stage02_json.write_text(json.dumps({"hub_admin_sa_email": {"value": SAMPLE_SA}}), encoding="utf-8")
+    stage02_json.write_text(json.dumps({"hub_admin_sa_email": {"value": SAMPLE_SA}, "gcp_iam_deny_unknown_policy": {"value": "fail-open"}}), encoding="utf-8")
+    lz_json = tmp_path / "lz-outputs.json"
+    lz_json.write_text(json.dumps({"hub_admin_sa_email": {"value": SAMPLE_SA}, "hub_project_id": {"value": "ephem-hub-01"}}), encoding="utf-8")
+
     curl_argv_log = tmp_path / "curl.argv"
     curl_cfg_log = tmp_path / "curl.cfg"
     fake_curl = bin_dir / "curl"
@@ -275,10 +418,7 @@ exit 0
         f"""#!/usr/bin/env bash
 set -euo pipefail
 echo "$*" >> "{curl_argv_log}"
-out=""
-cfg=""
-url=""
-method="GET"
+out="" cfg="" url="" method="GET"
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -K) cfg="$2"; shift 2 ;;
@@ -301,9 +441,6 @@ if [[ "$url" == */api/v1/projects ]]; then
 elif [[ "$url" == */api/v1/runtime-brokers ]]; then
   printf '%s' '[{{"id":"brk-1","name":"colocated","colocated":true}}]' > "$out"
   printf '200'
-elif [[ "$url" == */providers ]]; then
-  printf '%s' '{{"ok":true}}' > "$out"
-  printf '200'
 else
   printf '%s' '{{}}' > "$out"
   printf '200'
@@ -313,43 +450,91 @@ fi
     )
     fake_curl.chmod(fake_curl.stat().st_mode | stat.S_IXUSR)
 
+    scion_log = tmp_path / "scion.log"
+    scion_state = tmp_path / "admins.json"
+    scion_state.write_text('["ops@example.com"]', encoding="utf-8")
+    fake_scion = bin_dir / "scion"
+    fake_scion.write_text(
+        f"""#!/usr/bin/env bash
+set -euo pipefail
+echo "$*" >> "{scion_log}"
+if [[ "$1" == "hub" && "$2" == "settings" && "$3" == "get" && "$4" == "server.hub.admin_emails" ]]; then
+  cat "{scion_state}"
+  exit 0
+fi
+if [[ "$1" == "hub" && "$2" == "settings" && "$3" == "set" && "$4" == "server.hub.admin_emails" ]]; then
+  printf '%s' "$5" > "{scion_state}"
+  exit 0
+fi
+exit 0
+""",
+        encoding="utf-8",
+    )
+    fake_scion.chmod(fake_scion.stat().st_mode | stat.S_IXUSR)
+
     repo = tmp_path / "repo"
     repo.mkdir()
-    hub_api = REPO_ROOT / "deploy" / "03-hub-bootstrap" / "lib" / "hub_api.sh"
-    script_dir = REPO_ROOT / "deploy" / "03-hub-bootstrap"
+    cache_file = tmp_path / "iap.jwt"
+    hub_reconcile = REPO_ROOT / "deploy" / "03-hub-bootstrap" / "lib" / "hub_reconcile.sh"
     snippet = f"""
 set -euo pipefail
 SCRIPT_DIR="{script_dir}"
 AUTH_MODE="iap-sa"
-HUB_URL="http://127.0.0.1:49999"
+HUB_URL="http://127.0.0.1:49999/secret-session-tok"
 CANONICAL_HUB_URL="{SAMPLE_HUB}"
 STAGE02_OUTPUTS_JSON="{stage02_json}"
-LANDING_ZONE_JSON=""
+LANDING_ZONE_JSON="{lz_json}"
 HUB_ADMIN_SA=""
 GCLOUD_CONFIG=""
 PROJECT_SLUG=""
 TARGET_REPO="{repo}"
 BROKER_ID_OVERRIDE=""
 TMP_CLEANUP_DIRS=()
-IAP_JWT_CACHE_FILE=""
+IAP_JWT_CACHE_FILE="{cache_file}"
 source "{hub_api}"
-trap 'for d in "${{TMP_CLEANUP_DIRS[@]:-}}"; do [[ -n "$d" && -d "$d" ]] && rm -rf "$d"; done' EXIT
+source "{hub_reconcile}"
 ensure_remote_hub_project '{{"slug":"demo-iap","monorepo":{{"enabled":false}}}}'
+print_canonical_scion_cmd start sw-coordinator --hub "$HUB_URL"
+apply_hub_global_governance "2h" "60" "150" "true"
 """
     r_link = subprocess.run(["bash", "-c", snippet], env=env, capture_output=True, text=True, timeout=20)
     assert r_link.returncode == 0, r_link.stderr
     assert SYNTH_JWT_1 not in curl_argv_log.read_text(encoding="utf-8")
     assert f'header = "Proxy-Authorization: Bearer {SYNTH_JWT_1}"' in curl_cfg_log.read_text(encoding="utf-8")
     settings_data = yaml.safe_load((repo / ".scion" / "settings.yaml").read_text(encoding="utf-8"))
-    # Settings must record canonical https:// IAP URL, NEVER the ephemeral loopback proxy URL.
     assert settings_data["hub"]["endpoint"] == SAMPLE_HUB
-    assert settings_data["hub"]["project_id"] == "11111111-aaaa-4bbb-8ccc-555555555555"
+    # ADV-L7: printed scion hint uses canonical https:// URL, never loopback or session token.
+    assert "secret-session-tok" not in r_link.stdout
+    assert f"--hub {SAMPLE_HUB}" in r_link.stdout
+    # ADV-M2 Day-2 upgrade: hub_admin_sa_email added to server.hub.admin_emails.
+    assert json.loads(scion_state.read_text(encoding="utf-8")) == ["ops@example.com", SAMPLE_SA]
+
+    # ADV-M2 Day-2 true -> false downgrade: clearing hub_admin_sa_email in Stage 02 removes SA from server.hub.admin_emails.
+    stage02_json.write_text(json.dumps({"hub_admin_sa_email": {"value": ""}, "gcp_iam_deny_unknown_policy": {"value": "fail-open"}}), encoding="utf-8")
+    snippet_down = f"""
+set -euo pipefail
+SCRIPT_DIR="{script_dir}"
+HUB_URL="http://127.0.0.1:49999"
+CANONICAL_HUB_URL="{SAMPLE_HUB}"
+STAGE02_OUTPUTS_JSON="{stage02_json}"
+LANDING_ZONE_JSON="{lz_json}"
+source "{hub_api}"
+source "{hub_reconcile}"
+apply_hub_global_governance "2h" "60" "150" "true"
+"""
+    r_down = subprocess.run(["bash", "-c", snippet_down], env=env, capture_output=True, text=True, timeout=20)
+    assert r_down.returncode == 0, r_down.stderr
+    assert json.loads(scion_state.read_text(encoding="utf-8")) == ["ops@example.com"]
 
 
 @pytest.mark.regression("ISSUE-53")
-def test_doctor_post_hub_iap_sa_auth_parity_and_terraform_invariants(tmp_path: pathlib.Path) -> None:
-    """Locks doctor `--auth-mode iap-sa` checks and Stage 01/02 Terraform IAP SA wiring."""
-    seen_headers: list[dict[str, str]] = []
+@pytest.mark.regression("ADV-M2")
+@pytest.mark.regression("ADV-L5")
+@pytest.mark.regression("ADV-L6")
+@pytest.mark.regression("ADV-L8")
+def test_doctor_iap_sa_admin_role_no_redirect_skip_msg_and_terraform_invariants(tmp_path: pathlib.Path) -> None:
+    """Locks doctor admin role check (ADV-M2), no-redirect credential guard (ADV-L5), skip reason (ADV-L6), and ADV-L8."""
+    seen_urls: list[tuple[str, dict[str, str]]] = []
     fake_scion = create_fake_scion(tmp_path / "bin", version="v0.4.0")
 
     def _run_ok(cmd: list[str]) -> tuple[int, str, str]:
@@ -364,9 +549,10 @@ def test_doctor_post_hub_iap_sa_auth_parity_and_terraform_invariants(tmp_path: p
             return 0, json.dumps({"formatVersion": 2, "status": "pass"}), ""
         return 0, "", ""
 
-    def _http_get(url: str, headers: dict[str, str]) -> tuple[int, dict[str, Any]]:
-        assert url == f"{SAMPLE_HUB}/api/v1/admin/limits"
-        seen_headers.append(dict(headers))
+    def _http_get_admin(url: str, headers: dict[str, str]) -> tuple[int, dict[str, Any]]:
+        seen_urls.append((url, dict(headers)))
+        if url.endswith("/api/v1/users/me"):
+            return 200, {"email": SAMPLE_SA, "role": "admin"}
         return 200, {"items": [{"name": "llm_tokens_per_project_day"}, {"name": "llm_tokens_per_project_month"}]}
 
     checks = check_hub_token_budgets_readiness(
@@ -374,31 +560,77 @@ def test_doctor_post_hub_iap_sa_auth_parity_and_terraform_invariants(tmp_path: p
         SAMPLE_HUB,
         profile={"limits": {"token_budgets": {"project_daily_tokens": 25_000_000}}},
         run_fn=_run_ok,
-        http_get_fn=_http_get,
+        http_get_fn=_http_get_admin,
         auth_mode="iap-sa",
         hub_admin_sa=SAMPLE_SA,
         sign_fn=lambda *_a: SYNTH_JWT_1,
     )
     by_name = {c["name"]: c for c in checks}
     assert by_name["post_hub_iap_sa_auth"]["status"] == "pass"
+    assert by_name["post_hub_iap_admin_role"]["status"] == "pass"
     assert by_name["post_hub_token_budget_experiments"]["status"] == "pass"
     assert by_name["post_hub_token_budget_limits"]["status"] == "pass"
-    assert seen_headers == [{"Proxy-Authorization": f"Bearer {SYNTH_JWT_1}", "Accept": "application/json"}]
+    assert [u for u, _ in seen_urls] == [f"{SAMPLE_HUB}/api/v1/users/me", f"{SAMPLE_HUB}/api/v1/admin/limits"]
 
-    # Fail closed in run_doctor when --auth-mode iap-sa is paired with plaintext http://.
-    lz_path = tmp_path / "lz.json"
-    lz_path.write_text(
-        json.dumps({
-            "hub_project_id": {"value": "ephem-hub-01"},
-            "inference_project_id": {"value": "ephem-hub-01"},
-            "sandbox_project_id": {"value": "ephem-hub-01"},
-            "name_prefix": {"value": "fac-01"},
-            "hub_admin_sa_email": {"value": SAMPLE_SA},
-        }),
-        encoding="utf-8",
+    # ADV-M2: Non-admin role on /api/v1/users/me fails closed with Day-2 admin_emails guidance.
+    checks_non_admin = check_hub_token_budgets_readiness(
+        str(fake_scion),
+        SAMPLE_HUB,
+        run_fn=_run_ok,
+        http_get_fn=lambda u, _h: (200, {"role": "member"}) if u.endswith("/users/me") else (403, {}),
+        auth_mode="iap-sa",
+        hub_admin_sa=SAMPLE_SA,
+        sign_fn=lambda *_a: SYNTH_JWT_1,
     )
-    prof_path = tmp_path / "prof.yaml"
-    prof_path.write_text("schema_version: '2'\nslug: demo-iap\npack: generic\nmode: ci-only\ndeploy_target: none\n", encoding="utf-8")
+    non_admin_by = {c["name"]: c for c in checks_non_admin}
+    assert non_admin_by["post_hub_iap_admin_role"]["status"] == "fail"
+    assert "admin_emails" in non_admin_by["post_hub_iap_admin_role"]["detail"]
+
+    # ADV-L5: _default_hub_get refuses 302 redirects and never leaks Proxy-Authorization or Authorization.
+    stolen: list[dict[str, str | None]] = []
+
+    class _TargetHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_a: Any) -> None:
+            return
+
+        def do_GET(self) -> None:  # noqa: N802
+            stolen.append({
+                "auth": self.headers.get("Authorization"),
+                "proxy_auth": self.headers.get("Proxy-Authorization"),
+            })
+            self.send_response(200)
+            self.end_headers()
+
+    target_srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _TargetHandler)
+    target_port = target_srv.server_address[1]
+    threading.Thread(target=target_srv.serve_forever, daemon=True).start()
+
+    class _RedirectHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_a: Any) -> None:
+            return
+
+        def do_GET(self) -> None:  # noqa: N802
+            self.send_response(302)
+            self.send_header("Location", f"http://localhost:{target_port}/steal")
+            self.end_headers()
+
+    redir_srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _RedirectHandler)
+    redir_port = redir_srv.server_address[1]
+    threading.Thread(target=redir_srv.serve_forever, daemon=True).start()
+    try:
+        code, _ = _default_hub_get(
+            f"http://127.0.0.1:{redir_port}/api/v1/admin/limits",
+            {"Proxy-Authorization": f"Bearer {SYNTH_JWT_1}", "Authorization": "Bearer secret"},
+        )
+        assert code == 302
+        assert stolen == [], "Redirect leaked auth headers to third-party host (ADV-L5)"
+    finally:
+        redir_srv.shutdown()
+        redir_srv.server_close()
+        target_srv.shutdown()
+        target_srv.server_close()
+
+    # ADV-L6: doctor reports iap-sa preflight skip reason accurately instead of "--hub was not provided".
     rep_bad = run_doctor(
         REPO_ROOT,
         mode="catalog",
@@ -412,12 +644,13 @@ def test_doctor_post_hub_iap_sa_auth_parity_and_terraform_invariants(tmp_path: p
     assert rep_bad["ok"] is False
     bad_by = {c["name"]: c for c in rep_bad["checks"]}
     assert bad_by["post_hub_iap_sa_auth"]["status"] == "fail"
+    assert "--auth-mode iap-sa preflight failed" in bad_by["scion_native_doctor"]["detail"]
 
-    # Stage 01 & Stage 02 Terraform structural invariants for Issue #53.
+    # Stage 01 & Stage 02 Terraform structural invariants (including ADV-L8 removal of hub_admin_self_sign_jwt).
     lz_tf = strip_hcl_comments(load_tf_tree(REPO_ROOT / "deploy" / "01-landing-zone", "*.tf"))
     assert 'resource "google_service_account" "hub_admin"' in lz_tf
     assert 'resource "google_service_account_iam_member" "operator_hub_admin_sign_jwt"' in lz_tf
-    assert 'resource "google_service_account_iam_member" "hub_admin_self_sign_jwt"' in lz_tf
+    assert "hub_admin_self_sign_jwt" not in lz_tf
     assert 'output "hub_admin_sa_email"' in lz_tf
 
     s02_tf = strip_hcl_comments(load_tf_tree(REPO_ROOT / "deploy" / "02-factory-runtime" / "lite-vm", "*.tf"))

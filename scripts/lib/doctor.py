@@ -49,7 +49,13 @@ def default_run(cmd: list[str]) -> tuple[int, str, str]:
 
 
 def _check_scion_cli(
-    repo_root: pathlib.Path, scion_bin: str, hub_url: str, run_fn: RunFn, *, skip_native_doctor: bool = False
+    repo_root: pathlib.Path,
+    scion_bin: str,
+    hub_url: str,
+    run_fn: RunFn,
+    *,
+    skip_native_doctor: bool = False,
+    skip_reason: str = "",
 ) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
     """Checks Scion binary version against compat.yaml and composes native `scion doctor --format json`."""
     checks: list[dict[str, Any]] = []
@@ -73,7 +79,8 @@ def _check_scion_cli(
 
     # Cloud-mode runs without --hub must skip localhost probing so an unrelated local Hub cannot fail pre-hub (Q01-F1).
     if skip_native_doctor:
-        checks.append(make_check("scion_native_doctor", "skip", "Skipped localhost scion doctor because --hub was not provided."))
+        reason = skip_reason or "Skipped localhost scion doctor because --hub was not provided."
+        checks.append(make_check("scion_native_doctor", "skip", reason))
         return checks, None
 
     doc_cmd = [resolved, "doctor", "--format", "json"] + (["--hub", hub_url] if hub_url else [])
@@ -239,7 +246,8 @@ def run_doctor(
 
     try:
         skip_native = (resolved_mode in ("pre-hub", "post-hub", "delta") and not hub_url) or iap_auth_failed
-        scion_checks, native_doctor = _check_scion_cli(repo_root, scion_bin, cli_hub_url, run_fn, skip_native_doctor=skip_native)
+        skip_reason = "Skipped native scion doctor because --auth-mode iap-sa preflight failed." if iap_auth_failed else ""
+        scion_checks, native_doctor = _check_scion_cli(repo_root, scion_bin, cli_hub_url, run_fn, skip_native_doctor=skip_native, skip_reason=skip_reason)
         checks.extend(scion_checks)
 
         tfvars_adjustments: list[str] = []

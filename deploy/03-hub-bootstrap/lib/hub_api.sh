@@ -93,24 +93,20 @@ ensure_iap_sa_jwt_file() {
       return 0
     fi
   fi
-  local own_tmp="false"
   if [[ -z "${IAP_JWT_CACHE_FILE:-}" ]]; then
-    local cache_dir
-    cache_dir="$(mktemp -d)"
-    chmod 0700 "$cache_dir"
-    TMP_CLEANUP_DIRS+=("$cache_dir")
-    IAP_JWT_CACHE_FILE="${cache_dir}/iap.jwt"
-    own_tmp="true"
+    echo "ERROR: IAP_JWT_CACHE_FILE is unset. Call init_iap_sa_auth_session in the parent shell before hub_api_request (ADV-L10)." >&2
+    return 1
   fi
   local sign_args=(sign-jwt --hub "$target_url" --sa "$sa_email" --out "$IAP_JWT_CACHE_FILE")
   if [[ -n "${GCLOUD_CONFIG:-}" ]]; then
     sign_args+=(--gcloud-config "$GCLOUD_CONFIG")
   fi
   exp_ts="$(python3 "$auth_py" "${sign_args[@]}")" || return 1
-  if [[ "$own_tmp" == "false" || -d "$(dirname "$IAP_JWT_CACHE_FILE")" ]]; then
-    printf '%s\n' "${exp_ts:-0}" > "${IAP_JWT_CACHE_FILE}.exp"
-    chmod 0600 "${IAP_JWT_CACHE_FILE}.exp"
-  fi
+  local tmp_exp
+  tmp_exp="$(mktemp "$(dirname "$IAP_JWT_CACHE_FILE")/.iap-exp.XXXXXX")"
+  chmod 0600 "$tmp_exp"
+  printf '%s\n' "${exp_ts:-0}" > "$tmp_exp"
+  mv -f -T "$tmp_exp" "${IAP_JWT_CACHE_FILE}.exp"
 }
 
 init_iap_sa_auth_session() {
@@ -126,7 +122,7 @@ init_iap_sa_auth_session() {
   ready_file="${proxy_dir}/ready.url"
   err_log="${proxy_dir}/proxy.err"
 
-  local proxy_args=(proxy --hub "$CANONICAL_HUB_URL" --sa "$sa_email" --ready-file "$ready_file")
+  local proxy_args=(proxy --hub "$CANONICAL_HUB_URL" --sa "$sa_email" --parent-pid "$$" --ready-file "$ready_file")
   if [[ -n "${GCLOUD_CONFIG:-}" ]]; then
     proxy_args+=(--gcloud-config "$GCLOUD_CONFIG")
   fi
@@ -509,13 +505,13 @@ check_never_suspend_experiment() {
     return 0
   fi
   if [[ "$mode" == "auto-enable" ]]; then
-    echo "PREFLIGHT NOTE: lifecycle.never_suspend is '${state}' on ${HUB_URL}. Enabling because --allow-hub-experiment-enable was passed."
+    echo "PREFLIGHT NOTE: lifecycle.never_suspend is '${state}' on ${CANONICAL_HUB_URL:-$HUB_URL}. Enabling because --allow-hub-experiment-enable was passed."
     if scion hub experiments enable lifecycle.never_suspend --hub "$HUB_URL" >/dev/null 2>&1; then
       echo "ENABLED HUB EXPERIMENT: lifecycle.never_suspend"
       return 0
     fi
   fi
-  echo "PREFLIGHT FAILED: Hub experiment 'lifecycle.never_suspend' is '${state}' on ${HUB_URL}." >&2
+  echo "PREFLIGHT FAILED: Hub experiment 'lifecycle.never_suspend' is '${state}' on ${CANONICAL_HUB_URL:-$HUB_URL}." >&2
   echo "  Run Phase A 'bootstrap-hub-project.sh platform-init' (or pass --allow-hub-experiment-enable as Hub admin) first." >&2
   exit 1
 }
@@ -847,7 +843,7 @@ set_project_default_harness_config() {
     target_flags=("${PROJ_FLAGS[@]}")
   else
     if [[ "$failure_mode" == "warn" || "${ALLOW_MISSING_PROJECT_LIMITS:-false}" == "true" ]]; then
-      echo "WARNING: Project ID unresolved on dedicated Hub. Set default_harness_config manually via: scion project settings set --project=<PROJECT_ID> default_harness_config ${isolated_hc} --hub \"${HUB_URL}\"" >&2
+      echo "WARNING: Project ID unresolved on dedicated Hub. Set default_harness_config manually via: scion project settings set --project=<PROJECT_ID> default_harness_config ${isolated_hc} --hub \"${CANONICAL_HUB_URL:-$HUB_URL}\"" >&2
       return 0
     fi
     echo "APPLY FAILED: Cannot set isolated default_harness_config='${isolated_hc}' because Hub project ID is unresolved." >&2
@@ -863,7 +859,7 @@ set_project_default_harness_config() {
   safe_err="${safe_err:0:240}"
   if [[ "$failure_mode" == "warn" ]]; then
     echo "WARNING: Dedicated Hub could not set project default_harness_config='${isolated_hc}' (agents still pass --harness-config explicitly): ${safe_err}" >&2
-    echo "  Run manually if needed: scion project settings set ${target_flags[*]} default_harness_config ${isolated_hc} --hub \"${HUB_URL}\"" >&2
+    echo "  Run manually if needed: scion project settings set ${target_flags[*]} default_harness_config ${isolated_hc} --hub \"${CANONICAL_HUB_URL:-$HUB_URL}\"" >&2
   elif [[ "${ALLOW_MISSING_PROJECT_LIMITS:-false}" == "true" ]]; then
     echo "WARNING: Could not set isolated default_harness_config='${isolated_hc}' (--allow-missing-project-limits active): ${safe_err}" >&2
   else

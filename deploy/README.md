@@ -13,7 +13,7 @@ flowchart LR
     subgraph S1["Stage 01: 01-landing-zone (Platform / SecOps)"]
         NET["Custom VPC + Cloud NAT<br/>or Shared VPC"]
         AR["Artifact Registry<br/>(factory-images)"]
-        IAM["6-12 Service Accounts<br/>+ 6 Explicit Custom Roles<br/>+ Optional GitHub WIF"]
+        IAM["6-12 Service Accounts<br/>+ 7 Explicit Custom Roles<br/>+ Optional GitHub WIF"]
         STGB["Sandbox Staging Bucket<br/>(Optional CMEK, 7d TTL)"]
     end
 

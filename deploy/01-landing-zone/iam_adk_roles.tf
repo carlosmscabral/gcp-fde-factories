@@ -84,6 +84,40 @@ resource "google_service_account_iam_member" "deployer_worker_act_as" {
   member             = "serviceAccount:${google_service_account.sandbox_deployer[0].email}"
 }
 
+# Delete-only least-privilege Custom Role for ADK and Generic Sandbox Janitor (INV-04, ADV-M3).
+# Grants strictly list/get/delete permissions with zero create, update, predict, or customJobs rights.
+resource "google_project_iam_custom_role" "sandbox_janitor" {
+  count = var.enable_sandbox_project && (local.enable_adk_sandbox_roles || local.enable_generic_sandbox_roles) ? 1 : 0
+
+  project     = var.sandbox_project_id
+  role_id     = "sandboxJanitor"
+  title       = "Sandbox Ephemeral CI Resource Janitor (Delete-Only)"
+  description = "Lists and deletes expired [CI] Vertex AI ReasoningEngines, Gemini Enterprise agents, and Cloud Run services without create, update, or predict rights."
+  permissions = [
+    "aiplatform.operations.get",
+    "aiplatform.reasoningEngines.delete",
+    "aiplatform.reasoningEngines.get",
+    "aiplatform.reasoningEngines.list",
+    "discoveryengine.agents.delete",
+    "discoveryengine.agents.get",
+    "discoveryengine.agents.list",
+    "discoveryengine.agents.manage",
+    "run.services.delete",
+    "run.services.get",
+    "run.services.list",
+  ]
+
+  depends_on = [google_project_service.enabled]
+}
+
+resource "google_project_iam_member" "janitor_sandbox_custom_role" {
+  count = var.enable_sandbox_project && (local.enable_adk_sandbox_roles || local.enable_generic_sandbox_roles) ? 1 : 0
+
+  project = var.sandbox_project_id
+  role    = google_project_iam_custom_role.sandbox_janitor[0].id
+  member  = "serviceAccount:${google_service_account.sandbox_janitor[0].email}"
+}
+
 # Forget retired ADK Custom Roles from Terraform state without triggering 7-day IAM soft-delete collisions (Issue #41).
 removed {
   from = google_project_iam_custom_role.adk_sandbox_evaluator

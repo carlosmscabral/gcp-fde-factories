@@ -27,11 +27,19 @@ REQUIRED_EXPERIMENTS = ("tokenomics.usage_ledger", "tokenomics.token_budgets")
 REQUIRED_SEEDED_LIMITS = ("llm_tokens_per_project_day", "llm_tokens_per_project_month")
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Refuses HTTP 3xx redirects so Authorization and Proxy-Authorization headers never leak cross-host (ADV-L5)."""
+
+    def redirect_request(self, *_args: Any, **_kwargs: Any) -> Any:
+        return None
+
+
 def _default_hub_get(url: str, headers: dict[str, str]) -> tuple[int, dict[str, Any]]:
-    """Sends a bounded GET request with explicit auth headers and returns (status, body_dict)."""
+    """Sends a bounded no-redirect GET request with explicit auth headers and returns (status, body_dict)."""
+    opener = urllib.request.build_opener(_NoRedirectHandler)
     req = urllib.request.Request(url, headers=headers)
     try:
-        with urllib.request.urlopen(req, timeout=15) as resp:
+        with opener.open(req, timeout=15) as resp:
             raw = resp.read().decode("utf-8", errors="replace")
             body = json.loads(raw) if raw.strip() else {}
             return resp.status, body if isinstance(body, dict) else {"items": body}
@@ -146,7 +154,22 @@ def check_hub_token_budgets_readiness(
         limits_url = f"{hub_url.rstrip('/')}/api/v1/admin/limits"
         getter = http_get_fn or _default_hub_get
         if auth_mode == "iap-sa":
-            code, body = getter(limits_url, {"Proxy-Authorization": f"Bearer {iap_jwt}", "Accept": "application/json"})
+            iap_headers = {"Proxy-Authorization": f"Bearer {iap_jwt}", "Accept": "application/json"}
+            # Verify hub_admin_sa holds Hub admin role (catches Day-2 upgraded VMs missing admin_emails, ADV-M2).
+            me_url = f"{hub_url.rstrip('/')}/api/v1/users/me"
+            me_code, me_body = getter(me_url, iap_headers)
+            if me_code == 200:
+                user_obj = me_body.get("user") if isinstance(me_body.get("user"), dict) else me_body
+                role = str((user_obj or {}).get("role") or "").strip().lower()
+                if role == "admin":
+                    checks.append(make_check("post_hub_iap_admin_role", "pass", "Headless IAP SA authenticated with Hub role='admin' via /api/v1/users/me."))
+                elif role:
+                    checks.append(make_check("post_hub_iap_admin_role", "fail", f"Headless IAP SA authenticated as role='{role}', expected 'admin'. Reconcile server.hub.admin_emails via platform-init (token mode) or recreate the Hub VM (ADV-M2)."))
+            elif me_code in (401, 403):
+                checks.append(make_check("post_hub_iap_admin_role", "fail", f"Hub rejected headless IAP SA on GET /api/v1/users/me (HTTP {me_code}). Verify roles/iap.httpsResourceAccessor and server.hub.admin_emails."))
+            elif 300 <= me_code < 400:
+                checks.append(make_check("post_hub_iap_admin_role", "fail", f"Refused HTTP {me_code} redirect on GET /api/v1/users/me (credential redirect blocked, ADV-L5)."))
+            code, body = getter(limits_url, iap_headers)
         else:
             token = os.environ.get("SCION_HUB_TOKEN", "").strip() if hub_token is None else hub_token.strip()
             if "\r" in token or "\n" in token:
@@ -165,6 +188,8 @@ def check_hub_token_budgets_readiness(
                 checks.append(make_check("post_hub_token_budget_limits", "pass", "System-seeded Hub limits llm_tokens_per_project_day and llm_tokens_per_project_month are present."))
             else:
                 checks.append(make_check("post_hub_token_budget_limits", "fail" if caps_active else "warn", f"Missing system-seeded Hub token limit(s): {missing}. Verify tokenomics.token_budgets is enabled."))
+        elif 300 <= code < 400:
+            checks.append(make_check("post_hub_token_budget_limits", "warn", f"Refused HTTP {code} redirect on /api/v1/admin/limits so auth credentials are never sent cross-host (ADV-L5)."))
         elif code == 403:
             checks.append(make_check("post_hub_token_budget_limits", "fail" if caps_active else "warn", "Hub returned HTTP 403 on GET /api/v1/admin/limits (caller requires quota:read scope, INV-18)."))
         elif code in (404, 501):

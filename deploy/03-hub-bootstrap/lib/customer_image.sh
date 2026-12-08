@@ -34,8 +34,8 @@ warn_github_token_injection_mode() {
     GITHUB_TOKEN_MISSING_WARNING="true"
     echo "WARNING: Project has no active GitHub App (state='${gh_app_state:-unset}') and GITHUB_TOKEN has injectionMode='${mode:-missing}' (expected 'always' for private clones)." >&2
     echo "  Recommended (zero-PAT): configure Scion GitHub App in Hub Admin UI (/admin/server-config -> GitHub App)." >&2
-    echo "  Fallback (PAT, reads stdin so token stays out of argv): gh auth token | scion hub secret set --project=\"${proj_id}\" GITHUB_TOKEN - --hub \"$HUB_URL\"" >&2
-    echo "  Fallback (PAT): scion hub secret update --project=\"${proj_id}\" GITHUB_TOKEN --injection-mode always --hub \"$HUB_URL\"" >&2
+    echo "  Fallback (PAT, reads stdin so token stays out of argv): gh auth token | scion hub secret set --project=\"${proj_id}\" GITHUB_TOKEN - --hub \"${CANONICAL_HUB_URL:-$HUB_URL}\"" >&2
+    echo "  Fallback (PAT): scion hub secret update --project=\"${proj_id}\" GITHUB_TOKEN --injection-mode always --hub \"${CANONICAL_HUB_URL:-$HUB_URL}\"" >&2
   fi
 }
 

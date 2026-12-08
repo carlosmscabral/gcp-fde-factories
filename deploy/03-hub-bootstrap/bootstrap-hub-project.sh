@@ -162,7 +162,8 @@ fi
 if [[ "$AUTH_MODE" == "iap-sa" ]]; then
   init_iap_sa_auth_session
 fi
-export SCION_HUB_ENDPOINT="$HUB_URL"
+# Export the canonical Hub URL (never the ephemeral loopback proxy URL or session token) to child processes (ADV-L7).
+export SCION_HUB_ENDPOINT="$CANONICAL_HUB_URL"
 [[ -n "$PROJECT_SLUG" ]] && PROJ_FLAGS=(--project "$PROJECT_SLUG")
 
 require_cmd() {
