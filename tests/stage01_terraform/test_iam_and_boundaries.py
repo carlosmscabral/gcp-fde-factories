@@ -353,8 +353,9 @@ def test_stage01_hcl_structural_invariants() -> None:
 
 @pytest.mark.regression("ISSUE-41")
 @pytest.mark.regression("ADV-M3")
+@pytest.mark.regression("Q07-F1")
 def test_issue41_simplified_split_sa_custom_roles_and_retired_invoker_sas() -> None:
-    """Locks Issue #41 + ADV-M3: 7 max Custom Roles (incl. delete-only sandboxJanitor), 12 max SAs, zero invoker SAs, and removed blocks."""
+    """Locks Issue #41 + ADV-M3 + Q07-F1: 7 max Custom Roles (incl. 10-perm delete-only sandboxJanitor), 12 max SAs, zero invoker SAs."""
     all_lz = load_tf_tree(LZ_DIR, "*.tf")
     code_lz = strip_hcl_comments(all_lz)
 
@@ -370,10 +371,11 @@ def test_issue41_simplified_split_sa_custom_roles_and_retired_invoker_sas() -> N
     }
     assert len(custom_roles) <= 7
 
-    # ADV-M3: sandboxJanitor stays strictly delete/get/list only (zero create, update, predict, customJobs, or PII).
+    # ADV-M3 + Q07-F1: sandboxJanitor stays strictly 10 live-valid delete/get/list perms (zero invalid aiplatform.operations.get).
     jan_role = [body for _, name, body in iter_blocks(code_lz, "resource", "google_project_iam_custom_role") if name == "sandbox_janitor"][0]
     jan_perms = re.findall(r'"([a-z0-9_]+\.[A-Za-z0-9_]+\.[A-Za-z0-9_]+)"', jan_role)
-    assert len(jan_perms) == 11
+    assert len(jan_perms) == 10
+    assert "aiplatform.operations.get" not in code_lz
     for p in jan_perms:
         verb = p.rsplit(".", 1)[-1]
         assert verb in ("delete", "get", "list", "manage"), f"Forbidden non-delete/read verb in sandboxJanitor: {p}"

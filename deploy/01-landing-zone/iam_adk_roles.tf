@@ -94,7 +94,6 @@ resource "google_project_iam_custom_role" "sandbox_janitor" {
   title       = "Sandbox Ephemeral CI Resource Janitor (Delete-Only)"
   description = "Lists and deletes expired [CI] Vertex AI ReasoningEngines, Gemini Enterprise agents, and Cloud Run services without create, update, or predict rights."
   permissions = [
-    "aiplatform.operations.get",
     "aiplatform.reasoningEngines.delete",
     "aiplatform.reasoningEngines.get",
     "aiplatform.reasoningEngines.list",

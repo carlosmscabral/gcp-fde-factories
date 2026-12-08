@@ -143,15 +143,16 @@ terraform -chdir=deploy/02-factory-runtime/lite-vm apply -var-file=/tmp/stage02.
 Constrói **a imagem lean de CI (`<pack>-runtime`)** e **a imagem de agente Scion com `sciontool` (`<pack>-antigravity-runtime`)** dentro do `hub_project_id` do cliente e carimba os `@sha256:` reais no `manifest.json` e nos `harness-configs/*/config.yaml`:
 
 ```bash
+# Use os digests @sha256 fixados em compat.yaml (o release upstream v0.4.0 GA corresponde ao commit 8333e761 no GHCR)
 "/tmp/${PACK}-kit/bootstrap/stage-release-kit.sh" \
   --mode rebuild \
   --gcloud-config <CONFIG> \
   --kit "/tmp/${PACK}-kit" \
   --landing-zone /tmp/landing-zone-outputs.json \
-  --antigravity-base-image ghcr.io/homebrew-scion/scion-antigravity:v0.4.0
+  --antigravity-base-image ghcr.io/homebrew-scion/scion-antigravity@sha256:614d496fa9b409bbcddc4bbdefdfcc258390c416fb1af8c0adbb8814a9d5cc4f
 ```
 
-*(Adicione `--claude-base-image ghcr.io/homebrew-scion/scion-claude:v0.4.0` quando `harnesses.claude_model_garden_enabled: true`.)*
+*(Adicione `--claude-base-image ghcr.io/homebrew-scion/scion-claude@sha256:b4ab31da587dfde3f3f42667aaad1fdbf5b0393aba9738ba16cef191c9020555` quando `harnesses.claude_model_garden_enabled: true`.)*
 
 ### Etapa E2 — Emitir `.factory/[<prefix>/]factory.yaml` & Abrir Acesso ao Hub
 

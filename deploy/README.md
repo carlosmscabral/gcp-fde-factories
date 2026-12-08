@@ -45,8 +45,8 @@ Stage 03 distinguishes clearly between two container classes so CI stays fast an
 | Image Class | Base Image (`--base-image` / flags) | Contains | Used By |
 | :--- | :--- | :--- | :--- |
 | **Lean CI Runtime (`<pack>-runtime`)** | `python:3.12-slim-bookworm` (default) | `/opt/gcp-fde/`, pack SDK (`cxas` or `google-adk` + `agents-cli`), schemas | GitHub Actions Verdict Gate (`docker run`), offline Level 1 checks |
-| **Scion Antigravity Harness (`<pack>-antigravity-runtime`)** | Upstream `scion-antigravity:v0.4.0` (`--antigravity-base-image`) | `sciontool`, `git >= 2.48`, Antigravity CLI + `/opt/gcp-fde/` + pack SDK | Scion Hub agents spawned with `<prefix>-antigravity-vertex` |
-| **Scion Claude Harness (`<pack>-claude-runtime`)** | Upstream `scion-claude:v0.4.0` (`--claude-base-image`) | `sciontool`, `git >= 2.48`, Claude Code CLI + `/opt/gcp-fde/` + pack SDK | Scion Hub agents spawned with `<prefix>-claude-vertex` (when `claude_model_garden_enabled: true`) |
+| **Scion Antigravity Harness (`<pack>-antigravity-runtime`)** | Upstream `scion-antigravity` digest from `compat.yaml` (`--antigravity-base-image`) | `sciontool`, `git >= 2.48`, Antigravity CLI + `/opt/gcp-fde/` + pack SDK | Scion Hub agents spawned with `<prefix>-antigravity-vertex` |
+| **Scion Claude Harness (`<pack>-claude-runtime`)** | Upstream `scion-claude` digest from `compat.yaml` (`--claude-base-image`) | `sciontool`, `git >= 2.48`, Claude Code CLI + `/opt/gcp-fde/` + pack SDK | Scion Hub agents spawned with `<prefix>-claude-vertex` (when `claude_model_garden_enabled: true`) |
 
 > **Fail-Closed Guard:** `bootstrap-hub-project.sh apply` rejects any harness-config whose `image:` still contains `REPLACE_` or an all-zero `@sha256:0000...` placeholder. Either pass `--antigravity-base-image` / `--claude-base-image` to `stage-release-kit.sh --mode rebuild` (which stamps the pushed `@sha256:` digests automatically) or pass explicit `--harness-image-antigravity` / `--harness-image-claude` refs to `bootstrap-hub-project.sh apply`.
 
@@ -83,11 +83,12 @@ To expose the Scion Hub Web UI over HTTPS without opening SSH tunnels or adding 
 
 ```bash
 # 1. Rebuild CI + Scion harness images inside customer Hub project and stamp digests into the kit
+# Use the pinned @sha256 digests from compat.yaml (upstream v0.4.0 GA maps to commit 8333e761 on GHCR, not :v0.4.0)
 /tmp/adk-kit/bootstrap/stage-release-kit.sh \
   --mode rebuild \
   --kit /tmp/adk-kit \
   --landing-zone /tmp/landing-zone-outputs.json \
-  --antigravity-base-image ghcr.io/homebrew-scion/scion-antigravity:v0.4.0
+  --antigravity-base-image ghcr.io/homebrew-scion/scion-antigravity@sha256:614d496fa9b409bbcddc4bbdefdfcc258390c416fb1af8c0adbb8814a9d5cc4f
 
 # 2a. Phase A (1x per Hub): lock Hub-global governance, Decisions/Artifacts, lifecycle, and telemetry
 # Pass --stage02-outputs <stage02-outputs.json> so Stage 03 inherits gcp_iam_deny_unknown_policy from Stage 02 (B-1)

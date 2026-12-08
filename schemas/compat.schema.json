@@ -23,7 +23,16 @@
         "binary_url": { "type": "string", "pattern": "^https://" },
         "binary_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
         "downgrade_floor": { "type": "string", "minLength": 1 },
-        "experiments_required": { "type": "array", "items": { "type": "string" } }
+        "experiments_required": { "type": "array", "items": { "type": "string" } },
+        "harness_base_images": {
+          "type": "object",
+          "description": "Pinned upstream GHCR harness base image digests for the tested Scion release.",
+          "additionalProperties": false,
+          "properties": {
+            "antigravity": { "type": "string", "pattern": "@sha256:[0-9a-f]{64}$" },
+            "claude": { "type": "string", "pattern": "@sha256:[0-9a-f]{64}$" }
+          }
+        }
       }
     },
     "agent_team": {

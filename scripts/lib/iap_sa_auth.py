@@ -13,6 +13,7 @@ import ctypes
 import hmac
 import http.client
 import http.server
+import ipaddress
 import json
 import os
 import pathlib
@@ -60,6 +61,7 @@ STRIP_INBOUND_HEADERS = frozenset({
     "authorization",
     "cookie",
     "content-length",
+    "accept-encoding",
 })
 # Upstream response headers emitted automatically by BaseHTTPRequestHandler (ADV-L4).
 SKIP_RESPONSE_HEADERS = frozenset({
@@ -182,6 +184,71 @@ def mint_iap_sa_jwt(
     signer = sign_fn or _gcloud_sign_jwt
     token = _sanitize_signed_jwt(signer(clean_sa, claims, gcloud_config))
     return token, exp_ts
+
+
+def _is_hub_local_transfer_url(raw_url: str, allowed_hosts: set[str]) -> urllib.parse.SplitResult | None:
+    """Returns parsed URL when raw_url is a Hub-hosted /api/v1/ transfer URL that must route via the loopback proxy (Q07-F4)."""
+    if not isinstance(raw_url, str) or not raw_url:
+        return None
+    parsed = urllib.parse.urlsplit(raw_url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return None
+    if not parsed.path.startswith("/api/v1/"):
+        return None
+    host = parsed.hostname.lower()
+    if host in allowed_hosts or host == "localhost" or host.endswith(".internal"):
+        return parsed
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return None
+    if ip.is_private or ip.is_loopback or ip.is_link_local:
+        return parsed
+    return None
+
+
+def _rewrite_hub_transfer_urls(body: bytes, local_url: str, allowed_hosts: set[str]) -> bytes:
+    """Rewrites Hub-hosted uploadUrls, downloadUrls, manifestUrl, and files[] URLs in JSON responses to route through the authenticated loopback proxy (Q07-F4, Q07-F6)."""
+    if not body or b"/api/v1/" not in body:
+        return body
+    try:
+        payload = json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return body
+    changed = False
+
+    def _rewrite_one(val: object) -> object:
+        nonlocal changed
+        if not isinstance(val, str):
+            return val
+        parsed = _is_hub_local_transfer_url(val, allowed_hosts)
+        if parsed is None:
+            return val
+        changed = True
+        rewritten = f"{local_url}{parsed.path}"
+        return f"{rewritten}?{parsed.query}" if parsed.query else rewritten
+
+    def _walk(node: object) -> None:
+        if isinstance(node, dict):
+            for key, val in list(node.items()):
+                if key in ("uploadUrl", "downloadUrl", "manifestUrl") and isinstance(val, str):
+                    node[key] = _rewrite_one(val)
+                elif key in ("uploadUrls", "downloadUrls", "files") and isinstance(val, list):
+                    for item in val:
+                        if isinstance(item, dict) and isinstance(item.get("url"), str):
+                            item["url"] = _rewrite_one(item["url"])
+                        else:
+                            _walk(item)
+                else:
+                    _walk(val)
+        elif isinstance(node, list):
+            for item in node:
+                _walk(item)
+
+    _walk(payload)
+    if not changed:
+        return body
+    return json.dumps(payload, separators=(",", ":")).encode("utf-8")
 
 
 def _lookup_linux_loopback_peer_uid(client_port: int, server_port: int) -> int | None:
@@ -434,9 +501,13 @@ class IAPLoopbackProxy:
                     conn.putrequest(self.command, req_path, skip_host=True, skip_accept_encoding=True)
                     conn.putheader("Host", proxy._connect_target.netloc)
                     conn.putheader("Proxy-Authorization", f"Bearer {jwt_tok}")
+                    conn.putheader("Accept-Encoding", "identity")
                     conn.putheader("Connection", "close")
                     if req_body is not None:
                         conn.putheader("Content-Length", str(len(req_body)))
+                    elif self.command in ("POST", "PUT", "PATCH"):
+                        # Google Frontend (Cloud Run) returns HTTP 411 Length Required on empty POST/PUT/PATCH without Content-Length: 0 (Q07-F5).
+                        conn.putheader("Content-Length", "0")
                     for key, val in self.headers.items():
                         low = key.lower()
                         if low in HOP_BY_HOP_HEADERS or low in STRIP_INBOUND_HEADERS or low.startswith("x-goog-"):
@@ -448,6 +519,22 @@ class IAPLoopbackProxy:
                     no_body_status = (100 <= resp.status < 200) or resp.status in (204, 304)
                     resp_body = b"" if (self.command == "HEAD" or no_body_status) else resp.read()
                     upstream_cl = resp.getheader("Content-Length")
+                    resp_ct = (resp.getheader("Content-Type") or "").lower()
+                    if (
+                        200 <= resp.status < 300
+                        and resp_body
+                        and "application/json" in resp_ct
+                        and self.command != "HEAD"
+                    ):
+                        hub_hosts = {
+                            h.lower()
+                            for h in (
+                                proxy._connect_target.hostname,
+                                urllib.parse.urlsplit(proxy.hub_url).hostname,
+                            )
+                            if h
+                        }
+                        resp_body = _rewrite_hub_transfer_urls(resp_body, proxy.local_url, hub_hosts)
 
                     self.send_response(resp.status, resp.reason)
                     for key, val in resp.getheaders():
