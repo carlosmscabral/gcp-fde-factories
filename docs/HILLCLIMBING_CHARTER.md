@@ -1,6 +1,6 @@
 # Factory Qualification Charter: Tiered Regression Pyramid (`L0`–`L3`) & Live E2E Matrix
 
-**Status:** Active (Ledger Schema v2 live since `Q-2026-12-03-01`, **6/6 `S1`–`S6` `FRESH`** through `Q-2026-12-04-06` on `scion v0.4.0-preview.5` per [ADR-022](adr/ADR-022-tiered-qualification-matrix-and-shift-left-ci.md) and [ADR-026](adr/ADR-026-native-scion-token-budgets-and-estimated-finops.md))  
+**Status:** Active (Ledger Schema v2 live since `Q-2026-12-03-01`, **6/6 `S1`–`S6` `FRESH`** through `Q-2026-12-08-07` on `scion v0.4.0` GA per [ADR-022](adr/ADR-022-tiered-qualification-matrix-and-shift-left-ci.md) and [ADR-026](adr/ADR-026-native-scion-token-budgets-and-estimated-finops.md))  
 **Ledger:** [`docs/hillclimbing-runs.jsonl`](hillclimbing-runs.jsonl) (`schemas/qualification-run.schema.json` v2)  
 **Qualification Status Matrix:** [`docs/QUALIFICATION_STATUS.md`](QUALIFICATION_STATUS.md) (generated deterministically by `scripts/render-hillclimbing-report.py`)  
 **Legacy Archive:** Legacy `HC-01`–`HC-16` (`core_v1`) runs and gate snapshots remain archived in GitHub Releases (`v0.8.0`)  
@@ -39,7 +39,7 @@ Instead of appending open-ended `additive_gates` per release, every qualificatio
 | **`S3`** | GECX / CES | `packs/gecx` + 3-project (`hub` + `inf` + `sbx`) + `cxas` deploy + CES `runSession` | `ces` | `STALE` after Scion upgrade or after 3 rounds without live pass (`REGRESSED` on `FAIL`/`PARTIAL`) |
 | **`S4`** | HA GKE / WI | Upstream Scion GKE Helm/Terraform + Workload Identity 4-KSA + Filestore RWX | `gke` | `STALE` after Scion upgrade or after 3 rounds without live pass (`REGRESSED` on `FAIL`/`PARTIAL`) |
 | **`S5`** | Delta Watcher / Kaizen | Private Cloud Run Delta Watcher + Cloud Scheduler OIDC + Kaizen + `INV-18` audit | `delta-watcher`, `kaizen` | `FRESH` if verified on `compat.yaml` Scion pin within 3 rounds and not regressed |
-| **`S6`** | Security / 403 / PT | Negative IAM boundary probes (`403`), zero-PII custom roles, and 9-SA PT harness | `403` | `FRESH` if verified on `compat.yaml` Scion pin within 3 rounds and not regressed |
+| **`S6`** | Security / 403 / PT | Negative IAM boundary probes (`403`), zero-PII custom roles, and Split-SA PT harness | `403` | `FRESH` if verified on `compat.yaml` Scion pin within 3 rounds and not regressed |
 
 ---
 
@@ -56,7 +56,7 @@ For Vertex AI Agent Engine, `packs/adk/scripts/adk_sandbox_gate.py` enforces `l2
 1. Every qualification entry in `docs/hillclimbing-runs.jsonl` must validate against `schemas/qualification-run.schema.json` (`schema_version: "2"`), enforced automatically by `load_ledger()` in `scripts/lib/hillclimbing_matrix.py` (using `executed_suites_count` and `not_run_suites_count`). Legacy v1 `HC-01`–`HC-16` history stays archived in GitHub Releases (`v0.8.0`).
 2. Never mark unexecuted suites as implicit passes. Record skipped suites as `NOT_RUN` (and failures as `FAIL` or `PARTIAL`) with an explicit non-empty `reason` string.
 3. Every defect discovered during an `L2` or `L3` live campaign must add an `L0` or `L1` regression test inside the matching domain package (`tests/<domain>/test_*.py`) tagged with `@pytest.mark.regression("<ID>")` before advancing.
-4. Every `L2` and `L3` campaign must pass `scripts/audit-silent-403.py` (`INV-18`) and delete all ephemeral cloud projects and test repositories to `$0` residual cost (`INV-08`).
+4. Every `L2` and `L3` campaign must pass `scripts/audit-silent-403.py` (`INV-18`) and delete all ephemeral cloud projects and test repositories to `$0` residual cost (`INV-07`, `INV-16`).
 
 ---
 
@@ -71,9 +71,9 @@ With functional plumbing stabilized across `HC-01`–`HC-16` (`ADR-022` supersed
 
 ---
 
-## 7. Program Ledger (`Q-01`–`Q-06`)
+## 7. Program Ledger (`Q-01`–`Q-07`)
 
-All 6 qualification campaigns (Schema v2) remain queryable in `docs/hillclimbing-runs.jsonl` and rendered in [`docs/QUALIFICATION_STATUS.md`](QUALIFICATION_STATUS.md):
+All 7 qualification campaigns (Schema v2) remain queryable in `docs/hillclimbing-runs.jsonl` and rendered in [`docs/QUALIFICATION_STATUS.md`](QUALIFICATION_STATUS.md):
 
 | Round Group | Release | Primary Scope Verified | End-of-Round Teardown |
 | :--- | :--- | :--- | :--- |
@@ -83,6 +83,7 @@ All 6 qualification campaigns (Schema v2) remain queryable in `docs/hillclimbing
 | `Q-2026-12-03-04` | `cupim v0.8.0+q04` | L0–L3 full matrix on 2 parallel topologies: `S1`–`S6` all re-qualified with the fixed `INV-18` audit, `BM-ADK-01` (Pass@1, 1.6 min) and `BM-GENERIC-01` (Pass@1, 14.6 min), `Q04-A-F1`..`F4` and `Q04-B-F1`..`F5` fixed | `$0` residual |
 | `Q-2026-12-04-05` | `cupim v0.8.0+q05` | Live `ADR-025` cross-vendor matrix (`S1`–`S6` 6/6 `FRESH`) on 2 topologies sharing a persistent Claude Inference project. `BM-GENERIC-01` (18.8 min) and `BM-ADK-01` (7.05 min) passed Pass@1 with Gemini authors and Claude Opus 5.5 reviewers. Zero hardcoded model IDs, `$0` Claude `doctor` probes, `INV-18` `0` denials, and `Q05-F1`..`Q05-F3` fixed | `$0` residual |
 | `Q-2026-12-04-06` | `cupim v0.8.0+q06` | Live `ADR-026` (`L2`) native Scion token budgets and estimated-only FinOps on `<q06-hub>` + `<shared-inf>` (`S1` + `S6`, `6/6` `FRESH`). Verified Stage 01 without Billing Budgets, Hub system seeding (`5 -> 13`), fail-closed `H1` + `If-Match` update + `M1` declarative clear, sibling isolation (`consumed=0`), empirical `/usage/budgets` metering (`consumed=43564 == summable_tokens`), `doctor --mode post-hub`, `INV-18` `0` denials, and `Q06-F1` (`claude-haiku-4-5` auxiliary pricing) fixed | `$0` residual |
+| `Q-2026-12-08-07` | `entrecôte v0.10.0` | Full `L3_release_matrix` on `Scion v0.4.0` GA (`S1`–`S6` **6/6 `FRESH`**) with `#41` simplified Split-SA (`7` max custom roles, `10`-perm delete-only `sandboxJanitor`, consolidated Scheduler SAs) and `#53` headless `--auth-mode iap-sa` (`signJwt` -> `/api/v1/auth/me` HTTP `200` `role=admin`, 100% headless Stage 03 + `M2.6` backup/rollback `7/7` templates, `doctor --mode post-hub --auth-mode iap-sa`). Verified cross-vendor `BM-GENERIC-01` Pass@1 (`gemini-4-neon-high` -> `claude-opus-5-5`, `7/7` mutants killed, `593,960` tokens metered, `WK-008` confirmed), `S2` ADK Cloud Run + Scheduled Janitor, `S3` CES `v1beta`, `S4` Shielded GKE `1.36.4` (`4/4` WI Attempt 1), `S5` Delta Watcher + in-container Kaizen, `S6` `16/16` GCP `403` + `2/2` container probes + `INV-18` `0` unexpected denials, and `Q07-F1`–`Q07-F7` fixed | `$0` residual |
 
 ---
 
@@ -111,4 +112,5 @@ Standard `S1`–`S6` suites validate private IAP TCP/SSH tunneling (`35.235.240.
 | **Zero `allUsers` exposure** | Run `gcloud run services get-iam-policy <prefix>-iap-proxy --region <REG> --project <HUB>`. | Only `service-<HUB_NUM>@gcp-sa-iap.iam.gserviceaccount.com` holds `roles/run.invoker`. Neither `allUsers` nor `allAuthenticatedUsers` appears. |
 | **Native IAP gate** | Request `GET https://<iap_proxy_service_uri>/` without credentials, then with an authorized principal's IAP identity token. | Unauthenticated call returns `302`/`401`/`403` from IAP. Authorized principal reaches Scion Hub and resolves identity via `server.auth.proxy.iap.audience`. |
 | **Direct VPC Egress reachability** | Check `/proxy-healthz` and Web UI login/WebSocket session. | Proxy reaches `http://<hub_internal_ip>:8080` through Stage 01 `allow_proxy_hub` firewall with zero public IP on the VM. |
+| **Headless `--auth-mode iap-sa` & `/api/v1/auth/me`** | Run `fde-factory doctor --mode post-hub --hub https://<iap_proxy_service_uri> --auth-mode iap-sa` plus headless Stage 03 (`platform-init`, `apply`, `M2.6` `backup`/`rollback`). | `signJwt` + `Proxy-Authorization` passes `post_hub_iap_admin_role` (`/api/v1/auth/me` HTTP `200` `role=admin`, `Q07-F3`), `IAPLoopbackProxy` rewrites Hub-local `/api/v1/` transfer URLs and empty `POST`/`PUT`/`PATCH` `Content-Length: 0` (`Q07-F4`–`Q07-F6`), and `hub_admin_act_as` (`Q07-F7`) permits headless `scion start` while keeping zero project roles on `hub_admin`. |
 

@@ -6,7 +6,7 @@
 
 ## Context
 
-`packs/adk` embeds seven upstream `google-agents-cli` (`v1.16.0`) skills (`workflow`, `scaffold`, `adk-code`, `eval`, `deploy`, `publish`, `observability`).
+`packs/adk` embeds seven upstream `google-agents-cli` (`v1.17.0`, pinned in root `compat.yaml`) skills (`workflow`, `scaffold`, `adk-code`, `eval`, `deploy`, `publish`, `observability`).
 Using `cloudpickle` serialization breaks portability across Python versions and blocks container security scanning.
 Static `agent/agent.json` layouts also drift from runtime Cloud Run URLs (`APP_URL`) and omit `/api/reasoning_engine` routes required by Vertex AI Agent Engine Playground.
 

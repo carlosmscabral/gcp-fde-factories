@@ -1,4 +1,4 @@
-# Guia Didático & Visual — Scion `v0.4.0` + Plataforma `gcp-fde-factories` (`v0.9.0`)
+# Guia Didático & Visual — Scion `v0.4.0` + Plataforma `gcp-fde-factories` (`v0.10.0`)
 
 **Para quem é este guia:** FDEs, Arquitetos Google Cloud, Tech Leads e Engenheiros — **mesmo quem nunca ouviu falar de Scion**. Você começa entendendo o conceito em 3 minutos e avança gradualmente até arquitetura interna, segurança Zero-Key no GCP, onboarding via AI Coding Agent (`/grill-me`) e operação no Dia 2.
 
@@ -25,7 +25,7 @@
   6. [Capítulo 6 — Como Um Usuário Configura e Opera Uma Fábrica Usando Um AI Coding Agent](#capítulo-6--como-um-usuário-configura-e-opera-uma-fábrica-usando-um-ai-coding-agent)
   7. [Capítulo 7 — Conceitos do `gcp-fde-factories` (Alto Nível → Detalhes & Dia 2)](#capítulo-7--conceitos-do-gcp-fde-factories-alto-nível--detalhes--dia-2)
 - **Apêndice — Consulta Rápida**
-  - [Apêndice A — Convenção dos 3 Prefixos, Glossário, Ledger `Q-01`–`Q-06` e Referências](#apêndice-a--convenção-dos-3-prefixos-glossário-ledger-q-01q-06-e-referências)
+  - [Apêndice A — Convenção dos 3 Prefixos, Glossário, Ledger `Q-01`–`Q-07` e Referências](#apêndice-a--convenção-dos-3-prefixos-glossário-ledger-q-01q-07-e-referências)
 
 ---
 
@@ -227,7 +227,7 @@ Veja como os 4 eixos se combinam em 4 agentes reais da mesma fábrica:
 
 - **Fórmula *No-Escalation*:** um agente pai nunca pode criar um filho com mais poder do que ele mesmo (`min(--role, role_do_pai, scion.io/max-agent-role)`). Tentativas de escalação retornam `HTTP 403`.
 - **Posse Humana (*Provenance Claims*):** o JWT grava `creator_user_id`. Sempre inicie o Coordinator raiz com um **usuário do cliente** (nunca um consultor temporário), pois se o criador perder acesso ao projeto, o Scion restringe os agentes daquela sub-árvore.
-- **Pegadinha #1 (`default_agent_role`):** é read-only via API `scion hub settings set`. Nosso Stage 02 já grava `default_agent_role: "baseline"` e `default_gcp_identity_mode: "block"` direto no `settings.yaml` da VM (`INV-14`).
+- **Pegadinha #1 (`default_agent_role`):** é read-only via API `scion hub settings set`. Nosso Stage 02 já grava `default_agent_role: "baseline"` e `default_gcp_identity_mode: "block"` direto no `settings.yaml` da VM (`INV-01`).
 - **Pegadinha #2 (`gcp_iam_deny_unknown_policy`):** em clientes sem `roles/iam.denyReviewer` na org, usamos `fail-open` mantendo `gcp_iam_check_mode: enforce` (assim o Policy Troubleshooter valida os *Allows* sem falso bloqueio). Se a org conceder `denyReviewer` e você quiser `fail-closed`, ajuste tanto a var Terraform no Stage 02 quanto `export GCP_IAM_DENY_UNKNOWN_POLICY=fail-closed` no Stage 03.
 
 ### 5.3 Fluxo Zero-Key (`assign`) e Matriz Split-SA no GCP
@@ -241,6 +241,7 @@ Quando `dev-pix` chama a API do Vertex AI dentro do container:
 - **Inferência (`inference_project_id`):** `coordinator` (predict + `actAs` estrito nas SAs filhas) e `worker` (somente custom role `vertexInferencePredict` — recebe `403` até para criar ReasoningEngine!).
 - **Sandbox (`sandbox_project_id`, quando ativo):** `sandbox_builder` (única que constrói `Dockerfile.customer` no AR do Sandbox, isolando o Hub!), `sandbox_deployer` (escrita efêmera `[CI]`), `sandbox_evaluator` (execução read-only) e **`sandbox_janitor`** (**nunca registrada no Hub** — roda apenas via GitHub Actions WIF keyless em `if: always()` para varrer recursos `[CI]`).
 - **External Delta Watcher (`hub_project_id`, opcional):** Cloud Run + Cloud Scheduler (usando `roles/iam.serviceAccountOpenIdTokenCreator` mínimo) com a role customizada `delta-watcher-messenger` no Hub contendo apenas 2 permissões (`agent.message`, `agent.read`).
+- **Acesso Web HTTPS & Automação Headless sob IAP (`enable_iap_proxy = true`, opcional):** expõe o Hub privado via Cloud Run Direct IAP (zero `allUsers`) e provisiona `<name_prefix>-hub-admin@` com **zero roles de projeto**, `roles/iap.httpsResourceAccessor` no proxy, `server.hub.admin_emails` no Hub e `roles/iam.serviceAccountUser` restrito às SAs atribuíveis (`hub_admin_act_as`), permitindo rodar Stage 03 e `fde-factory doctor` sem túnel SSH via `--auth-mode iap-sa` ([PLATFORM_HUB_SETUP.md](PLATFORM_HUB_SETUP.md), [CUSTOMER_LANDING_ZONE_REQUIREMENTS.md](CUSTOMER_LANDING_ZONE_REQUIREMENTS.md#52-acesso-privado-ao-hub-iap-ssh--cloud-run-iap-proxy-opcional)).
 - **Barreira absoluta (`INV-03`, `INV-04`):** ambientes **`DEV`, `HML` e `PRD` nunca entram no Hub**. Promoções acontecem somente no pipeline de CI/CD após PR aprovado por humano e **Verdict Gate** validando que o `.factory/verdicts/pr-N.json` corresponde ao `commit_sha` exato do PR.
 
 ---
@@ -321,9 +322,12 @@ Depois que o PR de onboarding é mergeado em `origin/main`:
 ```bash
 # Phase A (1x por Hub — pule se o Hub ja foi inicializado para outra fabrica):
 /tmp/generic-kit/bootstrap/bootstrap-hub-project.sh platform-init \
-  --kit /tmp/generic-kit --hub http://127.0.0.1:8080 --landing-zone /tmp/landing-zone-outputs.json
+  --kit /tmp/generic-kit --hub http://127.0.0.1:8080 \
+  --landing-zone /tmp/landing-zone-outputs.json \
+  --stage02-outputs /tmp/stage02-outputs.json
 
-# Phase B (1x por fabrica — funciona ate em estacoes SEM Docker local se SCION_HUB_TOKEN estiver exportado!):
+# Phase B (1x por fabrica — funciona ate em estacoes SEM Docker local):
+# Com Cloud Run IAP Proxy (enable_iap_proxy = true), troque --hub por https://<iap-proxy>.run.app e adicione --auth-mode iap-sa --stage02-outputs /tmp/stage02-outputs.json (zero SSH/SCION_HUB_TOKEN).
 /tmp/generic-kit/bootstrap/bootstrap-hub-project.sh apply \
   --kit /tmp/generic-kit --hub http://127.0.0.1:8080 \
   --landing-zone /tmp/landing-zone-outputs.json \
@@ -354,7 +358,7 @@ Agora que você domina o Scion e o fluxo com AI Coding Agent, aqui está o mapa 
 ### 7.1 Visão de Alto Nível: 4 Camadas, 3 Packs e Topologias GCP
 
 **Arquitetura em 4 Camadas (sem forkar upstream):**
-- **L0 — Upstream Vendored (`vendor/`):** templates SEP (`scion-frontiers/agent-team@94e41614`) e scaffold ADK (`agents-cli v1.16.0`) pinados por commit SHA.
+- **L0 — Upstream Vendored (`vendor/`):** templates SEP (`scion-frontiers/agent-team@ed3296f9`) e scaffold ADK (`agents-cli v1.17.0`) pinados por commit SHA em `compat.yaml`.
 - **L1 — Core Compartilhado (`core-gcp-fde/`):** skills de governança (`gcp-fde-guardrails`, `gcp-sandbox-contract`, `factory-onboard`), CLI `factory_onboard.py` e motor Kaizen.
 - **L2 — Packs de Domínio (`packs/*`):** 3 packs prontos que compilam via `./build.sh --release-kit` em **Release Kits 100% offline** (zero download em tempo de execução no cliente):
 
@@ -373,7 +377,7 @@ Agora que você domina o Scion e o fluxo com AI Coding Agent, aqui está o mapa 
 | :--- | :--- | :--- |
 | **3 Projetos** *(Produção)* | `hub != inf != sbx` (`enable_sandbox_project = true`) | Isolamento máximo de Control Plane, cotas/budget Vertex AI e Sandbox descartável. |
 | **2 Projetos** *(Piloto Ágil)* | `hub == inf` + `sbx` separado | Menos projetos mantendo o Sandbox isolado. |
-| **2 ou 1 Projeto Sem Sandbox** | `enable_sandbox_project = false` | Bibliotecas/CLIs (`mode: ci-only`, `deploy_target: none`) — provisiona só 4 SAs. *(Nota: GitHub WIF no Stage 01 exige `enable_sandbox_project = true`.)* |
+| **2 ou 1 Projeto Sem Sandbox** | `enable_sandbox_project = false` | Bibliotecas/CLIs (`mode: ci-only`, `deploy_target: none`) — provisiona 6 SAs base. *(Nota: GitHub WIF no Stage 01 exige `enable_sandbox_project = true`.)* |
 | **1 Projeto Com Sandbox** | `hub == inf == sbx` | Laboratório rápido ou orgs sob `disableCrossProjectServiceAccountUsage`. |
 
 > [!NOTE]
@@ -415,7 +419,7 @@ sequenceDiagram
 
 #### Convenção Recomendada: Ancoragem de Work-Item & Etiquetagem de Workers (`ADR-026`)
 
-Para saber exatamente **quantas chamadas de modelo, quantos tokens e qual o custo estimado (por fase: build, review, rework, eval/deploy)** de cada entrega — sem gastar 1 token extra de LLM raspando transcrições — toda tarefa de código segue a âncora **`INV-22`** na `loja-pagamentos`:
+Para saber exatamente **quantas chamadas de modelo, quantos tokens e qual o custo estimado (por fase: build, review, rework, eval/deploy)** de cada entrega — sem gastar 1 token extra de LLM raspando transcrições — toda tarefa de código segue a convenção recomendada de ancoragem de *work-item* (`ADR-026`) na `loja-pagamentos`:
 
 | Canal de Entrada | Regra de Ancoragem (`work_item`) | Exemplo Concreto na `loja-pagamentos` |
 | :--- | :--- | :--- |
@@ -579,7 +583,7 @@ Em seguida, **`@sw-coordinator` encerra (`stop`) o `kaizen-2026-12-01`** e apres
 | Sintoma | Causa Mais Provável | Ação Correta |
 | :--- | :--- | :--- |
 | **`403 Permission denied` no Vertex AI (3 projetos)** | Faltou `GOOGLE_CLOUD_QUOTA_PROJECT=<inf_proj>` (`ADR-003`) ou cota/role `vertexInferencePredict`. | Exporte `SCION_HUB_TOKEN`, rode `bootstrap-hub-project.sh apply --landing-zone ...` e confirme `SET PROJECT ENV:`. |
-| **`403` no Cloud Run / Agent Engine ao anexar SA** | Org policy `disableCrossProjectServiceAccountUsage` bloqueou SA de outro projeto. | Use `<name_prefix>-adk-runtime@<sbx>` (`ADR-013`) ou topologia de 1 projeto. |
+| **`403` no Cloud Run / Agent Engine ao anexar SA** | Org policy `disableCrossProjectServiceAccountUsage` bloqueou SA de outro projeto. | Use `<name_prefix>-adk-runtime@<sbx>` (`ADR-003`) ou topologia de 1 projeto. |
 | **`PREFLIGHT FAILED: lifecycle.never_suspend`** | Experimento desligado em Hub compartilhado (`existing_hub: true`). | Rode Phase A `platform-init` (ou passe `--allow-hub-experiment-enable` como admin do Hub). |
 | **`APPLY FAILED: Hub project slug already exists`** | Proteção contra vínculo silencioso em Hub compartilhado (`H2`). | Confirme explicitamente passando `--project <slug>` (e `--broker <id>` se houver múltiplos brokers). |
 | **`LIMITS_EXCEEDED`** | Agente bateu `default_max_turns`, `default_max_model_calls` ou `default_max_duration`. | Revise progresso com `scion look`, ajuste o teto se fizer sentido e envie `scion message <agente> "continue"`. |
@@ -588,7 +592,8 @@ Em seguida, **`@sw-coordinator` encerra (`stop`) o `kaizen-2026-12-01`** e apres
 | **`no_runtime_broker` (422)** | Reconexão temporária após restart da VM. | Aguarde 30–60 s e confira `scion runtime-broker status`. |
 | **`skill_resolution_failed`** | Skill ausente no Skill Bank ou symlink proibido. | Confira `scion skills list` e re-execute `bootstrap-hub-project.sh apply`. |
 | **Workers deletados caem em `unattributed_overhead`** | `server.hub.soft_delete_retention` não configurado no Hub (`Q02-F2`). | Rode `scion hub settings set server.hub.soft_delete_retention 168h` (ou Phase A `platform-init`). |
-| **`unit_economics` exibe `calls_only` e tokens `null`** | Harness degradou para contagem de chamadas (ex.: `agy 1.5.20`) ou modelo sem preço público GA. | Comportamento esperado e honesto (`INV-25`): use `model_calls` / `phase_calls` e nunca trate `null` como `0`. |
+| **`unit_economics` exibe `calls_only` e tokens `null`** | Harness degradou para contagem de chamadas (`WORKAROUNDS.yaml` `WK-008`: Antigravity `agy >= 1.5.20` até fix upstream) ou modelo sem preço público GA. | Comportamento esperado e honesto (`INV-25`): use `model_calls` / `phase_calls` para Antigravity (enquanto `claude-vertex` já contabiliza tokens completos) e nunca trate `null` como `0`. |
+| **`403` ou `401` em `--auth-mode iap-sa` (`enable_iap_proxy = true`)** | `hub_admin_sa_email` ausente em `server.hub.admin_emails` ou sem `roles/iam.serviceAccountTokenCreator` / `hub_admin_act_as`. | Rode `fde-factory doctor --mode post-hub --hub https://<iap-proxy>.run.app --auth-mode iap-sa` (`post_hub_iap_admin_role` valida `/api/v1/auth/me`) e reconcilie `platform-init --stage02-outputs ...` ([PLATFORM_HUB_SETUP.md](PLATFORM_HUB_SETUP.md)). |
 
 **Teardown *bottom-up* (até `$0`, `INV-16`):** confirme `git push` de todas as branches → encerre workers → `eng-manager` → `<prefix>-coordinator` → faça backup opcional (`bootstrap-hub-project.sh backup`) → destrua Stage 02 primeiro, depois Stage 01.
 
@@ -597,11 +602,11 @@ Em seguida, **`@sw-coordinator` encerra (`stop`) o `kaizen-2026-12-01`** e apres
 - **Por que USD estimado somente (`INV-25`):** toda métrica financeira nos comentários de PR (`pr_unit_economics.py`, consolidado em `scripts/lib/pr_cost_estimate.py`) e nos snapshots Kaizen usa a tabela pública atualizada (`core-gcp-fde/data/model-pricing.yaml`, com gate L0 de paridade contra `compat.yaml`). A plataforma evita alocação heurística de faturas de projetos de inferência compartilhados com cargas fora do Scion; reconciliação com USD faturado voltará quando a Vertex AI / Gemini Agent Platform oferecer atribuição nativa por principal.
 - **Corte e retorno automático de acesso:** ao declarar `limits.token_budgets` em `.factory/factory.yaml`, o Stage 03 reconcilia `llm_tokens_per_project_day` e `llm_tokens_per_project_month` no Scion Hub. Ao atingir o teto, o Scion bloqueia novos spawns (`pause_new`) ou suspende agentes ativos (`suspend_and_pause`). O acesso retorna automaticamente na virada da janela UTC (**`21:00 BRT`** do dia anterior para o teto diário; **`21:00 BRT`** do último dia do mês anterior para o mensal).
 - **Break-glass (desbloqueio imediato pelo admin):** sem esperar a virada da janela, um admin do Hub pode conceder extensão temporária via `POST /api/v1/projects/<PROJECT_UUID>/usage/budgets/<BUDGET_ID>:override` (informando `override_until`, `state_version`, `If-Match` e `reason`) ou elevar o teto no `factory.yaml` e reexecutar o Stage 03 `apply`.
-- **Roadmap longitudinal multi-fábrica (`ADR-024`):** para times que no futuro precisarem consolidar 12 meses de métricas entre várias fábricas em um data warehouse, o desenho do plano analítico BigQuery fica preservado como item de roadmap futuro em [ADR-026 §Roadmap BigQuery](adr/ADR-026-native-scion-token-budgets-and-estimated-finops.md#deferred-roadmap-bigquery-analytical-plane-adr-024) enquanto o Git permanece como único System of Record.
+- **Roadmap longitudinal multi-fábrica (BigQuery adiado):** para times que no futuro precisarem consolidar 12 meses de métricas entre várias fábricas em um data warehouse, o desenho do plano analítico BigQuery fica preservado como item de roadmap futuro em [ADR-026 §Roadmap BigQuery](adr/ADR-026-native-scion-token-budgets-and-estimated-finops.md#deferred-roadmap-bigquery-analytical-plane-adr-024) enquanto o Git permanece como único System of Record.
 
 ---
 
-# Apêndice A — Convenção dos 3 Prefixos, Glossário, Ledger `Q-01`–`Q-06` e Referências
+# Apêndice A — Convenção dos 3 Prefixos, Glossário, Ledger `Q-01`–`Q-07` e Referências
 
 Esta seção fica no final de propósito: consulte apenas quando precisar decifrar uma sigla, conferir o nome exato de um recurso ou consultar o histórico de provas reais no GCP.
 
@@ -632,9 +637,9 @@ Esta seção fica no final de propósito: consulte apenas quando precisar decifr
 | **WIF & DRS** | **WIF:** *Workload Identity Federation* (OIDC keyless no GitHub Actions). **DRS:** *Domain Restricted Sharing* (`constraints/iam.allowedPolicyMemberDomains`). |
 | **Work-Item Anchoring & PR Cost Estimate (`ADR-026`)** | Convenção que ancora entregas de código a um `work_item` (`issue-<N>`/`pr-<M>`) via `--label` no `scion start` e estima tokens e custo USD em preço público de lista por PR a 0 tokens (`public_list_estimate_not_invoice`). |
 
-### A.3 Ledger de Qualificação Live no GCP (`Q-01`–`Q-06`)
+### A.3 Ledger de Qualificação Live no GCP (`Q-01`–`Q-07`)
 
-Todas as decisões deste guia foram validadas em **6 campanhas reais** Schema v2 (**6/6 suítes `S1`–`S6` `FRESH`** em `scion v0.4.0`) sobre projetos GCP efêmeros com teardown verificado a `$0` ([HILLCLIMBING_CHARTER.md](HILLCLIMBING_CHARTER.md), [QUALIFICATION_STATUS.md](QUALIFICATION_STATUS.md); o histórico legado `HC-01`–`HC-16` permanece arquivado nas GitHub Releases `v0.8.0`):
+Todas as decisões deste guia foram validadas em **7 campanhas reais** Schema v2 (**6/6 suítes `S1`–`S6` `FRESH`** em `scion v0.4.0` GA) sobre projetos GCP efêmeros com teardown verificado a `$0` ([HILLCLIMBING_CHARTER.md](HILLCLIMBING_CHARTER.md), [QUALIFICATION_STATUS.md](QUALIFICATION_STATUS.md); o histórico legado `HC-01`–`HC-16` permanece arquivado nas GitHub Releases `v0.8.0`):
 
 | Campanha | Marco / Release | O Que Foi Provado ao Vivo |
 | :--- | :--- | :--- |
@@ -644,13 +649,14 @@ Todas as decisões deste guia foram validadas em **6 campanhas reais** Schema v2
 | **`Q-2026-12-03-04`** | **`cupim v0.8.0+q04` (L0–L3)** | Matriz completa em 2 topologias paralelas: `S1`–`S6` requalificadas com a auditoria `INV-18` corrigida, `BM-ADK-01` (Pass@1 em 1,6 min) e `BM-GENERIC-01` (Pass@1 em 14,6 min), 9 escapes corrigidos e `Q04-B-F3` (preset `cross-model` na mesma família Gemini) mapeado. |
 | **`Q-2026-12-04-05`** | **`cupim v0.8.0+q05` (ADR-025 Live)** | Prova live `cross-vendor` completa (`S1`–`S6` 6/6 `FRESH`) em 2 topologias paralelas compartilhando 1 projeto de Inferência persistente com Claude habilitado (`existing_inference_predict_role_id`): `BM-GENERIC-01` (Pass@1, 18,8 min, 8/8 mutantes mortos) e `BM-ADK-01` (Pass@1, 7,05 min, 4/4 mutantes mortos) com autores Google `gemini-4-neon-high` e revisores cegos Anthropic `claude-opus-5-5`, zero model IDs hardcoded, preflight `$0` de Claude no `doctor`, `INV-18` com `0` negações inesperadas e `Q05-F1`..`Q05-F3` corrigidos. |
 | **`Q-2026-12-04-06`** | **`cupim v0.8.0+q06` (ADR-026 Live)** | Qualificação `L2` de Token Budgets nativos do Scion e FinOps estimado (`S1` + `S6`, `6/6` `FRESH`): Stage 01 sem Billing Budget (`90` recursos, `0` diff), auto-seeding do Hub (`5 -> 13`), ciclo completo Stage 03 (`H1` fail-closed + `--allow-missing-project-limits`, `If-Match` update, limpeza declarativa `M1` para `0`, isolamento de projeto irmão `consumed=0`), prova empírica de contabilização (`consumed=43564 == summable_tokens` com cache), `doctor --mode post-hub`, `INV-18` `0` negações e escape `Q06-F1` (`claude-haiku-4-5` auxiliar) corrigido. |
+| **`Q-2026-12-08-07`** | **`entrecôte v0.10.0` (Scion v0.4.0 GA)** | Matriz completa `L3` (`S1`–`S6` **6/6 `FRESH`**) em `Scion v0.4.0` GA com Split-SA simplificado (`#41`, `7` Custom Roles, `sandboxJanitor` 10-perm delete-only) e Stage 03/`doctor` 100% headless sob Cloud Run IAP (`#53`, `--auth-mode iap-sa` via `signJwt` -> `/api/v1/auth/me` `HTTP 200` `role=admin`, `M2.6` backup/rollback `7/7` templates). Provou `BM-GENERIC-01` `cross-vendor` Pass@1 (`gemini-4-neon-high` -> `claude-opus-5-5`, `7/7` mutantes mortos, `593.960` tokens no `/usage/budgets`, `WK-008` confirmado), `S2` ADK Cloud Run + Scheduled Janitor, `S3` CES `v1beta`, `S4` Shielded GKE `1.36.4` (`4/4` WI Tentativa 1), `S5` Delta Watcher + Kaizen in-container, `S6` `16/16` GCP `403` + `2/2` container probes + `INV-18` `0` negações inesperadas e 7 escapes (`Q07-F1`–`Q07-F7`) travados com testes de regressão. |
 
 A partir do **`ADR-022`**, o ledger evoluiu para o modelo **Schema v2** com pirâmide em 4 camadas (`L0` testes de domínio + cobertura, `L1` `scripts/ci-l1-smoke.sh` para containers e `scion` CLI a `$0`, `L2` smoke GCP direcionado, `L3` matriz completa + benchmarks Phase 2 em `canaries/benchmarks/tasks.yaml`) e matriz de frescor sobre as 6 suítes permanentes **`S1`–`S6`** com estado explícito `NOT_RUN`.
 
 ### A.4 Referências Oficiais & Roadmap
 
 - **Scion `v0.4.0` (Upstream):** [Overview](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0/docs-site/src/content/docs/overview.md), [Choosing a Mode](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0/docs-site/src/content/docs/choosing-a-mode.md), [Core Concepts](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0/docs-site/src/content/docs/concepts.md), [Workspaces](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0/docs-site/src/content/docs/local/workspace.md), [Artifacts](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0/docs-site/src/content/docs/hosted/user/artifacts.md), [Messaging & Decisions](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0/docs-site/src/content/docs/hosted/user/messaging.md), [Permissions & Roles](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0/docs-site/src/content/docs/hosted/ha/permissions.md), [Custom Images](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0/docs-site/src/content/docs/local/custom-images.md), [Lifecycle & Triage](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0/docs-site/src/content/docs/local/agent-lifecycle.md) e [Coding Agent CLI](https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0/docs-site/src/content/docs/hosted/user/coding-agent-cli.md).
-- **SEP (`scion-frontiers/agent-team`):** [Repositório @ `94e4161`](https://github.com/scion-frontiers/agent-team/tree/94e41614c8a679b4e59b1967f7a5c53229506556) e [SEP `SKILL.md`](https://github.com/scion-frontiers/agent-team/blob/94e41614c8a679b4e59b1967f7a5c53229506556/skills/software-engineering-process/SKILL.md).
+- **SEP (`scion-frontiers/agent-team`):** [Repositório @ `ed3296f9`](https://github.com/scion-frontiers/agent-team/tree/ed3296f9276a2c6285b9062f4ec3f6271daff680) e [SEP `SKILL.md`](https://github.com/scion-frontiers/agent-team/blob/ed3296f9276a2c6285b9062f4ec3f6271daff680/skills/software-engineering-process/SKILL.md).
 - **ADK & `google/agents-cli`:** [google/agents-cli](https://github.com/google/agents-cli) e [ADK Docs](https://google.github.io/adk-docs/).
 - **Guias Irmãos deste Repositório:** [HANDS_ON_WALKTHROUGH.md](HANDS_ON_WALKTHROUGH.md), [PLATFORM_HUB_SETUP.md](PLATFORM_HUB_SETUP.md), [UPGRADE_AND_MAINTENANCE.md](UPGRADE_AND_MAINTENANCE.md), [CUSTOMER_LANDING_ZONE_REQUIREMENTS.md](CUSTOMER_LANDING_ZONE_REQUIREMENTS.md), [INVARIANTS.md](INVARIANTS.md), [docs/adr/README.md](adr/README.md), [deploy/ENTERPRISE_PREREQUISITES.md](../deploy/ENTERPRISE_PREREQUISITES.md) e [gcp-factory-architectures.html](gcp-factory-architectures.html).
-- **Roadmap Público (Issues Abertas):** Issue `#3` (integração opt-in do CodeMender na camada de segurança), Issue `#5` (harnesses plugáveis OpenCode/Grok), Issue `#30` (plano analítico BigQuery longitudinal diferido na Onda 1A — `ADR-026 §Deferred Roadmap`) e Issue `#41` (simplificação de Split-SA IAM com roles predefinidas em Sandboxes sem PII e consolidação de SAs invocadoras de Scheduler). *(Issues `#1`, `#2`, `#4`, `#6`, `#19`, `#22` e `#36` já entregues e validadas.)*
+- **Roadmap Público (Issues Abertas):** Issue `#3` (integração opt-in do CodeMender na camada de segurança), Issue `#5` (harnesses plugáveis OpenCode/Grok) e Issue `#30` (plano analítico BigQuery longitudinal diferido na Onda 1A — `ADR-026 §Deferred Roadmap`). *(Issues `#1`, `#2`, `#4`, `#6`, `#19`, `#22`, `#36`, `#41`, `#50` e `#53` já entregues e validadas.)*

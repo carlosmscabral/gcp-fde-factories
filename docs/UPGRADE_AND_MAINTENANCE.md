@@ -6,7 +6,7 @@ This guide defines how maintainers upgrade pinned upstream dependencies, retire 
 
 ## 1. Automated Weekly Drift Watch & `fde-factory bump`
 
-`gcp-fde-factories` forbids floating `@main`, `@HEAD`, or `:latest` references across the single root `compat.yaml`, `skills.lock`, `vendor/*/UPSTREAM_PIN.yaml`, and Terraform defaults ([INV-05](INVARIANTS.md)).
+`gcp-fde-factories` forbids floating `@main`, `@HEAD`, or `:latest` references across the single root `compat.yaml`, `skills.lock`, `vendor/*/UPSTREAM_PIN.yaml`, and Terraform defaults ([INV-01](INVARIANTS.md)).
 
 1. Run a read-only drift check from the repository root (returns exit code `0` when up to date, `1` when drift is detected):
    ```bash
@@ -43,7 +43,7 @@ Before merging a `scion` or runtime toolchain bump into `main`:
 1. Inspect the `S1`–`S6` Freshness Matrix in `docs/QUALIFICATION_STATUS.md` (or `scripts/lib/hillclimbing_matrix.py`).
 2. Execute a live ephemeral GCP qualification run (`L2` for targeted pack bumps or `L3` for `scion` bumps and release cuts) following [HILLCLIMBING_CHARTER.md](HILLCLIMBING_CHARTER.md).
 3. Verify Gate `M2.6` (`backup -> apply -> rollback` with zero lost project templates or schedules) whenever `scion` changes.
-4. Verify zero unexpected IAM denials (`scripts/audit-silent-403.py`, [INV-18](INVARIANTS.md)) and `$0` residual teardown ([INV-08](INVARIANTS.md)).
+4. Verify zero unexpected IAM denials (`scripts/audit-silent-403.py`, [INV-18](INVARIANTS.md)) and `$0` residual teardown ([INV-07](INVARIANTS.md), [INV-16](INVARIANTS.md)).
 5. Verify the cross-model premise live ([INV-24](INVARIANTS.md)). `scion usage --by agent,model --json` must show a reviewer model family that differs from the author model family for every benchmark work item.
 6. Append a validated `schema_version: "2"` entry to `docs/hillclimbing-runs.jsonl`, regenerate `docs/QUALIFICATION_STATUS.md`, update `canary:` metadata and `pack_version` in `compat.yaml`, and publish structured upgrade notes in `CHANGELOG.md` for already-deployed customer Hubs.
 

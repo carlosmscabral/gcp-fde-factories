@@ -1,4 +1,4 @@
-# `packs/adk` — ADK 2.15 + Dockerfile-First + Gemini Enterprise App Factory Pack (`v0.9.0`)
+# `packs/adk` — ADK 2.15 + Dockerfile-First + Gemini Enterprise App Factory Pack (`v0.10.0`)
 
 Reusable autonomous software factory pack for **Google Cloud Agent Development Kit (`google-adk[eval,a2a]==2.15.0`)** built around an opinionated **container-first root `Dockerfile`** deployment contract (`agents-cli deploy`), **7 vendored upstream `google/agents-cli v1.17.0` skills**, and deterministic dual export into **Gemini Enterprise (`GE App`)**.
 
@@ -11,7 +11,7 @@ Every ADK agent repository follows the native **`google-agents-cli` (`adk_python
 ```mermaid
 flowchart LR
     subgraph REPO["Customer ADK Repository (Native agents-cli + Factory Overlay)"]
-        PKG["app/ (Modular <=250L root)<br/>agent.py • config.py • prompts.py • tools.py<br/>fast_api_app.py • app_utils/"]
+        PKG["app/ (Modular package)<br/>agent.py • config.py • prompts.py • tools.py<br/>fast_api_app.py • app_utils/"]
         DF["Root Dockerfile + pyproject.toml<br/>non-root USER + uvicorn app.fast_api_app:app"]
         MAN["agents-cli-manifest.yaml<br/>+ ge_manifest.json"]
         EVALS["evals/synthetic/*.evalset.json<br/>+ tests/test_*.py"]
@@ -79,7 +79,7 @@ sequenceDiagram
 
 | Category | Count | Included Items | Context Strategy |
 | :--- | :--- | :--- | :--- |
-| **Templates (`adk-*`)** | **16** | 13 SEP roles (`scion-frontiers/agent-team@94e41614`) + `adk-deployer` + `adk-eval-tester` + `adk-kaizen-analyst` | All 16 roles strictly `<= 1,800` lines |
+| **Templates (`adk-*`)** | **16** | 13 SEP roles (`scion-frontiers/agent-team@ed3296f9`) + `adk-deployer` + `adk-eval-tester` + `adk-kaizen-analyst` | All 16 roles strictly `<= 1,800` lines |
 | **Project-Attached Skills** | **5** | `gcp-fde-guardrails`, `gcp-sandbox-contract`, `gcp-kaizen-light`, `adk-domain-guardrails`, `adk-ge-export-contract` | Attached to every role via `scion project skills add` |
 | **SEP & Kaizen Role Skills** | **6** | `software-engineering-process`, `code-review`, `artifact-durability`, `agent-state-continuity`, `release-notes-daily`, `gcp-kaizen-analyst` | Role-scoped via `skill://scion/global/<name>` |
 | **Vendored `google/agents-cli` Skills** | **7** | `google-agents-cli-workflow`, `scaffold`, `adk-code`, `eval`, `deploy`, `publish`, `observability` (Apache-2.0 `v1.17.0` @ `75e3caa3`) | Role-scoped strictly to matching roles (`architect`, `developer`, `test-engineer`, `adk-deployer`, `adk-eval-tester`) |

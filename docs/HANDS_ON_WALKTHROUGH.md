@@ -1,6 +1,6 @@
 # Guia Didático Hands-On — Fábricas Autônomas do Zero ao Teardown (`packs/gecx`, `packs/adk` e `packs/generic`)
 
-**Versão:** `v0.9.0` (`dry-aged · Q-01–Q-06`) · **Scion Pinado:** `v0.4.0`
+**Versão:** `v0.10.0` (`entrecôte · Q-01–Q-07`) · **Scion Pinado:** `v0.4.0`
 **Audiência:** FDEs e engenheiros Google Cloud executando o fluxo completo de `packs/gecx`, `packs/adk` ou `packs/generic` (`sw-*`) do zero até o teardown a `$0`, sem passos ocultos.
 
 ---
@@ -103,11 +103,11 @@ Use `/tmp/prereqs/stage01.suggested.tfvars` (ou copie [deploy/01-landing-zone/ex
 > **Seleção explícita de packs (`var.packs`, `B-8`):** em `variables.tf`, `packs` **não tem valor default** — assim projetos `adk` ou `generic` nunca herdam 110 grants CES nem APIs CES/TTS por omissão.
 
 - **`packs/gecx`:** `packs = ["gecx"]`
-- **`packs/adk`:** `packs = ["adk"]` (cria também `<name_prefix>-adk-runtime@` no Sandbox — `ADR-013`)
+- **`packs/adk`:** `packs = ["adk"]` (cria também `<name_prefix>-adk-runtime@` no Sandbox — `ADR-003`)
 - **`packs/generic` com Cloud Run Sandbox:** `packs = ["generic"]` (`iam_generic.tf`)
 - **Exceção CI-only / `deploy_target: none` sem Sandbox:** `enable_sandbox_project = false` e `packs = []` (omite SAs de Sandbox e move o staging bucket para `hub_project_id`)
 - **GitHub Actions WIF keyless:** `enable_github_wif = true` e `github_repository = "org/repo"` *(observação: no Stage 01 atual, o WIF só é provisionado quando `enable_sandbox_project = true`)*
-- **Scheduled Out-of-Band Janitor (`ADR-021`):** `enable_scheduled_janitor = true` no Stage 01 e Stage 02 `lite-vm` para varredura horária automática em Cloud Run v2 Job
+- **Scheduled Out-of-Band Janitor (`ADR-005`):** `enable_scheduled_janitor = true` no Stage 01 e Stage 02 `lite-vm` para varredura horária automática em Cloud Run v2 Job
 
 ```bash
 export GOOGLE_OAUTH_ACCESS_TOKEN="$(gcloud --configuration=<CONFIG> auth print-access-token)"
@@ -219,9 +219,11 @@ O Stage 03 segue a separação **1 Hub → N Factories** ([PLATFORM_HUB_SETUP.md
 # export GCP_IAM_DENY_UNKNOWN_POLICY=fail-closed
 
 # Phase A (1x por Hub): inicializa governanca global, Decisions/Artifacts e lifecycle
+# Com enable_iap_proxy = true, troque --hub por https://<iap-proxy>.run.app e adicione --auth-mode iap-sa (zero SSH/SCION_HUB_TOKEN).
 "/tmp/${PACK}-kit/bootstrap/bootstrap-hub-project.sh" platform-init \
   --kit "/tmp/${PACK}-kit" --hub http://127.0.0.1:8080 \
-  --landing-zone /tmp/landing-zone-outputs.json
+  --landing-zone /tmp/landing-zone-outputs.json \
+  --stage02-outputs /tmp/stage02-outputs.json
 
 # Phase B (Nx por fabrica): preflight, plan e apply do repositorio cliente
 "/tmp/${PACK}-kit/bootstrap/bootstrap-hub-project.sh" preflight \
@@ -234,11 +236,12 @@ O Stage 03 segue a separação **1 Hub → N Factories** ([PLATFORM_HUB_SETUP.md
   --kit "/tmp/${PACK}-kit" --hub http://127.0.0.1:8080 \
   --landing-zone /tmp/landing-zone-outputs.json \
   --repo /caminho/do/repo-cliente
+  # Opcional sob Cloud Run IAP: --hub https://<iap-proxy>.run.app --auth-mode iap-sa --stage02-outputs /tmp/stage02-outputs.json
   # Opcional em monorepos com multiplas fabricas: --config .factory/<prefix>/factory.yaml
 ```
 
 > [!TIP]
-> Confira o nome exato do Coordinator com `scion list` (em repos `v0.7.0+` / `v0.8.0`, o nome é `<prefix>-coordinator`, ex.: `sw-coordinator`, definido em `kaizen.coordinator_agent` de `.factory/[<prefix>/]factory.yaml`). Antes do `apply`, valide Stage 01/02 com `fde-factory doctor --mode post-hub --landing-zone /tmp/landing-zone-outputs.json --repo /caminho/do/repo-cliente --hub http://127.0.0.1:8080`.
+> Confira o nome exato do Coordinator com `scion list` (em repos `v0.7.0+`, o nome é `<prefix>-coordinator`, ex.: `sw-coordinator`, definido em `kaizen.coordinator_agent` de `.factory/[<prefix>/]factory.yaml`). Antes do `apply`, valide Stage 01/02 com `fde-factory doctor --mode post-hub --landing-zone /tmp/landing-zone-outputs.json --repo /caminho/do/repo-cliente --hub http://127.0.0.1:8080` (ou `--hub https://<iap-proxy>.run.app --auth-mode iap-sa --stage02-outputs /tmp/stage02-outputs.json`).
 
 ### Etapa G — Ciclo Split-SA de PR e Anti-Falsificação (CI Verdict Gate)
 
@@ -276,9 +279,10 @@ Ao encerrar um piloto ou laboratório efêmero, destrua sempre **de baixo para c
 scion list
 scion delete <worker-ou-coordinator> --non-interactive
 
-# 2. (Opcional) Salve backup de estado antes de destruir a infra
+# 2. (Opcional) Salve backup de estado antes de destruir a infra (use --backup-dir <dir> para caminho fixo)
 "/tmp/${PACK}-kit/bootstrap/bootstrap-hub-project.sh" backup \
-  --kit "/tmp/${PACK}-kit" --hub http://127.0.0.1:8080
+  --kit "/tmp/${PACK}-kit" --hub http://127.0.0.1:8080 \
+  --backup-dir /tmp/hub-backup
 
 # 3. Destrua Stage 02 primeiro, depois Stage 01
 export GOOGLE_OAUTH_ACCESS_TOKEN="$(gcloud --configuration=<CONFIG> auth print-access-token)"

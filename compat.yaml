@@ -3,7 +3,7 @@
 # bootstrap-hub-project.sh rejects any Hub whose scion version is not in scion.tested.
 schema_version: '1'
 pack: gecx
-pack_version: 0.9.0
+pack_version: 0.10.0
 scion:
   tested:
   - v0.4.0
@@ -49,12 +49,12 @@ models:
       large: claude-opus-5-5
       extra-large: claude-fable-5-1
 canary:
-  run_id: Q-2026-12-04-06
-  date_brt: '2026-12-04'
-  notes: Live GCP qualification Q-06 (scion v0.4.0-preview.5, ADR-026) verified S1 + S6 with 6/6 suites FRESH and $0 teardown.
+  run_id: Q-2026-12-08-07
+  date_brt: '2026-12-08'
+  notes: Live GCP L3 qualification Q-07 (entrecôte v0.10.0, Scion v0.4.0 GA) verified 6/6 S1-S6 FRESH, headless --auth-mode iap-sa, Split-SA #41, cross-vendor BM-GENERIC-01 Pass@1, WK-008 empirical check, Q07-F1..F7 fixed, and $0 teardown.
 packs:
   gecx:
-    pack_version: 0.9.0
+    pack_version: 0.10.0
     toolchain:
       cxas_scrapi:
         pip_version: 1.11.0
@@ -64,11 +64,11 @@ packs:
     images:
       gecx-runtime: us-central1-docker.pkg.dev/REPLACE_HUB_PROJECT/factory-images/gecx-runtime@sha256:730282ce9892339455780aaefb68c7d53cc9daa7bb2e9ea0d146e1626510ec1b
     canary:
-      run_id: Q-2026-12-04-05
-      date_brt: '2026-12-04'
-      notes: Live GCP qualification Q-05 verified S3 CES v1beta runSession + GOLDEN evaluationRuns, 403 boundaries, verify-verdict, Janitor 0, and $0 teardown.
+      run_id: Q-2026-12-08-07
+      date_brt: '2026-12-08'
+      notes: Live GCP qualification Q-07 (Scion v0.4.0 GA) verified S3 CES v1beta runSession + GOLDEN evaluationRuns, Zero-PII 403 boundaries, verify-verdict, Janitor 0, and $0 teardown.
   adk:
-    pack_version: 0.9.0
+    pack_version: 0.10.0
     toolchain:
       google_adk:
         pip_version: 2.15.0
@@ -83,23 +83,23 @@ packs:
     images:
       adk-runtime: us-central1-docker.pkg.dev/REPLACE_HUB_PROJECT/factory-images/adk-runtime@sha256:0000000000000000000000000000000000000000000000000000000000000000
     canary:
-      run_id: Q-2026-12-04-05
-      date_brt: '2026-12-04'
-      notes: Live GCP qualification Q-05 verified cross-vendor BM-ADK-01 Pass@1, Agent Engine remote smoke, Agent Registry, Verdict PASS, Janitor 0, and $0 teardown.
+      run_id: Q-2026-12-08-07
+      date_brt: '2026-12-08'
+      notes: Live GCP qualification Q-07 (Scion v0.4.0 GA) verified S2 simplified #41 IAM, Cloud Run remote smoke, verify-verdict, Scheduled Janitor Cloud Run Job + 10-perm delete-only sandboxJanitor (Q07-F1), and $0 teardown.
   generic:
-    pack_version: 0.9.0
+    pack_version: 0.10.0
     toolchain:
       core_base:
-        pip_version: 0.9.0
+        pip_version: 0.10.0
         repository: scion-frontiers/agent-team
         skill_commit: ed3296f9276a2c6285b9062f4ec3f6271daff680
         license: Apache-2.0
     images:
       generic-runtime: us-central1-docker.pkg.dev/REPLACE_HUB_PROJECT/factory-images/generic-runtime@sha256:0000000000000000000000000000000000000000000000000000000000000000
     canary:
-      run_id: Q-2026-12-04-06
-      date_brt: '2026-12-04'
-      notes: Live GCP qualification Q-06 verified S1 + S6 token budgets and Q-05 verified cross-vendor BM-GENERIC-01 Pass@1 with $0 teardown.
+      run_id: Q-2026-12-08-07
+      date_brt: '2026-12-08'
+      notes: Live GCP qualification Q-07 (Scion v0.4.0 GA) verified headless --auth-mode iap-sa, cross-vendor BM-GENERIC-01 Pass@1 (7/7 mutants killed), token budgets metering, WK-008 empirical check, S5 Delta Watcher/Kaizen, and $0 teardown.
   example-pack:
     pack_version: 0.1.0
     toolchain: {}
