@@ -25,6 +25,7 @@ from scripts.lib.onboard_factory_v2 import (
 from scripts.lib.onboard_git_ops import compute_unified_diffs
 from scripts.lib.onboard_security import compute_hazard_digests, detect_hooks_and_ai_divergence
 from scripts.lib.onboard_summary import build_blueprint_summary
+from scripts.lib.onboard_validator import check_monorepo_sibling_collisions
 
 START_MARKER = "<!-- gcp-fde-factory:start -->"
 END_MARKER = "<!-- gcp-fde-factory:end -->"
@@ -252,6 +253,12 @@ def emit_layer3_overlay(
         replace_existing=replace_existing,
         explicit_token_budgets=explicit_token_budgets,
     )
+    # Re-render the conventions skill from unified_cfg so Day-2 preserved absorbed_conventions stay in sync (P0-1).
+    skill_text = _render_conventions_skill(unified_cfg, skill_name=pathlib.PurePosixPath(conv_dir_rel).name)
+    skill_ver = _content_semver(skill_text)
+    for ov in unified_cfg.get("overlay_skills") or []:
+        if isinstance(ov, dict) and ov.get("dir") == conv_dir_rel:
+            ov["version"] = skill_ver
     kp_plan = plan_optional_v2_knowledge_files(
         repo,
         unified_cfg,
@@ -260,6 +267,10 @@ def emit_layer3_overlay(
         force_knowledge=force_knowledge,
     )
     cfg_rel = f"{factory_dir_rel}/factory.yaml"
+    # Fail closed in emit too if this config collides with an existing sibling (duplicate prefix or singleton intake, M-6).
+    sibling_errs = check_monorepo_sibling_collisions(repo, pending_config=(cfg_rel, unified_cfg))
+    if sibling_errs:
+        raise ValueError("Sibling factory collision detected: " + " | ".join(sibling_errs))
     writes.append((assert_no_symlink_escape(repo, repo / cfg_rel), yaml.safe_dump(unified_cfg, sort_keys=False).encode("utf-8"), cfg_rel))
     block = render_surgical_agents_block(unified_cfg, factory_dir_rel, conv_dir_rel)
 

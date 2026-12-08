@@ -2,6 +2,8 @@
 # Stage 03 Hub Bootstrap thin composition root (Contract 2: platform-init/preflight/plan/backup/apply/rollback/overlay-sync).
 # Parses CLI flags safely, normalizes paths, sources modular lib/*.sh helpers, and dispatches the requested action.
 set -euo pipefail
+# Propagate errexit into command substitutions so failed helper builds never fall through (P0-5).
+shopt -s inherit_errexit 2>/dev/null || true
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Prefer the factory virtualenv when active python3 lacks jsonschema or PyYAML for v2 factory.yaml parsing (HC16-F4).
@@ -48,6 +50,7 @@ START_COORDINATOR="auto"
 ALLOW_UNPUSHED_FACTORY="false"
 GITHUB_TOKEN_MISSING_WARNING="false"
 RESOLVED_HUB_PROJECT_ID=""
+SIBLING_ROOT_SETTINGS_IGNORED="false"
 TMP_CLEANUP_DIRS=()
 PROJ_FLAGS=()
 

@@ -32,7 +32,6 @@ CORE_SEP_ROLES: tuple[str, ...] = (
 FULL_ONLY_ROLES: tuple[tuple[str, str], ...] = (
     ("eng-manager", "Full agent-team preset: coordinates multi-stream worktrees and PR queues."),
     ("architect", "Full agent-team preset: produces design RFCs and architectural boundaries."),
-    ("kaizen-analyst", "Full agent-team preset: runs scheduled closed-loop telemetry analysis."),
     ("investigator", "Full agent-team preset: deep root-cause triage for Chunky and Large issues."),
     ("doc-writer", "Full agent-team preset: maintains repository docs and ADRs without drift."),
     ("researcher", "Full agent-team preset: bounded external research and Kaizen skill discovery."),
@@ -85,6 +84,21 @@ def normalize_overlay_role(raw_role: str, pack: str) -> str:
             return short
     return clean
 
+
+LEGACY_LEAN_KAIZEN_REASON_PREFIX = "Deferred under lean preset"
+
+
+def is_legacy_lean_kaizen_disable(entry: Any, preset: str, pack: str = "") -> bool:
+    """Detects the auto-generated v0.9.0 lean disabled_roles entry for kaizen-analyst (H-4 migration)."""
+    if preset != "lean" or not isinstance(entry, dict):
+        return False
+    role = str(entry.get("role") or "").strip()
+    prefix = PACK_PREFIXES.get(pack, pack)
+    if role != "kaizen-analyst" and (not prefix or role != f"{prefix}-kaizen-analyst"):
+        return False
+    reason = str(entry.get("reason") or "").strip()
+    return reason.startswith(LEGACY_LEAN_KAIZEN_REASON_PREFIX)
+
 PACK_DEFAULT_VERSIONS: dict[str, str] = {
     "adk": "0.9.0",
     "gecx": "0.9.0",
@@ -115,13 +129,14 @@ def default_pack_version(pack: str, repo_root: pathlib.Path | None = None) -> st
 
 ROSTER_PRESET_TRADEOFFS: dict[str, str] = {
     "lean": (
-        "Default 5-role roster (coordinator, developer, code-reviewer, security-auditor, test-engineer): "
-        "fastest Day-0 setup, lowest token burn, and ~4.4x error cap. Upgrade to 'full' on Day 2 anytime."
+        "Default lean roster (5 delivery roles: coordinator, developer, code-reviewer, security-auditor, "
+        "test-engineer, plus ephemeral daily kaizen-analyst at zero idle cost): fastest Day-0 setup, "
+        "lowest token burn, and ~4.4x error cap. Upgrade to 'full' on Day 2 anytime, or set kaizen.enabled: false to opt out."
     ),
     "full": (
         "Full scion-frontiers/agent-team SEP roster (adds eng-manager, architect, investigator, doc-writer, "
-        "kaizen-analyst, qa-tester, web-builder, researcher, release-notes): suited for complex multi-stream "
-        "projects; requires more setup/tuning time and carries higher token cost."
+        "qa-tester, web-builder, researcher, release-notes): suited for complex multi-stream projects, "
+        "needs more tuning time, and carries higher token cost."
     ),
 }
 
@@ -156,8 +171,9 @@ def propose_roles(
     track: str = "complete",
     max_wip: int = 3,
     roster_preset: str = "lean",
+    kaizen_enabled: bool = True,
 ) -> dict[str, Any]:
-    """Proposes enabled and disabled roles for either the lean (5-role) or full agent-team preset."""
+    """Proposes enabled and disabled roles for lean (5 delivery roles + ephemeral Kaizen) or full presets."""
     preset = roster_preset if roster_preset in ("lean", "full") else "lean"
     frontend = list(scan_facts.get("frontend_frameworks") or [])
     heavy_tests = list(scan_facts.get("heavy_test_binaries") or [])
@@ -176,6 +192,17 @@ def propose_roles(
     if preset == "lean":
         for role in LEAN_CORE_ROLES:
             enabled.append({"role": role, "reason": "Lean 5-role backbone (coordinator, developer, review, security, test)."})
+        # Keep ephemeral daily kaizen-analyst enabled by default in lean so daily-kaizen never targets a missing template (P0-4).
+        if kaizen_enabled:
+            enabled.append({
+                "role": "kaizen-analyst",
+                "reason": "Ephemeral scheduled daily Kaizen/FinOps analyst (zero idle cost, disable via kaizen.enabled=false).",
+            })
+        else:
+            disabled.append({
+                "role": "kaizen-analyst",
+                "reason": "Daily Kaizen schedule explicitly disabled (kaizen.enabled=false).",
+            })
         # Only attach cloud deployer/eval roles in lean mode when sandbox-direct actually deploys a cloud target.
         if deployer_role:
             if mode == "ci-only":
@@ -202,6 +229,12 @@ def propose_roles(
             })
     else:
         for role in CORE_SEP_ROLES:
+            if role == "kaizen-analyst" and not kaizen_enabled:
+                disabled.append({
+                    "role": "kaizen-analyst",
+                    "reason": "Daily Kaizen schedule explicitly disabled (kaizen.enabled=false).",
+                })
+                continue
             enabled.append({"role": role, "reason": "Core scion-frontiers/agent-team (SEP) and FDE governance backbone."})
         if frontend:
             enabled.append({"role": "web-builder", "reason": f"Detected frontend stack ({', '.join(frontend)})."})

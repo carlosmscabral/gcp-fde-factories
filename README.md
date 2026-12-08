@@ -75,7 +75,7 @@ Siga a skill core-gcp-fde/skills/factory-onboard/SKILL.md para configurar uma f�
 
 1. **Descoberta automática + Sanity Check (`< 2 s`, 0 tokens):** o agente escaneia stacks, workflows de CI, binários presentes/ausentes e arquivos de IA já existentes, exibindo o **Brownfield Discovery Sanity Check** antes de fazer qualquer pergunta.
 2. **Entrevista `/grill-me` em 2 blocos (8 perguntas):**
-   - **Bloco 1 — Product Owner (4 perguntas):** missão em 1 frase e não-objetivos, pack (`generic`/`adk`/`gecx`) e escopo (repo inteiro ou subpasta de monorepo), tamanho do time (**`lean` com 5 papéis** como padrão vs. `full` com 15–16 papéis), invariantes + tarefas Wave-1 e autonomia/intake (`factory:ready`).
+   - **Bloco 1 — Product Owner (4 perguntas):** missão em 1 frase e não-objetivos, pack (`generic`/`adk`/`gecx`) e escopo (repo inteiro ou subpasta de monorepo), tamanho do time (**`lean` com 5 papéis de entrega + `kaizen-analyst` diário efêmero a custo ocioso zero** como padrão vs. `full` com 15–16 papéis), invariantes + tarefas Wave-1 e autonomia/intake (`factory:ready`).
    - **Bloco 2 — Engenharia (4 perguntas já pré-preenchidas pelo CI):** confirmação de `build`/`lint`/`test`/`e2e`, ferramentas extras em `.factory/Dockerfile.customer`, fronteira no GCP + modelo/`thinking_level` por papel + limites de custo, e skills ativas/excluídas + revisão de hazards.
 3. **HARD GATE — Blueprint Summary & loop de ajuste livre:** antes de escrever um único byte no repositório, o agente para e mostra o **Blueprint Summary** consolidado (papéis, modelos, travas de custo, skills, arquivos a gerar e defaults da plataforma Scion). Você pode ajustar qualquer item antes de aprovar — o agente só segue após sua aprovação explícita (`confirmed_by`).
 4. **PR validado (`fail-closed`) com preview de diff:** emite um único `.factory/[<prefix>/]factory.yaml`, um bloco cirúrgico (`<= 6 KB`) em `AGENTS.md` com bridge `@AGENTS.md` em `CLAUDE.md`, exibe preview de diffs (`emit --dry-run --preview` ou TUI `factory_onboard.py wizard`), roda a validação unificada e abre o PR sem sobrescrever convenções legadas do repositório.
@@ -136,7 +136,7 @@ Depois que o PR de onboarding entra na `main` e o Coordinator sobe em standby no
 
 ## 📦 Os 3 Packs Prontos
 
-Escolha o pack durante o `/grill-me`. Todos são empacotados em **Release Kits 100% offline** (zero URIs externos, digests `@sha256:` imutáveis, teto `<= 1.800` linhas/papel) e oferecem o preset **`lean` (5 papéis padrão)** ou **`full` (15–16 papéis SEP)**:
+Escolha o pack durante o `/grill-me`. Todos são empacotados em **Release Kits 100% offline** (zero URIs externos, digests `@sha256:` imutáveis, teto `<= 1.800` linhas/papel) e oferecem o preset **`lean` (5 papéis de entrega + `kaizen-analyst` efêmero)** ou **`full` (15–16 papéis SEP)**:
 
 | Pack | Prefix | Para Que Serve | Templates / Skills | Gate & Janitor | Guia |
 | :--- | :---: | :--- | :---: | :--- | :---: |

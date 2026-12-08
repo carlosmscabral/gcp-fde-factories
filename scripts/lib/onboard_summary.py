@@ -27,6 +27,7 @@ from scripts.lib.onboard_summary_md import (
     render_scan_sanity_check_markdown,
 )
 from scripts.lib.onboard_tier_a import read_git_origin_url, scan_tier_a_signals
+from scripts.lib.onboard_validator import check_monorepo_sibling_collisions
 from scripts.lib.prereqs_renderer import build_summary_gcp_prerequisites
 
 DEFAULT_LIMITS: dict[str, Any] = dict(DEFAULT_FACTORY_LIMITS)
@@ -183,6 +184,13 @@ def build_blueprint_summary(
                             validation_warnings.append(str(msg))
             except ImportError:
                 pass
+        # Surface the same sibling collision checks in PO sign-off that emit enforces (N-6).
+        if repo_dir and repo_dir.is_dir():
+            for col_err in check_monorepo_sibling_collisions(
+                repo_dir.resolve(), pending_config=(f"{factory_dir_rel}/factory.yaml", effective)
+            ):
+                if col_err not in validation_warnings:
+                    validation_warnings.append(col_err)
 
     pack = str(effective.get("pack") or "generic")
     pack_prefix = PACK_PREFIXES.get(pack, pack)

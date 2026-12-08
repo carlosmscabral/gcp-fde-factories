@@ -300,7 +300,7 @@ def parse_hub_project(
         "token_budgets": token_budgets,
     }
 
-    from scripts.lib.onboard_roles import normalize_overlay_role, valid_roles_for_pack
+    from scripts.lib.onboard_roles import is_legacy_lean_kaizen_disable, normalize_overlay_role, valid_roles_for_pack
     valid_pack_roles = valid_roles_for_pack(pack) if pack else None
     overlays: list[dict[str, Any]] = []
     for item in raw.get("overlay_skills") or []:
@@ -363,13 +363,46 @@ def parse_hub_project(
     raw_roster = raw.get("roster") if isinstance(raw.get("roster"), dict) else {}
     preset = str(raw_roster.get("preset") or "lean")
     enabled_roles = [str(r) for r in (raw_roster.get("enabled_roles") or [])]
-    disabled_roles = [
-        str(d["role"] if isinstance(d, dict) else d)
-        for d in (raw_roster.get("disabled_roles") or [])
+    pack_prefix = {"adk": "adk", "gecx": "gecx", "generic": "sw"}.get(pack, pack)
+    raw_disabled_entries = list(raw_roster.get("disabled_roles") or [])
+    kaizen_disabled_entries = [
+        d
+        for d in raw_disabled_entries
+        if str(d["role"] if isinstance(d, dict) else d).strip()
+        in ("kaizen-analyst", f"{pack_prefix}-kaizen-analyst")
     ]
-    # Under lean preset, ALWAYS disable optional SEP roles not explicitly opted into enabled_roles (M3).
+    # Auto-migrate legacy v0.9.0 lean auto-disabled kaizen-analyst entries while failing closed on explicit disables (P0-4, H-4).
+    filtered_disabled_entries = raw_disabled_entries
+    if kaizen["enabled"] and kaizen_disabled_entries:
+        if all(is_legacy_lean_kaizen_disable(d, preset, pack) for d in kaizen_disabled_entries):
+            print(
+                f"WARNING: {cfg_path} contains a legacy v0.9.0 lean disabled_roles entry for 'kaizen-analyst' while kaizen.enabled=true. "
+                "Auto-enabling 'kaizen-analyst' so daily-kaizen stays operational. Re-run `factory_onboard.py scan --emit-draft` to clean up factory.yaml.",
+                file=sys.stderr,
+            )
+            filtered_disabled_entries = [
+                d for d in raw_disabled_entries if not is_legacy_lean_kaizen_disable(d, preset, pack)
+            ]
+        else:
+            raise ValueError(
+                f"{cfg_path}: kaizen.enabled is true while 'kaizen-analyst' is in roster.disabled_roles. "
+                "Remove 'kaizen-analyst' from roster.disabled_roles (recommended, zero idle cost) "
+                "or explicitly set kaizen.enabled: false."
+            )
+    explicit_disabled = [
+        str(d["role"] if isinstance(d, dict) else d)
+        for d in filtered_disabled_entries
+    ]
+    explicit_disabled_set = set(explicit_disabled)
+    disabled_roles = list(explicit_disabled)
+    # Under lean preset, disable optional SEP roles not in enabled_roles while keeping ephemeral
+    # kaizen-analyst active whenever kaizen.enabled is true (M3, P0-4).
     if preset == "lean":
-        disabled_roles = sorted((set(ALL_OPTIONAL_ROLES) - set(enabled_roles)) | set(disabled_roles))
+        lean_optional = set(ALL_OPTIONAL_ROLES) - ({"kaizen-analyst"} if kaizen["enabled"] else set())
+        disabled_roles = sorted((lean_optional - set(enabled_roles)) | explicit_disabled_set)
+    # Keep full preset symmetric with lean when the customer explicitly opts out via kaizen.enabled=false (L-3).
+    if not kaizen["enabled"] and "kaizen-analyst" not in enabled_roles:
+        disabled_roles = sorted(set(disabled_roles) | {"kaizen-analyst"})
     roster = {
         "preset": preset,
         "enabled_roles": enabled_roles,

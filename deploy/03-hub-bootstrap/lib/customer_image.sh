@@ -114,24 +114,22 @@ check_remote_factory_landed() {
 _build_one_customer_dockerfile() {
   # Lints, archives, builds via isolated Cloud Build, verifies binaries inside `docker build --network=none`
   # as non-root `scion` (never executing the customer image as a Cloud Build step, C1), and prints the pinned digest ref.
+  # Uses a unique immutable build tag and explicit failure checks so failed rebuilds never pin a stale digest (P0-5).
   local df_rel="$1" verify_json="$2" base_img="$3" build_project="$4" region="$5" build_ar="$6" build_sa="$7" sa_project="$8" staging_bkt="$9" image_name="${10}" base_branch="${11}"
   local df_abs="$TARGET_REPO/$df_rel"
-  [[ -f "$df_abs" ]] || { echo "APPLY FAILED: Declared Dockerfile '${df_rel}' does not exist." >&2; exit 1; }
+  [[ -f "$df_abs" ]] || { echo "APPLY FAILED: Declared Dockerfile '${df_rel}' does not exist." >&2; return 1; }
 
   echo "=== CUSTOMER DOCKERFILE LINT (4-rule fail-closed): ${df_rel} ===" >&2
-  python3 "$SCRIPT_DIR/parse_hub_project.py" \
+  if ! python3 "$SCRIPT_DIR/parse_hub_project.py" \
     --lint-dockerfile "$df_abs" \
-    --verify-binaries-json "$verify_json" >&2
-
-  if [[ "$SKIP_CUSTOMER_IMAGE_BUILD" == "true" ]]; then
-    echo "SKIP customer image build for ${df_rel} (--skip-customer-image-build set)." >&2
-    return 0
+    --verify-binaries-json "$verify_json" >&2; then
+    return 1
   fi
 
-  local tmp_ctx tmp_cb target_tag="${build_ar}/${image_name}:latest"
-  tmp_ctx="$(mktemp -d)"
-  tmp_cb="$(mktemp -d)"
-  TMP_CLEANUP_DIRS+=("$tmp_ctx" "$tmp_cb")
+  local build_tag="b-$(date -u +%Y%m%dT%H%M%SZ)-$$-${RANDOM}"
+  local tmp_ctx tmp_cb target_tag="${build_ar}/${image_name}:${build_tag}"
+  tmp_ctx="$(mktemp -d)" || return 1
+  tmp_cb="$(mktemp -d)" || { rm -rf "$tmp_ctx"; return 1; }
 
   # Archive strictly from refs/remotes/origin/<base_branch> unless --allow-unpushed-factory is set (M9).
   if [[ "$ALLOW_UNPUSHED_FACTORY" != "true" ]] \
@@ -140,16 +138,28 @@ _build_one_customer_dockerfile() {
     && [[ -n "$base_branch" ]] \
     && git -C "$TARGET_REPO" rev-parse --verify "refs/remotes/origin/${base_branch}" >/dev/null 2>&1; then
     echo "=== ARCHIVING COMMITTED CONTEXT FROM origin/${base_branch} (M9) ===" >&2
-    git -C "$TARGET_REPO" archive "refs/remotes/origin/${base_branch}" | tar -x -C "$tmp_ctx"
+    if ! (git -C "$TARGET_REPO" archive "refs/remotes/origin/${base_branch}" | tar -x -C "$tmp_ctx"); then
+      echo "APPLY FAILED: Could not archive origin/${base_branch} for ${df_rel}." >&2
+      rm -rf "$tmp_ctx" "$tmp_cb"
+      return 1
+    fi
   else
-    tar -C "$TARGET_REPO" --exclude='.git' --exclude='.scion' -cf - . | tar -x -C "$tmp_ctx"
+    if ! (tar -C "$TARGET_REPO" --exclude='.git' --exclude='.scion' -cf - . | tar -x -C "$tmp_ctx"); then
+      echo "APPLY FAILED: Could not archive local build context for ${df_rel}." >&2
+      rm -rf "$tmp_ctx" "$tmp_cb"
+      return 1
+    fi
   fi
-  [[ -f "$tmp_ctx/$df_rel" ]] || { echo "APPLY FAILED: ${df_rel} missing in archived build context." >&2; exit 1; }
+  if [[ ! -f "$tmp_ctx/$df_rel" ]]; then
+    echo "APPLY FAILED: ${df_rel} missing in archived build context." >&2
+    rm -rf "$tmp_ctx" "$tmp_cb"
+    return 1
+  fi
 
   # Build a network-isolated verification Dockerfile (USER scion, C1) plus a metadata-only Scion PID 1
   # wrapper (.scion-runtime.Dockerfile) restoring USER root so sciontool init remaps SCION_HOST_UID/GID
   # on /workspace and /home/scion before dropping privileges to scion (HC15-F2, matches stage-release-kit.sh).
-  python3 - "$tmp_cb/cloudbuild.yaml" "$tmp_ctx/.scion-verify.Dockerfile" "$tmp_ctx/.scion-runtime.Dockerfile" "$df_rel" "$base_img" "$target_tag" "$verify_json" <<'PYEOF'
+  if ! python3 - "$tmp_cb/cloudbuild.yaml" "$tmp_ctx/.scion-verify.Dockerfile" "$tmp_ctx/.scion-runtime.Dockerfile" "$df_rel" "$base_img" "$target_tag" "$verify_json" <<'PYEOF'
 import json, pathlib, re, shlex, sys, yaml
 
 cb_path, verify_df_path, runtime_df_path, df_rel, base_img, target_tag, verify_raw = sys.argv[1:8]
@@ -197,24 +207,40 @@ cb = {
 }
 pathlib.Path(cb_path).write_text(yaml.safe_dump(cb, sort_keys=False), encoding="utf-8")
 PYEOF
+  then
+    rm -rf "$tmp_ctx" "$tmp_cb"
+    return 1
+  fi
 
   local gcloud_flags=()
   if [[ -n "$GCLOUD_CONFIG" ]]; then
     gcloud_flags+=(--configuration="$GCLOUD_CONFIG")
   fi
   echo "=== CUSTOMER DOCKERFILE BUILD + ISOLATED VERIFY_BINARIES: ${df_rel} -> ${target_tag} (project=${build_project}, sa=${build_sa}) ===" >&2
-  gcloud "${gcloud_flags[@]}" builds submit "$tmp_ctx" \
+  if ! gcloud "${gcloud_flags[@]}" builds submit "$tmp_ctx" \
     --project="$build_project" \
     --region="$region" \
     --config="$tmp_cb/cloudbuild.yaml" \
     --service-account="projects/${sa_project}/serviceAccounts/${build_sa}" \
     --gcs-source-staging-dir="gs://${staging_bkt}/customer-images/${image_name}" \
-    --quiet >&2
+    --quiet >&2; then
+    echo "APPLY FAILED: Customer Dockerfile Cloud Build failed for ${df_rel} (${target_tag})." >&2
+    rm -rf "$tmp_ctx" "$tmp_cb"
+    return 1
+  fi
 
-  local digest
-  digest="$(gcloud "${gcloud_flags[@]}" artifacts docker images describe "$target_tag" \
-    --project="$build_project" --format='value(image_summary.digest)')"
-  [[ "$digest" == sha256:* ]] || { echo "APPLY FAILED: Could not resolve @sha256 digest for ${target_tag}." >&2; exit 1; }
+  local digest=""
+  if ! digest="$(gcloud "${gcloud_flags[@]}" artifacts docker images describe "$target_tag" \
+    --project="$build_project" --format='value(image_summary.digest)')"; then
+    echo "APPLY FAILED: Could not describe built customer image ${target_tag}." >&2
+    rm -rf "$tmp_ctx" "$tmp_cb"
+    return 1
+  fi
+  rm -rf "$tmp_ctx" "$tmp_cb"
+  if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+    echo "APPLY FAILED: Could not resolve @sha256 digest for ${target_tag} (got '${digest:-empty}')." >&2
+    return 1
+  fi
   printf '%s' "${build_ar}/${image_name}@${digest}"
 }
 
@@ -295,13 +321,13 @@ build_and_pin_customer_dockerfile() {
   img_slug="${cfg_slug}${mono_prefix:+-$mono_prefix}${origin_hash:+-$origin_hash}"
 
   if [[ -n "$df_rel" ]]; then
-    HARNESS_IMAGE_ANTIGRAVITY="$(_build_one_customer_dockerfile "$df_rel" "$verify_json" "$base_img" "$build_project" "$region" "$build_ar" "$build_sa" "$sa_project" "$staging_bkt" "${img_slug}-antigravity" "$base_branch")"
+    HARNESS_IMAGE_ANTIGRAVITY="$(_build_one_customer_dockerfile "$df_rel" "$verify_json" "$base_img" "$build_project" "$region" "$build_ar" "$build_sa" "$sa_project" "$staging_bkt" "${img_slug}-antigravity" "$base_branch")" || exit 1
     echo "PINNED CUSTOMER RUNTIME IMAGE: ${HARNESS_IMAGE_ANTIGRAVITY}"
   fi
   if [[ -n "$tester_df_rel" ]]; then
     # Chain the tester image onto the built core customer runtime when present so core tools are inherited.
     local tester_base_img="${HARNESS_IMAGE_ANTIGRAVITY:-$base_img}"
-    HARNESS_IMAGE_TESTER="$(_build_one_customer_dockerfile "$tester_df_rel" "$tester_verify_json" "$tester_base_img" "$build_project" "$region" "$build_ar" "$build_sa" "$sa_project" "$staging_bkt" "${img_slug}-tester-antigravity" "$base_branch")"
+    HARNESS_IMAGE_TESTER="$(_build_one_customer_dockerfile "$tester_df_rel" "$tester_verify_json" "$tester_base_img" "$build_project" "$region" "$build_ar" "$build_sa" "$sa_project" "$staging_bkt" "${img_slug}-tester-antigravity" "$base_branch")" || exit 1
     echo "PINNED CUSTOMER TESTER IMAGE: ${HARNESS_IMAGE_TESTER}"
   fi
 }

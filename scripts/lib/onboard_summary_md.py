@@ -192,6 +192,10 @@ def render_blueprint_markdown(summary: dict[str, Any]) -> str:
         lines.append(
             f"- **External Delta Watcher:** `enabled=true` | provider {_md_code(intake.get('provider'))} | label {_md_code(intake.get('release_label'))} | cap {_md_code(intake.get('max_concurrent_issues'))} | cron {_md_code(intake.get('cadence_cron'))}"
         )
+        if ident.get("existing_hub") or bf.get("monorepo_detected"):
+            lines.append(
+                "- **Delta Watcher Singleton Limit:** Stage 02 deploys one External Delta Watcher per Hub deployment. Keep `intake.enabled=true` on at most one factory per Hub and trigger sibling factories via Scion Hub Chat."
+            )
     else:
         lines.append("- **External Delta Watcher:** `enabled=false` (manual trigger via Scion Hub Chat)")
 

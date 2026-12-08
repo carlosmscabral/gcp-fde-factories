@@ -660,3 +660,436 @@ def test_dogfood_greenfield_scan_emit_routing_and_overlay_role_parity(tmp_path: 
         assert "web.decisions" in delta
         assert "overriding upstream" in delta
         assert "harness_config" in delta
+
+
+@pytest.mark.regression("DOGFOOD-P0-1")
+def test_p0_1_day2_scan_emit_draft_seeds_existing_and_guards_slug_and_intent(tmp_path: pathlib.Path) -> None:
+    """Locks P0-1: Day-2 scan --emit-draft seeds existing config and merge guards slug and non-empty Day-2 intent."""
+    repo = tmp_path / "dir-basename-repo"
+    repo.mkdir()
+    (repo / "pyproject.toml").write_text('[project]\nname = "billing"\n', encoding="utf-8")
+    (repo / "README.md").write_text("# Billing\n", encoding="utf-8")
+
+    # Day-0 emit with custom slug, full roster, invariants, waves, and absorbed conventions.
+    scan0 = scan_repository_facts(repo, pack="generic", roster_preset="full")
+    draft0 = build_draft_profile(scan0, pack="generic", roster_preset="full", schema_version="2")
+    draft0.update({
+        "slug": "custom-payments-slug",
+        "confirmed_by": "Ana Silva <ana@example.com>",
+        "deploy_target": "none",
+        "mission": "Deliver verified payment ledger endpoints without touching ERP tables.",
+        "non_goals": ["Never run schema migrations outside CI."],
+        "invariants": ["Every ledger mutation requires an idempotency key."],
+        "requirements": [{"id": "REQ-001", "summary": "Idempotent charge endpoint.", "acceptance_criteria": ["Duplicate key returns 200 without double charge."]}],
+        "waves": [{"id": "W1-01", "title": "Add idempotency guard", "req_ids": ["REQ-001"], "size": "small"}],
+        "absorbed_conventions": ["Keep ruff line-length at 100."],
+        "commands": {"build": "", "lint": "ruff check .", "test": "pytest -q", "e2e": ""},
+        "missing_binaries": [],
+        "heavy_test_binaries": [],
+    })
+    emit_layer3_overlay(repo, draft0, PINNED_IMG, PROFILE_SCHEMA)
+
+    # Day-2 scan --emit-draft automatically seeds from root .factory/factory.yaml.
+    seeded_path = tmp_path / "day2-draft.yaml"
+    res = subprocess.run(
+        [sys.executable, str(ONBOARD_CLI), "scan", "--repo", str(repo), "--emit-draft", str(seeded_path)],
+        capture_output=True, text=True, check=False,
+    )
+    assert res.returncode == 0, res.stderr
+    scan_out = json.loads(res.stdout)
+    assert scan_out["seeded_from_existing_config"] == ".factory/factory.yaml"
+    seeded = yaml.safe_load(seeded_path.read_text(encoding="utf-8"))
+    assert seeded["slug"] == "custom-payments-slug"
+    assert seeded["mission"] == draft0["mission"]
+    assert seeded["invariants"] == draft0["invariants"]
+    assert seeded["waves"] == draft0["waves"]
+    assert seeded["roster"]["preset"] == "full"
+    assert seeded["confirmed_by"] == "Ana Silva <ana@example.com>"
+
+    # Defense-in-depth: an unseeded draft with a mismatched slug fails closed in emit and warns in summary.
+    bad_slug_draft = build_draft_profile(scan0, pack="generic", roster_preset="lean", schema_version="2")
+    bad_slug_draft.update({
+        "slug": "dir-basename-repo",
+        "confirmed_by": "Ana Silva <ana@example.com>",
+        "deploy_target": "none",
+        "mission": "Accidental overwrite",
+        "commands": {"build": "", "lint": "ruff check .", "test": "pytest -q", "e2e": ""},
+        "missing_binaries": [],
+        "heavy_test_binaries": [],
+    })
+    sum_bad = build_blueprint_summary(bad_slug_draft, repo_dir=repo)
+    assert any("slug mismatch" in w for w in sum_bad["validation_warnings"])
+    assert sum_bad["identity"]["slug"] == "custom-payments-slug"
+    with pytest.raises(ValueError, match="slug mismatch"):
+        emit_layer3_overlay(repo, bad_slug_draft, PINNED_IMG, PROFILE_SCHEMA)
+
+    # Defense-in-depth: summary preserves Day-2 mission/confirmed_by when a draft leaves them blank.
+    blank_scalar_draft = {**bad_slug_draft, "slug": "custom-payments-slug", "mission": "", "confirmed_by": ""}
+    sum_preserved = build_blueprint_summary(blank_scalar_draft, repo_dir=repo)
+    assert sum_preserved["identity"]["mission"] == draft0["mission"]
+    assert sum_preserved["identity"]["confirmed_by"] == "Ana Silva <ana@example.com>"
+
+    # Defense-in-depth: an unseeded draft with matching slug and empty Day-2 lists preserves existing PO intent,
+    # operational scalars (mode, autonomy, roster, intake, commands), and SKILL.md (P0-1, H-2).
+    # First upgrade Day-0 to shared-Hub, ci-only, standard autonomy, and intake enabled to test H-2 guards.
+    draft0_ops = {
+        **draft0,
+        "existing_hub": True,
+        "mode": "ci-only",
+        "autonomy": "standard",
+        "intake": {**draft0["intake"], "enabled": True},
+        "commands": {"build": "python3 -m build", "lint": "ruff check .", "test": "pytest -q", "e2e": "pytest tests/e2e"},
+    }
+    emit_layer3_overlay(repo, draft0_ops, PINNED_IMG, PROFILE_SCHEMA, replace_existing=True)
+
+    # Flipping existing_hub true -> false on an unseeded draft fails closed (protects H4 shared Hub globals).
+    flip_hub_draft = {**bad_slug_draft, "slug": "custom-payments-slug", "existing_hub": False}
+    with pytest.raises(ValueError, match="existing_hub mismatch"):
+        emit_layer3_overlay(repo, flip_hub_draft, PINNED_IMG, PROFILE_SCHEMA)
+
+    # Matching slug + existing_hub=true but unseeded default mode/autonomy/roster/intake/commands/empty lists preserves Day-2 values.
+    unseeded_same_slug = {
+        **bad_slug_draft,
+        "slug": "custom-payments-slug",
+        "existing_hub": True,
+        "mode": "sandbox-direct",
+        "autonomy": "supervised",
+        "mission": draft0["mission"],
+        "non_goals": [],
+        "invariants": [],
+        "waves": [],
+        "absorbed_conventions": [],
+        "intake": {**bad_slug_draft["intake"], "enabled": False},
+        "commands": {"build": "", "lint": "ruff check .", "test": "pytest -v -m scan-default", "e2e": ""},
+    }
+    emit_layer3_overlay(repo, unseeded_same_slug, PINNED_IMG, PROFILE_SCHEMA)
+    after = yaml.safe_load((repo / ".factory" / "factory.yaml").read_text(encoding="utf-8"))
+    assert after["existing_hub"] is True
+    assert after["mode"] == "ci-only"
+    assert after["autonomy"] == "standard"
+    assert after["roster"]["preset"] == "full"
+    assert after["intake"]["enabled"] is True
+    assert after["commands"]["build"] == "python3 -m build"
+    assert after["commands"]["test"] == "pytest -q"
+    assert after["commands"]["e2e"] == "pytest tests/e2e"
+    assert after["mission"] == draft0["mission"]
+    assert after["invariants"] == draft0["invariants"]
+    assert after["waves"] == draft0["waves"]
+    assert after["non_goals"] == draft0["non_goals"]
+    assert after["absorbed_conventions"] == draft0["absorbed_conventions"]
+    assert "x_seeded_from" not in after
+    conv_skill = (repo / "skills" / "custom-payments-slug-repo-conventions" / "SKILL.md").read_text(encoding="utf-8")
+    assert "Keep ruff line-length at 100." in conv_skill
+
+    # Seeded Day-2 draft honors intentional edits BACK to defaults (autonomy, mode, intake, kaizen, roster) without --replace-existing (N-1).
+    seeded_edit_path = tmp_path / "seeded-edit.yaml"
+    r_seed2 = subprocess.run(
+        [sys.executable, str(ONBOARD_CLI), "scan", "--repo", str(repo), "--roster-preset", "lean", "--emit-draft", str(seeded_edit_path)],
+        capture_output=True, text=True, check=False,
+    )
+    assert r_seed2.returncode == 0, r_seed2.stderr
+    seeded_edit = yaml.safe_load(seeded_edit_path.read_text(encoding="utf-8"))
+    assert seeded_edit.get("x_seeded_from", "").startswith(".factory/factory.yaml@sha256:")
+    seeded_edit["autonomy"] = "supervised"
+    seeded_edit["mode"] = "sandbox-direct"
+    seeded_edit["intake"]["enabled"] = False
+    seeded_edit["kaizen"]["enabled"] = False
+    emit_layer3_overlay(repo, seeded_edit, PINNED_IMG, PROFILE_SCHEMA)
+    after_edit = yaml.safe_load((repo / ".factory" / "factory.yaml").read_text(encoding="utf-8"))
+    assert "x_seeded_from" not in after_edit
+    assert after_edit["autonomy"] == "supervised"
+    assert after_edit["mode"] == "sandbox-direct"
+    assert after_edit["intake"]["enabled"] is False
+    assert after_edit["kaizen"]["enabled"] is False
+    assert after_edit["roster"]["preset"] == "lean"
+
+    # Re-enabling kaizen.enabled (false -> true) on a seeded Day-2 draft is also honored verbatim (N-1 / R5).
+    seeded_re_kz_path = tmp_path / "seeded-re-kz.yaml"
+    subprocess.run(
+        [sys.executable, str(ONBOARD_CLI), "scan", "--repo", str(repo), "--emit-draft", str(seeded_re_kz_path)],
+        capture_output=True, text=True, check=True,
+    )
+    seeded_re_kz = yaml.safe_load(seeded_re_kz_path.read_text(encoding="utf-8"))
+    seeded_re_kz["kaizen"]["enabled"] = True
+    emit_layer3_overlay(repo, seeded_re_kz, PINNED_IMG, PROFILE_SCHEMA)
+    assert yaml.safe_load((repo / ".factory" / "factory.yaml").read_text(encoding="utf-8"))["kaizen"]["enabled"] is True
+
+    # Restore full roster for the wizard Day-2 test below.
+    emit_layer3_overlay(repo, draft0_ops, PINNED_IMG, PROFILE_SCHEMA, replace_existing=True)
+
+    # Day-2 wizard with auto_yes=True preserves full roster and custom mission instead of downgrading to lean (H-1).
+    from scripts.lib.onboard_tui import run_onboarding_wizard
+
+    wiz_out = run_onboarding_wizard(
+        repo,
+        auto_yes=True,
+        confirmed_by="Ana Silva <ana@example.com>",
+        schema_path=PROFILE_SCHEMA,
+        output_fn=lambda _m: None,
+    )
+    assert wiz_out["status"] == "applied"
+    after_wiz = yaml.safe_load((repo / ".factory" / "factory.yaml").read_text(encoding="utf-8"))
+    assert after_wiz["roster"]["preset"] == "full"
+    assert after_wiz["mission"] == draft0["mission"]
+
+    # Explicit non-v2 --config on scan --emit-draft fails closed instead of silently ignoring (M-5).
+    bad_v1 = repo / ".factory" / "legacy.yaml"
+    bad_v1.write_text("schema_version: '1'\nslug: old\n", encoding="utf-8")
+    r_bad_cfg = subprocess.run(
+        [sys.executable, str(ONBOARD_CLI), "scan", "--repo", str(repo), "--config", ".factory/legacy.yaml", "--emit-draft", str(tmp_path / "bad.yaml")],
+        capture_output=True, text=True, check=False,
+    )
+    assert r_bad_cfg.returncode != 0
+    assert "schema_version '2'" in (r_bad_cfg.stdout + r_bad_cfg.stderr)
+    bad_v1.unlink()
+
+    # Monorepo scan --emit-draft never guesses a sibling without --config, and seeds explicitly when --config is set.
+    mono = tmp_path / "mono-seed"
+    (mono / "apps" / "api").mkdir(parents=True)
+    (mono / "pnpm-workspace.yaml").write_text("packages:\n  - 'apps/*'\n", encoding="utf-8")
+    (mono / "apps" / "api" / "pyproject.toml").write_text('[project]\nname = "api"\n', encoding="utf-8")
+    m_scan = scan_repository_facts(mono, pack="generic", roster_preset="lean")
+    m_api = build_draft_profile(m_scan, pack="generic", roster_preset="lean", schema_version="2")
+    m_api.update({
+        "slug": "mono-api",
+        "confirmed_by": "Ana Silva",
+        "deploy_target": "none",
+        "mission": "Own the API slice.",
+        "monorepo": {"enabled": True, "tool": "pnpm-workspace", "subdir": "apps/api", "agent_prefix": "api"},
+        "commands": {"build": "", "lint": "ruff check .", "test": "pytest -q", "e2e": ""},
+        "missing_binaries": [],
+        "heavy_test_binaries": [],
+    })
+    emit_layer3_overlay(mono, m_api, PINNED_IMG, PROFILE_SCHEMA)
+
+    fresh_sibling = tmp_path / "mono-new-sibling.yaml"
+    r_no_cfg = subprocess.run(
+        [sys.executable, str(ONBOARD_CLI), "scan", "--repo", str(mono), "--emit-draft", str(fresh_sibling)],
+        capture_output=True, text=True, check=False,
+    )
+    assert r_no_cfg.returncode == 0, r_no_cfg.stderr
+    assert "seeded_from_existing_config" not in json.loads(r_no_cfg.stdout)
+
+    seeded_sibling = tmp_path / "mono-seeded-api.yaml"
+    r_with_cfg = subprocess.run(
+        [
+            sys.executable, str(ONBOARD_CLI), "scan", "--repo", str(mono),
+            "--config", ".factory/api/factory.yaml", "--emit-draft", str(seeded_sibling),
+        ],
+        capture_output=True, text=True, check=False,
+    )
+    assert r_with_cfg.returncode == 0, r_with_cfg.stderr
+    assert json.loads(r_with_cfg.stdout)["seeded_from_existing_config"] == ".factory/api/factory.yaml"
+    assert yaml.safe_load(seeded_sibling.read_text(encoding="utf-8"))["slug"] == "mono-api"
+
+
+@pytest.mark.regression("DOGFOOD-P0-3")
+def test_p0_3_singleton_delta_watcher_guard_in_validate_doctor_and_summary(tmp_path: pathlib.Path) -> None:
+    """Locks P0-3: validate and doctor --mode delta enforce the singleton Stage 02 Delta Watcher limit."""
+    from scripts.lib.doctor_delta import compute_shared_hub_delta
+
+    repo = tmp_path / "mono-intake"
+    (repo / "services" / "pay").mkdir(parents=True)
+    (repo / "apps" / "web").mkdir(parents=True)
+    (repo / "pnpm-workspace.yaml").write_text("packages:\n  - 'apps/*'\n", encoding="utf-8")
+    (repo / "services" / "pay" / "pyproject.toml").write_text('[project]\nname = "pay"\n', encoding="utf-8")
+    (repo / "apps" / "web" / "package.json").write_text('{"name":"web","scripts":{"test":"vitest"}}\n', encoding="utf-8")
+
+    scan = scan_repository_facts(repo, pack="generic", roster_preset="lean")
+    pay = build_draft_profile(scan, pack="generic", roster_preset="lean", schema_version="2")
+    pay.update({
+        "slug": "mono-pay",
+        "confirmed_by": "Ana Silva",
+        "existing_hub": True,
+        "deploy_target": "none",
+        "mission": "Serve payment APIs.",
+        "monorepo": {"enabled": True, "tool": "pnpm-workspace", "subdir": "services/pay", "agent_prefix": "pay"},
+        "commands": {"build": "", "lint": "ruff check .", "test": "pytest -q", "e2e": ""},
+        "intake": {**pay["intake"], "enabled": True, "provider": "github"},
+        "missing_binaries": [],
+        "heavy_test_binaries": [],
+    })
+    emit_layer3_overlay(repo, pay, PINNED_IMG, PROFILE_SCHEMA)
+
+    web = build_draft_profile(scan, pack="generic", roster_preset="lean", schema_version="2")
+    web.update({
+        "slug": "mono-web",
+        "confirmed_by": "Ana Silva",
+        "existing_hub": True,
+        "deploy_target": "none",
+        "mission": "Render payment portal.",
+        "monorepo": {"enabled": True, "tool": "pnpm-workspace", "subdir": "apps/web", "agent_prefix": "web"},
+        "commands": {"build": "", "lint": "echo ok", "test": "echo ok", "e2e": ""},
+        "intake": {**web["intake"], "enabled": True, "provider": "github"},
+        "missing_binaries": [],
+        "heavy_test_binaries": [],
+    })
+    # emit itself fails closed when a second sibling enables intake.enabled=true (M-6).
+    with pytest.raises(ValueError, match="Multiple factories enable intake.enabled=true"):
+        emit_layer3_overlay(repo, web, PINNED_IMG, PROFILE_SCHEMA)
+
+    # Emit web cleanly with intake=false, then simulate a manual edit flipping intake=true to verify validate().
+    web_off = {**web, "intake": {**web["intake"], "enabled": False}}
+    emit_layer3_overlay(repo, web_off, PINNED_IMG, PROFILE_SCHEMA)
+    web_cfg_path = repo / ".factory" / "web" / "factory.yaml"
+    web_on_disk = yaml.safe_load(web_cfg_path.read_text(encoding="utf-8"))
+    web_on_disk["intake"]["enabled"] = True
+    web_cfg_path.write_text(yaml.safe_dump(web_on_disk, sort_keys=False), encoding="utf-8")
+
+    # Two intake-enabled sibling factories must fail closed in validate.
+    v_fail = validate_factory_repo(repo)
+    assert v_fail["ok"] is False
+    assert any("Multiple factories enable intake.enabled=true" in e for e in v_fail["errors"])
+
+    # doctor --mode delta reports both sibling intake collision and shared-Hub singleton warning.
+    lz = {
+        "hub_project_id": {"value": "shared-hub"},
+        "inference_project_id": {"value": "shared-inf"},
+        "delta_watcher_sa_email": {"value": "dw@shared-hub.iam.gserviceaccount.com"},
+    }
+    delta = compute_shared_hub_delta(
+        REPO_ROOT,
+        lz,
+        web,
+        target_repo=repo,
+        profile_path=repo / ".factory" / "web" / "factory.yaml",
+    )
+    assert delta["has_delta"] is True
+    assert any("intake.enabled=true collides with sibling" in c for c in delta["collisions"])
+    assert any(c["name"] == "delta_external_watcher_singleton" and c["status"] == "warn" for c in delta["checks"])
+
+    # Blueprint Summary surfaces both the singleton constraint and the sibling collision before emit (N-6).
+    sum_web = build_blueprint_summary(web, repo_dir=repo)
+    assert any("Multiple factories enable intake.enabled=true" in w for w in sum_web["validation_warnings"])
+    md = render_blueprint_markdown(sum_web)
+    assert "Delta Watcher Singleton Limit" in md
+
+    # Disabling intake on the second sibling via a seeded Day-2 draft resolves the collision without --replace-existing (N-2).
+    seeded_web_path = tmp_path / "seeded-web.yaml"
+    r_sw = subprocess.run(
+        [sys.executable, str(ONBOARD_CLI), "scan", "--repo", str(repo), "--config", ".factory/web/factory.yaml", "--emit-draft", str(seeded_web_path)],
+        capture_output=True, text=True, check=False,
+    )
+    assert r_sw.returncode == 0, r_sw.stderr
+    seeded_web = yaml.safe_load(seeded_web_path.read_text(encoding="utf-8"))
+    seeded_web["intake"]["enabled"] = False
+    emit_layer3_overlay(repo, seeded_web, PINNED_IMG, PROFILE_SCHEMA)
+    v_ok = validate_factory_repo(repo)
+    assert v_ok["ok"] is True, v_ok
+
+    # Day-2 doctor --mode delta for pay with a temp draft (profile_path=None) must NOT false-collide with itself (M-6).
+    delta_day2_pay = compute_shared_hub_delta(REPO_ROOT, lz, pay, target_repo=repo, profile_path=None)
+    assert delta_day2_pay["collisions"] == []
+
+
+@pytest.mark.regression("DOGFOOD-P0-4")
+def test_p0_4_lean_enables_ephemeral_kaizen_by_default_with_explicit_opt_out_and_fail_closed(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Locks P0-4: lean enables ephemeral kaizen-analyst by default, allows explicit opt-out, and fails closed on contradiction."""
+    import importlib.util
+
+    repo = tmp_path / "lean-kaizen-app"
+    repo.mkdir()
+    (repo / "pyproject.toml").write_text('[project]\nname = "lean-kaizen"\n', encoding="utf-8")
+
+    scan = scan_repository_facts(repo, pack="generic", roster_preset="lean")
+    lean_enabled = {r["role"] for r in scan["proposed_roles"]["enabled_roles"]}
+    lean_disabled = {r["role"] for r in scan["proposed_roles"]["disabled_roles"]}
+    assert "kaizen-analyst" in lean_enabled
+    assert "kaizen-analyst" not in lean_disabled
+
+    draft = build_draft_profile(scan, pack="generic", roster_preset="lean", schema_version="2")
+    assert draft["kaizen"]["enabled"] is True
+    assert "kaizen-analyst" in draft["roster"]["enabled_roles"]
+    assert all(
+        (d["role"] if isinstance(d, dict) else d) != "kaizen-analyst"
+        for d in draft["roster"]["disabled_roles"]
+    )
+    draft.update({
+        "confirmed_by": "Ana Silva",
+        "deploy_target": "none",
+        "mission": "Deliver verified API endpoints with daily Kaizen telemetry.",
+        "commands": {"build": "", "lint": "ruff check .", "test": "pytest -q", "e2e": ""},
+        "missing_binaries": [],
+        "heavy_test_binaries": [],
+    })
+    md = render_blueprint_markdown(build_blueprint_summary(draft, repo_dir=repo))
+    assert "`sw-kaizen-analyst`" in md
+
+    emit_layer3_overlay(repo, draft, PINNED_IMG, PROFILE_SCHEMA)
+    assert validate_factory_repo(repo)["ok"] is True
+
+    spec = importlib.util.spec_from_file_location(
+        "parse_hub_project_p04",
+        REPO_ROOT / "deploy" / "03-hub-bootstrap" / "parse_hub_project.py",
+    )
+    assert spec and spec.loader
+    parser_mod = importlib.util.module_from_spec(spec)
+    sys.modules["parse_hub_project_p04"] = parser_mod
+    spec.loader.exec_module(parser_mod)
+
+    parsed_on = parser_mod.parse_hub_project(repo, expected_pack="generic")
+    assert parsed_on["kaizen"]["enabled"] is True
+    assert "kaizen-analyst" not in parsed_on["roster"]["disabled_roles"]
+
+    # Contradiction (kaizen.enabled=true + kaizen-analyst in disabled_roles) fails closed in validate and Stage 03 parser.
+    cfg_path = repo / ".factory" / "factory.yaml"
+    broken_cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+    broken_cfg["roster"]["enabled_roles"] = [r for r in broken_cfg["roster"]["enabled_roles"] if r != "kaizen-analyst"]
+    broken_cfg["roster"]["disabled_roles"].append({"role": "kaizen-analyst", "reason": "Manually disabled"})
+    cfg_path.write_text(yaml.safe_dump(broken_cfg, sort_keys=False), encoding="utf-8")
+
+    v_broken = validate_factory_repo(repo)
+    assert v_broken["ok"] is False
+    assert any("kaizen.enabled is true while 'kaizen-analyst'" in e for e in v_broken["errors"])
+    with pytest.raises(ValueError, match="kaizen.enabled is true while 'kaizen-analyst'"):
+        parser_mod.parse_hub_project(repo, expected_pack="generic")
+
+    # Explicit customer opt-out (kaizen.enabled=false) validates cleanly and disables kaizen-analyst in Stage 03.
+    opt_out_cfg = {**broken_cfg, "kaizen": {**broken_cfg["kaizen"], "enabled": False}}
+    cfg_path.write_text(yaml.safe_dump(opt_out_cfg, sort_keys=False), encoding="utf-8")
+    assert validate_factory_repo(repo)["ok"] is True
+    parsed_off = parser_mod.parse_hub_project(repo, expected_pack="generic")
+    assert parsed_off["kaizen"]["enabled"] is False
+    assert "kaizen-analyst" in parsed_off["roster"]["disabled_roles"]
+
+    # Legacy v0.9.0 lean fixture (auto-deferred kaizen-analyst with kaizen.enabled=true) warns rather than breaking,
+    # auto-enables kaizen-analyst in Stage 03, and self-heals on Day-2 scan --emit-draft (H-4).
+    legacy_v090 = {
+        **broken_cfg,
+        "kaizen": {**broken_cfg["kaizen"], "enabled": True},
+        "roster": {
+            **broken_cfg["roster"],
+            "preset": "lean",
+            "disabled_roles": [
+                {"role": "kaizen-analyst", "reason": "Deferred under lean preset (enable via roster.preset: full when project complexity warrants)."},
+            ],
+        },
+    }
+    cfg_path.write_text(yaml.safe_dump(legacy_v090, sort_keys=False), encoding="utf-8")
+    v_legacy = validate_factory_repo(repo)
+    assert v_legacy["ok"] is True, v_legacy
+    assert any("Legacy v0.9.0 lean config" in w for w in v_legacy["warnings"])
+    parsed_legacy = parser_mod.parse_hub_project(repo, expected_pack="generic")
+    assert "kaizen-analyst" not in parsed_legacy["roster"]["disabled_roles"]
+    healed_draft = tmp_path / "healed-v090.yaml"
+    r_heal = subprocess.run(
+        [sys.executable, str(ONBOARD_CLI), "scan", "--repo", str(repo), "--emit-draft", str(healed_draft)],
+        capture_output=True, text=True, check=False,
+    )
+    assert r_heal.returncode == 0, r_heal.stderr
+    healed = yaml.safe_load(healed_draft.read_text(encoding="utf-8"))
+    assert "kaizen-analyst" in healed["roster"]["enabled_roles"]
+    assert all((d["role"] if isinstance(d, dict) else d) != "kaizen-analyst" for d in healed["roster"]["disabled_roles"])
+
+    # Full preset symmetry: kaizen.enabled=false without kaizen-analyst in enabled_roles disables it in Stage 03 (L-3).
+    full_opt_out = {
+        **broken_cfg,
+        "kaizen": {**broken_cfg["kaizen"], "enabled": False},
+        "roster": {"preset": "full", "enabled_roles": ["coordinator", "developer"], "disabled_roles": []},
+    }
+    cfg_path.write_text(yaml.safe_dump(full_opt_out, sort_keys=False), encoding="utf-8")
+    parsed_full_off = parser_mod.parse_hub_project(repo, expected_pack="generic")
+    assert "kaizen-analyst" in parsed_full_off["roster"]["disabled_roles"]
+

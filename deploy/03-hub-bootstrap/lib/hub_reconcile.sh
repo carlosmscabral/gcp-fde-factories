@@ -194,14 +194,26 @@ register_and_verify_sa() {
 
 ensure_kaizen_schedule() {
   local pack_prefix="$1" kz_enabled="$2" kz_cron="$3" kz_tz="$4" kz_coord="$5" existing_hub="${6:-false}" mono_enabled="${7:-false}"
-  if [[ "$kz_enabled" != "true" ]]; then
-    echo "KAIZEN SCHEDULE: explicitly disabled via factory config (kaizen.enabled=false)."
-    return 0
-  fi
   local sched_name="daily-kaizen"
   # Scope schedule name per coordinator in monorepo or shared-Hub factories so sibling schedules never clobber each other (H3).
   if [[ ( "$mono_enabled" == "true" || "$existing_hub" == "true" ) && -n "$kz_coord" && "$kz_coord" != "coordinator" && "$kz_coord" != "${pack_prefix}-coordinator" ]]; then
     sched_name="daily-kaizen-${kz_coord}"
+  fi
+  if [[ "$kz_enabled" != "true" ]]; then
+    # Remove any previously scheduled daily-kaizen cron on Day-2 opt-out so the Coordinator stops waking (M-4).
+    local off_json="" off_stale_ids="" off_id=""
+    off_json="$(scion --format json schedule list --show recurring "${PROJ_FLAGS[@]}" --hub "$HUB_URL" 2>/dev/null || echo '[]')"
+    off_stale_ids="$(jq -r --arg sn "$sched_name" --arg coord "$kz_coord" '((if type == "array" then . elif (.schedules | type) == "object" then (.schedules.schedules // []) elif (.schedules | type) == "array" then .schedules else (.items // []) end)[] | select((.name == $sn or ($sn == "daily-kaizen" and .name == "weekly-kaizen")) and ((.agent // .targetAgent // $coord) == $coord)) | .id) // empty' <<< "$off_json" 2>/dev/null || true)"
+    while IFS= read -r off_id; do
+      [[ -n "$off_id" ]] || continue
+      if scion schedule delete "$off_id" "${PROJ_FLAGS[@]}" --hub "$HUB_URL" >/dev/null 2>&1; then
+        echo "DELETED STALE KAIZEN SCHEDULE: ${sched_name} (${off_id})"
+      else
+        echo "WARNING: Failed to delete stale Kaizen schedule '${sched_name}' (${off_id}) during kaizen.enabled=false opt-out." >&2
+      fi
+    done <<< "$off_stale_ids"
+    echo "KAIZEN SCHEDULE: explicitly disabled via factory config (kaizen.enabled=false)."
+    return 0
   fi
   local sched_json existing_match stale_ids kz_sa_hint="worker SA"
   sched_json="$(scion --format json schedule list --show recurring "${PROJ_FLAGS[@]}" --hub "$HUB_URL")"
