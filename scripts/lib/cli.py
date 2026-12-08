@@ -117,6 +117,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_doc.add_argument("--config", default="")
     p_doc.add_argument("--runtime", choices=("lite-vm",), default=None)
     p_doc.add_argument("--enable-github-wif", action=argparse.BooleanOptionalAction, default=None)
+    p_doc.add_argument("--enable-iap-proxy", action=argparse.BooleanOptionalAction, default=None)
     p_doc.add_argument("--fail-on-delta", action="store_true")
     p_doc.add_argument("--hub", default="")
     p_doc.add_argument("--gcp-project", default="")
@@ -201,6 +202,7 @@ def main(argv: list[str] | None = None) -> int:
             gcp_project=args.gcp_project, hub_project=args.hub_project, inference_project=args.inference_project,
             sandbox_project=args.sandbox_project, profile_path=args.profile, landing_zone_path=args.landing_zone,
             existing_hub=args.existing_hub, runtime=args.runtime, enable_github_wif=args.enable_github_wif,
+            enable_iap_proxy=args.enable_iap_proxy,
             github_repo=args.github_repo, gcloud_config=args.gcloud_config, scion_bin=args.scion_bin, run_sanitize=args.sanitize,
         )
         print(json.dumps(report, indent=2)) if args.as_json else _render_doctor_text(report)

@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import json
 import pathlib
+import subprocess
 import sys
 
 import yaml
@@ -104,9 +105,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p_validate.add_argument("--json", action="store_true", help="Emit JSON output (default behavior).")
 
     p_route = sub.add_parser("routing", help="Print the gated per-role scion start model arguments (cross-model gate, ADR-025).")
-    p_route.add_argument("--repo", type=pathlib.Path, required=True)
+    p_route.add_argument("--repo", type=pathlib.Path, default=None, help="Target repository path (optional when --config is provided).")
     p_route.add_argument("--config", type=pathlib.Path, default=None, help="Optional path to .factory/[<prefix>/]factory.yaml.")
-    p_route.add_argument("--role", default="", help="One role, for example code-reviewer (default: every routed role).")
+    p_route.add_argument("--role", default="", help="One role, for example code-reviewer (default: every enabled routed role).")
 
     p_check = sub.add_parser("check")
     p_check.add_argument("--profile", type=pathlib.Path, required=True)
@@ -182,11 +183,34 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.cmd == "routing":
             # Coordinators call this before every spawn, so a gate failure blocks the spawn (ADR-025).
-            repo_abs = args.repo.resolve()
-            configs = discover_factory_configs(repo_abs, args.config)
-            if len(configs) != 1:
-                raise ValueError(f"Expected one factory config, found {len(configs)}. Pass --config.")
-            cfg_data = load_yaml(configs[0]) or {}
+            if args.repo is None and args.config is None:
+                raise ValueError("routing requires --repo or --config.")
+            origin_url = ""
+            resolved_repo: pathlib.Path | None = None
+            if args.repo is not None:
+                repo_abs = args.repo.resolve()
+                configs = discover_factory_configs(repo_abs, args.config)
+                if len(configs) != 1:
+                    raise ValueError(f"Expected one factory config, found {len(configs)}. Pass --config.")
+                cfg_path = configs[0]
+                resolved_repo = repo_abs
+                origin_url = read_git_origin_url(repo_abs)
+            else:
+                cfg_path = args.config.resolve()
+                if not cfg_path.is_file():
+                    raise ValueError(f"Declared --config file does not exist: {cfg_path}")
+                # Resolve the enclosing Git repository root at any depth when --repo is omitted (P2-20, L4).
+                top = subprocess.run(
+                    ["git", "-C", str(cfg_path.parent), "rev-parse", "--show-toplevel"],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=10,
+                )
+                if top.returncode == 0 and top.stdout.strip():
+                    resolved_repo = pathlib.Path(top.stdout.strip()).resolve()
+                    origin_url = read_git_origin_url(resolved_repo)
+            cfg_data = load_yaml(cfg_path) or {}
             tc = cfg_data.get("toolchain") if isinstance(cfg_data.get("toolchain"), dict) else {}
             has_custom_df = bool(
                 tc.get("dockerfile")
@@ -194,15 +218,22 @@ def main(argv: list[str] | None = None) -> int:
                 or cfg_data.get("missing_binaries")
                 or cfg_data.get("heavy_test_binaries")
             )
+            if has_custom_df and not origin_url:
+                print(
+                    "WARNING: Custom Dockerfile declared but no Git origin resolved for --config. "
+                    "Pass --repo <TARGET_REPO> so harness_config includes the repository origin hash.",
+                    file=sys.stderr,
+                )
             hc_prefix = compute_harness_config_prefix(
                 str(cfg_data.get("pack") or "generic"),
                 str(cfg_data.get("slug") or "customer"),
                 cfg_data.get("monorepo") if isinstance(cfg_data.get("monorepo"), dict) else None,
                 has_custom_df,
-                origin_url=read_git_origin_url(repo_abs),
+                origin_url=origin_url,
             )
-            print(json.dumps(describe_spawn_routing(cfg_data, args.role, harness_config_prefix=hc_prefix), indent=2))
-            return 0
+            report = describe_spawn_routing(cfg_data, args.role, harness_config_prefix=hc_prefix)
+            print(json.dumps(report, indent=2))
+            return 0 if report.get("gate") == "pass" else 1
 
         if args.cmd == "validate-dockerfile":
             report = validate_customer_dockerfile(
@@ -214,6 +245,12 @@ def main(argv: list[str] | None = None) -> int:
             return 0 if report["ok"] else 1
 
         if args.cmd == "scan":
+            if args.drift and (args.emit_draft is not None or args.summary):
+                print(
+                    "ERROR: --drift cannot be combined with --emit-draft or --summary. Run `scan --drift` separately.",
+                    file=sys.stderr,
+                )
+                return 2
             if not args.repo.is_dir():
                 raise ValueError(f"Repository directory does not exist: {args.repo}")
             repo_abs = args.repo.resolve()
@@ -407,6 +444,7 @@ def main(argv: list[str] | None = None) -> int:
                 str(emit_profile["slug"]),
                 base_branch,
                 list(dict.fromkeys([*result["emitted_files"], *extra_stage])),
+                git_support_tier=str(emit_profile.get("git_support_tier") or "native_github"),
             )
         if args.dry_run and args.preview and not args.json:
             print(render_diff_preview(result, color=use_color), end="")

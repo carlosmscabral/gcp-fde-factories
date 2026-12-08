@@ -15,8 +15,10 @@ import yaml
 from scripts.lib.dockerfile_recipes import render_conditional_dockerfile
 from scripts.lib.io_utils import assert_no_symlink_escape, atomic_write_bytes
 from scripts.lib.onboard_factory_v2 import (
+    GENERATED_DOCKERFILE_HEADER,
     build_unified_factory_yaml,
     check_v2_readiness,
+    ensure_scion_gitignore_bytes,
     plan_optional_v2_knowledge_files,
     render_surgical_agents_block,
     resolve_conventions_skill_dir,
@@ -30,7 +32,6 @@ from scripts.lib.onboard_validator import check_monorepo_sibling_collisions
 
 START_MARKER = "<!-- gcp-fde-factory:start -->"
 END_MARKER = "<!-- gcp-fde-factory:end -->"
-GENERATED_DOCKERFILE_HEADER = "# Conditional Layer 3 derived customer image"
 
 
 def _find_unquoted_marker_spans(text: str, marker: str) -> list[tuple[int, int]]:
@@ -122,26 +123,7 @@ def _content_semver(skill_text: str) -> str:
     return f"1.0.{patch}"
 
 
-def _ensure_scion_gitignore_bytes(existing: bytes | None) -> bytes | None:
-    """Appends Scion local runtime metadata paths to .gitignore idempotently while preserving CRLF/LF (HC-05 F5)."""
-    required_entries = (".scion/agents/", ".scion/harness-configs/")
-    if existing is None:
-        return (
-            "# Scion project-local agent runtime metadata\n"
-            ".scion/agents/\n"
-            ".scion/harness-configs/\n"
-        ).encode("utf-8")
-    text = existing.decode("utf-8", errors="replace")
-    present = {ln.strip().rstrip("/") for ln in text.splitlines()}
-    if ".scion" in present:
-        return None
-    missing = [entry for entry in required_entries if entry.rstrip("/") not in present]
-    if not missing:
-        return None
-    eol = "\r\n" if "\r\n" in text else "\n"
-    suffix = "" if (not text or text.endswith(("\n", "\r"))) else eol
-    header = "" if ".scion/agents" in present else f"# Scion project-local agent runtime metadata{eol}"
-    return (text + suffix + header + eol.join(missing) + eol).encode("utf-8")
+_ensure_scion_gitignore_bytes = ensure_scion_gitignore_bytes
 
 
 def emit_layer3_overlay(
@@ -323,8 +305,8 @@ def emit_layer3_overlay(
     updated_gi_bytes = _ensure_scion_gitignore_bytes(gitignore_path.read_bytes() if gitignore_path.exists() else None)
 
     for rel_df, content, skip_custom in (
-        (default_core_rel, core_df_text, skip_core_recipe),
-        (default_tester_rel, tester_df_text, skip_tester_recipe),
+        (decl_core or default_core_rel, core_df_text, skip_core_recipe),
+        (decl_tester or default_tester_rel, tester_df_text, skip_tester_recipe),
     ):
         df_path = assert_no_symlink_escape(repo, repo / rel_df)
         is_generated = df_path.is_file() and df_path.read_text(encoding="utf-8", errors="ignore").startswith(GENERATED_DOCKERFILE_HEADER)
@@ -333,6 +315,9 @@ def emit_layer3_overlay(
                 preserved_custom_dockerfiles.append(rel_df)
             else:
                 writes.append((df_path, content.encode("utf-8"), rel_df))
+        elif skip_custom and df_path.is_file() and not is_generated:
+            # Record hand-authored Dockerfiles skipped by recipe generation so dry-run and emit summaries stay accurate (P2-22).
+            preserved_custom_dockerfiles.append(rel_df)
         elif is_generated and not skip_custom:
             unlinks.append(df_path)
 

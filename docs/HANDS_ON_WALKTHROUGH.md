@@ -136,7 +136,7 @@ terraform -chdir=deploy/02-factory-runtime/lite-vm apply -var-file=/tmp/stage02.
 ```
 
 > [!TIP]
-> **Web UI HTTPS sem túnel SSH (`enable_iap_proxy = true`):** para acessar o Scion Web UI direto pelo navegador sob IAP (zero `allUsers`), passe `--enable-iap-proxy` no `fde-factory prereqs` e preencha `iap_proxy_image` (build de `extras/cloudrun-iap-proxy` do upstream Scion), `iap_proxy_sa_email` (output do Stage 01) e `iap_proxy_members` no `stage02.tfvars`. O módulo `iap_proxy.tf` ativa `iap_enabled = true` no Cloud Run v2 e configura `server.auth` no Hub automaticamente.
+> **Web UI HTTPS sem túnel SSH (`enable_iap_proxy = true`):** para acessar o Scion Web UI direto pelo navegador sob IAP (zero `allUsers`), passe `--enable-iap-proxy` no `fde-factory prereqs` (e no `fde-factory doctor --mode post-hub`), preencha `admin_emails` / `oidc_allowed_domains` (já gerados em `stage02.suggested.tfvars`), `iap_proxy_image` (build de `extras/cloudrun-iap-proxy` do upstream Scion), `iap_proxy_sa_email` (output do Stage 01) e `iap_proxy_members` no `stage02.tfvars`. O módulo `iap_proxy.tf` ativa `iap_enabled = true` no Cloud Run v2 e configura `server.auth` no Hub automaticamente.
 
 ### Etapa D — Construir Imagens por Digest (`stage-release-kit.sh`)
 

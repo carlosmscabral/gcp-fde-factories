@@ -6,7 +6,8 @@ description: Wave 2 lean 80/20 onboarding skill (1 Hub -> N Factories) with pre-
 # Factory Onboard (`Wave 2` — `1 Hub → N Factories`, Lean 80/20 `/grill-me`)
 
 ## 0. Pre-Scan Framing & Phase A (1×) vs Phase B (N×)
-- **Step 0 (Pre-Scan via `ask_question` when unspecified):** Confirm (a) **greenfield vs brownfield** target repository, (b) Factory Pack (`generic`, `adk`, `gecx`), and (c) GCP topology (`1-project` dev/sandbox, `2-project`, `3-project` prod, or `no-sandbox`, and whether an existing Hub is reused via `existing_hub: true`).
+- **Step 0 (Pre-Scan via `ask_question` when unspecified):** Confirm (a) **greenfield vs brownfield** target repository, (b) Factory Pack (`generic`, `adk`, `gecx`), and (c) GCP topology (`1-project` dev/sandbox, `2-project`, `3-project` prod, or `no-sandbox`, and whether the Hub is shared with other factories via `existing_hub: true`).
+- **`existing_hub` Semantics:** Set `existing_hub: true` ONLY when multiple factories share the same Hub (preserving Phase A `platform-init` Hub globals). Keep `existing_hub: false` on Day-2 re-runs of a dedicated single-factory Hub so this factory retains control of its own Hub-global settings.
 - **Phase A (Platform / Hub Setup — run ONCE per org/env):** Run `fde-factory doctor --mode pre-hub` (see Section 6), provision Stage 01 (`deploy/01-landing-zone`), Stage 02 (`lite-vm` with optional Cloud Run IAP proxy or GKE in `deploy/README.md`), and Hub-global settings (`platform-init`, GitHub App in Hub Admin UI, optional External Delta Watcher). See `docs/PLATFORM_HUB_SETUP.md`.
 - **Phase B (Per-Factory Onboarding — run N× on the SAME Hub):** Onboard each repo (or monorepo subproject under `.factory/<prefix>/factory.yaml`) and run Stage 03 `bootstrap-hub-project.sh apply`. When `existing_hub: true`, run `fde-factory doctor --mode delta --landing-zone <outputs.json> --profile "$DRAFT" --repo <TARGET_REPO>` first.
 - source: https://github.com/GoogleCloudPlatform/scion
@@ -20,11 +21,16 @@ description: Wave 2 lean 80/20 onboarding skill (1 Hub -> N Factories) with pre-
 - source: https://github.com/GoogleCloudPlatform/scion
 
 ## 2. Run the Streamlined 2-Block `/grill-me` Interview (8 Questions, `ask_question` First)
+- **Conversational Discipline (PO-Friendly UX):**
+  - Keep every turn to one screen (`<= 2,500` chars). Put discrete choices exclusively inside `ask_question` and never repeat the same question in prose.
+  - Use plain business and engineering language with POs. Translate or omit internal terms (`Tier-A`, `SEP`, `Depth-1/3`, `ADR-025/026`, `GAP-*`, `web.decisions`, `SIGNED_SHA`) and summarize Section 7 platform defaults briefly for non-infra POs.
+  - Keep CLI failures and raw `stderr` strictly internal to the FDE. Never bypass or retry past a fail-closed gate (ADR-025 routing, validate, or strict Dockerfile lint). Surface any gate block as a one-line plain-language decision.
+  - Whenever a turn flags a gap or risk (for example missing `commands.teardown` on `deploy_target: custom`), make the `(Recommended)` option resolve that risk rather than approve past it.
 - Use `ask_question` for discrete choices (pack, roster preset, autonomy, diversity profile, Delta Watcher, deploy target). Never re-ask Tier-A facts. Record the human approver in `confirmed_by`.
 - **Active PO Challenge Rules:** If the PO picks `roster.preset: full` on a greenfield or small repo, challenge it (`lean` starts faster with lower token burn and upgrades to `full` on Day 2). If `waves: []` is left empty on greenfield, push for 1–3 vertical-slice Wave-1 tasks or `GAP-W0-SCAFFOLD` so the Coordinator is not idle on Day 0.
 - **Block 1 — Product Owner (4 questions):**
   1. **Mission, Non-Goals, Pack & Monorepo Scope:** 1-sentence mission, explicit non-goals, pack (`generic`/`adk`/`gecx`), and `monorepo.subdir` + `monorepo.agent_prefix`.
-  2. **Roster Preset (`lean` default vs `full`):** `lean` (5 delivery roles: `coordinator`, `developer`, `code-reviewer`, `security-auditor`, `test-engineer` + ephemeral daily `kaizen-analyst` at zero idle cost + deployer/eval when deploying to sandbox; ~4.4× error cap) vs `full` (complete SEP hierarchy; higher tuning time and token burn). Recommend keeping `kaizen.enabled: true` even in `lean` (zero idle cost), while honoring an explicit customer opt-out (`kaizen.enabled: false`).
+  2. **Roster Preset (`lean` default vs `lean + extra roles` vs `full`):** `lean` (5 delivery roles: `coordinator`, `developer`, `code-reviewer`, `security-auditor`, `test-engineer` + ephemeral daily `kaizen-analyst` at zero idle cost + deployer/eval when deploying to sandbox; ~4.4× error cap), `lean + named extra roles` (add specific specialists like `qa-tester` or `doc-writer` via `roster.enabled_roles` without full-preset overhead), or `full` (complete SEP hierarchy; higher tuning time and token burn). Recommend keeping `kaizen.enabled: true` even in `lean` (zero idle cost), while honoring an explicit customer opt-out (`kaizen.enabled: false`).
   3. **Invariants, Wave-1 & Optional `wave_0`:** Hard PR invariants, 1–3 Wave-1 vertical slices, and `wave_0` gaps (`GAP-W0-SCAFFOLD` on greenfield).
   4. **Autonomy, WIP & GitHub Intake:** `autonomy` (`supervised`: Small/Depth-1 dispatches directly while Chunky/Large Depth-3 waits for human `web.decisions` approval; `standard`: `factory:ready` and chat dispatch both directly; Day-0 standby and human PR merge always apply), `max_wip`, and opt-in External Delta Watcher (`factory:ready`, cap 1–3; singleton limit: at most 1 intake-enabled factory per Stage 02 Hub deployment; non-GitHub runs `best_effort`).
 - **Block 2 — Engineering Lead (4 questions):**
@@ -38,7 +44,7 @@ description: Wave 2 lean 80/20 onboarding skill (1 Hub -> N Factories) with pre-
 - **HARD GATE:** After Block 2, NEVER jump straight to `emit`, repository writes, Git push, Terraform, or Stage 03.
 - Render the consolidated blueprint directly from the draft (pass `--replace-existing` on both `summary` and `emit` if resetting Day-2 values):
   `python3 core-gcp-fde/scripts/factory_onboard.py summary --profile "$DRAFT" --repo <TARGET_REPO>`
-- Present the full Markdown Blueprint Summary (Sections 1–7: Sanity/Greenfield Check, Identity & Cloud Boundary, Team & Models, Cost Controls & Schedules, Effective Skills including role-scoped overlays, Commands/Toolchain/Outputs, and Scion Platform Defaults + GCP Access Delta).
+- Present the full Markdown Blueprint Summary (Sections 1–7: Sanity/Greenfield Check, Identity & Cloud Boundary, Team & Models, Cost Controls & Schedules, Effective Skills including role-scoped overlays, Commands/Toolchain/Outputs, and Scion Platform Defaults + GCP Access Delta). Copy `"Files To Emit"` verbatim from `factory_onboard.py summary` without adding or omitting paths.
 - **Allow Arbitrary Post-Summary Adjustments (Iterative Loop):**
   - Invite the PO to edit **anything** in Sections 1–6; on edits, update `"$DRAFT"` and re-run `factory_onboard.py summary`.
   - Record `SIGNED_SHA="$(sha256sum "$DRAFT" | awk '{print $1}')"` upon explicit PO approval (`confirmed_by` set) and verify checksum match before `emit`.

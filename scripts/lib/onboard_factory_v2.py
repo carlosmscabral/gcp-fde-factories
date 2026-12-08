@@ -29,12 +29,14 @@ __all__ = [
     "AGENTS_MD_MAX_BYTES",
     "DEFAULT_FACTORY_KAIZEN",
     "DEFAULT_FACTORY_LIMITS",
+    "GENERATED_DOCKERFILE_HEADER",
     "SEED_PROVENANCE_KEY",
     "build_unified_factory_yaml",
     "check_v2_readiness",
     "compute_config_seed_provenance",
     "compute_harness_config_prefix",
     "default_token_budgets",
+    "ensure_scion_gitignore_bytes",
     "merge_factory_v2_config",
     "plan_optional_v2_knowledge_files",
     "render_surgical_agents_block",
@@ -43,6 +45,31 @@ __all__ = [
     "validate_confirmed_by",
     "validate_factory_repo",
 ]
+
+GENERATED_DOCKERFILE_HEADER = "# Conditional Layer 3 derived customer image"
+
+
+def ensure_scion_gitignore_bytes(existing: bytes | None) -> bytes | None:
+    """Appends Scion local runtime metadata paths to .gitignore idempotently while preserving CRLF/LF (HC-05 F5, P2-L5)."""
+    required_entries = (".scion/agents/", ".scion/harness-configs/")
+    if existing is None:
+        return (
+            "# Scion project-local agent runtime metadata\n"
+            ".scion/agents/\n"
+            ".scion/harness-configs/\n"
+        ).encode("utf-8")
+    text = existing.decode("utf-8", errors="replace")
+    present = {ln.strip().rstrip("/") for ln in text.splitlines()}
+    if ".scion" in present:
+        return None
+    missing = [entry for entry in required_entries if entry.rstrip("/") not in present]
+    if not missing:
+        return None
+    eol = "\r\n" if "\r\n" in text else "\n"
+    suffix = "" if (not text or text.endswith(("\n", "\r"))) else eol
+    header = "" if ".scion/agents" in present else f"# Scion project-local agent runtime metadata{eol}"
+    return (text + suffix + header + eol.join(missing) + eol).encode("utf-8")
+
 
 SEED_PROVENANCE_KEY = "x_seeded_from"
 

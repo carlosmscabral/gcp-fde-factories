@@ -218,7 +218,7 @@ def test_doctor_modes_a_b_c_read_only_h3_h6_m5_m9(tmp_path: pathlib.Path) -> Non
     assert by_1p["org_policy_profile_dependent"]["status"] == "skip"
     assert not any("disableCrossProjectServiceAccountUsage" in k for k in by_1p)
 
-    # Mode B (M2 null JSON + H6 self-hosted CI skipping post_hub_wif).
+    # Mode B (M2 null JSON + H6 explicit --no-github-wif skipping post_hub_wif).
     lz_path = tmp_path / "lz.json"
     lz_path.write_text(json.dumps({
         "hub_project_id": {"value": "hub-proj-01"}, "inference_project_id": {"value": "inf-proj-01"},
@@ -226,7 +226,7 @@ def test_doctor_modes_a_b_c_read_only_h3_h6_m5_m9(tmp_path: pathlib.Path) -> Non
         "github_wif_provider_name": {"value": None},
     }), encoding="utf-8")
     prof_b = tmp_path / "b.yaml"
-    prof_b.write_text("schema_version: '2'\nslug: b-lite\npack: generic\nmode: sandbox-direct\ndeploy_target: cloud-run\nci:\n  provider: self-hosted\n", encoding="utf-8")
+    prof_b.write_text("schema_version: '2'\nslug: b-lite\npack: generic\nmode: sandbox-direct\ndeploy_target: cloud-run\n", encoding="utf-8")
 
     def fake_mode_b(cmd: list[str]) -> tuple[int, str, str]:
         recorded_cmds.append(cmd)
@@ -261,14 +261,14 @@ def test_doctor_modes_a_b_c_read_only_h3_h6_m5_m9(tmp_path: pathlib.Path) -> Non
         return 0, "", ""
 
     recorded_cmds.clear()
-    rep_b = run_doctor(REPO_ROOT, mode="post-hub", landing_zone_path=lz_path, profile_path=prof_b, scion_bin=str(fake_scion), run_fn=fake_mode_b)
+    rep_b = run_doctor(REPO_ROOT, mode="post-hub", landing_zone_path=lz_path, profile_path=prof_b, enable_github_wif=False, scion_bin=str(fake_scion), run_fn=fake_mode_b)
     _assert_readonly_gcloud_commands(recorded_cmds)
     by_b = {c["name"]: c for c in rep_b["checks"]}
     assert by_b["post_hub_apis:hub"]["status"] == "pass"
     assert by_b["post_hub_apis:sandbox"]["status"] == "pass"
     assert by_b["post_hub_sas:hub-proj-01"]["status"] == "pass"
     assert by_b["post_hub_sas:sbx-proj-01"]["status"] == "pass"
-    assert "post_hub_wif" not in by_b  # H6: self-hosted skips post_hub_wif!
+    assert "post_hub_wif" not in by_b  # H6: explicit enable_github_wif=False skips post_hub_wif!
 
     # Mode C: H3 GECX on explicit generic-only Hub + M7 duplicate slug & harness collision + broken sibling warn.
     lz_path.write_text(json.dumps({"hub_project_id": {"value": "hub-proj-01"}, "inference_project_id": {"value": "inf-proj-01"}, "sandbox_project_id": {"value": "sbx-proj-01"}, "gecx_sandbox_roles_enabled": {"value": False}, "sandbox_artifact_registry_url": {"value": "us-central1-docker.pkg.dev/sbx-proj-01/sbx"}}), encoding="utf-8")
@@ -279,9 +279,9 @@ def test_doctor_modes_a_b_c_read_only_h3_h6_m5_m9(tmp_path: pathlib.Path) -> Non
     (mono / ".factory" / "broken" / "factory.yaml").write_text("", encoding="utf-8")
     gecx_prof = mono / ".factory" / "svc-b" / "factory.yaml"
     gecx_prof.parent.mkdir(parents=True)
-    gecx_prof.write_text("schema_version: '2'\nslug: dup-slug\npack: gecx\nmode: sandbox-direct\ndeploy_target: ces\nexisting_hub: true\nmissing_binaries: [jq]\nci:\n  enable_github_wif: false\n", encoding="utf-8")
+    gecx_prof.write_text("schema_version: '2'\nslug: dup-slug\npack: gecx\nmode: sandbox-direct\ndeploy_target: ces\nexisting_hub: true\nmissing_binaries: [jq]\n", encoding="utf-8")
 
-    rep_c = run_doctor(REPO_ROOT, mode="delta", target_repo=mono, landing_zone_path=lz_path, profile_path=gecx_prof, scion_bin=str(fake_scion), run_fn=fake_mode_b)
+    rep_c = run_doctor(REPO_ROOT, mode="delta", target_repo=mono, landing_zone_path=lz_path, profile_path=gecx_prof, enable_github_wif=False, scion_bin=str(fake_scion), run_fn=fake_mode_b)
     delta = rep_c["shared_hub_delta"]
     assert "gecx_sandbox_roles" in delta["missing_capabilities"]
     assert "github_wif" not in delta["missing_capabilities"]
@@ -568,7 +568,6 @@ def test_dogfood_prereqs_prefix_delta_watcher_iap_proxy_and_l0_doctor_parity(tmp
         "existing_hub": False,
         "kaizen": {"enabled": True, "coordinator_agent": "sw-coordinator"},
         "intake": {"enabled": True, "provider": "github", "max_concurrent_issues": 3, "scope_label": "team:arcade"},
-        "hub": {"enable_iap_proxy": True},
     }
     plan_on = generate_prereqs_plan(
         REPO_ROOT,
@@ -576,6 +575,7 @@ def test_dogfood_prereqs_prefix_delta_watcher_iap_proxy_and_l0_doctor_parity(tmp
         topology="1-project",
         hub_project_id="ephem-hub-01",
         github_repo="acme/navinha",
+        enable_iap_proxy=True,
     )
     s02_on = render_stage02_tfvars(plan_on)
     assert 'delta_watcher_coordinator_agent = "sw-coordinator"' in s02_on
@@ -586,10 +586,11 @@ def test_dogfood_prereqs_prefix_delta_watcher_iap_proxy_and_l0_doctor_parity(tmp
 
     plan_off = generate_prereqs_plan(
         REPO_ROOT,
-        {**profile, "hub": {"enable_iap_proxy": False}},
+        profile,
         topology="1-project",
         hub_project_id="ephem-hub-01",
         github_repo="acme/navinha",
+        enable_iap_proxy=False,
     )
     s02_off = render_stage02_tfvars(plan_off)
     assert "enable_iap_proxy         = false" in s02_off
@@ -636,6 +637,7 @@ def test_dogfood_prereqs_prefix_delta_watcher_iap_proxy_and_l0_doctor_parity(tmp
         mode="post-hub",
         landing_zone_path=lz_path,
         profile_path=prof_path,
+        enable_iap_proxy=True,
         scion_bin=str(fake_scion),
         run_fn=fake_run,
     )
@@ -651,8 +653,83 @@ def test_dogfood_prereqs_prefix_delta_watcher_iap_proxy_and_l0_doctor_parity(tmp
         mode="post-hub",
         landing_zone_path=lz_path,
         profile_path=prof_path,
+        enable_iap_proxy=True,
         scion_bin=str(fake_scion),
         run_fn=fake_run,
     )
     miss_by_name = {c["name"]: c for c in report_miss["checks"]}
     assert miss_by_name["post_hub_iap_proxy_sa"]["status"] == "fail"
+
+
+@pytest.mark.regression("DOGFOOD-P2-4")
+@pytest.mark.regression("DOGFOOD-P2-12")
+@pytest.mark.regression("DOGFOOD-F4")
+@pytest.mark.regression("DOGFOOD-F7")
+def test_p2_prereqs_estimate_stale_cleanup_stage02_oidc_and_audit_json(tmp_path: pathlib.Path) -> None:
+    """Locks P2-4 estimate labeling & dead-key removal, P2-12 stale tfvars cleanup, F4 OIDC placeholders, and F7 --json."""
+    import importlib.util
+
+    # F4: stage02.suggested.tfvars includes admin_emails and oidc_allowed_domains placeholders.
+    base_profile = {
+        "schema_version": "2",
+        "slug": "oidc-demo",
+        "pack": "adk",
+        "mode": "sandbox-direct",
+        "deploy_target": "agent-engine",
+        "existing_hub": False,
+        # Non-schema keys ignored cleanly (P2-4).
+        "hub": {"runtime": "gke", "enable_iap_proxy": True},
+        "finops": {"scheduled_janitor": True},
+        "ci": {"provider": "self-hosted", "enable_github_wif": False},
+    }
+    plan = generate_prereqs_plan(REPO_ROOT, base_profile, github_repo="acme/oidc-demo")
+    assert plan["identity"]["runtime"] == "lite-vm"
+    assert plan["stage01_toggles"]["enable_scheduled_janitor"] is False
+    assert plan["iap_proxy"]["enabled"] is False
+    assert plan["stage01_toggles"]["enable_github_wif"] is True
+
+    out_dir = tmp_path / "prereqs-out"
+    write_prereqs_bundle(plan, out_dir)
+    s02 = (out_dir / "stage02.suggested.tfvars").read_text(encoding="utf-8")
+    # M3: optional OIDC allowlists are emitted commented out and guarded by Terraform validation blocks.
+    assert '# admin_emails          = ["<OPERATOR_EMAIL>@<CUSTOMER_DOMAIN>"]' in s02
+    assert '# oidc_allowed_domains  = ["<CUSTOMER_DOMAIN>"]' in s02
+    s02_vars = (REPO_ROOT / "deploy" / "02-factory-runtime" / "lite-vm" / "variables.tf").read_text(encoding="utf-8")
+    assert "admin_emails entries must be real email addresses" in s02_vars
+    assert "oidc_allowed_domains entries must be real domain names" in s02_vars
+
+    # P2-12 + L5: re-running write_prereqs_bundle with existing_hub=True deletes stale stage02.suggested.tfvars and refuses symlink writes.
+    shared_plan = generate_prereqs_plan(REPO_ROOT, {**base_profile, "existing_hub": True}, github_repo="acme/oidc-demo")
+    write_prereqs_bundle(shared_plan, out_dir)
+    assert (out_dir / "stage01.delta.tfvars").is_file()
+    assert not (out_dir / "stage02.suggested.tfvars").exists()
+
+    # Switching back to dedicated Hub cleans up stale stage01.delta.tfvars.
+    write_prereqs_bundle(plan, out_dir)
+    assert (out_dir / "stage02.suggested.tfvars").is_file()
+    assert not (out_dir / "stage01.delta.tfvars").exists()
+
+    # P2-4: summary prerequisites label topology/counts as an estimate with --topology hint.
+    summary_prereqs, warn = build_summary_gcp_prerequisites(REPO_ROOT, base_profile, False)
+    assert warn is None and summary_prereqs is not None
+    assert summary_prereqs["topology_is_estimate"] is True
+    compact_txt = "\n".join(summary_prereqs["compact_lines"])
+    assert "estimate" in compact_txt and "--topology" in compact_txt
+
+    # F7 + L8: scripts/audit-silent-403.py --json executes main() and emits valid JSON output.
+    import contextlib
+    import io
+
+    spec = importlib.util.spec_from_file_location("audit_silent_403_p2", REPO_ROOT / "scripts" / "audit-silent-403.py")
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    mod._resolve_token = lambda _cfg: "dummy-token"
+    mod.fetch_project_denial_entries = lambda _p, _s, _t: []
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        rc = mod.main(["--projects", "demo-hub", "--json"])
+    assert rc == 0
+    audit_out = json.loads(buf.getvalue())
+    assert audit_out["total_unexpected_denials"] == 0 and "demo-hub" in audit_out["projects"]
+

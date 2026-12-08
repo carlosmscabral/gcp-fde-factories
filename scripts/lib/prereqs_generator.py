@@ -123,9 +123,6 @@ def generate_prereqs_plan(
     harnesses = profile.get("harnesses") if isinstance(profile.get("harnesses"), dict) else {}
     claude_enabled = bool(harnesses.get("claude_model_garden_enabled", False)) or diversity == "cross-vendor"
     intake = profile.get("intake") if isinstance(profile.get("intake"), dict) else {}
-    hub_cfg = profile.get("hub") if isinstance(profile.get("hub"), dict) else {}
-    finops_cfg = profile.get("finops") if isinstance(profile.get("finops"), dict) else {}
-    ci_cfg = profile.get("ci") if isinstance(profile.get("ci"), dict) else {}
     mono_cfg = profile.get("monorepo") if isinstance(profile.get("monorepo"), dict) else {}
     kaizen_cfg = profile.get("kaizen") if isinstance(profile.get("kaizen"), dict) else {}
     git_tier = str(profile.get("git_support_tier") or "native_github")
@@ -139,10 +136,11 @@ def generate_prereqs_plan(
     dw_max_issues = int(intake.get("max_concurrent_issues") or 2)
     dw_scope_label = str(intake.get("scope_label") or "").strip()
 
-    using_default_rt_jan = runtime is None and enable_scheduled_janitor is None and not hub_cfg.get("runtime") and finops_cfg.get("scheduled_janitor") is None
-    eff_runtime = str(runtime or hub_cfg.get("runtime") or "lite-vm")
-    eff_janitor_req = enable_scheduled_janitor if enable_scheduled_janitor is not None else bool(finops_cfg.get("scheduled_janitor", False))
-    eff_iap_proxy = enable_iap_proxy if enable_iap_proxy is not None else bool(hub_cfg.get("enable_iap_proxy", False))
+    # Runtime, janitor, IAP proxy, and WIF overrides come from explicit CLI/API arguments rather than non-schema profile keys (P2-4).
+    using_default_rt_jan = runtime is None and enable_scheduled_janitor is None
+    eff_runtime = str(runtime or "lite-vm")
+    eff_janitor_req = bool(enable_scheduled_janitor) if enable_scheduled_janitor is not None else False
+    eff_iap_proxy = bool(enable_iap_proxy) if enable_iap_proxy is not None else False
     clean_region, clean_zone = validate_region_and_zone(region, zone)
     eff_prefix = validate_name_prefix(name_prefix) if name_prefix else default_prefix(slug, pack)
     clean_gh_repo = validate_github_repo(github_repo)
@@ -153,9 +151,7 @@ def generate_prereqs_plan(
         sandbox_project_id=sandbox_project_id, strict_project_ids=strict_project_ids,
     )
     dw_enabled = enable_delta_watcher if enable_delta_watcher is not None else (bool(intake.get("enabled", False)) and str(intake.get("provider") or "github") == "github")
-    ci_provider = str(ci_cfg.get("provider") or "").lower()
-    prof_wif = ci_cfg.get("enable_github_wif")
-    default_wif = enable_sandbox and git_tier == "native_github" and ci_provider != "self-hosted" and prof_wif is not False
+    default_wif = enable_sandbox and git_tier == "native_github"
     wif_req = enable_github_wif if enable_github_wif is not None else default_wif
 
     ignored_flags: list[str] = []

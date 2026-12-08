@@ -42,6 +42,8 @@ done
 command -v jq >/dev/null 2>&1 || { echo "Missing required CLI: jq" >&2; exit 1; }
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+FACTORY_REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+PYTHON_BIN=""
 AR_URL="$(jq -re '.artifact_registry_url.value' "$LANDING_ZONE_JSON")"
 HUB_PROJECT="$(jq -re '.hub_project_id.value' "$LANDING_ZONE_JSON")"
 REGION="$(jq -re '.region.value' "$LANDING_ZONE_JSON")"
@@ -70,6 +72,20 @@ run_or_echo() {
   fi
 }
 
+resolve_trusted_yaml_python() {
+  # Resolves one trusted Python interpreter with PyYAML lazily without mutating PATH or trusting CWD (F6, H3, P2-L3).
+  [[ -n "$PYTHON_BIN" ]] && return 0
+  local _py_cand
+  for _py_cand in "$(command -v python3 2>/dev/null || true)" "${FACTORY_REPO_ROOT}/.venv/bin/python3" "/opt/gcp-fde/.venv/bin/python3"; do
+    if [[ -n "$_py_cand" && -x "$_py_cand" ]] && "$_py_cand" -c "import yaml" >/dev/null 2>&1; then
+      PYTHON_BIN="$_py_cand"
+      return 0
+    fi
+  done
+  echo "ERROR: No trusted python3 interpreter with PyYAML found (checked PATH, ${FACTORY_REPO_ROOT}/.venv, and /opt/gcp-fde/.venv)." >&2
+  return 1
+}
+
 stamp_manifest_and_harness() {
   local img_key="$1" pinned_ref="$2" hc_suffix="${3:-}"
   if [[ "$DRY_RUN" == "true" ]]; then
@@ -83,7 +99,8 @@ stamp_manifest_and_harness() {
   if [[ -n "$hc_suffix" ]]; then
     local hc_cfg="$KIT_DIR/harness-configs/${PACK_PREFIX}-${hc_suffix}/config.yaml"
     if [[ -f "$hc_cfg" ]]; then
-      python3 - "$hc_cfg" "$pinned_ref" <<'PY'
+      resolve_trusted_yaml_python
+      "$PYTHON_BIN" - "$hc_cfg" "$pinned_ref" <<'PY'
 import pathlib, sys, yaml
 p = pathlib.Path(sys.argv[1])
 data = yaml.safe_load(p.read_text(encoding="utf-8"))

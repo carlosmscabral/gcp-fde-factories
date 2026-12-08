@@ -20,6 +20,7 @@ from scripts.lib.onboard_roles import (
     is_legacy_lean_kaizen_disable,
     propose_roles,
     recommend_pack,
+    resolve_pack_deploy_target,
 )
 from scripts.lib.onboard_summary import DEFAULT_KAIZEN, DEFAULT_LIMITS, load_pack_skill_catalog
 
@@ -322,13 +323,7 @@ def build_draft_profile(
     repo_name = pathlib.Path(str(scan_facts.get("repo_path") or "app-factory")).name
     slug = _sanitize_slug(repo_name)
 
-    suggested_deploy = str(scan_facts.get("suggested_deploy_target") or "none")
-    if chosen_pack == "adk":
-        deploy_target = "agent-engine"
-    elif chosen_pack == "gecx":
-        deploy_target = "ces"
-    else:
-        deploy_target = suggested_deploy
+    deploy_target = resolve_pack_deploy_target(chosen_pack, scan_facts.get("suggested_deploy_target"))
 
     proposed = propose_roles(
         scan_facts,

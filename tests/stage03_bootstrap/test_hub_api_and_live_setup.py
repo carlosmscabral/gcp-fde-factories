@@ -1695,3 +1695,261 @@ def test_p1_13_dockerless_settings_yaml_sets_linked_true_and_pat_warning_uses_st
         srv.server_close()
 
 
+@pytest.mark.regression("DOGFOOD-TB-F4")
+@pytest.mark.regression("DOGFOOD-TB-F6")
+@pytest.mark.regression("DOGFOOD-P2-13")
+@pytest.mark.regression("DOGFOOD-F6")
+def test_p2_stage03_plan_never_suspend_dedicated_default_hc_and_venv_fallback(tmp_path: pathlib.Path) -> None:
+    """Locks TB-F6 deferred --never-suspend, TB-F4 dedicated-Hub project default HC, P2-13 plan resolution, and F6 .venv."""
+    kit_dir = tmp_path / "kit"
+    (kit_dir / "templates" / "sw-coordinator").mkdir(parents=True)
+    (kit_dir / "templates" / "sw-coordinator" / "scion-agent.yaml").write_text("schema_version: '1'\nskills: []\n", encoding="utf-8")
+    (kit_dir / "templates" / "sw-developer").mkdir(parents=True)
+    (kit_dir / "templates" / "sw-developer" / "scion-agent.yaml").write_text("schema_version: '1'\nskills: []\n", encoding="utf-8")
+    (kit_dir / "skills" / "gcp-fde-guardrails").mkdir(parents=True)
+    (kit_dir / "harness-configs" / "sw-antigravity-vertex").mkdir(parents=True)
+    (kit_dir / "harness-configs" / "sw-claude-vertex").mkdir(parents=True)
+    (kit_dir / "packs" / "generic").mkdir(parents=True)
+    (kit_dir / "packs" / "generic" / "Dockerfile").write_text("FROM scratch\n", encoding="utf-8")
+    pinned_ag = "us-central1-docker.pkg.dev/demo/repo/generic-antigravity-runtime@sha256:" + ("a" * 64)
+    pinned_cust = "us-central1-docker.pkg.dev/demo/repo/generic-custom@sha256:" + ("b" * 64)
+    (kit_dir / "manifest.json").write_text(
+        json.dumps({
+            "pack": "generic",
+            "pack_prefix": "sw",
+            "pack_version": "0.9.0",
+            "scion_tested": ["v0.4.0-preview.5"],
+            "skills": [],
+            "images": {"generic-antigravity-runtime": pinned_ag},
+        }),
+        encoding="utf-8",
+    )
+    (kit_dir / "harness-configs" / "sw-antigravity-vertex" / "config.yaml").write_text(
+        f"harness: antigravity\nimage: {pinned_ag}\n", encoding="utf-8"
+    )
+    (kit_dir / "harness-configs" / "sw-claude-vertex" / "config.yaml").write_text(
+        f"harness: claude\nimage: {pinned_ag}\n", encoding="utf-8"
+    )
+
+    repo = tmp_path / "mono-repo"
+    _make_git_repo(repo, "https://github.com/acme/mono-repo.git")
+    (repo / ".factory" / "pay").mkdir(parents=True)
+    (repo / ".factory" / "pay" / "coordinator-bootstrap-brief.md").write_text("# Standby\n", encoding="utf-8")
+    (repo / ".factory" / "pay" / "Dockerfile.customer").write_text(
+        f"ARG BASE_IMAGE={pinned_ag}\nFROM ${{BASE_IMAGE}}\nUSER scion\nRUN true\n", encoding="utf-8"
+    )
+    (repo / ".factory" / "pay" / "Dockerfile.customer-tester").write_text(
+        f"ARG BASE_IMAGE={pinned_ag}\nFROM ${{BASE_IMAGE}}\nUSER scion\nRUN true\n", encoding="utf-8"
+    )
+    (repo / "skills" / "pay-rules").mkdir(parents=True)
+    (repo / "skills" / "pay-rules" / "SKILL.md").write_text(
+        "---\nname: pay-rules\ndescription: Payment domain guardrails.\n---\n\n# Pay Rules\n- source: https://github.com/GoogleCloudPlatform/scion\n",
+        encoding="utf-8",
+    )
+    (repo / ".factory" / "pay" / "factory.yaml").write_text(
+        yaml.safe_dump({
+            "schema_version": "2",
+            "slug": "mono-repo",
+            "pack": "generic",
+            "pack_version": "0.9.0",
+            "confirmed_by": "Carlos",
+            "existing_hub": False,
+            "mode": "sandbox-direct",
+            "deploy_target": "none",
+            "diversity_profile": "cross-model",
+            "autonomy": "supervised",
+            "git_flow": {"base_branch": "main", "branch_pattern": "feat/<issue>", "commit_convention": "conventional-commits", "ci_platform": "github-actions"},
+            "commands": {"lint": "ruff check .", "test": "pytest -q"},
+            "monorepo": {"enabled": True, "subdir": "services/pay", "agent_prefix": "pay"},
+            "kaizen": {"enabled": True, "coordinator_agent": "pay-coordinator", "schedule_cron": "0 9 * * 1-5", "time_zone": "America/Sao_Paulo"},
+            "toolchain": {"dockerfile": ".factory/pay/Dockerfile.customer", "tester_dockerfile": ".factory/pay/Dockerfile.customer-tester"},
+            "overlay_skills": [{"dir": "skills/pay-rules", "version": "1.0.0", "roles": ["developer"]}],
+        }),
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "-c", "user.email=t@e.com", "-c", "user.name=T", "commit", "-m", "init"], cwd=repo, check=True, capture_output=True)
+
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    scion_log = tmp_path / "scion.log"
+    write_executable(
+        fake_bin / "scion",
+        f"""#!/usr/bin/env bash
+echo "$*" >> "{scion_log}"
+case "${{1:-}}" in
+  version) echo "scion v0.4.0-preview.5" ;;
+  --format) echo "[]" ;;
+  help)
+    if [[ "${{2:-}}" == "start" ]]; then
+      echo "--never-suspend  Keep agent awake"
+    fi
+    ;;
+  hub)
+    if [[ "${{2:-}}" == "experiments" && "${{3:-}}" == "list" ]]; then
+      echo '{{"experiments":[{{"name":"lifecycle.never_suspend","enabled":true}}]}}'
+    elif [[ "${{2:-}}" == "settings" && "${{3:-}}" == "get" ]]; then
+      echo "fail-open"
+    else
+      echo "Hub OK"
+    fi
+    ;;
+  project)
+    if [[ "${{2:-}}" == "skills" && "${{3:-}}" == "list" ]]; then
+      echo "[]"
+    else
+      echo "ok"
+    fi
+    ;;
+  *) echo "ok" ;;
+esac
+""",
+    )
+    write_executable(fake_bin / "gcloud", "#!/usr/bin/env bash\necho ok\n")
+    env = dict(os.environ, PATH=f"{fake_bin}:{os.environ['PATH']}")
+    env.pop("SCION_HUB_TOKEN", None)
+    env.pop("SCION_HUB_PROJECT_ID", None)
+
+    # P2-13: plan resolves pay-coordinator, isolated hc_prefix, customer Dockerfiles, overlays, and Kaizen schedule.
+    r_plan = subprocess.run(
+        [
+            str(BOOTSTRAP_SH), "plan",
+            "--kit", str(kit_dir),
+            "--hub", "http://127.0.0.1:18080",
+            "--repo", str(repo),
+            "--config", ".factory/pay/factory.yaml",
+            "--skip-customer-image-build",
+            "--harness-image-antigravity", pinned_cust,
+        ],
+        env=env, text=True, capture_output=True, check=False,
+    )
+    assert r_plan.returncode == 0, r_plan.stdout + r_plan.stderr
+    assert "coordinator_auto_start=enabled (pay-coordinator, standby via --task-file)" in r_plan.stdout
+    assert "coordinator_template=sw-coordinator" in r_plan.stdout
+    assert "sw-mono-repo-pay-" in r_plan.stdout
+    assert "tester-antigravity-vertex [SKIP - --skip-customer-image-build set]" in r_plan.stdout
+    assert "dockerfile=.factory/pay/Dockerfile.customer tester_dockerfile=.factory/pay/Dockerfile.customer-tester" in r_plan.stdout
+    assert "skills/pay-rules [roles: developer]" in r_plan.stdout
+    assert "kaizen=enabled:true cron:0 9 * * 1-5 tz:America/Sao_Paulo agent:pay-coordinator" in r_plan.stdout
+
+    # TB-F6: ensure_coordinator_started includes --never-suspend in the deferred copy-paste command.
+    reconcile_sh = REPO_ROOT / "deploy" / "03-hub-bootstrap" / "lib" / "hub_reconcile.sh"
+    cust_sh = REPO_ROOT / "deploy" / "03-hub-bootstrap" / "lib" / "customer_image.sh"
+    cfg_min = json.dumps({
+        "kaizen": {"coordinator_agent": "pay-coordinator"},
+        "roster": {"disabled_roles": []},
+        "model_routing": {},
+        "toolchain": {"dockerfile": ""},
+    })
+    r_defer = _run_bash(
+        f'source "{cust_sh}"\n'
+        f'source "{reconcile_sh}"\n'
+        f'KIT_DIR="{kit_dir}"\nHUB_URL="http://127.0.0.1:18080"\nTARGET_REPO="{repo}"\nSTART_COORDINATOR="false"\n'
+        f'HARNESS_IMAGE_ANTIGRAVITY=""\nPROJ_FLAGS=(--project demo-id)\n'
+        f'ensure_coordinator_started "sw" "antigravity-vertex" \'{cfg_min}\' "" "sw-demo"',
+        env=env,
+    )
+    assert r_defer.returncode == 0, r_defer.stdout + r_defer.stderr
+    assert "--never-suspend" in r_defer.stdout
+    assert "--project demo-id" in r_defer.stdout
+
+    # TB-F4: dedicated Hub with custom image sets project-scoped default_harness_config via do_apply without clobbering Hub globals.
+    (repo / ".scion").mkdir()
+    proj_uuid = "a1b2c3d4-1111-4111-8111-a1b2c3d4e5f6"
+    (repo / ".scion" / "settings.yaml").write_text(
+        yaml.safe_dump({"schema_version": "1", "hub": {"linked": True, "endpoint": "http://127.0.0.1:18080", "project_id": proj_uuid}}),
+        encoding="utf-8",
+    )
+    (repo / ".scion" / "factory-owner").write_text("mono-repo-pay\n", encoding="utf-8")
+    # Remove tester_dockerfile for the skip-build apply check since --harness-image-antigravity supplies the core custom digest.
+    apply_cfg = yaml.safe_load((repo / ".factory" / "pay" / "factory.yaml").read_text(encoding="utf-8"))
+    apply_cfg["toolchain"] = {"dockerfile": ".factory/pay/Dockerfile.customer"}
+    (repo / ".factory" / "pay" / "factory.yaml").write_text(yaml.safe_dump(apply_cfg), encoding="utf-8")
+    scion_log.write_text("", encoding="utf-8")
+    r_apply_tbf4 = subprocess.run(
+        [
+            str(BOOTSTRAP_SH), "apply",
+            "--kit", str(kit_dir),
+            "--hub", "http://127.0.0.1:18080",
+            "--repo", str(repo),
+            "--config", ".factory/pay/factory.yaml",
+            "--project", proj_uuid,
+            "--no-start-coordinator",
+            "--allow-unpushed-factory",
+            "--skip-customer-image-build",
+            "--harness-image-antigravity", pinned_cust,
+        ],
+        env=env, text=True, capture_output=True, check=False,
+    )
+    assert r_apply_tbf4.returncode == 0, r_apply_tbf4.stdout + r_apply_tbf4.stderr
+    assert "SKIP hub-global default_harness_config update" in r_apply_tbf4.stdout
+    assert "SET PROJECT SETTING: default_harness_config=sw-mono-repo-pay-" in r_apply_tbf4.stdout
+    assert "--never-suspend" in r_apply_tbf4.stdout
+    logged = scion_log.read_text(encoding="utf-8")
+    assert "hub settings set default_harness_config" not in logged
+    assert f"project settings set --project={proj_uuid} default_harness_config sw-mono-repo-pay-" in logged
+
+    # M4 + P2-M2: dedicated Hub failure with >5 KB stderr + access_token degrades to a redacted WARNING without rc 141 SIGPIPE.
+    big_pad = "x" * 5200
+    write_executable(
+        fake_bin / "scion",
+        f'#!/usr/bin/env bash\nprintf \'%s\\n\' \'HTTP 403 Bearer super-secret-tok-123 {{"access_token": "tok-json-999"}} {big_pad}\' >&2\nexit 1\n',
+    )
+    r_warn_m4 = _run_bash(
+        f'shopt -s inherit_errexit 2>/dev/null || true\n'
+        f'HUB_URL="http://127.0.0.1:18080"\nPROJ_FLAGS=()\nALLOW_MISSING_PROJECT_LIMITS="false"\n'
+        f'set_project_default_harness_config "{proj_uuid}" "sw-mono-repo-pay-775042-antigravity-vertex" "warn"',
+        env=env,
+    )
+    assert r_warn_m4.returncode == 0, r_warn_m4.stderr
+    assert "WARNING: Dedicated Hub could not set project default_harness_config" in r_warn_m4.stderr
+    assert "super-secret-tok-123" not in r_warn_m4.stderr
+    assert "tok-json-999" not in r_warn_m4.stderr
+    assert "[REDACTED]" in r_warn_m4.stderr
+
+    # F6 + H3 + P2-L3 + L8: stage-release-kit.sh resolves trusted PYTHON_BIN lazily on real stamping and never executes CWD .venv binaries.
+    stage_sh = REPO_ROOT / "deploy" / "03-hub-bootstrap" / "stage-release-kit.sh"
+    no_yaml_bin = tmp_path / "no-yaml-bin"
+    no_yaml_bin.mkdir()
+    write_executable(no_yaml_bin / "python3", "#!/usr/bin/env bash\nexit 1\n")
+    write_executable(
+        no_yaml_bin / "gcloud",
+        f"""#!/usr/bin/env bash
+if [[ "${{1:-}}" == "artifacts" ]]; then
+  echo "sha256:{'c' * 64}"
+  exit 0
+fi
+exit 0
+""",
+    )
+    untrusted_cwd = tmp_path / "untrusted-customer-repo"
+    (untrusted_cwd / ".venv" / "bin").mkdir(parents=True)
+    pwn_marker = tmp_path / "cwd-pwned"
+    write_executable(untrusted_cwd / ".venv" / "bin" / "python3", f"#!/usr/bin/env bash\ntouch '{pwn_marker}'\nexit 0\n")
+    write_executable(untrusted_cwd / ".venv" / "bin" / "gcloud", f"#!/usr/bin/env bash\ntouch '{pwn_marker}'\nexit 0\n")
+    lz_json = tmp_path / "lz.json"
+    lz_json.write_text(json.dumps({
+        "artifact_registry_url": {"value": "us-central1-docker.pkg.dev/demo/repo"},
+        "hub_project_id": {"value": "demo-hub"},
+        "region": {"value": "us-central1"},
+    }), encoding="utf-8")
+    f6_env = dict(os.environ, PATH=f"{no_yaml_bin}:{os.environ['PATH']}")
+    # Real rebuild run with mocked gcloud exercises lazy PYTHON_BIN YAML stamping on sw-antigravity-vertex/config.yaml.
+    r_stage = subprocess.run(
+        [
+            str(stage_sh),
+            "--kit", str(kit_dir),
+            "--landing-zone", str(lz_json),
+            "--antigravity-base-image", pinned_ag,
+        ],
+        cwd=str(untrusted_cwd),
+        env=f6_env, text=True, capture_output=True, check=False,
+    )
+    assert r_stage.returncode == 0, r_stage.stdout + r_stage.stderr
+    assert "STAMPED HARNESS IMAGE:" in r_stage.stdout
+    stamped_hc = yaml.safe_load((kit_dir / "harness-configs" / "sw-antigravity-vertex" / "config.yaml").read_text(encoding="utf-8"))
+    assert stamped_hc["image"] == f"us-central1-docker.pkg.dev/demo/repo/generic-antigravity-runtime@sha256:{'c' * 64}"
+    assert not pwn_marker.exists()
+
+
+

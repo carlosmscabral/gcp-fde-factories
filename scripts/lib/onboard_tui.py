@@ -263,7 +263,13 @@ def run_onboarding_wizard(
     status = "applied"
     if decision == "pr":
         base_branch = str((final_profile.get("git_flow") or {}).get("base_branch") or "main")
-        pr_info = open_onboarding_pr(repo_dir.resolve(), str(final_profile["slug"]), base_branch, result["emitted_files"])
+        pr_info = open_onboarding_pr(
+            repo_dir.resolve(),
+            str(final_profile["slug"]),
+            base_branch,
+            result["emitted_files"],
+            git_support_tier=str(final_profile.get("git_support_tier") or "native_github"),
+        )
         result["pr_landing"] = pr_info
         if pr_info.get("status") in ("failed", "committed_push_failed", "pushed_pr_failed"):
             status = "pr_failed"

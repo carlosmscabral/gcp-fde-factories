@@ -193,6 +193,9 @@ def render_stage02_tfvars(plan: dict[str, Any]) -> str:
         'subnet_self_link      = "<FROM_STAGE01:subnet_self_link>"',
         'hub_sa_email          = "<FROM_STAGE01:hub_sa_email>"',
         'artifact_registry_url = "<FROM_STAGE01:artifact_registry_url>"',
+        "# Optional OIDC / IAP headless auth allowlists (uncomment and replace placeholders before apply, F4, M3)",
+        '# admin_emails          = ["<OPERATOR_EMAIL>@<CUSTOMER_DOMAIN>"]',
+        '# oidc_allowed_domains  = ["<CUSTOMER_DOMAIN>"]',
         f'enable_delta_watcher  = {_hcl_bool(flags["enable_delta_watcher"])}',
     ]
     if flags["enable_delta_watcher"]:

@@ -6,6 +6,7 @@ compact Blueprint Summary subsections from `scripts/lib/prereqs_generator.py` pl
 from __future__ import annotations
 
 import pathlib
+import sys
 from typing import Any
 
 from scripts.lib.prereqs_generator import generate_prereqs_plan
@@ -137,22 +138,27 @@ def render_access_request_markdown(plan: dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def render_compact_prereqs_lines(plan: dict[str, Any]) -> list[str]:
+def render_compact_prereqs_lines(plan: dict[str, Any], *, is_topology_estimate: bool = False) -> list[str]:
     """Renders a concise 5-line GCP prerequisites summary for `/grill-me` Blueprint Summary."""
     ident, flags, apis = plan["identity"], plan["stage01_toggles"], plan["apis_by_project"]
     roles = ", ".join(r["role_id"] for r in plan["custom_roles"])
     default_note = " (defaults: runtime=lite-vm, janitor=off)" if ident.get("using_default_runtime_and_janitor") else ""
     packs_hcl = "[" + ", ".join(f'"{p}"' for p in (flags.get("packs") or [])) + "]"
+    est_suffix = (
+        " — estimate only, run `fde-factory prereqs --topology <1-project|2-project|3-project|no-sandbox>` for exact counts"
+        if is_topology_estimate
+        else ""
+    )
     lines = [
-        f"- **Topology & Toggles{default_note}:** `{ident['topology']}` (`enable_sandbox_project={str(flags['enable_sandbox_project']).lower()}`, `packs={packs_hcl}`)",
-        f"- **Least-Privilege IAM Footprint:** `{len(plan['service_accounts'])}` SAs | `{len(plan['custom_roles'])}` Custom Roles ({roles}) | `{len(plan['org_policies'])}` Org Policies tracked",
-        f"- **API Footprint:** hub `{len(apis['hub'])}` | inference `{len(apis['inference'])}` | sandbox `{len(apis['sandbox'])}`",
+        f"- **Topology & Toggles{default_note}:** `{ident['topology']}` (`enable_sandbox_project={str(flags['enable_sandbox_project']).lower()}`, `packs={packs_hcl}`{est_suffix})",
+        f"- **Least-Privilege IAM Footprint{' (estimate)' if is_topology_estimate else ''}:** `{len(plan['service_accounts'])}` SAs | `{len(plan['custom_roles'])}` Custom Roles ({roles}) | `{len(plan['org_policies'])}` Org Policies tracked",
+        f"- **API Footprint{' (estimate)' if is_topology_estimate else ''}:** hub `{len(apis['hub'])}` | inference `{len(apis['inference'])}` | sandbox `{len(apis['sandbox'])}`",
         f"- **Conditional Opt-Ins:** `enable_github_wif={str(flags['enable_github_wif']).lower()}` | `enable_delta_watcher={str(flags['enable_delta_watcher']).lower()}` | `enable_scheduled_janitor={str(flags['enable_scheduled_janitor']).lower()}`",
     ]
     if ident["existing_hub"]:
         lines.append("- **Shared-Hub Delta:** Run `fde-factory doctor --mode delta --landing-zone <outputs.json> --profile <factory.yaml>` to check incremental Stage 01/02 requirements.")
     else:
-        lines.append("- **Access Request Pack:** Run `fde-factory prereqs --profile <draft.yaml> --out-dir ./prereqs` to generate `gcp-access-request.md` and `stage01.suggested.tfvars`.")
+        lines.append("- **Access Request Pack:** Run `fde-factory prereqs --profile <draft.yaml> --topology <1-project|2-project|3-project|no-sandbox> --out-dir ./prereqs` to generate `gcp-access-request.md` and `stage01.suggested.tfvars`.")
     return lines
 
 
@@ -184,13 +190,14 @@ def build_summary_gcp_prerequisites(
         },
         "org_policy_watch_count": len(prereq_plan["org_policies"]),
         "existing_hub": existing_hub,
-        "compact_lines": render_compact_prereqs_lines(prereq_plan),
-        "prereqs_cli_hint": "fde-factory prereqs --profile <draft.yaml> --out-dir ./prereqs",
+        "topology_is_estimate": True,
+        "compact_lines": render_compact_prereqs_lines(prereq_plan, is_topology_estimate=True),
+        "prereqs_cli_hint": "fde-factory prereqs --profile <draft.yaml> --topology <1-project|2-project|3-project|no-sandbox> --out-dir ./prereqs",
     }, None
 
 
 def write_prereqs_bundle(plan: dict[str, Any], out_dir: pathlib.Path) -> list[str]:
-    """Writes `gcp-access-request.md` and non-destructive `tfvars` matching Hub ownership."""
+    """Writes `gcp-access-request.md` and mode-matching `tfvars`, removing stale opposite-mode tfvars (P2-12, L5)."""
     out_dir.mkdir(parents=True, exist_ok=True)
     if plan["identity"].get("existing_hub"):
         delta_txt = render_stage01_delta_tfvars(plan)
@@ -199,15 +206,26 @@ def write_prereqs_bundle(plan: dict[str, Any], out_dir: pathlib.Path) -> list[st
             "stage01.delta.tfvars": delta_txt,
             "stage01.suggested.tfvars": delta_txt,
         }
+        # Remove stale Stage 02 tfvars left from a prior dedicated-Hub prereqs run in the same out_dir (P2-12).
+        stale_files = ("stage02.suggested.tfvars",)
     else:
         files = {
             "gcp-access-request.md": render_access_request_markdown(plan),
             "stage01.suggested.tfvars": render_stage01_tfvars(plan),
             "stage02.suggested.tfvars": render_stage02_tfvars(plan),
         }
+        stale_files = ("stage01.delta.tfvars",)
+    for stale_name in stale_files:
+        stale_path = out_dir / stale_name
+        if stale_path.is_symlink():
+            print(f"WARNING: Skipping symlinked stale file in prereqs out_dir: {stale_path}", file=sys.stderr)
+        elif stale_path.is_file():
+            stale_path.unlink()
     written: list[str] = []
     for fname, content in files.items():
         target = out_dir / fname
+        if target.is_symlink():
+            raise ValueError(f"Refusing to write through symlinked prereqs output path: {target}")
         target.write_text(content, encoding="utf-8")
         written.append(str(target))
     return written
