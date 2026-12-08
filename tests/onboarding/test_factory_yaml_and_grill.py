@@ -1421,3 +1421,271 @@ def test_p1_10_scan_subdir_isolates_stacks_versions_workflows_tools_dir_and_no_f
     assert "pytest" not in str(web_draft["evaluation_pyramid"])
 
 
+@pytest.mark.regression("DOGFOOD-P2-1")
+@pytest.mark.regression("DOGFOOD-P2-2")
+@pytest.mark.regression("DOGFOOD-P2-3")
+@pytest.mark.regression("DOGFOOD-P2-5")
+@pytest.mark.regression("DOGFOOD-P2-6")
+@pytest.mark.regression("DOGFOOD-P2-7")
+@pytest.mark.regression("DOGFOOD-P2-21")
+@pytest.mark.regression("DOGFOOD-P2-22")
+def test_p2_bundle1_summary_scan_and_preserved_dockerfile_polish(tmp_path: pathlib.Path) -> None:
+    """Locks P2-1..P2-7, P2-21, and P2-22 summary rendering, scan --pack deploy target, and preserved Dockerfiles."""
+    # P2-21: grill-questions.yaml drops residual BigQuery USD mention (ADR-026).
+    grill_txt = (REPO_ROOT / "core-gcp-fde" / "data" / "grill-questions.yaml").read_text(encoding="utf-8")
+    assert "BigQuery" not in grill_txt
+
+    # P2-7: greenfield scan --pack adk --summary reflects selected pack and pack-derived deploy_target.
+    gf_repo = tmp_path / "gf-adk"
+    gf_repo.mkdir()
+    (gf_repo / ".git").mkdir()
+    (gf_repo / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    (gf_repo / ".git" / "config").write_text('[remote "origin"]\n\turl = https://github.com/acme/gf-adk.git\n', encoding="utf-8")
+    gf_facts = scan_repository_facts(gf_repo, pack="adk", roster_preset="lean")
+    assert gf_facts["selected_pack"] == "adk"
+    assert gf_facts["suggested_deploy_target"] == "agent-engine"
+    deployer_entry = next(r for r in gf_facts["proposed_roles"]["enabled_roles"] if r["role"] == "adk-deployer")
+    assert "agent-engine" in deployer_entry["reason"] and "(none)" not in deployer_entry["reason"]
+    sanity_md = render_scan_sanity_check_markdown(gf_facts)
+    assert "selected pack: `adk` (recommended: `generic`)" in sanity_md
+    assert "deploy: `agent-engine`" in sanity_md
+
+    # P2-1, P2-2, P2-3, P2-6: ADK greenfield summary has single-prefixed templates, deduped warnings, Greenfield heading, and CLAUDE.md/.gitignore.
+    gf_draft = build_draft_profile(gf_facts, pack="adk", roster_preset="lean")
+    gf_draft.update({
+        "confirmed_by": "Carlos",
+        "mission": "Deliver a reliable ADK concierge agent with strict safety guardrails.",
+        "non_goals": ["No direct database writes."],
+        "diversity_profile": "cross-vendor",
+        "harnesses": {"default": "antigravity-vertex", "claude_model_garden_enabled": False},
+        "missing_binaries": ["jq"],
+    })
+    gf_summary = build_blueprint_summary(gf_draft, repo_dir=gf_repo)
+    templates = {row["role"]: row["template"] for row in gf_summary["roles_and_models"]["enabled"]}
+    assert templates["adk-deployer"] == "adk-deployer"
+    assert templates["adk-eval-tester"] == "adk-eval-tester"
+    assert templates["coordinator"] == "adk-coordinator"
+    assert all("adk-adk-" not in tpl for tpl in templates.values())
+    claude_warns = [w for w in gf_summary["validation_warnings"] if "claude_model_garden_enabled" in w]
+    assert len(claude_warns) == 1
+    assert "CLAUDE.md (@AGENTS.md bridge)" in gf_summary["planned_outputs"]
+    assert ".gitignore (Scion runtime ignores)" in gf_summary["planned_outputs"]
+    gf_md = render_blueprint_markdown(gf_summary)
+    assert "## 1. Greenfield Target Check (Inferred from Repo)" in gf_md
+    assert ".factory/Dockerfile.customer (planned)" in gf_md
+    assert "none (pack runtime image)" not in gf_md
+
+    # P2-5: monorepo.subdir/agent_prefix, intake.scope_label, commands.teardown, and not_verifiable_in_sandbox render in Markdown.
+    bf_repo = _make_sample_brownfield_repo(tmp_path / "mono-cust")
+    bf_draft = build_draft_profile(scan_repository_facts(bf_repo, pack="generic", roster_preset="lean"), pack="generic")
+    bf_draft.update({
+        "confirmed_by": "Ana",
+        "mission": "Ship payments API changes with deterministic CI teardown.",
+        "non_goals": ["No billing UI edits."],
+        "deploy_target": "custom",
+        "monorepo": {"enabled": True, "tool": "pnpm-workspace", "subdir": "services/pay", "agent_prefix": "pay"},
+        "intake": {"enabled": True, "provider": "github", "release_label": "factory:ready", "scope_label": "area:pay", "max_concurrent_issues": 2, "cadence_cron": "*/5 * * * *"},
+        "commands": {"build": "go build ./...", "lint": "golangci-lint run", "test": "go test ./...", "e2e": "make e2e", "teardown": "make teardown"},
+        "not_verifiable_in_sandbox": ["Private ERP webhook behind corporate VPN"],
+    })
+    bf_md = render_blueprint_markdown(build_blueprint_summary(bf_draft, repo_dir=bf_repo))
+    assert "## 1. Brownfield Discovery Sanity Check (Inferred from Repo)" in bf_md
+    assert "**Monorepo Scope:** subdir `services/pay` | agent_prefix `pay`" in bf_md
+    assert "scope `area:pay`" in bf_md
+    assert "teardown `make teardown`" in bf_md
+    assert "**Not Verifiable in Sandbox:** Private ERP webhook behind corporate VPN" in bf_md
+
+    # M2: gecx repo with a Dockerfile still resolves deploy_target == ces in both scan and draft.
+    gecx_repo = tmp_path / "gecx-docker"
+    gecx_repo.mkdir()
+    (gecx_repo / "Dockerfile").write_text("FROM python:3.12-slim\n", encoding="utf-8")
+    gecx_facts = scan_repository_facts(gecx_repo, pack="gecx", roster_preset="lean")
+    assert gecx_facts["suggested_deploy_target"] == "ces"
+    assert build_draft_profile(gecx_facts, pack="gecx")["deploy_target"] == "ces"
+
+    # P2-22 + L3: hand-authored Dockerfile.customer declared in toolchain.dockerfile is listed as preserved in summary and emit.
+    cust_repo = _make_sample_brownfield_repo(tmp_path / "cust-df")
+    (cust_repo / ".factory").mkdir()
+    (cust_repo / ".factory" / "Dockerfile.customer").write_text(
+        f"ARG BASE_IMAGE={PINNED_IMG}\nFROM ${{BASE_IMAGE}}\nUSER root\nRUN apt-get update\nUSER scion\nRUN jq --version\n",
+        encoding="utf-8",
+    )
+    cust_draft = build_draft_profile(scan_repository_facts(cust_repo, pack="generic", roster_preset="lean"), pack="generic")
+    cust_draft.update({
+        "confirmed_by": "Ana",
+        "mission": "Preserve hand-authored customer Dockerfile across emit runs.",
+        "non_goals": ["No infrastructure rewrite."],
+        "commands": {"build": "", "lint": "ruff check .", "test": "pytest -q", "e2e": ""},
+        "missing_binaries": ["jq"],
+        "toolchain": {"dockerfile": ".factory/Dockerfile.customer", "verify_binaries": ["jq --version"]},
+    })
+    cust_summary = build_blueprint_summary(cust_draft, repo_dir=cust_repo)
+    assert ".factory/Dockerfile.customer (preserved)" in cust_summary["planned_outputs"]
+    dry = emit_layer3_overlay(cust_repo, cust_draft, dry_run=True)
+    assert ".factory/Dockerfile.customer" in dry["preserved_custom_dockerfiles"]
+    real = emit_layer3_overlay(cust_repo, cust_draft, dry_run=False)
+    assert ".factory/Dockerfile.customer" in real["preserved_custom_dockerfiles"]
+
+
+@pytest.mark.regression("DOGFOOD-P2-8")
+@pytest.mark.regression("DOGFOOD-P2-9")
+@pytest.mark.regression("DOGFOOD-P2-10")
+@pytest.mark.regression("DOGFOOD-P2-17")
+@pytest.mark.regression("DOGFOOD-P2-18")
+@pytest.mark.regression("DOGFOOD-P2-20")
+def test_p2_bundle2_and_bundle3_cli_scanner_gitops_routing_and_skill(tmp_path: pathlib.Path) -> None:
+    """Locks P2-8, P2-9, P2-10, P2-17, P2-18..24 SKILL UX, and P2-20 standalone routing with roster gating."""
+    from scripts.lib.onboard_git_ops import open_onboarding_pr
+    from scripts.lib.onboard_scanner import detect_repo_drift
+
+    # P2-18..24: SKILL.md conversational UX rules stay concise and complete within 120 lines.
+    skill_txt = (REPO_ROOT / "core-gcp-fde" / "skills" / "factory-onboard" / "SKILL.md").read_text(encoding="utf-8")
+    assert "2,500" in skill_txt
+    assert "lean + named extra roles" in skill_txt
+    assert "verbatim" in skill_txt
+    assert "existing_hub` Semantics" in skill_txt
+    assert len(skill_txt.splitlines()) <= 120
+
+    # P2-9 + L8: package.json build/lint/e2e/test:e2e scripts map to npm, pnpm, and yarn cleanly.
+    node_repo = tmp_path / "node-app"
+    node_repo.mkdir()
+    (node_repo / "package.json").write_text(
+        json.dumps({"name": "web", "scripts": {"build": "vite build", "lint": "biome check", "test": "vitest", "test:e2e": "playwright test"}}),
+        encoding="utf-8",
+    )
+    npm_facts = scan_repository_facts(node_repo, pack="generic")
+    assert npm_facts["commands"] == {"build": "npm run build", "lint": "npm run lint", "test": "npm test", "e2e": "npm run test:e2e"}
+    (node_repo / "yarn.lock").write_text("# yarn lockfile v1\n", encoding="utf-8")
+    yarn_facts = scan_repository_facts(node_repo, pack="generic")
+    assert yarn_facts["commands"] == {"build": "yarn run build", "lint": "yarn run lint", "test": "yarn test", "e2e": "yarn run test:e2e"}
+    (node_repo / "yarn.lock").unlink()
+    (node_repo / "bun.lock").write_text("{}\n", encoding="utf-8")
+    bun_facts = scan_repository_facts(node_repo, pack="generic")
+    assert bun_facts["commands"] == {"build": "bun run build", "lint": "bun run lint", "test": "bun run test", "e2e": "bun run test:e2e"}
+    (node_repo / "bun.lock").unlink()
+    (node_repo / "pnpm-lock.yaml").write_text("lockfileVersion: '9.0'\n", encoding="utf-8")
+    (node_repo / "package.json").write_text(
+        json.dumps({"name": "web", "scripts": {"build": "vite build", "lint": "biome check", "test": "vitest", "e2e": "playwright test"}}),
+        encoding="utf-8",
+    )
+    pnpm_facts = scan_repository_facts(node_repo, pack="generic")
+    assert pnpm_facts["commands"] == {"build": "pnpm run build", "lint": "pnpm run lint", "test": "pnpm test", "e2e": "pnpm run e2e"}
+
+    # P2-8: scan --drift combined with --emit-draft or --summary exits 2 cleanly.
+    r_drift_draft = subprocess.run(
+        [sys.executable, str(ONBOARD_CLI), "scan", "--repo", str(node_repo), "--drift", "--emit-draft", str(tmp_path / "d.yaml")],
+        capture_output=True, text=True, check=False,
+    )
+    assert r_drift_draft.returncode == 2 and "--drift" in r_drift_draft.stderr
+    r_drift_sum = subprocess.run(
+        [sys.executable, str(ONBOARD_CLI), "scan", "--repo", str(node_repo), "--drift", "--summary"],
+        capture_output=True, text=True, check=False,
+    )
+    assert r_drift_sum.returncode == 2 and "--drift" in r_drift_sum.stderr
+
+    # P2-10: factory-owned AGENTS.md and @AGENTS.md CLAUDE.md do not trigger Day-2 ai_files drift noise.
+    gf_repo = tmp_path / "clean-gf"
+    gf_repo.mkdir()
+    gf_draft = build_draft_profile(scan_repository_facts(gf_repo, pack="generic", roster_preset="lean"), pack="generic")
+    gf_draft.update({
+        "confirmed_by": "Carlos",
+        "mission": "Bootstrap a clean greenfield factory with zero Day-2 drift noise.",
+        "non_goals": ["No production writes."],
+        "commands": {"build": "", "lint": "ruff check .", "test": "pytest -q", "e2e": ""},
+    })
+    emit_layer3_overlay(gf_repo, gf_draft, dry_run=False)
+    drift_after = detect_repo_drift(gf_repo)
+    assert drift_after["drift_detected"] is False, drift_after
+    assert scan_repository_facts(gf_repo, pack="generic")["ai_files_detected"] == []
+    # Customer prose added outside factory markers in AGENTS.md is still detected.
+    (gf_repo / "AGENTS.md").write_text("# Customer Rules\n" + (gf_repo / "AGENTS.md").read_text(encoding="utf-8"), encoding="utf-8")
+    assert "AGENTS.md" in scan_repository_facts(gf_repo, pack="generic")["ai_files_detected"]
+
+    # P2-20 + H2 + M1: routing works with --config alone, fails closed (rc 1) on disabled --role, and matches Stage 03 roster rules.
+    from scripts.lib.model_routing import describe_spawn_routing
+
+    r_route = subprocess.run(
+        [sys.executable, str(ONBOARD_CLI), "routing", "--config", str(gf_repo / ".factory" / "factory.yaml")],
+        capture_output=True, text=True, check=False,
+    )
+    assert r_route.returncode == 0, r_route.stdout + r_route.stderr
+    route_data = json.loads(r_route.stdout)
+    assert "developer" in route_data["roles"]
+    assert "kaizen-analyst" in route_data["roles"]
+    assert "doc-writer" not in route_data["roles"]
+    assert "doc-writer" in route_data.get("disabled_roles", [])
+    r_disabled_role = subprocess.run(
+        [sys.executable, str(ONBOARD_CLI), "routing", "--config", str(gf_repo / ".factory" / "factory.yaml"), "--role", "doc-writer"],
+        capture_output=True, text=True, check=False,
+    )
+    assert r_disabled_role.returncode == 1
+    blocked_payload = json.loads(r_disabled_role.stdout)
+    assert blocked_payload["gate"] == "blocked" and blocked_payload["disabled"] is True and blocked_payload["roles"] == {}
+
+    # M1 parity checks: lean + 5 core roles keeps kaizen-analyst, full + kaizen=false disables kaizen-analyst, full partial keeps reviewers, prefixed key normalizes.
+    lean_5_cfg = {
+        "pack": "generic",
+        "diversity_profile": "cross-model",
+        "kaizen": {"enabled": True},
+        "roster": {"preset": "lean", "enabled_roles": ["coordinator", "developer", "code-reviewer", "security-auditor", "test-engineer"]},
+        "model_routing": {"sw-developer": {"harness": "antigravity-vertex", "model": "extra-large", "thinking_level": 100}},
+    }
+    lean_5_out = describe_spawn_routing(lean_5_cfg)
+    assert "kaizen-analyst" in lean_5_out["roles"]
+    assert "developer" in lean_5_out["roles"]
+    full_off_cfg = {
+        "pack": "generic",
+        "diversity_profile": "cross-model",
+        "kaizen": {"enabled": False},
+        "roster": {"preset": "full", "enabled_roles": ["coordinator", "developer"]},
+    }
+    full_off_out = describe_spawn_routing(full_off_cfg)
+    assert "code-reviewer" in full_off_out["roles"] and "security-auditor" in full_off_out["roles"]
+    assert "kaizen-analyst" not in full_off_out["roles"]
+    assert describe_spawn_routing(full_off_cfg, "kaizen-analyst")["gate"] == "blocked"
+
+    # P2-17 + H1: best_effort returns pushed_manual_mr without calling gh, and squash-merged branches recreate cleanly from base.
+    bare = tmp_path / "origin.git"
+    subprocess.run(["git", "init", "--bare", "-b", "main", str(bare)], check=True, capture_output=True)
+    work = tmp_path / "gitlab-work"
+    subprocess.run(["git", "clone", str(bare), str(work)], check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "ops@example.com"], cwd=work, check=True)
+    subprocess.run(["git", "config", "user.name", "Ops"], cwd=work, check=True)
+    (work / "README.md").write_text("v1\n", encoding="utf-8")
+    subprocess.run(["git", "add", "README.md"], cwd=work, check=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=work, check=True, capture_output=True)
+    subprocess.run(["git", "push", "-u", "origin", "main"], cwd=work, check=True, capture_output=True)
+
+    (work / "factory.txt").write_text("day0\n", encoding="utf-8")
+    pr1 = open_onboarding_pr(work, "demo", "main", ["factory.txt"], git_support_tier="best_effort")
+    assert pr1["status"] == "pushed_manual_mr"
+    assert "Merge Request" in pr1["manual_commands"][0]
+
+    # Probe A + B + C (P2-H1, P2-M1): add an unpushed WIP commit on Day-0 branch, squash-merge keeping remote head,
+    # and advance factory.txt on main. Day-2 must cut a fresh suffixed branch from HEAD without dropping WIP.
+    (work / "wip.txt").write_text("unpushed wip\n", encoding="utf-8")
+    subprocess.run(["git", "add", "wip.txt"], cwd=work, check=True)
+    subprocess.run(["git", "commit", "-m", "unpushed wip commit"], cwd=work, check=True, capture_output=True)
+    wip_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=work, text=True).strip()
+
+    subprocess.run(["git", "checkout", "main"], cwd=work, check=True, capture_output=True)
+    subprocess.run(["git", "merge", "--squash", "chore/factory-onboarding-demo"], cwd=work, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "squash onboard"], cwd=work, check=True, capture_output=True)
+    (work / "factory.txt").write_text("day1-hotfix-on-main\n", encoding="utf-8")
+    subprocess.run(["git", "add", "factory.txt"], cwd=work, check=True)
+    subprocess.run(["git", "commit", "-m", "hotfix factory.txt on main"], cwd=work, check=True, capture_output=True)
+    subprocess.run(["git", "push", "origin", "main"], cwd=work, check=True, capture_output=True)
+    main_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=work, text=True).strip()
+
+    (work / "factory.txt").write_text("day2\n", encoding="utf-8")
+    pr2 = open_onboarding_pr(work, "demo", "main", ["factory.txt"], git_support_tier="best_effort")
+    assert pr2["status"] == "pushed_manual_mr", pr2
+    assert pr2["branch"].startswith("chore/factory-onboarding-demo-")
+    parent_sha = subprocess.check_output(["git", "rev-parse", "HEAD~1"], cwd=work, text=True).strip()
+    assert parent_sha == main_sha
+    # Original branch still points at the unpushed WIP commit (zero data loss, M8 / P2-H1).
+    preserved_sha = subprocess.check_output(["git", "rev-parse", "refs/heads/chore/factory-onboarding-demo"], cwd=work, text=True).strip()
+    assert preserved_sha == wip_sha
+
+
+

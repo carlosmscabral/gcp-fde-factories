@@ -61,6 +61,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=[],
         help="Optional principal substring scoping a shared persistent project (for example q05-). Unmatched principals are reported under other_principal_denials.",
     )
+    parser.add_argument("--json", action="store_true", help="Emit JSON output (default behavior).")
     return parser.parse_args(argv)
 
 

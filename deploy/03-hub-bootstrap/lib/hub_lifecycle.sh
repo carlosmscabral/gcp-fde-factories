@@ -63,9 +63,36 @@ do_preflight() {
   fi
 }
 
+compute_effective_hc_prefix() {
+  # Resolves the isolated harness-config prefix shared between plan and apply when a custom Dockerfile is declared (P2-13).
+  local pack_prefix="$1" repo_cfg="$2"
+  local hc_prefix="$pack_prefix" mono_prefix="" cfg_slug="" df_declared="" tester_df_declared="" origin_url="" origin_hash=""
+  mono_prefix="$(jq -r 'if .monorepo.enabled then (.monorepo.agent_prefix // "") else "" end' <<< "$repo_cfg")"
+  cfg_slug="$(jq -r '(.slug // "") | if . == "" then "customer" else . end' <<< "$repo_cfg")"
+  df_declared="$(jq -r '.toolchain.dockerfile // ""' <<< "$repo_cfg")"
+  tester_df_declared="$(jq -r '.toolchain.tester_dockerfile // ""' <<< "$repo_cfg")"
+  if [[ -n "$df_declared" || -n "$tester_df_declared" ]]; then
+    hc_prefix="${pack_prefix}-${cfg_slug}"
+    if [[ -n "$mono_prefix" && "$mono_prefix" != "$pack_prefix" ]]; then
+      hc_prefix="${hc_prefix}-${mono_prefix}"
+    fi
+    origin_url="$(read_raw_git_origin_url "$TARGET_REPO")"
+    if [[ -n "$origin_url" ]]; then
+      origin_hash="$(printf '%s' "$origin_url" | python3 -c 'import hashlib, sys; print(hashlib.sha256(sys.stdin.read().strip().encode()).hexdigest()[:6])')"
+      hc_prefix="${hc_prefix}-${origin_hash}"
+    fi
+    if [[ "$hc_prefix" == "$pack_prefix" ]]; then
+      echo "APPLY FAILED: Custom Dockerfile resolved to shared pack harness prefix '${pack_prefix}'." >&2
+      return 1
+    fi
+  fi
+  printf '%s\n' "$hc_prefix"
+}
+
 do_plan() {
   do_preflight
-  local pack_name pack_prefix repo_cfg disabled_roles_json mode deploy_target coord_tpl brief_rel has_brief="false"
+  local pack_name pack_prefix repo_cfg disabled_roles_json mode deploy_target coord_tpl coord_name hc_prefix
+  local claude_mg_enabled df_declared tester_df_declared kz_enabled kz_cron kz_tz
   pack_name="$(jq -re '.pack' "$KIT_DIR/manifest.json")"
   pack_prefix="$(jq -re '.pack_prefix // .pack' "$KIT_DIR/manifest.json")"
   repo_cfg="$(parse_repo_cfg "$pack_name")"
@@ -73,10 +100,14 @@ do_plan() {
   mode="$(jq -re '.mode' <<< "$repo_cfg")"
   deploy_target="$(jq -r '.deploy_target // ""' <<< "$repo_cfg")"
   coord_tpl="${pack_prefix}-coordinator"
-  brief_rel="$(jq -r '.coordinator_brief_rel // ".factory/coordinator-bootstrap-brief.md"' <<< "$repo_cfg")"
-  if [[ -n "$TARGET_REPO" && -f "$TARGET_REPO/$brief_rel" ]]; then
-    has_brief="true"
-  fi
+  coord_name="$(jq -re --arg p "$pack_prefix" '.kaizen.coordinator_agent // ($p + "-coordinator")' <<< "$repo_cfg")"
+  hc_prefix="$(compute_effective_hc_prefix "$pack_prefix" "$repo_cfg")"
+  claude_mg_enabled="$(jq -r '(.harnesses.claude_model_garden_enabled // false) | tostring' <<< "$repo_cfg")"
+  df_declared="$(jq -r '.toolchain.dockerfile // ""' <<< "$repo_cfg")"
+  tester_df_declared="$(jq -r '.toolchain.tester_dockerfile // ""' <<< "$repo_cfg")"
+  kz_enabled="$(jq -r '(if .kaizen.enabled == null then true else .kaizen.enabled end) | tostring' <<< "$repo_cfg")"
+  kz_cron="$(jq -r '.kaizen.schedule_cron // "0 9 * * 1-5"' <<< "$repo_cfg")"
+  kz_tz="$(jq -r '.kaizen.time_zone // "America/Sao_Paulo"' <<< "$repo_cfg")"
 
   echo "=== PLAN: Pack Templates (Prefix-Scoped, Roster-Filtered) ==="
   for tpl_dir in "$KIT_DIR"/templates/*; do
@@ -93,9 +124,35 @@ do_plan() {
   done
   echo "=== PLAN: Hub Skill Bank Skills ==="
   ls -1 "$KIT_DIR/skills"
+  echo "=== PLAN: Overlay Skills and Customer Images ==="
+  echo "dockerfile=${df_declared:-none} tester_dockerfile=${tester_df_declared:-none}"
+  local ov_lines=""
+  ov_lines="$(jq -r '(.overlay_skills // [])[] | if (.roles // [] | length) > 0 then "\(.dir) [roles: \((.roles // []) | join(", "))]" else .dir end' <<< "$repo_cfg")"
+  if [[ -n "$ov_lines" ]]; then
+    printf '%s\n' "$ov_lines"
+  else
+    echo "overlay_skills=none"
+  fi
   if [[ -d "$KIT_DIR/harness-configs" ]]; then
-    echo "=== PLAN: Harness Configs ==="
-    ls -1 "$KIT_DIR/harness-configs"
+    echo "=== PLAN: Harness Configs (prefix=${hc_prefix}) ==="
+    for hc_dir in "$KIT_DIR"/harness-configs/*; do
+      [[ -d "$hc_dir" && -f "$hc_dir/config.yaml" ]] || continue
+      local src_hc_name resolved_hc_name
+      src_hc_name="$(basename "$hc_dir")"
+      resolved_hc_name="${hc_prefix}-${src_hc_name#"${pack_prefix}-"}"
+      if [[ "$src_hc_name" == *"-claude-vertex" && "$claude_mg_enabled" != "true" ]]; then
+        echo "${resolved_hc_name} [SKIP - claude_model_garden_enabled=false]"
+      else
+        echo "${resolved_hc_name}"
+      fi
+    done
+    if [[ -n "$tester_df_declared" ]]; then
+      if [[ "${SKIP_CUSTOMER_IMAGE_BUILD:-false}" == "true" && -z "${HARNESS_IMAGE_TESTER:-}" ]]; then
+        echo "${hc_prefix}-tester-antigravity-vertex [SKIP - --skip-customer-image-build set]"
+      else
+        echo "${hc_prefix}-tester-antigravity-vertex"
+      fi
+    fi
   fi
   echo "=== PLAN: Execution Mode and Coordinator Standby ==="
   echo "mode=${mode} deploy_target=${deploy_target:-default}"
@@ -105,10 +162,13 @@ do_plan() {
     echo "sandbox_service_accounts=skip"
   fi
   if will_start_coordinator_for_cfg "$pack_prefix" "$repo_cfg"; then
-    echo "coordinator_auto_start=enabled (${coord_tpl}, standby via --task-file)"
+    echo "coordinator_auto_start=enabled (${coord_name}, standby via --task-file)"
   else
-    echo "coordinator_auto_start=skip (${coord_tpl})"
+    echo "coordinator_auto_start=skip (${coord_name})"
   fi
+  echo "coordinator_template=${coord_tpl}"
+  echo "=== PLAN: Kaizen Schedule ==="
+  echo "kaizen=enabled:${kz_enabled} cron:${kz_cron} tz:${kz_tz} agent:${coord_name}"
   echo "=== PLAN: Project-Scoped Scion Native Token Budgets (ADR-026) ==="
   if [[ "$(jq -r '(.limits.token_budgets.configured // false) | tostring' <<< "$repo_cfg")" == "true" ]]; then
     echo "token_budgets=daily:$(jq -r '.limits.token_budgets.project_daily_tokens // 0' <<< "$repo_cfg") monthly:$(jq -r '.limits.token_budgets.project_monthly_tokens // 0' <<< "$repo_cfg") action:$(jq -r '.limits.token_budgets.action // "pause_new"' <<< "$repo_cfg") unmeasured:$(jq -r '.limits.token_budgets.unmeasured_harness_policy // "allow"' <<< "$repo_cfg")"
@@ -244,34 +304,14 @@ do_apply() {
   # then materialize Vertex AI project/region + real harness image and sync to Scion Hub.
   build_and_pin_customer_dockerfile "$repo_cfg" "$pack_name" "$pack_prefix"
 
-  local default_harness claude_mg_enabled gemini_loc claude_reg existing_hub inf_proj="" hc_prefix="$pack_prefix" mono_enabled="false" mono_prefix="" cfg_slug="" df_declared="" tester_df_declared="" origin_url="" origin_hash=""
+  local default_harness claude_mg_enabled gemini_loc claude_reg existing_hub mono_enabled="false" inf_proj="" hc_prefix="$pack_prefix"
   default_harness="$(jq -re '.harnesses.default // "antigravity-vertex"' <<< "$repo_cfg")"
   claude_mg_enabled="$(jq -re '(.harnesses.claude_model_garden_enabled // false) | tostring' <<< "$repo_cfg")"
   gemini_loc="$(jq -re '.harnesses.vertex_gemini_location // "global"' <<< "$repo_cfg")"
   claude_reg="$(jq -re '.harnesses.vertex_claude_region // "global"' <<< "$repo_cfg")"
   existing_hub="$(jq -r '(.existing_hub // false) | tostring' <<< "$repo_cfg")"
   mono_enabled="$(jq -r '(.monorepo.enabled // false) | tostring' <<< "$repo_cfg")"
-  mono_prefix="$(jq -r 'if .monorepo.enabled then (.monorepo.agent_prefix // "") else "" end' <<< "$repo_cfg")"
-  cfg_slug="$(jq -r '(.slug // "") | if . == "" then "customer" else . end' <<< "$repo_cfg")"
-  df_declared="$(jq -r '.toolchain.dockerfile // ""' <<< "$repo_cfg")"
-  tester_df_declared="$(jq -r '.toolchain.tester_dockerfile // ""' <<< "$repo_cfg")"
-  # Isolate harness-config name per factory (with origin URL hash when present) whenever a custom Dockerfile
-  # is declared so sibling factories or distinct repos sharing 1 Hub never overwrite shared images (H2, M10).
-  if [[ -n "$df_declared" || -n "$tester_df_declared" ]]; then
-    hc_prefix="${pack_prefix}-${cfg_slug}"
-    if [[ -n "$mono_prefix" && "$mono_prefix" != "$pack_prefix" ]]; then
-      hc_prefix="${hc_prefix}-${mono_prefix}"
-    fi
-    origin_url="$(read_raw_git_origin_url "$TARGET_REPO")"
-    if [[ -n "$origin_url" ]]; then
-      origin_hash="$(printf '%s' "$origin_url" | python3 -c 'import hashlib, sys; print(hashlib.sha256(sys.stdin.read().strip().encode()).hexdigest()[:6])')"
-      hc_prefix="${hc_prefix}-${origin_hash}"
-    fi
-    if [[ "$hc_prefix" == "$pack_prefix" ]]; then
-      echo "APPLY FAILED: Custom Dockerfile resolved to shared pack harness prefix '${pack_prefix}'." >&2
-      exit 1
-    fi
-  fi
+  hc_prefix="$(compute_effective_hc_prefix "$pack_prefix" "$repo_cfg")"
   if [[ -n "$LANDING_ZONE_JSON" && -f "$LANDING_ZONE_JSON" ]]; then
     inf_proj="$(jq -r '.inference_project_id.value // empty' "$LANDING_ZONE_JSON")"
   fi
@@ -434,16 +474,20 @@ do_apply() {
 
   # 5. Apply Hub-global security, FinOps, and telemetry settings ONLY on dedicated Hubs (existing_hub=false, H4).
   # On shared Hubs (existing_hub=true), preserve Hub globals and apply per-project cost ceilings fail-closed (M1).
+  local proj_limit_target="${PROJECT_SLUG:-${RESOLVED_HUB_PROJECT_ID:-${resolved_proj_id:-}}}"
+  local isolated_hc=""
+  if [[ "$hc_prefix" != "$pack_prefix" ]]; then
+    isolated_hc="${hc_prefix}-${default_harness}"
+  fi
   if [[ "$existing_hub" == "true" ]]; then
     echo "SKIP Hub-global settings, experiments, and telemetry updates (existing_hub=true; managed once via platform-init)."
-    local proj_limit_target="${PROJECT_SLUG:-${RESOLVED_HUB_PROJECT_ID:-${resolved_proj_id:-}}}"
-    local isolated_hc=""
-    if [[ "$hc_prefix" != "$pack_prefix" ]]; then
-      isolated_hc="${hc_prefix}-${default_harness}"
-    fi
     apply_project_scoped_limits "$proj_limit_target" "$max_dur" "$max_turns" "$max_calls" "$isolated_hc"
   else
     apply_hub_global_governance "$max_dur" "$max_turns" "$max_calls" "$auto_susp"
+    # Set project-scoped default_harness_config on dedicated Hubs when custom images isolate hc_prefix (TB-F4, M4).
+    if [[ -n "$isolated_hc" ]]; then
+      set_project_default_harness_config "$proj_limit_target" "$isolated_hc" "warn"
+    fi
   fi
   # Reconcile project-scoped Scion native token budgets on both dedicated and shared Hubs (ADR-026, fail-closed H1).
   local tb_proj_id="${RESOLVED_HUB_PROJECT_ID:-${resolved_proj_id:-}}"

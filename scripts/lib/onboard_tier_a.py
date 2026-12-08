@@ -311,11 +311,32 @@ def _detect_five_monorepo_layouts(repo: pathlib.Path) -> dict[str, Any]:
     return {"detected": bool(layouts or len(candidates) >= 2), "tool": tool, "layouts": sorted(set(layouts)), "candidates": candidates[:25]}
 
 
+FACTORY_BLOCK_STRIP_RE = re.compile(
+    r"<!--\s*gcp-fde-factory(?::[a-z0-9-]+)?:start\s*-->.*?<!--\s*gcp-fde-factory(?::[a-z0-9-]+)?:end\s*-->",
+    re.DOTALL,
+)
+
+
+def _is_factory_owned_ai_file(repo: pathlib.Path, rel: str) -> bool:
+    """Returns True when root AGENTS.md, CLAUDE.md, or GEMINI.md holds only factory-emitted content (P2-10)."""
+    if rel not in ("AGENTS.md", "CLAUDE.md", "GEMINI.md"):
+        return False
+    text = _read_safe(repo, repo / rel)
+    if not text.strip():
+        return False
+    has_marker = bool(FACTORY_BLOCK_STRIP_RE.search(text))
+    remainder = FACTORY_BLOCK_STRIP_RE.sub("", text).strip()
+    if rel == "AGENTS.md":
+        return has_marker and not remainder
+    # Pure @AGENTS.md bridges (with or without factory markers) are emitted by factory_onboard, not customer rules.
+    return remainder in ("", "@AGENTS.md") and (has_marker or remainder == "@AGENTS.md")
+
+
 def _detect_ai_files_and_collisions(repo: pathlib.Path) -> tuple[list[str], list[str]]:
     """Finds AI instruction/rule/skill files and flags Day-0 collisions against reserved pack skills."""
     ai_files: set[str] = set()
     for rel in ("AGENTS.md", "CLAUDE.md", "GEMINI.md", ".cursorrules", ".windsurfrules", ".mcp.json", ".github/copilot-instructions.md"):
-        if (repo / rel).is_file():
+        if (repo / rel).is_file() and not _is_factory_owned_ai_file(repo, rel):
             ai_files.add(rel)
     for dir_rel in (".claude/rules", ".claude/skills", ".cursor/rules", ".github/instructions", ".windsurf/rules"):
         d = repo / dir_rel

@@ -87,13 +87,20 @@ def render_scan_sanity_check_markdown(scan_facts: dict[str, Any]) -> str:
         if is_greenfield
         else "- **PO / Tech Lead Sanity Check:** Confirm whether any inferred stack, Git/CI structure, binary, or AI file above is wrong or missing before answering Block 1 and Block 2."
     )
+    sel_pack = scan_facts.get("selected_pack") or rec.get("pack") or "generic"
+    rec_pack = rec.get("pack") or sel_pack
+    pack_txt = (
+        f"selected pack: {_md_code(sel_pack, in_table=True)} (recommended: {_md_code(rec_pack, in_table=True)})"
+        if sel_pack != rec_pack
+        else f"recommended pack: {_md_code(sel_pack, in_table=True)}"
+    )
     lines = [
         heading,
         "",
         "| Signal | Inferred by Tier-A Scan |",
         "| :--- | :--- |",
         f"| **Stacks & Runtime Pins** | {_md_code(stacks_txt, in_table=True)} · pins: {_md_code(_format_kv_map(scan_facts.get('runtime_versions')), in_table=True)} |",
-        f"| **Repo & Monorepo Layout** | {mono_desc} · recommended pack: {_md_code(rec.get('pack') or scan_facts.get('selected_pack') or 'generic', in_table=True)} · deploy: {_md_code(scan_facts.get('suggested_deploy_target') or 'none', in_table=True)} |",
+        f"| **Repo & Monorepo Layout** | {mono_desc} · {pack_txt} · deploy: {_md_code(scan_facts.get('suggested_deploy_target') or 'none', in_table=True)} |",
         f"| **Git & CI Structure** | host {_md_code(tier_a.get('remote_host') or 'unknown', in_table=True)} ({_md_code(scan_facts.get('git_support_tier') or 'best_effort', in_table=True)}) · base {_md_code(gf.get('base_branch') or 'main', in_table=True)} · CI {_md_code(gf.get('ci_platform') or 'none', in_table=True)} · workflows: `{len(tier_a.get('ci_workflow_pointers') or [])}` · wrappers: {_md_code(wrappers_txt, in_table=True)} |",
         f"| **Binaries (Detected / Missing / Heavy)** | detected: {_md_code(det_bins, in_table=True)} · missing: {_md_code(miss_bins, in_table=True)} · heavy: {_md_code(heavy_bins, in_table=True)} |",
         f"| **Inferred Commands** | lint: {_md_code(cmds.get('lint') or '', in_table=True)} · test: {_md_code(cmds.get('test') or '', in_table=True)} · build: {_md_code(cmds.get('build') or 'none', in_table=True)} · e2e: {_md_code(cmds.get('e2e') or 'none', in_table=True)} |",
@@ -127,10 +134,24 @@ def render_blueprint_markdown(summary: dict[str, Any]) -> str:
 
     pack_ref = f"{ident['pack']}@{ident['pack_version']}"
     non_goals_txt = ", ".join(_md_cell(ng) for ng in ident["non_goals"]) if ident["non_goals"] else "(none declared)"
+    is_greenfield = bool(bf.get("is_greenfield"))
+    sec1_heading = (
+        "## 1. Greenfield Target Check (Inferred from Repo)"
+        if is_greenfield
+        else "## 1. Brownfield Discovery Sanity Check (Inferred from Repo)"
+    )
+    mono_ident = ident.get("monorepo") if isinstance(ident.get("monorepo"), dict) else {}
+    mono_scope_lines = (
+        [
+            f"- **Monorepo Scope:** subdir {_md_code(mono_ident.get('subdir') or '(repo root)')} | agent_prefix {_md_code(mono_ident.get('agent_prefix') or '(unset)')}"
+        ]
+        if mono_ident.get("enabled")
+        else []
+    )
     lines = [
         f"# Factory Blueprint Summary ({_md_code(ident['slug'])})",
         "",
-        "## 1. Brownfield Discovery Sanity Check (Inferred from Repo)",
+        sec1_heading,
         f"- **Git & CI:** host {_md_code(bf['git_host'])} ({_md_code(bf['git_support_tier'])}) | base {_md_code(bf['base_branch'])} | CI {_md_code(bf['ci_platform'])} | workflows `{len(bf['ci_workflows'])}` | wrappers {_md_code(', '.join(_strip_unsafe_chars(w) for w in bf['task_wrappers']) or 'none')}",
         f"- **Repo Structure:** monorepo `{str(bf['monorepo_detected']).lower()}` ({_md_code(bf['monorepo_tool'] or 'single-repo')}) | runtime pins {_md_code(_format_kv_map(bf['runtime_versions']))}",
         f"- **Binaries:** detected {_md_code(', '.join(_strip_unsafe_chars(b) for b in bf['detected_binaries']) or 'none')} | missing {_md_code(', '.join(_strip_unsafe_chars(b) for b in bf['missing_binaries']) or 'none')} | heavy {_md_code(', '.join(_strip_unsafe_chars(b) for b in bf['heavy_test_binaries']) or 'none')}",
@@ -138,6 +159,7 @@ def render_blueprint_markdown(summary: dict[str, Any]) -> str:
         "",
         "## 2. Identity, Scope, and Cloud Boundary",
         f"- **Pack:** {_md_code(pack_ref)} | **Mode:** {_md_code(ident['mode'])} | **Deploy:** {_md_code(ident['deploy_target'])} | **Autonomy:** {_md_code(ident['autonomy'])}",
+        *mono_scope_lines,
         f"- **Hub Topology:** `existing_hub={str(ident['existing_hub']).lower()}` | **Harness Prefix:** {_md_code(ident['harness_config_prefix'])} | **Diversity:** {_md_code(ident['diversity_profile'])}",
         f"- **Default Harness:** {_md_code(summary['harnesses']['default'])} (Claude Model Garden: `{str(summary['harnesses']['claude_model_garden_enabled']).lower()}`)",
         *(
@@ -189,8 +211,9 @@ def render_blueprint_markdown(summary: dict[str, Any]) -> str:
         f"- **Kaizen Schedule:** `enabled={str(kz.get('enabled', True)).lower()}` | {_md_code(kz.get('schedule_cron'))} ({_md_cell(kz.get('time_zone'))}) -> {_md_code(kz.get('coordinator_agent'))}"
     )
     if intake.get("enabled"):
+        scope_suffix = f" | scope {_md_code(intake['scope_label'])}" if str(intake.get("scope_label") or "").strip() else ""
         lines.append(
-            f"- **External Delta Watcher:** `enabled=true` | provider {_md_code(intake.get('provider'))} | label {_md_code(intake.get('release_label'))} | cap {_md_code(intake.get('max_concurrent_issues'))} | cron {_md_code(intake.get('cadence_cron'))}"
+            f"- **External Delta Watcher:** `enabled=true` | provider {_md_code(intake.get('provider'))} | label {_md_code(intake.get('release_label'))}{scope_suffix} | cap {_md_code(intake.get('max_concurrent_issues'))} | cron {_md_code(intake.get('cadence_cron'))}"
         )
         if ident.get("existing_hub") or bf.get("monorepo_detected"):
             lines.append(
@@ -214,12 +237,24 @@ def render_blueprint_markdown(summary: dict[str, Any]) -> str:
 
     verify_bins = [_strip_unsafe_chars(v) for v in (vt["toolchain"].get("verify_binaries") or [])]
     tester_verify_bins = [_strip_unsafe_chars(v) for v in (vt["toolchain"].get("tester_verify_binaries") or [])]
-    tester_df = vt["toolchain"].get("tester_dockerfile")
+    core_df = vt["toolchain"].get("dockerfile") or (
+        f"{vt['planned_dockerfile']} (planned)" if vt.get("planned_dockerfile") else ""
+    )
+    tester_df = vt["toolchain"].get("tester_dockerfile") or (
+        f"{vt['planned_tester_dockerfile']} (planned)" if vt.get("planned_tester_dockerfile") else ""
+    )
+    teardown_suffix = f" | teardown {_md_code(cmds['teardown'])}" if str(cmds.get("teardown") or "").strip() else ""
+    not_verifiable = [str(item) for item in (vt.get("not_verifiable_in_sandbox") or []) if str(item).strip()]
     lines.extend([
         "",
         "## 6. Commands, Toolchain, Backlog, and Planned Outputs",
-        f"- **Commands:** lint {_md_code(cmds.get('lint', ''))} | test {_md_code(cmds.get('test', ''))} | build {_md_code(cmds.get('build') or 'none')} | e2e {_md_code(cmds.get('e2e') or 'none')}",
-        f"- **Custom Dockerfile (`antigravity-vertex` only; `claude-vertex` uses pack image):** {_md_code(vt['toolchain'].get('dockerfile') or 'none (pack runtime image)')} | **Verify Binaries:** {_md_code(verify_bins)}",
+        f"- **Commands:** lint {_md_code(cmds.get('lint', ''))} | test {_md_code(cmds.get('test', ''))} | build {_md_code(cmds.get('build') or 'none')} | e2e {_md_code(cmds.get('e2e') or 'none')}{teardown_suffix}",
+        *(
+            [f"- **Not Verifiable in Sandbox:** {', '.join(_md_cell(item) for item in not_verifiable)}"]
+            if not_verifiable
+            else []
+        ),
+        f"- **Custom Dockerfile (`antigravity-vertex` only, `claude-vertex` uses pack image):** {_md_code(core_df or 'none (pack runtime image)')} | **Verify Binaries:** {_md_code(verify_bins)}",
         *(
             [
                 f"- **Tester Dockerfile (`qa-tester` / `test-engineer`):** {_md_code(tester_df)} | **Tester Verify Binaries:** {_md_code(tester_verify_bins)}"
@@ -256,10 +291,11 @@ def render_blueprint_markdown(summary: dict[str, Any]) -> str:
             "### Validation Warnings (Resolve Before Emit)",
             *[f"- {_md_cell(warn)}" for warn in val_warnings],
         ])
+    sec8_scope = "inferred greenfield target" if is_greenfield else "inferred brownfield facts"
     lines.extend([
         "",
         "## 8. Sign-Off Gate (Adjust Anything Before Emit)",
-        "- Review the inferred brownfield facts (Section 1), planned factory choices (Sections 2-6), and Scion defaults applied automatically (Section 7).",
+        f"- Review the {sec8_scope} (Section 1), planned factory choices (Sections 2-6), and Scion defaults applied automatically (Section 7).",
         "- You can adjust ANY field in Sections 1-6 (inferred commands/binaries, mission, roles, harnesses, per-role models or thinking levels, cost limits, skills, intake, or autonomy) before anything is written or deployed.",
         "- Reply with adjustments to regenerate this summary, or reply **approve** to proceed to `emit --dry-run` / `emit --pr`.",
     ])

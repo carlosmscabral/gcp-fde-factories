@@ -19,6 +19,7 @@ from scripts.lib.model_family import (
     load_model_catalog,
     resolve_model,
 )
+from scripts.lib.onboard_roles import normalize_overlay_role, resolve_effective_roster
 
 # Recommended platform default shown in onboarding, docs, and pre-hub readiness checks.
 RECOMMENDED_DIVERSITY_PROFILE = "cross-vendor"
@@ -160,15 +161,52 @@ def describe_spawn_routing(
 
     Coordinators and eng-managers pass these exact values instead of picking models or
     assembling `-tester-` harness-config names manually. A role without an explicit entry
-    inherits `default`. Fails closed when the gate fails.
+    inherits `default`. Uses the same effective roster as Stage 03: disabled roles are
+    omitted from multi-role listings and fail closed with `gate: blocked` when queried
+    explicitly via `--role` (H2, M1).
     """
     diversity, harnesses, routing = effective_routing(raw)
     aliases = load_model_catalog().get("tier_aliases") or {}
+    pack = str(raw.get("pack") or "generic")
     tc = raw.get("toolchain") if isinstance(raw.get("toolchain"), dict) else {}
     has_tester_df = bool(tc.get("tester_dockerfile") or raw.get("heavy_test_binaries"))
+    _, disabled_roles, _ = resolve_effective_roster(raw, pack=pack)
+    disabled_set = set(disabled_roles)
+
+    # Normalize routing keys once so pack-prefixed keys like sw-developer resolve identically to short roles (M1).
+    normalized_routing: dict[str, dict[str, Any]] = {}
+    for raw_key, spec in routing.items():
+        norm_key = "default" if raw_key == "default" else normalize_overlay_role(raw_key, pack)
+        normalized_routing[norm_key] = spec
+
+    if role:
+        norm_req = "default" if role == "default" else normalize_overlay_role(role, pack)
+        if norm_req != "default" and norm_req in disabled_set:
+            # Fail closed on explicitly queried disabled roles so coordinators never spawn omitted templates (H2).
+            blocked_out: dict[str, Any] = {
+                "diversity_profile": diversity,
+                "autonomy": str(raw.get("autonomy") or "supervised"),
+                "gate": "blocked",
+                "reason": f"Role '{norm_req}' is disabled in factory roster.",
+                "disabled": True,
+                "role": norm_req,
+                "roles": {},
+            }
+            if harness_config_prefix:
+                blocked_out["harness_config_prefix"] = harness_config_prefix
+            return blocked_out
+        target_names = [role]
+    else:
+        target_names = sorted(normalized_routing)
+
     roles: dict[str, dict[str, Any]] = {}
-    for name in [role] if role else sorted(routing):
-        spec = routing.get(name) or routing["default"]
+    omitted_disabled: list[str] = []
+    for name in target_names:
+        norm_name = "default" if name == "default" else normalize_overlay_role(name, pack)
+        if not role and norm_name != "default" and norm_name in disabled_set:
+            omitted_disabled.append(norm_name)
+            continue
+        spec = normalized_routing.get(norm_name) or normalized_routing["default"]
         harness = str(spec.get("harness") or harnesses["default"])
         resolved = resolve_model(spec, harnesses["default"], aliases)
         entry: dict[str, Any] = {
@@ -177,11 +215,11 @@ def describe_spawn_routing(
             "thinking_level": spec.get("thinking_level"),
             "resolved_model": resolved["model_id"],
             "family": resolved["family"],
-            "source": "routing" if name in routing else "default",
+            "source": "routing" if norm_name in normalized_routing else "default",
         }
         if harness_config_prefix:
             # Route qa-tester and test-engineer to the isolated heavy tester harness-config when declared.
-            if name in HEAVY_TESTER_ROLES and has_tester_df and harness == "antigravity-vertex":
+            if norm_name in HEAVY_TESTER_ROLES and has_tester_df and harness == "antigravity-vertex":
                 entry["harness_config"] = f"{harness_config_prefix}-tester-{harness}"
             else:
                 entry["harness_config"] = f"{harness_config_prefix}-{harness}"
@@ -192,6 +230,8 @@ def describe_spawn_routing(
         "gate": "pass",
         "roles": roles,
     }
+    if omitted_disabled:
+        out["disabled_roles"] = sorted(set(omitted_disabled))
     if harness_config_prefix:
         out["harness_config_prefix"] = harness_config_prefix
     return out

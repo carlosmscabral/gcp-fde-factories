@@ -19,7 +19,11 @@ from scripts.lib.onboard_parsers import (
     detect_modernization_gaps,
 )
 from scripts.lib.onboard_questions import select_grill_questions
-from scripts.lib.onboard_roles import propose_roles, recommend_pack
+from scripts.lib.onboard_roles import (
+    propose_roles,
+    recommend_pack,
+    resolve_pack_deploy_target,
+)
 from scripts.lib.onboard_security import detect_hooks_and_ai_divergence
 from scripts.lib.onboard_stack_detectors import detect_extended_signals
 from scripts.lib.onboard_tier_a import scan_tier_a_signals
@@ -150,6 +154,8 @@ def scan_repository_facts(
 
     pack_rec = recommend_pack({"stacks": merged_stacks})
     chosen_pack = pack or pack_rec["pack"]
+    # Share the canonical pack deploy_target resolver with draft generation so scan and draft never diverge (P2-7, M2).
+    suggested_deploy = resolve_pack_deploy_target(chosen_pack, ext["suggested_deploy_target"])
     effective_manifest = _resolve_pack_manifest(toolchain_manifest_path, chosen_pack)
 
     baked: set[str] = set()
@@ -189,7 +195,7 @@ def scan_repository_facts(
         "frontend_frameworks": ext["frontend_frameworks"],
         "monorepo": monorepo,
         "deploy_signals": ext["deploy_signals"],
-        "suggested_deploy_target": ext["suggested_deploy_target"],
+        "suggested_deploy_target": suggested_deploy,
         "ai_files_detected": tier_a["ai_files"],
         "skill_collisions": tier_a["skill_collisions"],
         "untrusted_hooks_detected": untrusted_hooks,
@@ -204,7 +210,13 @@ def scan_repository_facts(
 
     facts["recommended_pack"] = pack_rec
     facts["selected_pack"] = chosen_pack
-    facts["proposed_roles"] = propose_roles(facts, pack=chosen_pack, track=track, roster_preset=roster_preset)
+    facts["proposed_roles"] = propose_roles(
+        facts,
+        pack=chosen_pack,
+        deploy_target=suggested_deploy,
+        track=track,
+        roster_preset=roster_preset,
+    )
     facts["grill_questions"] = select_grill_questions(
         pack=chosen_pack,
         track=track,

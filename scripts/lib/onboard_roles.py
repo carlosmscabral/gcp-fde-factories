@@ -56,6 +56,86 @@ PACK_PREFIXES: dict[str, str] = {
 }
 
 
+ALL_OPTIONAL_ROLES: tuple[str, ...] = (
+    "eng-manager",
+    "architect",
+    "kaizen-analyst",
+    "investigator",
+    "doc-writer",
+    "researcher",
+    "release-notes",
+    "web-builder",
+    "qa-tester",
+)
+
+
+def resolve_pack_deploy_target(pack: str, signal: str | None) -> str:
+    """Resolves the canonical deploy_target for a pack and detected deployment signal (M2)."""
+    clean_signal = str(signal or "none").strip() or "none"
+    if pack == "gecx":
+        return "ces"
+    if pack == "adk":
+        return "cloud-run" if clean_signal == "cloud-run" else "agent-engine"
+    return clean_signal
+
+
+def resolve_effective_roster(
+    raw: dict[str, Any],
+    pack: str = "",
+    *,
+    strict_kaizen: bool = False,
+    cfg_label: str = "factory.yaml",
+) -> tuple[list[str], list[str], bool]:
+    """Computes effective normalized (enabled_roles, disabled_roles, legacy_kaizen_migrated) shared by Stage 03 and routing (M1)."""
+    eff_pack = str(pack or raw.get("pack") or "generic")
+    raw_roster = raw.get("roster") if isinstance(raw.get("roster"), dict) else {}
+    preset = str(raw_roster.get("preset") or "lean")
+    raw_kz = raw.get("kaizen") if isinstance(raw.get("kaizen"), dict) else {}
+    kz_enabled = True if raw_kz.get("enabled") is None else bool(raw_kz.get("enabled"))
+
+    enabled_roles = [
+        normalize_overlay_role(str(r), eff_pack)
+        for r in (raw_roster.get("enabled_roles") or [])
+        if str(r or "").strip()
+    ]
+    raw_disabled_entries = list(raw_roster.get("disabled_roles") or [])
+    kaizen_disabled_entries = [
+        d
+        for d in raw_disabled_entries
+        if normalize_overlay_role(str(d["role"] if isinstance(d, dict) else d), eff_pack) == "kaizen-analyst"
+    ]
+    filtered_disabled_entries = raw_disabled_entries
+    legacy_kaizen_migrated = False
+    if kz_enabled and kaizen_disabled_entries:
+        if all(is_legacy_lean_kaizen_disable(d, preset, eff_pack) for d in kaizen_disabled_entries):
+            legacy_kaizen_migrated = True
+            filtered_disabled_entries = [
+                d for d in raw_disabled_entries if not is_legacy_lean_kaizen_disable(d, preset, eff_pack)
+            ]
+        elif strict_kaizen:
+            raise ValueError(
+                f"{cfg_label}: kaizen.enabled is true while 'kaizen-analyst' is in roster.disabled_roles. "
+                "Remove 'kaizen-analyst' from roster.disabled_roles (recommended, zero idle cost) "
+                "or explicitly set kaizen.enabled: false."
+            )
+
+    explicit_disabled = [
+        normalize_overlay_role(str(d["role"] if isinstance(d, dict) else d), eff_pack)
+        for d in filtered_disabled_entries
+        if str(d["role"] if isinstance(d, dict) else d).strip()
+    ]
+    explicit_disabled_set = set(explicit_disabled)
+    disabled_roles = sorted(explicit_disabled_set)
+    # Under lean preset, disable optional SEP roles not in enabled_roles while keeping ephemeral kaizen-analyst active (P0-4, M1).
+    if preset == "lean":
+        lean_optional = set(ALL_OPTIONAL_ROLES) - ({"kaizen-analyst"} if kz_enabled else set())
+        disabled_roles = sorted((lean_optional - set(enabled_roles)) | explicit_disabled_set)
+    # Keep full preset symmetric with lean when the customer explicitly opts out via kaizen.enabled=false (L-3, M1).
+    if not kz_enabled and "kaizen-analyst" not in enabled_roles:
+        disabled_roles = sorted(set(disabled_roles) | {"kaizen-analyst"})
+    return enabled_roles, disabled_roles, legacy_kaizen_migrated
+
+
 def valid_roles_for_pack(pack: str) -> frozenset[str]:
     """Returns the canonical set of short template role names valid for a Factory Pack."""
     roles = (

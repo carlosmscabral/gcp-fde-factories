@@ -15,8 +15,19 @@ import yaml
 
 SCRIPT_DIR = pathlib.Path(__file__).resolve().parent.parent
 REPO_ROOT = SCRIPT_DIR.parent.parent
-if str(REPO_ROOT) not in sys.path:
+# Support both catalog repo (REPO_ROOT/scripts/lib) and offline Release Kit (SCRIPT_DIR.parent/scripts/lib) without shadowing (P2-L4).
+_scripts_found = False
+for _scripts_base in (SCRIPT_DIR.parent, REPO_ROOT, pathlib.Path("/opt/gcp-fde")):
+    if (_scripts_base / "scripts" / "lib").is_dir():
+        if str(_scripts_base) not in sys.path:
+            sys.path.insert(0, str(_scripts_base))
+        _scripts_found = True
+        break
+if not _scripts_found and str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
+
+# Re-exported by parse_hub_project.py for backward-compatible Stage 03 imports (P2-L1, P3-L1).
+from scripts.lib.onboard_roles import ALL_OPTIONAL_ROLES  # noqa: F401
 
 MODEL_GARDEN_URL = "https://console.cloud.google.com/vertex-ai/publishers/anthropic/model-garden/claude-opus-5-5"
 ZERO_DIGEST = "@sha256:" + ("0" * 64)
@@ -24,17 +35,6 @@ ADVISORY_OVERLAY_SKILL_LINES = 500
 UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 
 LEAN_CORE_ROLES = frozenset({"coordinator", "developer", "code-reviewer", "security-auditor", "test-engineer"})
-ALL_OPTIONAL_ROLES = (
-    "eng-manager",
-    "architect",
-    "kaizen-analyst",
-    "investigator",
-    "doc-writer",
-    "researcher",
-    "release-notes",
-    "web-builder",
-    "qa-tester",
-)
 
 
 def read_scion_project_id(settings_path: pathlib.Path) -> str:
@@ -300,7 +300,11 @@ def parse_hub_project(
         "token_budgets": token_budgets,
     }
 
-    from scripts.lib.onboard_roles import is_legacy_lean_kaizen_disable, normalize_overlay_role, valid_roles_for_pack
+    from scripts.lib.onboard_roles import (
+        normalize_overlay_role,
+        resolve_effective_roster,
+        valid_roles_for_pack,
+    )
     valid_pack_roles = valid_roles_for_pack(pack) if pack else None
     overlays: list[dict[str, Any]] = []
     for item in raw.get("overlay_skills") or []:
@@ -362,47 +366,18 @@ def parse_hub_project(
 
     raw_roster = raw.get("roster") if isinstance(raw.get("roster"), dict) else {}
     preset = str(raw_roster.get("preset") or "lean")
-    enabled_roles = [str(r) for r in (raw_roster.get("enabled_roles") or [])]
-    pack_prefix = {"adk": "adk", "gecx": "gecx", "generic": "sw"}.get(pack, pack)
-    raw_disabled_entries = list(raw_roster.get("disabled_roles") or [])
-    kaizen_disabled_entries = [
-        d
-        for d in raw_disabled_entries
-        if str(d["role"] if isinstance(d, dict) else d).strip()
-        in ("kaizen-analyst", f"{pack_prefix}-kaizen-analyst")
-    ]
-    # Auto-migrate legacy v0.9.0 lean auto-disabled kaizen-analyst entries while failing closed on explicit disables (P0-4, H-4).
-    filtered_disabled_entries = raw_disabled_entries
-    if kaizen["enabled"] and kaizen_disabled_entries:
-        if all(is_legacy_lean_kaizen_disable(d, preset, pack) for d in kaizen_disabled_entries):
-            print(
-                f"WARNING: {cfg_path} contains a legacy v0.9.0 lean disabled_roles entry for 'kaizen-analyst' while kaizen.enabled=true. "
-                "Auto-enabling 'kaizen-analyst' so daily-kaizen stays operational. Re-run `factory_onboard.py scan --emit-draft` to clean up factory.yaml.",
-                file=sys.stderr,
-            )
-            filtered_disabled_entries = [
-                d for d in raw_disabled_entries if not is_legacy_lean_kaizen_disable(d, preset, pack)
-            ]
-        else:
-            raise ValueError(
-                f"{cfg_path}: kaizen.enabled is true while 'kaizen-analyst' is in roster.disabled_roles. "
-                "Remove 'kaizen-analyst' from roster.disabled_roles (recommended, zero idle cost) "
-                "or explicitly set kaizen.enabled: false."
-            )
-    explicit_disabled = [
-        str(d["role"] if isinstance(d, dict) else d)
-        for d in filtered_disabled_entries
-    ]
-    explicit_disabled_set = set(explicit_disabled)
-    disabled_roles = list(explicit_disabled)
-    # Under lean preset, disable optional SEP roles not in enabled_roles while keeping ephemeral
-    # kaizen-analyst active whenever kaizen.enabled is true (M3, P0-4).
-    if preset == "lean":
-        lean_optional = set(ALL_OPTIONAL_ROLES) - ({"kaizen-analyst"} if kaizen["enabled"] else set())
-        disabled_roles = sorted((lean_optional - set(enabled_roles)) | explicit_disabled_set)
-    # Keep full preset symmetric with lean when the customer explicitly opts out via kaizen.enabled=false (L-3).
-    if not kaizen["enabled"] and "kaizen-analyst" not in enabled_roles:
-        disabled_roles = sorted(set(disabled_roles) | {"kaizen-analyst"})
+    enabled_roles, disabled_roles, legacy_kaizen_migrated = resolve_effective_roster(
+        raw,
+        pack=pack,
+        strict_kaizen=True,
+        cfg_label=str(cfg_path),
+    )
+    if legacy_kaizen_migrated:
+        print(
+            f"WARNING: {cfg_path} contains a legacy v0.9.0 lean disabled_roles entry for 'kaizen-analyst' while kaizen.enabled=true. "
+            "Auto-enabling 'kaizen-analyst' so daily-kaizen stays operational. Re-run `factory_onboard.py scan --emit-draft` to clean up factory.yaml.",
+            file=sys.stderr,
+        )
     roster = {
         "preset": preset,
         "enabled_roles": enabled_roles,

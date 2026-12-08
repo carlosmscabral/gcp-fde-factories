@@ -15,13 +15,16 @@ from scripts.lib.model_routing import build_default_harnesses_and_routing
 from scripts.lib.onboard_factory_v2 import (
     DEFAULT_FACTORY_KAIZEN,
     DEFAULT_FACTORY_LIMITS,
+    GENERATED_DOCKERFILE_HEADER,
     check_v2_readiness,
     compute_harness_config_prefix,
+    ensure_scion_gitignore_bytes,
     merge_factory_v2_config,
     resolve_conventions_skill_dir,
     resolve_factory_dir_rel,
     should_emit_verdict_gate_workflow,
 )
+from scripts.lib.onboard_parsers import detect_binaries_and_commands
 from scripts.lib.onboard_roles import PACK_PREFIXES, normalize_overlay_role
 from scripts.lib.onboard_summary_md import (
     render_blueprint_markdown,
@@ -115,28 +118,116 @@ def _normalize_disabled_roles(raw_disabled: list[Any]) -> list[dict[str, str]]:
     return out
 
 
+def _needs_scion_gitignore(repo_dir: pathlib.Path | None) -> bool:
+    """Returns True when emit will create or append Scion runtime ignores in .gitignore (P2-6, P2-L5)."""
+    if repo_dir is None or not repo_dir.is_dir():
+        return True
+    gi = repo_dir / ".gitignore"
+    if gi.is_symlink():
+        return False
+    existing = gi.read_bytes() if gi.is_file() else None
+    return ensure_scion_gitignore_bytes(existing) is not None
+
+
+def _needs_claude_bridge(repo_dir: pathlib.Path | None) -> bool:
+    """Returns True when emit will create or update CLAUDE.md as an @AGENTS.md bridge (P2-6)."""
+    if repo_dir is None or not repo_dir.is_dir():
+        return True
+    claude = repo_dir / "CLAUDE.md"
+    if claude.is_symlink():
+        return False
+    if not claude.exists():
+        return True
+    if not claude.is_file():
+        return False
+    try:
+        text = claude.read_bytes().decode("utf-8", errors="strict")
+    except (OSError, UnicodeDecodeError):
+        return False
+    return "@AGENTS.md" not in text
+
+
+def _is_preserved_custom_dockerfile(repo_dir: pathlib.Path | None, rel_path: str) -> bool:
+    """Returns True when rel_path already holds a hand-authored Dockerfile on disk (L3, P2-L5)."""
+    if not rel_path or repo_dir is None or not repo_dir.is_dir():
+        return False
+    cand = repo_dir / rel_path
+    if cand.is_symlink() or not cand.is_file():
+        return False
+    return not cand.read_text(encoding="utf-8", errors="ignore").startswith(GENERATED_DOCKERFILE_HEADER)
+
+
+def _mirrors_gemini_sibling(repo_dir: pathlib.Path | None) -> bool:
+    """Matches onboard_emitter mirror_siblings predicate so planned_outputs lists GEMINI.md when mirrored (L2)."""
+    if repo_dir is None or not repo_dir.is_dir():
+        return False
+    agents = repo_dir / "AGENTS.md"
+    claude = repo_dir / "CLAUDE.md"
+    gemini = repo_dir / "GEMINI.md"
+    if not (agents.is_file() and claude.is_file() and gemini.is_file()):
+        return False
+    if agents.is_symlink() or claude.is_symlink() or gemini.is_symlink():
+        return False
+    raw = agents.read_bytes()
+    return claude.read_bytes() == raw and gemini.read_bytes() == raw
+
+
 def _collect_brownfield_inferred(profile: dict[str, Any], repo_dir: pathlib.Path | None) -> dict[str, Any]:
     """Combines profile-recorded discovery fields with live Tier-A signals when repo_dir is provided."""
-    tier_a = scan_tier_a_signals(repo_dir.resolve()) if (repo_dir and repo_dir.is_dir()) else {}
+    resolved_repo = repo_dir.resolve() if (repo_dir and repo_dir.is_dir()) else None
+    tier_a = scan_tier_a_signals(resolved_repo) if resolved_repo else {}
+    live_stacks: list[str] = []
+    live_bins: list[str] = []
+    if resolved_repo is not None:
+        live_bins, _, live_stacks, _ = detect_binaries_and_commands(resolved_repo)
     gf = profile.get("git_flow") if isinstance(profile.get("git_flow"), dict) else {}
     mono = profile.get("monorepo") if isinstance(profile.get("monorepo"), dict) else {}
+    ci_workflows = list(gf.get("workflows") or tier_a.get("ci_workflow_pointers") or [])
+    task_wrappers = list(tier_a.get("task_wrappers") or [])
+    monorepo_detected = bool(mono.get("enabled") or (tier_a.get("monorepo") or {}).get("detected"))
+    runtime_versions = dict(tier_a.get("version_pins") or {})
+    detected_binaries = list(profile.get("detected_binaries") or live_bins)
+    ai_files_detected = list(profile.get("ai_files_detected") or tier_a.get("ai_files") or [])
+    local_services = list(tier_a.get("local_services") or [])
+    private_registries = list(tier_a.get("private_registries") or [])
+    # Match onboard_scanner.is_greenfield (stacks, workflows, binaries, monorepo) when repo_dir is available (L1).
+    if resolved_repo is not None:
+        is_greenfield = (
+            not live_stacks
+            and not ci_workflows
+            and not detected_binaries
+            and not monorepo_detected
+        )
+    else:
+        has_w0_scaffold = any(
+            isinstance(g, dict) and str(g.get("id") or "") == "GAP-W0-SCAFFOLD"
+            for g in (profile.get("wave_0") or [])
+        )
+        is_greenfield = (
+            not ci_workflows
+            and not detected_binaries
+            and not monorepo_detected
+            and not ai_files_detected
+            and (has_w0_scaffold or not str((profile.get("commands") or {}).get("test") or "").strip())
+        )
     return {
+        "is_greenfield": is_greenfield,
         "git_host": str(tier_a.get("remote_host") or ("github" if profile.get("git_support_tier") == "native_github" else "unknown")),
         "git_support_tier": str(profile.get("git_support_tier") or tier_a.get("git_support_tier") or "native_github"),
         "base_branch": str(gf.get("base_branch") or "main"),
         "ci_platform": str(gf.get("ci_platform") or "none"),
-        "ci_workflows": list(gf.get("workflows") or tier_a.get("ci_workflow_pointers") or []),
-        "task_wrappers": list(tier_a.get("task_wrappers") or []),
-        "monorepo_detected": bool(mono.get("enabled") or (tier_a.get("monorepo") or {}).get("detected")),
+        "ci_workflows": ci_workflows,
+        "task_wrappers": task_wrappers,
+        "monorepo_detected": monorepo_detected,
         "monorepo_tool": mono.get("tool") or (tier_a.get("monorepo") or {}).get("tool"),
-        "runtime_versions": dict(tier_a.get("version_pins") or {}),
-        "detected_binaries": list(profile.get("detected_binaries") or []),
+        "runtime_versions": runtime_versions,
+        "detected_binaries": detected_binaries,
         "missing_binaries": list(profile.get("missing_binaries") or []),
         "heavy_test_binaries": list(profile.get("heavy_test_binaries") or []),
-        "ai_files_detected": list(profile.get("ai_files_detected") or tier_a.get("ai_files") or []),
+        "ai_files_detected": ai_files_detected,
         "acknowledged_workspace_hazards": list(profile.get("acknowledged_workspace_hazards") or []),
-        "local_services": list(tier_a.get("local_services") or []),
-        "private_registries": list(tier_a.get("private_registries") or []),
+        "local_services": local_services,
+        "private_registries": private_registries,
         "tier_c_warnings": list(tier_a.get("tier_c_warnings") or []),
         "knowledge_sources": list(profile.get("knowledge_sources") or []),
     }
@@ -263,7 +354,12 @@ def build_blueprint_summary(
     enabled_roles = [str(r) for r in (roster.get("enabled_roles") or [])]
     disabled_roles = _normalize_disabled_roles(list(roster.get("disabled_roles") or []))
     role_table = [
-        {"role": role, "template": f"{pack_prefix}-{role}", **_resolve_role_routing(role, routing, str(harnesses.get("default") or "antigravity-vertex"))}
+        {
+            "role": role,
+            # Match release_kit._prefixed_name so adk-deployer and gecx-eval-tester never double-prefix (P2-1).
+            "template": role if role.startswith(f"{pack_prefix}-") else f"{pack_prefix}-{role}",
+            **_resolve_role_routing(role, routing, str(harnesses.get("default") or "antigravity-vertex")),
+        }
         for role in enabled_roles
     ]
     # Warn when cross-vendor diversity has zero enabled roles routed to claude-vertex (L12).
@@ -312,16 +408,34 @@ def build_blueprint_summary(
     origin_url = read_git_origin_url(repo_dir.resolve()) if (repo_dir and repo_dir.is_dir()) else ""
     hc_prefix = compute_harness_config_prefix(pack, slug, mono, has_custom_df, origin_url=origin_url)
 
+    planned_core_df = (
+        str(tc.get("dockerfile"))
+        if tc.get("dockerfile")
+        else (f"{factory_dir_rel}/Dockerfile.customer" if effective.get("missing_binaries") else "")
+    )
+    planned_tester_df = (
+        str(tc.get("tester_dockerfile"))
+        if tc.get("tester_dockerfile")
+        else (f"{factory_dir_rel}/Dockerfile.customer-tester" if effective.get("heavy_test_binaries") else "")
+    )
     planned_outputs = [
         f"{factory_dir_rel}/factory.yaml",
         f"{factory_dir_rel}/coordinator-bootstrap-brief.md",
         f"{conv_dir_rel}/SKILL.md",
         "AGENTS.md (surgical <= 2 KB factory block)",
     ]
-    if tc.get("dockerfile") or effective.get("missing_binaries"):
-        planned_outputs.append(str(tc.get("dockerfile") or f"{factory_dir_rel}/Dockerfile.customer"))
-    if tc.get("tester_dockerfile") or effective.get("heavy_test_binaries"):
-        planned_outputs.append(str(tc.get("tester_dockerfile") or f"{factory_dir_rel}/Dockerfile.customer-tester"))
+    if _mirrors_gemini_sibling(repo_dir):
+        planned_outputs.extend(["CLAUDE.md (mirrored with AGENTS.md)", "GEMINI.md (mirrored with AGENTS.md)"])
+    elif _needs_claude_bridge(repo_dir):
+        planned_outputs.append("CLAUDE.md (@AGENTS.md bridge)")
+    if _needs_scion_gitignore(repo_dir):
+        planned_outputs.append(".gitignore (Scion runtime ignores)")
+    if planned_core_df:
+        suffix = " (preserved)" if _is_preserved_custom_dockerfile(repo_dir, planned_core_df) else ""
+        planned_outputs.append(f"{planned_core_df}{suffix}")
+    if planned_tester_df:
+        suffix = " (preserved)" if _is_preserved_custom_dockerfile(repo_dir, planned_tester_df) else ""
+        planned_outputs.append(f"{planned_tester_df}{suffix}")
     for key, fname in (("requirements", "requirements.md"), ("decisions", "decisions.md"), ("glossary", "glossary.md")):
         if effective.get(key):
             planned_outputs.append(f"{factory_dir_rel}/knowledge/{fname}")
@@ -433,6 +547,8 @@ def build_blueprint_summary(
             "commands": effective.get("commands") or {},
             "evaluation_pyramid": effective.get("evaluation_pyramid") or {},
             "toolchain": tc,
+            "planned_dockerfile": planned_core_df,
+            "planned_tester_dockerfile": planned_tester_df,
             "not_verifiable_in_sandbox": list(effective.get("not_verifiable_in_sandbox") or []),
         },
         "scion_platform_defaults": scion_platform_defaults,
@@ -444,7 +560,8 @@ def build_blueprint_summary(
         },
         "planned_outputs": planned_outputs,
         "preserved_day2_overrides": preserved_day2_overrides,
-        "validation_warnings": validation_warnings,
+        # Deduplicate repeated ADR-025 or readiness warnings while preserving first-seen order (P2-2).
+        "validation_warnings": list(dict.fromkeys(validation_warnings)),
         "editable_before_signoff": True,
     }
 

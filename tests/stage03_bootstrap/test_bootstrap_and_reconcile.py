@@ -158,7 +158,8 @@ exit 0
     assert "sw-qa-tester [SKIP - disabled in roster]" in res.stdout
     assert "sw-generic-deployer [SKIP - disabled in roster]" in res.stdout
     assert "sandbox_service_accounts=skip" in res.stdout
-    assert "coordinator_auto_start=enabled (sw-coordinator, standby via --task-file)" in res.stdout
+    assert "coordinator_auto_start=enabled (coordinator, standby via --task-file)" in res.stdout
+    assert "coordinator_template=sw-coordinator" in res.stdout
 
 
 @pytest.mark.regression("HC09-F1")

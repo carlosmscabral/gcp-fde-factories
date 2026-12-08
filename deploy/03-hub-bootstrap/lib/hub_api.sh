@@ -690,6 +690,43 @@ PYEOF
   PROJ_FLAGS=(--project "$proj_id")
 }
 
+set_project_default_harness_config() {
+  # Sets project-scoped default_harness_config so manual UI/CLI starts use isolated custom images on both shared and dedicated Hubs (TB-F4, M4).
+  # Never runs without an explicit --project target, and degrades to an actionable warning on dedicated Hubs so partial applies do not abort.
+  local proj_target="$1" isolated_hc="$2" failure_mode="${3:-fail}"
+  [[ -n "$isolated_hc" ]] || return 0
+  local target_flags=()
+  if [[ -n "$proj_target" ]]; then
+    target_flags=(--project="$proj_target")
+  elif [[ ${#PROJ_FLAGS[@]} -gt 0 ]]; then
+    target_flags=("${PROJ_FLAGS[@]}")
+  else
+    if [[ "$failure_mode" == "warn" || "${ALLOW_MISSING_PROJECT_LIMITS:-false}" == "true" ]]; then
+      echo "WARNING: Project ID unresolved on dedicated Hub. Set default_harness_config manually via: scion project settings set --project=<PROJECT_ID> default_harness_config ${isolated_hc} --hub \"${HUB_URL}\"" >&2
+      return 0
+    fi
+    echo "APPLY FAILED: Cannot set isolated default_harness_config='${isolated_hc}' because Hub project ID is unresolved." >&2
+    exit 1
+  fi
+  local err_out="" safe_err=""
+  if err_out="$(scion project settings set "${target_flags[@]}" default_harness_config "$isolated_hc" --hub "$HUB_URL" 2>&1)"; then
+    echo "SET PROJECT SETTING: default_harness_config=${isolated_hc} (project=${proj_target:-explicit-flag})"
+    return 0
+  fi
+  # Avoid piping sed into head under pipefail+inherit_errexit to prevent rc 141 SIGPIPE on >4 KB stderr (P2-M2, P2-L5).
+  safe_err="$(sed -E 's/(Bearer[[:space:]]+|token[=: ]+)[^[:space:]"]+/\1[REDACTED]/gi; s/("access_token"[[:space:]]*:[[:space:]]*")[^"]*"/\1[REDACTED]"/gi; s/[y]a29\.[A-Za-z0-9._-]+/[REDACTED]/g' <<< "${err_out:0:4000}")"
+  safe_err="${safe_err:0:240}"
+  if [[ "$failure_mode" == "warn" ]]; then
+    echo "WARNING: Dedicated Hub could not set project default_harness_config='${isolated_hc}' (agents still pass --harness-config explicitly): ${safe_err}" >&2
+    echo "  Run manually if needed: scion project settings set ${target_flags[*]} default_harness_config ${isolated_hc} --hub \"${HUB_URL}\"" >&2
+  elif [[ "${ALLOW_MISSING_PROJECT_LIMITS:-false}" == "true" ]]; then
+    echo "WARNING: Could not set isolated default_harness_config='${isolated_hc}' (--allow-missing-project-limits active): ${safe_err}" >&2
+  else
+    echo "APPLY FAILED: Could not set isolated default_harness_config='${isolated_hc}' on shared Hub project '${proj_target:-explicit-flag}': ${safe_err}" >&2
+    exit 1
+  fi
+}
+
 apply_project_scoped_limits() {
   # Enforces factory-specific cost ceilings on shared Hubs (existing_hub=true) without mutating Hub globals (M1).
   # Fails closed unless operator explicitly passes --allow-missing-project-limits.
@@ -716,11 +753,6 @@ apply_project_scoped_limits() {
     fi
   done
   if [[ -n "$isolated_hc" ]]; then
-    if scion project settings set --project="$proj_target" default_harness_config "$isolated_hc" --hub "$HUB_URL" >/dev/null 2>&1; then
-      echo "SET PROJECT SETTING: default_harness_config=${isolated_hc} (project=${proj_target})"
-    elif [[ "${ALLOW_MISSING_PROJECT_LIMITS:-false}" != "true" ]]; then
-      echo "APPLY FAILED: Could not set isolated default_harness_config='${isolated_hc}' on project '${proj_target}'." >&2
-      exit 1
-    fi
+    set_project_default_harness_config "$proj_target" "$isolated_hc" "fail"
   fi
 }

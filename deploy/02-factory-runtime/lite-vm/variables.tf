@@ -88,12 +88,22 @@ variable "admin_emails" {
   description = "Optional list of Google Workspace or Cloud Identity emails granted Scion Hub admin access."
   type        = list(string)
   default     = []
+
+  validation {
+    condition     = alltrue([for e in var.admin_emails : length(trimspace(e)) > 0 && !strcontains(e, "<") && !strcontains(e, ">")])
+    error_message = "admin_emails entries must be real email addresses with no '<...>' placeholders."
+  }
 }
 
 variable "oidc_allowed_domains" {
   description = "Optional list of allowed Google OIDC domains for headless gcloud identity-token authentication over IAP SSH."
   type        = list(string)
   default     = []
+
+  validation {
+    condition     = alltrue([for d in var.oidc_allowed_domains : length(trimspace(d)) > 0 && !strcontains(d, "<") && !strcontains(d, ">")])
+    error_message = "oidc_allowed_domains entries must be real domain names with no '<...>' placeholders."
+  }
 }
 
 variable "oidc_allowed_gcp_projects" {

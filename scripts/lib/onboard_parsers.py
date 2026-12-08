@@ -61,6 +61,7 @@ def detect_binaries_and_commands(repo: pathlib.Path) -> tuple[list[str], dict[st
     lint_cmd = ""
     test_cmd = ""
     build_cmd = ""
+    e2e_cmd = ""
 
     for vfile, key in ((".python-version", "python"), (".nvmrc", "node")):
         if (repo / vfile).is_file():
@@ -125,14 +126,31 @@ def detect_binaries_and_commands(repo: pathlib.Path) -> tuple[list[str], dict[st
                     all_node_deps.update(str(k).lower() for k in sec.keys())
             if (repo / "pnpm-lock.yaml").is_file() or (repo / "pnpm-workspace.yaml").is_file():
                 binaries.add("pnpm")
+            if "pnpm" in binaries:
+                pm_run, pm_test = "pnpm run", "pnpm test"
+            elif (repo / "yarn.lock").is_file():
+                pm_run, pm_test = "yarn run", "yarn test"
+            elif (repo / "bun.lockb").is_file() or (repo / "bun.lock").is_file():
+                pm_run, pm_test = "bun run", "bun run test"
+            else:
+                pm_run, pm_test = "npm run", "npm test"
             if any("playwright" in d for d in all_node_deps) or any(repo.glob("playwright.config.*")):
                 binaries.add("playwright-node")
             if "eslint" in all_node_deps or any(repo.glob(".eslintrc*")):
                 binaries.add("eslint")
-                lint_cmd = lint_cmd or ("pnpm run lint" if "pnpm" in binaries else "npm run lint")
+                lint_cmd = lint_cmd or f"{pm_run} lint"
+            # Map declared package.json build, lint, test, and e2e scripts to the detected package manager (P2-9, L8).
             scripts = pkg.get("scripts") if isinstance(pkg.get("scripts"), dict) else {}
+            if "lint" in scripts and not lint_cmd:
+                lint_cmd = f"{pm_run} lint"
             if "test" in scripts and not test_cmd:
-                test_cmd = "pnpm test" if "pnpm" in binaries else "npm test"
+                test_cmd = pm_test
+            if "build" in scripts and not build_cmd:
+                build_cmd = f"{pm_run} build"
+            if "e2e" in scripts and not e2e_cmd:
+                e2e_cmd = f"{pm_run} e2e"
+            elif "test:e2e" in scripts and not e2e_cmd:
+                e2e_cmd = f"{pm_run} test:e2e"
 
     if (repo / "go.mod").is_file():
         stacks.add("go")
@@ -160,7 +178,7 @@ def detect_binaries_and_commands(repo: pathlib.Path) -> tuple[list[str], dict[st
         "build": build_cmd,
         "lint": lint_cmd or "echo 'configure lint command'",
         "test": test_cmd,
-        "e2e": "",
+        "e2e": e2e_cmd,
     }
     return sorted(binaries), commands, sorted(stacks), versions
 

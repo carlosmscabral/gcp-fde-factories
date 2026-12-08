@@ -141,7 +141,7 @@ def run_doctor(
     repo_root: pathlib.Path, *, mode: str = "auto", target_repo: pathlib.Path | None = None, config_name: str = "",
     hub_url: str = "", gcp_project: str = "", hub_project: str = "", inference_project: str = "", sandbox_project: str = "",
     profile_path: pathlib.Path | None = None, landing_zone_path: pathlib.Path | None = None, existing_hub: bool = False,
-    runtime: str | None = None, enable_github_wif: bool | None = None,
+    runtime: str | None = None, enable_github_wif: bool | None = None, enable_iap_proxy: bool | None = None,
     github_repo: str = "", gcloud_config: str = "", scion_bin: str = "", run_sanitize: bool = False,
     run_fn: RunFn = default_run, http_post_fn: HttpPostFn | None = None, http_get_fn: HttpGetFn | None = None,
 ) -> dict[str, Any]:
@@ -216,7 +216,7 @@ def run_doctor(
             checks.append(make_check("mode_input", "fail", "pre-hub mode requires --hub-project, --inference-project, --sandbox-project, or --gcp-project."))
         else:
             try:
-                plan = generate_prereqs_plan(repo_root, profile, runtime=runtime, hub_project_id=eff_hub, inference_project_id=eff_inf, sandbox_project_id=eff_sbx, github_repo=github_repo, enable_github_wif=enable_github_wif, strict_project_ids=False) if profile else None
+                plan = generate_prereqs_plan(repo_root, profile, runtime=runtime, hub_project_id=eff_hub, inference_project_id=eff_inf, sandbox_project_id=eff_sbx, github_repo=github_repo, enable_github_wif=enable_github_wif, enable_iap_proxy=enable_iap_proxy, strict_project_ids=False) if profile else None
                 post_kw = {"http_post_fn": http_post_fn} if http_post_fn is not None else {}
                 gcp_checks, tfvars_adjustments = check_pre_hub_readiness(eff_hub, eff_inf, eff_sbx, plan=plan, gcloud_config=gcloud_config, run_fn=run_fn, **post_kw)
                 checks.extend(gcp_checks)
@@ -231,7 +231,8 @@ def run_doctor(
             try:
                 eff_rt = runtime or "lite-vm"
                 eff_jan = True if lz_val(landing_zone, "sandbox_janitor_invoker_sa_email") else None
-                plan = generate_prereqs_plan(repo_root, profile, runtime=eff_rt, hub_project_id=lz_val(landing_zone, "hub_project_id"), inference_project_id=lz_val(landing_zone, "inference_project_id"), sandbox_project_id=lz_val(landing_zone, "sandbox_project_id"), enable_scheduled_janitor=eff_jan, enable_github_wif=enable_github_wif, github_repo=github_repo, strict_project_ids=False)
+                eff_iap = enable_iap_proxy if enable_iap_proxy is not None else (True if lz_val(landing_zone, "iap_proxy_sa_email") else None)
+                plan = generate_prereqs_plan(repo_root, profile, runtime=eff_rt, hub_project_id=lz_val(landing_zone, "hub_project_id"), inference_project_id=lz_val(landing_zone, "inference_project_id"), sandbox_project_id=lz_val(landing_zone, "sandbox_project_id"), enable_scheduled_janitor=eff_jan, enable_github_wif=enable_github_wif, enable_iap_proxy=eff_iap, github_repo=github_repo, strict_project_ids=False)
                 http_kw: dict[str, Any] = {}
                 if http_get_fn is not None:
                     http_kw["http_get_fn"] = http_get_fn

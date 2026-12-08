@@ -363,6 +363,10 @@ ensure_coordinator_started() {
     start_args+=("Read ${cfg_rel} and AGENTS.md. Post a concise standby readiness summary in Scion Chat and run sciontool status blocked until the Product Owner approves execution.")
   fi
   start_args+=(--wait-timeout 2m --non-interactive ${PROJ_FLAGS[@]+"${PROJ_FLAGS[@]}"} --hub "$HUB_URL")
+  # Append --never-suspend before any deferred print so copy-paste commands protect the Coordinator too (TB-F6).
+  if scion_supports_never_suspend; then
+    start_args+=(--never-suspend)
+  fi
 
   # Auto-start only on v0.6.0+ repos with a standby brief (or explicit --start-coordinator),
   # preventing unexpected agent spawns when re-applying legacy v0.5.0 repos (H3).
@@ -420,11 +424,6 @@ ensure_coordinator_started() {
       echo "SKIP coordinator start: ${coord_name} already exists on Hub."
     fi
     return 0
-  fi
-
-  # Protect the long-lived Coordinator from bulk `scion suspend --all` when running Scion v0.4.0-preview.4+ (L3).
-  if scion_supports_never_suspend; then
-    start_args+=(--never-suspend)
   fi
 
   if [[ "${GITHUB_TOKEN_MISSING_WARNING:-false}" == "true" ]]; then
