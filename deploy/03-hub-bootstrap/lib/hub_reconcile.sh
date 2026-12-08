@@ -512,45 +512,59 @@ apply_hub_global_governance() {
   if [[ "${ENFORCE_ADMIN_MANAGED_BROKERS:-false}" == "true" ]]; then
     scion hub settings set broker_policy.admin_managed_only true --hub "$HUB_URL"
   fi
-  # Reconcile server.hub.admin_emails for Day-2 IAP upgrades and enable_iap_proxy true -> false downgrades (ADV-M2).
+  # Reconcile server.hub.admin_emails for Day-2 IAP upgrades and enable_iap_proxy true -> false downgrades (ADV-M2, ADV-R1).
   if [[ -n "${STAGE02_OUTPUTS_JSON:-}" && -f "$STAGE02_OUTPUTS_JSON" ]]; then
-    local s02_hub_admin="" lz_hub_admin="" cur_admins_raw="" desired_admins_json=""
+    local s02_hub_admin="" lz_hub_admin="" cur_admins_raw="" get_rc=0 py_rc=0 desired_admins_json=""
     s02_hub_admin="$(jq -r '.hub_admin_sa_email.value // empty' "$STAGE02_OUTPUTS_JSON")"
     if [[ -n "${LANDING_ZONE_JSON:-}" && -f "$LANDING_ZONE_JSON" ]]; then
       lz_hub_admin="$(jq -r '.hub_admin_sa_email.value // empty' "$LANDING_ZONE_JSON")"
     fi
     if [[ -n "$s02_hub_admin" || -n "$lz_hub_admin" ]]; then
-      cur_admins_raw="$(scion hub settings get server.hub.admin_emails --format json --hub "$HUB_URL" 2>/dev/null || true)"
-      desired_admins_json="$(python3 - "$cur_admins_raw" "$s02_hub_admin" "$lz_hub_admin" <<'PYEOF'
+      cur_admins_raw="$(scion hub settings get server.hub.admin_emails --format json --hub "$HUB_URL" 2>/dev/null)" || get_rc=$?
+      if [[ "$get_rc" -ne 0 || -z "${cur_admins_raw//[[:space:]]/}" ]]; then
+        echo "WARNING: Could not read server.hub.admin_emails from ${CANONICAL_HUB_URL:-$HUB_URL} (rc=${get_rc}). Skipping admin_emails reconciliation fail-closed so existing human admins are preserved (ADV-R1)." >&2
+      else
+        desired_admins_json="$(python3 - "$cur_admins_raw" "$s02_hub_admin" "$lz_hub_admin" <<'PYEOF'
 import json, sys
 raw, want_add, known_sa = sys.argv[1].strip(), sys.argv[2].strip(), sys.argv[3].strip()
-cur = []
-if raw:
-    try:
-        parsed = json.loads(raw)
-        if isinstance(parsed, list):
-            cur = [str(x).strip() for x in parsed if str(x).strip()]
-        elif isinstance(parsed, dict):
-            val = parsed.get("value", parsed.get("admin_emails", []))
-            if isinstance(val, list):
-                cur = [str(x).strip() for x in val if str(x).strip()]
-    except json.JSONDecodeError:
-        cur = []
+try:
+    parsed = json.loads(raw)
+except json.JSONDecodeError:
+    raise SystemExit(1)
+if isinstance(parsed, list):
+    raw_list = parsed
+elif isinstance(parsed, dict):
+    if isinstance(parsed.get("value"), list):
+        raw_list = parsed["value"]
+    elif isinstance(parsed.get("admin_emails"), list):
+        raw_list = parsed["admin_emails"]
+    else:
+        raise SystemExit(1)
+else:
+    raise SystemExit(1)
+cur = [str(x).strip() for x in raw_list if isinstance(x, str) and x.strip()]
 updated = list(cur)
 if want_add:
     if want_add not in updated:
         updated.append(want_add)
 elif known_sa and known_sa in updated:
     updated = [e for e in updated if e != known_sa]
+# Fail closed if any pre-existing admin outside known_sa would be dropped (ADV-R1).
+preserved = {e for e in cur if e != known_sa}
+if not preserved.issubset(set(updated)):
+    raise SystemExit(1)
 if updated != cur:
     print(json.dumps(updated))
 PYEOF
-)"
-      if [[ -n "$desired_admins_json" ]]; then
-        if scion hub settings set server.hub.admin_emails "$desired_admins_json" --hub "$HUB_URL" >/dev/null 2>&1; then
-          echo "RECONCILED HUB SETTING: server.hub.admin_emails=${desired_admins_json}"
-        else
-          echo "WARNING: Could not update server.hub.admin_emails via API on ${CANONICAL_HUB_URL:-$HUB_URL} (recreate VM or update /home/scion/.scion/settings.yaml for Day-2 IAP changes, ADV-M2)." >&2
+)" || py_rc=$?
+        if [[ "$py_rc" -ne 0 ]]; then
+          echo "WARNING: Unrecognized server.hub.admin_emails JSON payload on ${CANONICAL_HUB_URL:-$HUB_URL}. Skipping admin_emails reconciliation fail-closed to protect existing admins (ADV-R1)." >&2
+        elif [[ -n "$desired_admins_json" ]]; then
+          if scion hub settings set server.hub.admin_emails "$desired_admins_json" --hub "$HUB_URL" >/dev/null 2>&1; then
+            echo "RECONCILED HUB SETTING: server.hub.admin_emails=${desired_admins_json}"
+          else
+            echo "WARNING: Could not update server.hub.admin_emails via API on ${CANONICAL_HUB_URL:-$HUB_URL} (recreate VM or update /home/scion/.scion/settings.yaml for Day-2 IAP changes, ADV-M2)." >&2
+          fi
         fi
       fi
     fi

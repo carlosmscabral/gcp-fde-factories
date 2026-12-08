@@ -526,6 +526,37 @@ apply_hub_global_governance "2h" "60" "150" "true"
     assert r_down.returncode == 0, r_down.stderr
     assert json.loads(scion_state.read_text(encoding="utf-8")) == ["ops@example.com"]
 
+    # ADV-R1: Failed GET or unrecognized JSON shape MUST skip writing admin_emails fail-closed (never wipe human admins!).
+    stage02_json.write_text(json.dumps({"hub_admin_sa_email": {"value": SAMPLE_SA}, "gcp_iam_deny_unknown_policy": {"value": "fail-open"}}), encoding="utf-8")
+    for mode_env, expected_warn in (
+        ("FAIL", "Could not read server.hub.admin_emails"),
+        ("ODDSHAPE", "Unrecognized server.hub.admin_emails JSON payload"),
+    ):
+        set_called = tmp_path / f"set_called_{mode_env}"
+        fake_scion.write_text(
+            f"""#!/usr/bin/env bash
+set -euo pipefail
+if [[ "$1" == "hub" && "$2" == "settings" && "$3" == "get" && "$4" == "server.hub.admin_emails" ]]; then
+  if [[ "{mode_env}" == "FAIL" ]]; then
+    exit 1
+  fi
+  printf '{{"unexpected_key":123}}\\n'
+  exit 0
+fi
+if [[ "$1" == "hub" && "$2" == "settings" && "$3" == "set" && "$4" == "server.hub.admin_emails" ]]; then
+  echo "$5" > "{set_called}"
+  exit 0
+fi
+exit 0
+""",
+            encoding="utf-8",
+        )
+        fake_scion.chmod(fake_scion.stat().st_mode | stat.S_IXUSR)
+        r_guard = subprocess.run(["bash", "-c", snippet_down], env=env, capture_output=True, text=True, timeout=20)
+        assert r_guard.returncode == 0, r_guard.stderr
+        assert expected_warn in r_guard.stderr
+        assert not set_called.exists(), f"ADV-R1 regression: admin_emails overwritten under mode={mode_env}"
+
 
 @pytest.mark.regression("ISSUE-53")
 @pytest.mark.regression("ADV-M2")
@@ -585,6 +616,21 @@ def test_doctor_iap_sa_admin_role_no_redirect_skip_msg_and_terraform_invariants(
     non_admin_by = {c["name"]: c for c in checks_non_admin}
     assert non_admin_by["post_hub_iap_admin_role"]["status"] == "fail"
     assert "admin_emails" in non_admin_by["post_hub_iap_admin_role"]["detail"]
+
+    # ADV-R2: /api/v1/users/me returning 404, 500, 0, or 200 without role emits an explicit warn check (INV-18).
+    for probe_status, probe_body in ((404, {}), (500, {}), (0, {"error": "down"}), (200, {})):
+        checks_warn = check_hub_token_budgets_readiness(
+            str(fake_scion),
+            SAMPLE_HUB,
+            run_fn=_run_ok,
+            http_get_fn=lambda u, _h, st=probe_status, bd=probe_body: (st, bd) if u.endswith("/users/me") else (200, {"items": []}),
+            auth_mode="iap-sa",
+            hub_admin_sa=SAMPLE_SA,
+            sign_fn=lambda *_a: SYNTH_JWT_1,
+        )
+        warn_by = {c["name"]: c for c in checks_warn}
+        assert "post_hub_iap_admin_role" in warn_by, f"Silent check for status={probe_status} body={probe_body}"
+        assert warn_by["post_hub_iap_admin_role"]["status"] == "warn"
 
     # ADV-L5: _default_hub_get refuses 302 redirects and never leaks Proxy-Authorization or Authorization.
     stolen: list[dict[str, str | None]] = []

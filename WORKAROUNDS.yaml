@@ -74,5 +74,5 @@ workarounds:
     expires_date: "2027-03-08"
     summary: "Run an ephemeral loopback forwarder (scripts/lib/iap_sa_auth.py) for headless Stage 03 and doctor scion CLI calls behind Cloud Run IAP."
     reason: "Scion v0.4.0 CLI supports IAP transport only for test-identity profiles and does not attach Proxy-Authorization signed SA JWTs on standard hub admin commands."
-    mitigation: "scripts/lib/iap_sa_auth.py signs short-lived JWTs via gcloud sign-jwt and serves a session-token, Host, CSRF, UID, and parent-PID hardened 127.0.0.1:0 forwarder for --auth-mode iap-sa (Issue #53)."
+    mitigation: "scripts/lib/iap_sa_auth.py signs short-lived JWTs via gcloud sign-jwt and serves a session-token, Host, CSRF, Linux peer-UID, and parent-PID hardened 127.0.0.1:0 forwarder (4h max lifetime) for --auth-mode iap-sa (Issue #53). On shared macOS hosts lacking /proc/net/tcp peer-UID checks, avoid untrusted multi-user workstations because scion --hub argv exposes the ephemeral session prefix."
     removal_test: "Verify native scion CLI supports programmatic IAP Proxy-Authorization SA JWT authentication on hub settings/templates/skills commands without a local forwarder."

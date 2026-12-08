@@ -165,10 +165,14 @@ def check_hub_token_budgets_readiness(
                     checks.append(make_check("post_hub_iap_admin_role", "pass", "Headless IAP SA authenticated with Hub role='admin' via /api/v1/users/me."))
                 elif role:
                     checks.append(make_check("post_hub_iap_admin_role", "fail", f"Headless IAP SA authenticated as role='{role}', expected 'admin'. Reconcile server.hub.admin_emails via platform-init (token mode) or recreate the Hub VM (ADV-M2)."))
+                else:
+                    checks.append(make_check("post_hub_iap_admin_role", "warn", "GET /api/v1/users/me returned HTTP 200 without a role field (ADV-R2)."))
             elif me_code in (401, 403):
                 checks.append(make_check("post_hub_iap_admin_role", "fail", f"Hub rejected headless IAP SA on GET /api/v1/users/me (HTTP {me_code}). Verify roles/iap.httpsResourceAccessor and server.hub.admin_emails."))
             elif 300 <= me_code < 400:
                 checks.append(make_check("post_hub_iap_admin_role", "fail", f"Refused HTTP {me_code} redirect on GET /api/v1/users/me (credential redirect blocked, ADV-L5)."))
+            else:
+                checks.append(make_check("post_hub_iap_admin_role", "warn", f"Could not confirm headless IAP SA admin role via GET /api/v1/users/me (HTTP {me_code}, ADV-R2)."))
             code, body = getter(limits_url, iap_headers)
         else:
             token = os.environ.get("SCION_HUB_TOKEN", "").strip() if hub_token is None else hub_token.strip()

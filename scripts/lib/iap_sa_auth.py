@@ -33,7 +33,7 @@ GCLOUD_CFG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 JWT_COMPACT_RE = re.compile(r"^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$")
 STRICT_UINT_RE = re.compile(r"^[0-9]+$")
 MAX_BODY_BYTES = 64 * 1024 * 1024  # 64 MiB defensive cap against local OOM/DoS (ADV-L2).
-DEFAULT_MAX_LIFETIME_SECONDS = 7200  # 2 hours ceiling for orphan forwarders (ADV-M1).
+DEFAULT_MAX_LIFETIME_SECONDS = 14400  # 4 hours ceiling for long Stage 03 builds and orphan safety (ADV-M1, ADV-R3).
 PR_SET_PDEATHSIG = 1
 
 HOP_BY_HOP_HEADERS = frozenset({
