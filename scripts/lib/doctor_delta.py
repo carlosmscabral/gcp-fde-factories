@@ -12,7 +12,7 @@ import yaml
 
 from scripts.lib.doctor_gcp import lz_bool, lz_val, make_check
 from scripts.lib.io_utils import load_yaml
-from scripts.lib.onboard_factory_v2 import compute_harness_config_prefix
+from scripts.lib.onboard_factory_v2 import compute_harness_config_prefix, resolve_factory_dir_rel
 from scripts.lib.onboard_tier_a import read_git_origin_url
 from scripts.lib.prereqs_generator import generate_prereqs_plan, parse_github_slug
 
@@ -36,6 +36,7 @@ def _detect_sibling_collisions(
     new_slug = str(new_profile.get("slug") or "")
     new_mono = new_profile.get("monorepo") if isinstance(new_profile.get("monorepo"), dict) else {}
     new_agent_prefix = str(new_mono.get("agent_prefix") or "") if new_mono.get("enabled") else ""
+    new_intake_enabled = bool((new_profile.get("intake") if isinstance(new_profile.get("intake"), dict) else {}).get("enabled"))
     has_df = _profile_has_dockerfile(new_profile)
     origin_url = read_git_origin_url(target_repo.resolve())
     new_hc = compute_harness_config_prefix(new_pack, new_slug, new_mono, has_df, origin_url=origin_url)
@@ -48,6 +49,7 @@ def _detect_sibling_collisions(
         return collisions, notes, parse_warnings
 
     resolved_self = profile_path.resolve() if (profile_path and profile_path.is_file()) else None
+    expected_self_rel = f"{resolve_factory_dir_rel(new_profile)}/factory.yaml"
     candidates = [factory_root / "factory.yaml", *sorted(factory_root.glob("*/factory.yaml"))]
     for cfg_path in candidates:
         if not cfg_path.is_file():
@@ -61,6 +63,9 @@ def _detect_sibling_collisions(
             parse_warnings.append(f"Unreadable sibling config {rel_cfg}: {exc}")
             continue
         sib_slug = str(raw.get("slug") or "")
+        # Skip self on Day-2 when --profile points to a temp draft whose target path and slug match this config (M-6).
+        if rel_cfg.as_posix() == expected_self_rel and (not sib_slug or not new_slug or sib_slug == new_slug):
+            continue
         if new_slug and sib_slug and sib_slug == new_slug:
             collisions.append(f"slug '{new_slug}' duplicates sibling {rel_cfg}.")
         sib_mono = raw.get("monorepo") if isinstance(raw.get("monorepo"), dict) else {}
@@ -71,6 +76,12 @@ def _detect_sibling_collisions(
         sib_hc = compute_harness_config_prefix(str(raw.get("pack") or "generic"), sib_slug, sib_mono, sib_df, origin_url=origin_url)
         if has_df and sib_df and new_hc == sib_hc:
             collisions.append(f"harness_config_prefix '{new_hc}' collides with {rel_cfg}.")
+        sib_intake_enabled = bool((raw.get("intake") if isinstance(raw.get("intake"), dict) else {}).get("enabled"))
+        if new_intake_enabled and sib_intake_enabled:
+            collisions.append(
+                f"intake.enabled=true collides with sibling {rel_cfg} "
+                "(Stage 02 deploys one singleton External Delta Watcher per Hub deployment)."
+            )
         notes.append(f"sibling={sib_slug or cfg_path.parent.name}")
     return collisions, notes, parse_warnings
 
@@ -165,6 +176,20 @@ def compute_shared_hub_delta(
         tfvars_lines.append("enable_delta_watcher = true")
         secops_items.append("Enable External Delta Watcher SAs/bucket (Stage 01) and Cloud Run + Scheduler (Stage 02).")
         checks.append(make_check("delta_external_watcher", "warn", "Factory enables intake, but Landing Zone lacks Delta Watcher outputs."))
+    elif req["enable_delta_watcher"] and has_dw:
+        # Stage 02 provisions one singleton Delta Watcher per Hub deployment, so warn before overwriting target vars (P0-3).
+        secops_items.append(
+            "Verify no other factory on this shared Hub already uses the singleton Stage 02 External Delta Watcher "
+            "(at most one factory per Stage 02 deployment can bind intake.enabled=true)."
+        )
+        checks.append(
+            make_check(
+                "delta_external_watcher_singleton",
+                "warn",
+                "Shared Hub already has a singleton Stage 02 External Delta Watcher. "
+                "Updating Stage 02 target variables for this factory disconnects any previous intake factory.",
+            )
+        )
 
     if req["enable_scheduled_janitor"] and not has_janitor:
         missing_caps.append("scheduled_janitor")

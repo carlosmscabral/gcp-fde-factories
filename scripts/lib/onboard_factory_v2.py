@@ -29,8 +29,10 @@ __all__ = [
     "AGENTS_MD_MAX_BYTES",
     "DEFAULT_FACTORY_KAIZEN",
     "DEFAULT_FACTORY_LIMITS",
+    "SEED_PROVENANCE_KEY",
     "build_unified_factory_yaml",
     "check_v2_readiness",
+    "compute_config_seed_provenance",
     "compute_harness_config_prefix",
     "default_token_budgets",
     "merge_factory_v2_config",
@@ -41,6 +43,15 @@ __all__ = [
     "validate_confirmed_by",
     "validate_factory_repo",
 ]
+
+SEED_PROVENANCE_KEY = "x_seeded_from"
+
+
+def compute_config_seed_provenance(repo_root: pathlib.Path, cfg_path: pathlib.Path) -> str:
+    """Computes an ephemeral draft provenance token binding a seeded draft to the exact existing factory.yaml bytes (N-1)."""
+    rel = cfg_path.resolve().relative_to(repo_root.resolve()).as_posix()
+    digest = hashlib.sha256(cfg_path.read_bytes()).hexdigest()
+    return f"{rel}@sha256:{digest}"
 
 DEFAULT_FACTORY_LIMITS: dict[str, Any] = {
     "default_max_duration": "2h",
@@ -77,6 +88,17 @@ DEFAULT_FACTORY_HARNESSES: dict[str, Any] = {
     "claude_model_garden_enabled": False,
     "vertex_gemini_location": "global",
     "vertex_claude_region": "global",
+}
+
+DEFAULT_FACTORY_INTAKE: dict[str, Any] = {
+    "enabled": False,
+    "max_concurrent_issues": 2,
+    "scope_label": "",
+    "release_label": "factory:ready",
+    "hold_label": "factory:hold",
+    "cadence_cron": "*/5 * * * *",
+    "time_zone": "America/Sao_Paulo",
+    "paused": False,
 }
 
 
@@ -210,6 +232,7 @@ def merge_factory_v2_config(
     Returns `(merged_cfg, coordinator_name, preserved_day2_notes, routing_errors)`.
     """
     existing: dict[str, Any] = {}
+    existing_cfg_path: pathlib.Path | None = None
     if repo is not None and repo.is_dir() and not replace_existing:
         cfg_rel = f"{factory_dir_rel}/factory.yaml"
         cfg_path = assert_no_symlink_escape(repo, repo / cfg_rel)
@@ -217,9 +240,63 @@ def merge_factory_v2_config(
             loaded = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
             if isinstance(loaded, dict):
                 existing = loaded
+                existing_cfg_path = cfg_path
+
+    # Detect whether this draft was seeded from the exact current factory.yaml bytes (N-1).
+    # Seeded drafts honor intentional edits back to defaults verbatim. Unseeded drafts keep Day-2 protections.
+    seed_prov = str(profile.get(SEED_PROVENANCE_KEY) or "").strip()
+    clean_profile = {k: v for k, v in profile.items() if k != SEED_PROVENANCE_KEY}
+    is_seeded_match = bool(
+        existing
+        and existing_cfg_path is not None
+        and repo is not None
+        and seed_prov
+        and seed_prov == compute_config_seed_provenance(repo, existing_cfg_path)
+    )
+    profile = clean_profile
 
     preserved_notes: list[str] = []
+    if existing and seed_prov and not is_seeded_match:
+        preserved_notes.append(
+            "x_seeded_from: draft was seeded from an older factory.yaml. "
+            "Day-2 safety guards stay active. Re-run scan --emit-draft to apply edits back to defaults."
+        )
     routing_errors: list[str] = []
+
+    # Guard factory slug, pack, and shared-Hub topology on Day-2 merges (P0-1, H-2).
+    # Preventing silent existing_hub true -> false flips protects shared Hub globals from Stage 03 overwrite (H4).
+    existing_slug = str(existing.get("slug") or "").strip()
+    profile_slug = str(profile.get("slug") or "").strip()
+    if existing_slug and profile_slug and existing_slug != profile_slug:
+        slug_err = (
+            f"slug mismatch: existing {factory_dir_rel}/factory.yaml declares slug '{existing_slug}', "
+            f"while draft declares '{profile_slug}'. Keep slug '{existing_slug}' or pass --replace-existing "
+            "to rename this factory intentionally."
+        )
+        if strict_routing:
+            raise ValueError(slug_err)
+        routing_errors.append(slug_err)
+
+    existing_pack = str(existing.get("pack") or "").strip()
+    profile_pack = str(profile.get("pack") or "").strip()
+    if existing_pack and profile_pack and existing_pack != profile_pack:
+        pack_err = (
+            f"pack mismatch: existing {factory_dir_rel}/factory.yaml declares pack '{existing_pack}', "
+            f"while draft declares '{profile_pack}'. Keep pack '{existing_pack}' or pass --replace-existing."
+        )
+        if strict_routing:
+            raise ValueError(pack_err)
+        routing_errors.append(pack_err)
+
+    if existing.get("existing_hub") is True and profile.get("existing_hub") is False:
+        hub_err = (
+            f"existing_hub mismatch: existing {factory_dir_rel}/factory.yaml declares existing_hub=true (shared Hub), "
+            "while draft declares existing_hub=false. Keep existing_hub=true so Stage 03 does not overwrite Hub-global "
+            "settings, or pass --replace-existing."
+        )
+        if strict_routing:
+            raise ValueError(hub_err)
+        routing_errors.append(hub_err)
 
     # Preserve Day-2 overlay_skills unless replace_existing=True and record every kept overlay for PO sign-off (H3).
     profile_overlay_dirs = {
@@ -251,9 +328,12 @@ def merge_factory_v2_config(
 
     existing_limits = existing.get("limits") if isinstance(existing.get("limits"), dict) else {}
     profile_limits = profile.get("limits") if isinstance(profile.get("limits"), dict) else {}
-    merged_limits = _merge_section_preserving_day2(
-        "limits", DEFAULT_FACTORY_LIMITS, existing_limits, profile_limits, preserved_notes
-    )
+    if is_seeded_match:
+        merged_limits = {**DEFAULT_FACTORY_LIMITS, **profile_limits}
+    else:
+        merged_limits = _merge_section_preserving_day2(
+            "limits", DEFAULT_FACTORY_LIMITS, existing_limits, profile_limits, preserved_notes
+        )
     # Preserve Day-2 project token budgets without silently injecting caps into pre-ADR repos or clobbering partial edits (ADR-026).
     existing_tb = existing_limits.get("token_budgets") if isinstance(existing_limits.get("token_budgets"), dict) else {}
     profile_tb = profile_limits.get("token_budgets") if isinstance(profile_limits.get("token_budgets"), dict) else {}
@@ -266,19 +346,24 @@ def merge_factory_v2_config(
         is_day2=bool(existing),
         existing_tb=existing_tb,
         profile_tb=profile_tb,
-        tb_explicit=explicit_token_budgets,
+        tb_explicit=explicit_token_budgets or (is_seeded_match and bool(profile_tb)),
         roster_preset=roster_preset,
         preserved_notes=preserved_notes,
     )
     if merged_tb is not None:
         merged_limits["token_budgets"] = merged_tb
+    elif "token_budgets" in merged_limits:
+        merged_limits.pop("token_budgets", None)
 
     diversity_profile = str(profile.get("diversity_profile") or "cross-model")
     existing_h = existing.get("harnesses") if isinstance(existing.get("harnesses"), dict) else {}
     profile_h = profile.get("harnesses") if isinstance(profile.get("harnesses"), dict) else {}
-    merged_raw_h = _merge_section_preserving_day2(
-        "harnesses", DEFAULT_FACTORY_HARNESSES, existing_h, profile_h, preserved_notes
-    )
+    if is_seeded_match:
+        merged_raw_h = {**DEFAULT_FACTORY_HARNESSES, **profile_h}
+    else:
+        merged_raw_h = _merge_section_preserving_day2(
+            "harnesses", DEFAULT_FACTORY_HARNESSES, existing_h, profile_h, preserved_notes
+        )
 
     # Apply the same Day-2 preservation rule to model_routing so re-emit never reverts cost tuning (M6)
     # and auto-upgrades untouched cross-model draft presets when PO switches to cross-vendor (L12).
@@ -297,22 +382,27 @@ def merge_factory_v2_config(
         profile_r = dict(target_defaults)
 
     merged_raw_r: dict[str, dict[str, Any]] = {}
-    all_roles = list(dict.fromkeys([*target_defaults.keys(), *existing_r.keys(), *profile_r.keys()]))
-    for role in all_roles:
-        p_spec = profile_r.get(role) if isinstance(profile_r.get(role), dict) else None
-        e_spec = existing_r.get(role) if isinstance(existing_r.get(role), dict) else None
-        d_spec = target_defaults.get(role) or cross_model_defaults.get(role)
-        p_is_default = p_spec is not None and (p_spec == d_spec or (diversity_profile == "cross-vendor" and p_spec == cross_model_defaults.get(role)))
-        if p_spec is not None and (e_spec is None or not p_is_default):
-            merged_raw_r[role] = dict(p_spec)
-        elif e_spec is not None:
-            merged_raw_r[role] = dict(e_spec)
-            if p_spec is not None and e_spec != p_spec:
-                preserved_notes.append(
-                    f"model_routing.{role}: kept Day-2 {e_spec.get('harness')}/{e_spec.get('model')}/thinking={e_spec.get('thinking_level')} over draft default"
-                )
-        elif d_spec is not None:
-            merged_raw_r[role] = dict(d_spec)
+    if is_seeded_match and profile_r:
+        for role, spec in profile_r.items():
+            if isinstance(spec, dict):
+                merged_raw_r[role] = dict(spec)
+    else:
+        all_roles = list(dict.fromkeys([*target_defaults.keys(), *existing_r.keys(), *profile_r.keys()]))
+        for role in all_roles:
+            p_spec = profile_r.get(role) if isinstance(profile_r.get(role), dict) else None
+            e_spec = existing_r.get(role) if isinstance(existing_r.get(role), dict) else None
+            d_spec = target_defaults.get(role) or cross_model_defaults.get(role)
+            p_is_default = p_spec is not None and (p_spec == d_spec or (diversity_profile == "cross-vendor" and p_spec == cross_model_defaults.get(role)))
+            if p_spec is not None and (e_spec is None or not p_is_default):
+                merged_raw_r[role] = dict(p_spec)
+            elif e_spec is not None:
+                merged_raw_r[role] = dict(e_spec)
+                if p_spec is not None and e_spec != p_spec:
+                    preserved_notes.append(
+                        f"model_routing.{role}: kept Day-2 {e_spec.get('harness')}/{e_spec.get('model')}/thinking={e_spec.get('thinking_level')} over draft default"
+                    )
+            elif d_spec is not None:
+                merged_raw_r[role] = dict(d_spec)
 
     try:
         harnesses_cfg, model_routing_cfg = build_default_harnesses_and_routing(
@@ -366,9 +456,12 @@ def merge_factory_v2_config(
 
     existing_kz = existing.get("kaizen") if isinstance(existing.get("kaizen"), dict) else {}
     profile_kz = profile.get("kaizen") if isinstance(profile.get("kaizen"), dict) else {}
-    kaizen_merged = _merge_section_preserving_day2(
-        "kaizen", DEFAULT_FACTORY_KAIZEN, existing_kz, profile_kz, preserved_notes
-    )
+    if is_seeded_match:
+        kaizen_merged = {**DEFAULT_FACTORY_KAIZEN, **profile_kz}
+    else:
+        kaizen_merged = _merge_section_preserving_day2(
+            "kaizen", DEFAULT_FACTORY_KAIZEN, existing_kz, profile_kz, preserved_notes
+        )
     kaizen_cfg = {
         "enabled": bool(kaizen_merged["enabled"]),
         "schedule_cron": str(kaizen_merged["schedule_cron"]),
@@ -378,7 +471,7 @@ def merge_factory_v2_config(
 
     profile_excl = list(profile.get("exclude_skills") or [])
     existing_excl = list(existing.get("exclude_skills") or [])
-    if profile_excl:
+    if is_seeded_match or profile_excl:
         merged_excl = profile_excl
     elif existing_excl:
         merged_excl = existing_excl
@@ -386,8 +479,73 @@ def merge_factory_v2_config(
     else:
         merged_excl = []
 
-    # Merge existing -> profile so Day-2 edited fields survive re-emission without clobbering (M6).
+    # Merge existing -> profile. Seeded drafts honor intentional edits verbatim (N-1, N-2, M-7),
+    # while unseeded drafts guard Day-2 operational scalars, commands, and intent lists (M6, P0-1, H-2).
     unified = {**existing, **profile}
+    if existing:
+        if existing_slug and profile_slug and existing_slug != profile_slug:
+            unified["slug"] = existing_slug
+        if existing_pack and profile_pack and existing_pack != profile_pack:
+            unified["pack"] = existing_pack
+        if existing.get("existing_hub") is True and profile.get("existing_hub") is False:
+            unified["existing_hub"] = True
+    if existing and not is_seeded_match:
+        for scalar_key in ("mission", "confirmed_by"):
+            existing_val = str(existing.get(scalar_key) or "").strip()
+            profile_val = str(profile.get(scalar_key) or "").strip()
+            if existing_val and not profile_val:
+                unified[scalar_key] = existing[scalar_key]
+                preserved_notes.append(f"{scalar_key}: kept Day-2 value over empty draft field")
+        # Preserve Day-2 operational scalars when an unseeded draft carries untouched default values (H-2).
+        for op_key, op_default in (("mode", "sandbox-direct"), ("autonomy", "supervised")):
+            existing_op = str(existing.get(op_key) or "").strip()
+            profile_op = str(profile.get(op_key) or "").strip()
+            if existing_op and existing_op != op_default and (not profile_op or profile_op == op_default):
+                unified[op_key] = existing[op_key]
+                preserved_notes.append(f"{op_key}: kept Day-2 '{existing_op}' over draft default '{profile_op or op_default}'")
+        existing_roster = existing.get("roster") if isinstance(existing.get("roster"), dict) else {}
+        profile_roster = profile.get("roster") if isinstance(profile.get("roster"), dict) else {}
+        if existing_roster.get("preset") == "full" and profile_roster.get("preset") == "lean":
+            unified["roster"] = dict(existing_roster)
+            preserved_notes.append("roster: kept Day-2 preset 'full' over unseeded draft default 'lean'")
+        existing_intake = existing.get("intake") if isinstance(existing.get("intake"), dict) else {}
+        profile_intake = profile.get("intake") if isinstance(profile.get("intake"), dict) else {}
+        if existing_intake:
+            merged_intake = _merge_section_preserving_day2(
+                "intake", DEFAULT_FACTORY_INTAKE, existing_intake, profile_intake, preserved_notes
+            )
+            merged_intake["provider"] = str(profile_intake.get("provider") or existing_intake.get("provider") or "github")
+            unified["intake"] = merged_intake
+        existing_cmds = existing.get("commands") if isinstance(existing.get("commands"), dict) else {}
+        profile_cmds = profile.get("commands") if isinstance(profile.get("commands"), dict) else {}
+        if existing_cmds:
+            # Protect custom Day-2 commands from unseeded scan-guessed commands (H-2).
+            merged_cmds = dict(profile_cmds)
+            for cmd_key, existing_cmd in existing_cmds.items():
+                ex_s = str(existing_cmd or "").strip()
+                pr_s = str(profile_cmds.get(cmd_key) or "").strip()
+                if ex_s and pr_s != ex_s:
+                    merged_cmds[cmd_key] = existing_cmd
+                    preserved_notes.append(f"commands.{cmd_key}: kept Day-2 '{ex_s}' over unseeded draft '{pr_s}'")
+            unified["commands"] = merged_cmds
+        for list_key in (
+            "non_goals",
+            "invariants",
+            "requirements",
+            "decisions",
+            "glossary",
+            "waves",
+            "absorbed_conventions",
+            "not_verifiable_in_sandbox",
+            "acknowledged_workspace_hazards",
+        ):
+            existing_items = existing.get(list_key)
+            profile_items = profile.get(list_key)
+            if isinstance(existing_items, list) and existing_items and not profile_items:
+                unified[list_key] = list(existing_items)
+                preserved_notes.append(
+                    f"{list_key}: kept Day-2 list ({len(existing_items)} item(s)) over empty draft list"
+                )
     unified.update({
         "schema_version": "2",
         "limits": merged_limits,

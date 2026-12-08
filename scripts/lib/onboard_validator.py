@@ -17,7 +17,12 @@ import yaml
 from scripts.lib.dockerfile_recipes import validate_customer_dockerfile
 from scripts.lib.io_utils import assert_no_symlink_escape, assert_read_path_inside_repo
 from scripts.lib.model_routing import validate_factory_routing
-from scripts.lib.onboard_roles import PACK_PREFIXES, normalize_overlay_role, valid_roles_for_pack
+from scripts.lib.onboard_roles import (
+    PACK_PREFIXES,
+    is_legacy_lean_kaizen_disable,
+    normalize_overlay_role,
+    valid_roles_for_pack,
+)
 from scripts.lib.onboard_tier_a import scan_tier_a_signals
 from scripts.lib.schema_validator import validate_against_schema
 
@@ -152,7 +157,9 @@ def validate_confirmed_by(profile: dict[str, Any]) -> list[str]:
 
 def check_v2_readiness(profile: dict[str, Any], schema_path: pathlib.Path) -> dict[str, Any]:
     """Validates a Wave 2 factory.yaml mapping against factory.schema.json and semantic rules (M7)."""
-    issues = validate_against_schema(profile, schema_path)
+    # Strip ephemeral in-draft seed provenance before strict additionalProperties=false schema validation (N-1).
+    clean_profile = {k: v for k, v in profile.items() if k != "x_seeded_from"}
+    issues = validate_against_schema(clean_profile, schema_path)
     warnings: list[str] = []
     # Return early on structural schema errors so malformed types never trigger AttributeError (M7).
     if issues:
@@ -187,6 +194,32 @@ def check_v2_readiness(profile: dict[str, Any], schema_path: pathlib.Path) -> di
     if int(roster.get("max_wip") or 0) >= 4 and int(roster.get("reviewer_replicas") or 1) < 2:
         warnings.append("roster.max_wip >= 4 with reviewer_replicas < 2 may bottleneck PR reviews. Set reviewer_replicas: 2.")
 
+    # Fail closed when daily Kaizen is active while kaizen-analyst is explicitly disabled (P0-4).
+    # Warn rather than break existing v0.9.0 lean configs that auto-deferred kaizen-analyst (H-4).
+    kaizen = profile.get("kaizen") if isinstance(profile.get("kaizen"), dict) else {}
+    kz_enabled = True if kaizen.get("enabled") is None else bool(kaizen.get("enabled"))
+    roster_preset = str(roster.get("preset") or "lean")
+    kaizen_disabled_entries = [
+        d
+        for d in (roster.get("disabled_roles") or [])
+        if (
+            str(d["role"] if isinstance(d, dict) else d).strip()
+            in ("kaizen-analyst", f"{pack_prefix}-kaizen-analyst")
+        )
+    ]
+    if kz_enabled and kaizen_disabled_entries:
+        if all(is_legacy_lean_kaizen_disable(d, roster_preset, pack) for d in kaizen_disabled_entries):
+            warnings.append(
+                "Legacy v0.9.0 lean config lists 'kaizen-analyst' in roster.disabled_roles while kaizen.enabled=true. "
+                "Stage 03 auto-migrates this entry to keep daily Kaizen active; re-run scan --emit-draft to clean up factory.yaml."
+            )
+        else:
+            issues.append(
+                "kaizen.enabled is true while 'kaizen-analyst' is listed in roster.disabled_roles. "
+                "Remove 'kaizen-analyst' from roster.disabled_roles (recommended, zero idle cost) "
+                "or explicitly set kaizen.enabled: false."
+            )
+
     if str(profile.get("git_support_tier") or "native_github") == "best_effort":
         intake = profile.get("intake") or {}
         if intake.get("enabled") and str(intake.get("provider") or "github") != "github":
@@ -213,42 +246,77 @@ def discover_factory_configs(repo: pathlib.Path, explicit_config: pathlib.Path |
     return [repo / ".factory" / "factory.yaml"]
 
 
-def _check_monorepo_sibling_collisions(repo: pathlib.Path) -> list[str]:
-    """Scans all .factory/*/factory.yaml files and flags duplicate agent_prefix, coordinator, or overlay dirs (H3)."""
+def check_monorepo_sibling_collisions(
+    repo: pathlib.Path,
+    *,
+    pending_config: tuple[str, dict[str, Any]] | None = None,
+) -> list[str]:
+    """Scans factory configs (plus an optional pending emit config) for duplicate prefixes, coordinators, overlays, or intake watchers (H3, P0-3, M-6)."""
     factory_root = repo / ".factory"
-    if not factory_root.is_dir():
-        return []
+    entries: list[tuple[str, dict[str, Any]]] = []
+    pending_rel = pending_config[0] if pending_config else ""
+    if factory_root.is_dir():
+        candidates: list[pathlib.Path] = []
+        root_cfg = factory_root / "factory.yaml"
+        if root_cfg.is_file():
+            candidates.append(root_cfg)
+        candidates.extend(sorted(factory_root.glob("*/factory.yaml")))
+        for cfg in candidates:
+            try:
+                safe = assert_read_path_inside_repo(repo, cfg)
+                data = yaml.safe_load(safe.read_text(encoding="utf-8"))
+            except (OSError, ValueError, yaml.YAMLError):
+                continue
+            if not isinstance(data, dict):
+                continue
+            rel = safe.relative_to(repo).as_posix()
+            if pending_rel and rel == pending_rel:
+                continue
+            entries.append((rel, data))
+    if pending_config is not None:
+        entries.append(pending_config)
+
     seen_prefixes: dict[str, str] = {}
     seen_coords: dict[str, str] = {}
     seen_overlays: dict[str, str] = {}
+    intake_enabled_cfgs: list[str] = []
     errors: list[str] = []
-    for cfg in sorted(factory_root.glob("*/factory.yaml")):
-        try:
-            safe = assert_read_path_inside_repo(repo, cfg)
-            data = yaml.safe_load(safe.read_text(encoding="utf-8"))
-        except (OSError, ValueError, yaml.YAMLError):
-            continue
-        if not isinstance(data, dict):
-            continue
-        rel = safe.relative_to(repo).as_posix()
+    for rel, data in entries:
         mono = data.get("monorepo") if isinstance(data.get("monorepo"), dict) else {}
         prefix = str(mono.get("agent_prefix") or "").strip()
         if prefix:
             if prefix in seen_prefixes:
-                errors.append(f"Duplicate monorepo.agent_prefix '{prefix}' across {seen_prefixes[prefix]} and {rel}.")
+                if not pending_rel or pending_rel in (seen_prefixes[prefix], rel):
+                    errors.append(f"Duplicate monorepo.agent_prefix '{prefix}' across {seen_prefixes[prefix]} and {rel}.")
             seen_prefixes[prefix] = rel
         coord = str((data.get("kaizen") or {}).get("coordinator_agent") or "").strip()
         if coord:
             if coord in seen_coords:
-                errors.append(f"Duplicate kaizen.coordinator_agent '{coord}' across {seen_coords[coord]} and {rel}.")
+                if not pending_rel or pending_rel in (seen_coords[coord], rel):
+                    errors.append(f"Duplicate kaizen.coordinator_agent '{coord}' across {seen_coords[coord]} and {rel}.")
             seen_coords[coord] = rel
         for ov in data.get("overlay_skills") or []:
             if isinstance(ov, dict) and ov.get("dir"):
                 odir = str(ov["dir"])
                 if odir in seen_overlays:
-                    errors.append(f"Duplicate overlay_skills dir '{odir}' across {seen_overlays[odir]} and {rel}.")
+                    if not pending_rel or pending_rel in (seen_overlays[odir], rel):
+                        errors.append(f"Duplicate overlay_skills dir '{odir}' across {seen_overlays[odir]} and {rel}.")
                 seen_overlays[odir] = rel
+        intake = data.get("intake") if isinstance(data.get("intake"), dict) else {}
+        if bool(intake.get("enabled")):
+            intake_enabled_cfgs.append(rel)
+    if len(intake_enabled_cfgs) > 1 and (not pending_rel or pending_rel in intake_enabled_cfgs):
+        errors.append(
+            f"Multiple factories enable intake.enabled=true ({', '.join(intake_enabled_cfgs)}). "
+            "Stage 02 deploys one singleton External Delta Watcher per Hub deployment. "
+            "Enable intake on at most one factory per Stage 02 deployment or trigger siblings via Scion Hub Chat."
+        )
     return errors
+
+
+def _check_monorepo_sibling_collisions(repo: pathlib.Path) -> list[str]:
+    """Backwards-compatible alias delegating to check_monorepo_sibling_collisions."""
+    return check_monorepo_sibling_collisions(repo)
 
 
 def _validate_single_config(

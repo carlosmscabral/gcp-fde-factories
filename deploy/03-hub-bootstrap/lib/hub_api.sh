@@ -105,10 +105,98 @@ fetch_all_hub_projects() {
   printf '%s\n' "$all_json"
 }
 
+is_valid_uuid() {
+  # Returns 0 when candidate matches a canonical lowercase or uppercase UUID string.
+  [[ "${1:-}" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]
+}
+
+count_repo_factory_configs() {
+  # Counts v2 factory config files under <base_dir>/.factory plus any explicit CONFIG_PATH outside .factory (M-1, N-5).
+  local base_dir="${1:-.}" extra_cfg="${2:-${CONFIG_PATH:-}}" count=0 f="" seen_extra="false"
+  if [[ -f "${base_dir}/.factory/factory.yaml" ]]; then
+    count=$((count + 1))
+    [[ "$extra_cfg" == ".factory/factory.yaml" ]] && seen_extra="true"
+  fi
+  if [[ -d "${base_dir}/.factory" ]]; then
+    for f in "${base_dir}/.factory"/*/factory.yaml; do
+      if [[ -f "$f" ]]; then
+        count=$((count + 1))
+        [[ -n "$extra_cfg" && "$f" == "${base_dir}/${extra_cfg}" ]] && seen_extra="true"
+      fi
+    done
+  fi
+  if [[ -n "$extra_cfg" && "$seen_extra" != "true" && -f "${base_dir}/${extra_cfg}" ]]; then
+    count=$((count + 1))
+  fi
+  printf '%s' "$count"
+}
+
+read_root_scion_owner() {
+  # Reads the owning factory slug from <base_dir>/.scion/factory-owner while enforcing INV-17 symlink guards (M-1).
+  local base_dir="${1:-.}"
+  if [[ -L "${base_dir}/.scion" || -L "${base_dir}/.scion/factory-owner" ]]; then
+    echo "ERROR: refusing symlinked ${base_dir}/.scion/factory-owner metadata path (INV-17)." >&2
+    return 1
+  fi
+  if [[ -f "${base_dir}/.scion/factory-owner" ]]; then
+    tr -d '[:space:]' < "${base_dir}/.scion/factory-owner" || return 1
+  fi
+}
+
+is_monorepo_factory_cfg() {
+  # Returns 0 when repo_cfg represents a monorepo factory (monorepo.enabled=true or non-root factory.yaml) (P0-2).
+  local repo_cfg="${1:-}"
+  [[ -n "$repo_cfg" ]] || return 1
+  local mono_enabled cfg_rel
+  mono_enabled="$(jq -r '(.monorepo.enabled // false) | tostring' <<< "$repo_cfg" 2>/dev/null || echo "false")"
+  cfg_rel="$(jq -r '.config_rel_path // ".factory/factory.yaml"' <<< "$repo_cfg" 2>/dev/null || echo ".factory/factory.yaml")"
+  [[ "$mono_enabled" == "true" || ( -n "$cfg_rel" && "$cfg_rel" != ".factory/factory.yaml" ) ]]
+}
+
+compute_target_project_slug() {
+  # Derives the canonical Hub project slug from --project, factory slug, and monorepo.agent_prefix (P0-2).
+  local repo_cfg="$1" slug="" mono_enabled="false" mono_prefix=""
+  slug="$(jq -r '.slug // empty' <<< "$repo_cfg")"
+  mono_enabled="$(jq -r '(.monorepo.enabled // false) | tostring' <<< "$repo_cfg")"
+  mono_prefix="$(jq -r 'if .monorepo.enabled then (.monorepo.agent_prefix // "") else "" end' <<< "$repo_cfg")"
+  if [[ -n "$PROJECT_SLUG" ]]; then
+    printf '%s' "$PROJECT_SLUG"
+    return 0
+  fi
+  if [[ -z "$slug" ]]; then
+    slug="$(basename "${TARGET_REPO:-.}")"
+  elif [[ "$mono_enabled" == "true" && -n "$mono_prefix" && "$slug" != *"-${mono_prefix}" ]]; then
+    slug="${slug}-${mono_prefix}"
+  fi
+  printf '%s' "$slug"
+}
+
+read_root_scion_project_id() {
+  # Reads and UUID-validates the Hub project ID from <base_dir>/.scion while enforcing INV-17 symlink guards (M-2).
+  local base_dir="${1:-.}" pid=""
+  if [[ -L "${base_dir}/.scion" || -L "${base_dir}/.scion/settings.yaml" || -L "${base_dir}/.scion/project-id" || -L "${base_dir}/.scion/factory-owner" ]]; then
+    echo "ERROR: refusing symlinked ${base_dir}/.scion metadata path (INV-17)." >&2
+    return 1
+  fi
+  if [[ -f "${base_dir}/.scion/settings.yaml" ]]; then
+    require_cmd python3
+    pid="$(python3 "$SCRIPT_DIR/parse_hub_project.py" --read-scion-project-id "${base_dir}/.scion/settings.yaml")" || return 1
+  elif [[ -f "${base_dir}/.scion/project-id" ]]; then
+    pid="$(tr -d '[:space:]' < "${base_dir}/.scion/project-id")" || return 1
+  fi
+  if [[ -n "$pid" ]]; then
+    validate_uuid_or_fail "$pid" "${base_dir}/.scion" || return 1
+  fi
+  printf '%s' "$pid"
+}
+
 resolve_project_id() {
   # Resolves and UUID-validates the Hub project UUID with strict precedence, INV-17 symlink checks, and mismatch guards.
-  # Reuses RESOLVED_HUB_PROJECT_ID set in-process without emitting false inherited-shell warnings (L5).
-  local linked_pid="${RESOLVED_HUB_PROJECT_ID:-}" env_pid="${SCION_HUB_PROJECT_ID:-}" file_pid="" slug_pid=""
+  # Reuses RESOLVED_HUB_PROJECT_ID set in-process without emitting false inherited-shell warnings (L5), and
+  # ignores sibling root .scion settings when resolving a different monorepo factory (P0-2, H-3, M-1).
+  local repo_cfg="${1:-}"
+  local linked_pid="${RESOLVED_HUB_PROJECT_ID:-}" env_pid="${SCION_HUB_PROJECT_ID:-}" file_pid="" slug_pid="" all_projs="" expected_slug=""
+  local sibling_ignored="${SIBLING_ROOT_SETTINGS_IGNORED:-false}"
   if [[ -n "$linked_pid" ]]; then
     validate_uuid_or_fail "$linked_pid" "RESOLVED_HUB_PROJECT_ID" || return 1
   fi
@@ -121,25 +209,67 @@ resolve_project_id() {
   if [[ -n "$TARGET_REPO" ]]; then
     base_dir="$TARGET_REPO"
   fi
-  if [[ -L "${base_dir}/.scion" || -L "${base_dir}/.scion/settings.yaml" || -L "${base_dir}/.scion/project-id" ]]; then
-    echo "ERROR: refusing symlinked ${base_dir}/.scion metadata path (INV-17)." >&2
-    return 1
-  fi
-  if [[ -f "${base_dir}/.scion/settings.yaml" ]]; then
-    require_cmd python3
-    file_pid="$(python3 "$SCRIPT_DIR/parse_hub_project.py" --read-scion-project-id "${base_dir}/.scion/settings.yaml")"
-  elif [[ -f "${base_dir}/.scion/project-id" ]]; then
-    file_pid="$(tr -d '[:space:]' < "${base_dir}/.scion/project-id")"
-  fi
-  if [[ -n "$file_pid" ]]; then
-    validate_uuid_or_fail "$file_pid" "${base_dir}/.scion" || return 1
+  if [[ "$sibling_ignored" != "true" ]]; then
+    file_pid="$(read_root_scion_project_id "$base_dir")" || return 1
+    if [[ -n "$file_pid" && -n "$repo_cfg" ]] && is_monorepo_factory_cfg "$repo_cfg"; then
+      local file_slug=""
+      expected_slug="$(compute_target_project_slug "$repo_cfg")"
+      if [[ -n "${SCION_HUB_TOKEN:-}" ]]; then
+        if ! all_projs="$(fetch_all_hub_projects 2>/dev/null)"; then
+          echo "ERROR: Failed to query Hub projects while verifying monorepo ownership of ${base_dir}/.scion (${file_pid})." >&2
+          return 1
+        fi
+        file_slug="$(jq -r --arg id "$file_pid" '(.[] | select((.id // "") == $id) | .slug) // empty' <<< "$all_projs" | head -n 1)"
+        if [[ "$file_slug" != "$expected_slug" && "$expected_slug" != "$file_pid" ]]; then
+          # Root .scion belongs to a sibling factory in this monorepo. Ignore it and resolve this factory by slug (P0-2).
+          file_pid=""
+          sibling_ignored="true"
+          if [[ -z "$PROJECT_SLUG" ]]; then
+            local mono_matches="" mono_count=0
+            mono_matches="$(jq -c --arg s "$expected_slug" '[.[] | select((.slug // "") == $s or (.id // "") == $s)]' <<< "$all_projs")"
+            mono_count="$(jq 'length' <<< "$mono_matches")"
+            if [[ "$mono_count" -gt 1 ]]; then
+              echo "ERROR: Hub returned ${mono_count} ambiguous projects matching monorepo slug '${expected_slug}'." >&2
+              return 1
+            elif [[ "$mono_count" -eq 0 ]]; then
+              echo "ERROR: Monorepo factory project '${expected_slug}' was not found on Hub (root ${base_dir}/.scion belongs to sibling '${file_slug:-unknown}')." >&2
+              return 1
+            fi
+            slug_pid="$(jq -r '.[0].id // empty' <<< "$mono_matches")"
+            validate_uuid_or_fail "$slug_pid" "monorepo slug ${expected_slug}" || return 1
+          fi
+        fi
+      else
+        local owner_slug="" cfg_count=0
+        owner_slug="$(read_root_scion_owner "$base_dir")" || return 1
+        cfg_count="$(count_repo_factory_configs "$base_dir")"
+        # Trust root .scion without a token only when owner marker matches, UUID matches --project, or no sibling exists (M-1).
+        if [[ ( -n "$owner_slug" && "$owner_slug" == "$expected_slug" ) || ( -n "$PROJECT_SLUG" && "$PROJECT_SLUG" == "$file_pid" ) || ( -z "$owner_slug" && "$cfg_count" -le 1 ) ]]; then
+          :
+        elif [[ -n "$PROJECT_SLUG" ]] && is_valid_uuid "$PROJECT_SLUG"; then
+          # Explicit --project <uuid> overrides sibling root .scion cleanly when SCION_HUB_TOKEN is unset (N-4).
+          file_pid=""
+          sibling_ignored="true"
+          slug_pid="$PROJECT_SLUG"
+        elif [[ -n "$PROJECT_SLUG" ]]; then
+          # Without SCION_HUB_TOKEN, a slug cannot resolve the project UUID needed by HC-03 F2 overlays and token budgets (N-4).
+          echo "ERROR: Monorepo factory '${expected_slug}' cannot resolve project UUID from slug --project '${PROJECT_SLUG}' while SCION_HUB_TOKEN is unset. Export SCION_HUB_TOKEN or pass --project <hub-project-uuid>." >&2
+          return 1
+        else
+          echo "ERROR: Monorepo factory '${expected_slug}' detected root ${base_dir}/.scion (${file_pid}), but SCION_HUB_TOKEN is unset so ownership cannot be verified. Export SCION_HUB_TOKEN or pass --project <hub-project-uuid>." >&2
+          return 1
+        fi
+      fi
+    fi
   fi
 
   if [[ -n "$PROJECT_SLUG" && -n "${SCION_HUB_TOKEN:-}" ]]; then
-    local all_projs="" matches="" mcount=0
-    if ! all_projs="$(fetch_all_hub_projects 2>/dev/null)"; then
-      echo "ERROR: Failed to query Hub projects while resolving --project '${PROJECT_SLUG}' (refusing fallback to inherited SCION_HUB_PROJECT_ID)." >&2
-      return 1
+    local matches="" mcount=0
+    if [[ -z "$all_projs" ]]; then
+      if ! all_projs="$(fetch_all_hub_projects 2>/dev/null)"; then
+        echo "ERROR: Failed to query Hub projects while resolving --project '${PROJECT_SLUG}' (refusing fallback to inherited SCION_HUB_PROJECT_ID)." >&2
+        return 1
+      fi
     fi
     # Match either exact project slug or exact Hub project UUID so operators can pass either to --project.
     matches="$(jq -c --arg s "$PROJECT_SLUG" '[.[] | select((.slug // "") == $s or (.id // "") == $s)]' <<< "$all_projs")"
@@ -155,14 +285,22 @@ resolve_project_id() {
     if [[ -n "$slug_pid" ]]; then
       validate_uuid_or_fail "$slug_pid" "--project ${PROJECT_SLUG}" || return 1
     fi
+  elif [[ -z "$slug_pid" && "$sibling_ignored" == "true" && -n "$PROJECT_SLUG" ]] && is_valid_uuid "$PROJECT_SLUG"; then
+    slug_pid="$PROJECT_SLUG"
+  fi
+
+  # Refuse unverified inherited SCION_HUB_PROJECT_ID on tokenless monorepo siblings so Stage 03 cannot mutate Factory 1 (H-3).
+  if [[ "$sibling_ignored" == "true" && -z "$slug_pid" && -z "$linked_pid" && -n "$env_pid" ]]; then
+    echo "ERROR: Refusing inherited SCION_HUB_PROJECT_ID (${env_pid}) for monorepo factory '${PROJECT_SLUG:-${expected_slug:-factory}}' while SCION_HUB_TOKEN is unset. Export SCION_HUB_TOKEN, unset SCION_HUB_PROJECT_ID, or pass --project <uuid>." >&2
+    return 1
   fi
 
   if [[ -n "$slug_pid" && -n "$env_pid" && "$slug_pid" != "$env_pid" ]]; then
-    echo "ERROR: --project '${PROJECT_SLUG}' (${slug_pid}) conflicts with inherited SCION_HUB_PROJECT_ID (${env_pid})." >&2
+    echo "ERROR: project '${PROJECT_SLUG:-${expected_slug:-factory}}' (${slug_pid}) conflicts with inherited SCION_HUB_PROJECT_ID (${env_pid})." >&2
     return 1
   fi
   if [[ -n "$slug_pid" && -n "$file_pid" && "$slug_pid" != "$file_pid" ]]; then
-    echo "ERROR: --project '${PROJECT_SLUG}' (${slug_pid}) conflicts with ${base_dir}/.scion (${file_pid})." >&2
+    echo "ERROR: project '${PROJECT_SLUG:-${expected_slug:-factory}}' (${slug_pid}) conflicts with ${base_dir}/.scion (${file_pid})." >&2
     return 1
   fi
   if [[ -n "$linked_pid" && -n "$env_pid" && "$linked_pid" != "$env_pid" ]]; then
@@ -258,37 +396,102 @@ will_start_coordinator_for_cfg() {
 
 ensure_remote_hub_project() {
   # Registers and links a Git-backed Scion project over the Hub REST API on Dockerless workstations.
-  # Enforces INV-17 symlink guards (H1), exact slug matching (H2), unambiguous broker selection (M4),
-  # fail-closed HTTP checks (M1, M8), and safe YAML generation (L2).
+  # Enforces INV-17 symlink guards (H1), monorepo sibling isolation (P0-2), exact slug matching (H2),
+  # unambiguous broker selection (M4), fail-closed HTTP checks (M1, M8), and safe YAML generation (L2).
   local repo_cfg="$1"
   [[ -n "$TARGET_REPO" ]] || return 0
 
   # INV-17: Refuse any committed or dangling symlink at .scion before testing existence or writing (H1).
-  if [[ -L "${TARGET_REPO}/.scion" || -L "${TARGET_REPO}/.scion/settings.yaml" || -L "${TARGET_REPO}/.scion/project-id" ]]; then
+  if [[ -L "${TARGET_REPO}/.scion" || -L "${TARGET_REPO}/.scion/settings.yaml" || -L "${TARGET_REPO}/.scion/project-id" || -L "${TARGET_REPO}/.scion/factory-owner" ]]; then
     echo "APPLY FAILED: refusing symlinked ${TARGET_REPO}/.scion metadata path (INV-17)." >&2
     exit 1
   fi
-  if [[ -f "${TARGET_REPO}/.scion/settings.yaml" || -f "${TARGET_REPO}/.scion/project-id" ]]; then
-    return 0
-  fi
-  [[ -n "${SCION_HUB_TOKEN:-}" ]] || return 0
 
-  local slug="" mono_enabled="false" mono_prefix="" git_remote="" projects_json="" matches_json="" match_count=0 proj_id="" matched_remote=""
-  slug="$(jq -r '.slug // empty' <<< "$repo_cfg")"
-  mono_enabled="$(jq -r '(.monorepo.enabled // false) | tostring' <<< "$repo_cfg")"
-  mono_prefix="$(jq -r 'if .monorepo.enabled then (.monorepo.agent_prefix // "") else "" end' <<< "$repo_cfg")"
-  if [[ -n "$PROJECT_SLUG" ]]; then
-    slug="$PROJECT_SLUG"
-  elif [[ -z "$slug" ]]; then
-    slug="$(basename "$TARGET_REPO")"
-  elif [[ "$mono_enabled" == "true" && -n "$mono_prefix" && "$slug" != *"-${mono_prefix}" ]]; then
-    slug="${slug}-${mono_prefix}"
+  local is_mono="false" has_root_scion="false" skip_root_settings_write="false"
+  local slug="" git_remote="" projects_json="" matches_json="" match_count=0 proj_id="" matched_remote=""
+  if is_monorepo_factory_cfg "$repo_cfg"; then
+    is_mono="true"
   fi
+  slug="$(compute_target_project_slug "$repo_cfg")"
+  if [[ -f "${TARGET_REPO}/.scion/settings.yaml" || -f "${TARGET_REPO}/.scion/project-id" ]]; then
+    has_root_scion="true"
+  fi
+
+  if [[ "$has_root_scion" == "true" ]]; then
+    if [[ "$is_mono" != "true" ]]; then
+      return 0
+    fi
+    # In monorepos, verify whether root .scion belongs to this factory or a sibling before trusting it (P0-2).
+    local root_pid="" root_slug=""
+    root_pid="$(read_root_scion_project_id "$TARGET_REPO")" || exit 1
+    if [[ -z "${SCION_HUB_TOKEN:-}" ]]; then
+      local owner_slug="" cfg_count=0
+      owner_slug="$(read_root_scion_owner "$TARGET_REPO")" || exit 1
+      cfg_count="$(count_repo_factory_configs "$TARGET_REPO")"
+      # Preserve tokenless apply for the factory that owns root .scion or single-factory monorepo-flagged repos (M-1).
+      if [[ -n "$root_pid" && ( ( -n "$owner_slug" && "$owner_slug" == "$slug" ) || ( -n "$PROJECT_SLUG" && "$PROJECT_SLUG" == "$root_pid" ) || ( -z "$owner_slug" && "$cfg_count" -le 1 ) ) ]]; then
+        if [[ -n "${SCION_HUB_PROJECT_ID:-}" && "${SCION_HUB_PROJECT_ID}" != "$root_pid" ]]; then
+          echo "APPLY FAILED: Root project '${slug}' (${root_pid}) conflicts with inherited SCION_HUB_PROJECT_ID (${SCION_HUB_PROJECT_ID})." >&2
+          exit 1
+        fi
+        RESOLVED_HUB_PROJECT_ID="$root_pid"
+        export SCION_HUB_PROJECT_ID="$root_pid"
+        PROJ_FLAGS=(--project "$root_pid")
+        return 0
+      fi
+      if [[ -n "$PROJECT_SLUG" ]]; then
+        if is_valid_uuid "$PROJECT_SLUG"; then
+          if [[ -n "${SCION_HUB_PROJECT_ID:-}" && "${SCION_HUB_PROJECT_ID}" != "$PROJECT_SLUG" ]]; then
+            echo "APPLY FAILED: --project '${PROJECT_SLUG}' conflicts with inherited SCION_HUB_PROJECT_ID (${SCION_HUB_PROJECT_ID})." >&2
+            exit 1
+          fi
+          SIBLING_ROOT_SETTINGS_IGNORED="true"
+          RESOLVED_HUB_PROJECT_ID="$PROJECT_SLUG"
+          export SCION_HUB_PROJECT_ID="$PROJECT_SLUG"
+          PROJ_FLAGS=(--project "$PROJECT_SLUG")
+          return 0
+        fi
+        # Without SCION_HUB_TOKEN, a slug cannot resolve the Hub project UUID or verify inherited env vars (H-3, N-4).
+        echo "APPLY FAILED: Monorepo factory '${slug}' cannot resolve project UUID from --project '${PROJECT_SLUG}' while SCION_HUB_TOKEN is unset." >&2
+        echo "  Export SCION_HUB_TOKEN or pass --project <hub-project-uuid> explicitly." >&2
+        exit 1
+      fi
+      echo "APPLY FAILED: Monorepo factory '${slug}' detected root ${TARGET_REPO}/.scion (${root_pid}), but SCION_HUB_TOKEN is unset so ownership cannot be verified." >&2
+      echo "  Export SCION_HUB_TOKEN or pass --project <hub-project-uuid> explicitly so Stage 03 does not mutate a sibling factory." >&2
+      exit 1
+    fi
+    projects_json="$(fetch_all_hub_projects)" || exit 1
+    root_slug="$(jq -r --arg id "$root_pid" '(.[] | select((.id // "") == $id) | .slug) // empty' <<< "$projects_json" | head -n 1)"
+    if [[ -n "$root_pid" && ( "$root_slug" == "$slug" || "$slug" == "$root_pid" ) ]]; then
+      if [[ -n "${SCION_HUB_PROJECT_ID:-}" && "${SCION_HUB_PROJECT_ID}" != "$root_pid" ]]; then
+        echo "APPLY FAILED: Root project '${slug}' (${root_pid}) conflicts with inherited SCION_HUB_PROJECT_ID (${SCION_HUB_PROJECT_ID})." >&2
+        exit 1
+      fi
+      # Self-heal legacy roots by stamping .scion/factory-owner on the first token-verified apply (N-4).
+      if [[ -d "${TARGET_REPO}/.scion" && ! -f "${TARGET_REPO}/.scion/factory-owner" && ! -L "${TARGET_REPO}/.scion/factory-owner" ]]; then
+        local heal_owner
+        heal_owner="$(mktemp "${TARGET_REPO}/.scion/.factory-owner.XXXXXX")"
+        printf '%s\n' "${root_slug:-$slug}" > "$heal_owner"
+        mv -f -T "$heal_owner" "${TARGET_REPO}/.scion/factory-owner"
+      fi
+      RESOLVED_HUB_PROJECT_ID="$root_pid"
+      export SCION_HUB_PROJECT_ID="$root_pid"
+      PROJ_FLAGS=(--project "$root_pid")
+      return 0
+    fi
+    # Root .scion tracks a sibling factory. Resolve or register this factory without overwriting sibling .scion/settings.yaml.
+    SIBLING_ROOT_SETTINGS_IGNORED="true"
+    skip_root_settings_write="true"
+    echo "MONOREPO ISOLATION: Root ${TARGET_REPO}/.scion points to sibling project '${root_slug:-unknown}' (${root_pid}). Resolving '${slug}' without modifying root .scion/settings.yaml."
+  else
+    [[ -n "${SCION_HUB_TOKEN:-}" ]] || return 0
+    projects_json="$(fetch_all_hub_projects)" || exit 1
+  fi
+
   if command -v git >/dev/null 2>&1 && git -C "$TARGET_REPO" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     git_remote="$(git -C "$TARGET_REPO" remote get-url origin 2>/dev/null || true)"
   fi
 
-  projects_json="$(fetch_all_hub_projects)" || exit 1
   # Match strictly on exact slug or exact UUID, preventing monorepo sibling or foreign-project hijacking (H2).
   matches_json="$(jq -c --arg s "$slug" '[.[] | select((.slug // "") == $s or (.id // "") == $s)]' <<< "$projects_json")"
   match_count="$(jq 'length' <<< "$matches_json")"
@@ -363,23 +566,31 @@ ensure_remote_hub_project() {
     echo "ATTACHED RUNTIME BROKER: ${broker_id} -> project ${proj_id} (HTTP ${HUB_HTTP_STATUS})"
   fi
 
-  # Materialize .scion/settings.yaml safely with physical path check, yaml.safe_dump, and atomic rename (H1, L2).
-  mkdir -p "${TARGET_REPO}/.scion"
-  local real_scion
-  real_scion="$(cd "${TARGET_REPO}/.scion" && pwd -P)"
-  if [[ "$real_scion" != "${TARGET_REPO}/.scion" ]]; then
-    echo "APPLY FAILED: ${TARGET_REPO}/.scion resolves outside target repo (${real_scion}) (INV-17)." >&2
-    exit 1
-  fi
-  local tmp_cfg
-  tmp_cfg="$(mktemp "${TARGET_REPO}/.scion/.settings.XXXXXX")"
-  python3 - "$HUB_URL" "$proj_id" "$tmp_cfg" <<'PYEOF'
+  # Materialize .scion/settings.yaml only when not preserving an existing sibling monorepo link (H1, L2, P0-2).
+  if [[ "$skip_root_settings_write" != "true" ]]; then
+    mkdir -p "${TARGET_REPO}/.scion"
+    local real_scion
+    real_scion="$(cd "${TARGET_REPO}/.scion" && pwd -P)"
+    if [[ "$real_scion" != "${TARGET_REPO}/.scion" ]]; then
+      echo "APPLY FAILED: ${TARGET_REPO}/.scion resolves outside target repo (${real_scion}) (INV-17)." >&2
+      exit 1
+    fi
+    local tmp_cfg
+    tmp_cfg="$(mktemp "${TARGET_REPO}/.scion/.settings.XXXXXX")"
+    python3 - "$HUB_URL" "$proj_id" "$tmp_cfg" <<'PYEOF'
 import pathlib, sys, yaml
 payload = {"schema_version": "1", "hub": {"endpoint": sys.argv[1], "project_id": sys.argv[2]}}
 pathlib.Path(sys.argv[3]).write_text(yaml.safe_dump(payload, sort_keys=False), encoding="utf-8")
 PYEOF
-  mv -f -T "$tmp_cfg" "${TARGET_REPO}/.scion/settings.yaml"
+    mv -f -T "$tmp_cfg" "${TARGET_REPO}/.scion/settings.yaml"
+    # Record owning factory slug alongside .scion/settings.yaml so tokenless monorepo runs recognize Factory 1 (M-1).
+    local tmp_owner
+    tmp_owner="$(mktemp "${TARGET_REPO}/.scion/.factory-owner.XXXXXX")"
+    printf '%s\n' "$slug" > "$tmp_owner"
+    mv -f -T "$tmp_owner" "${TARGET_REPO}/.scion/factory-owner"
+  fi
   RESOLVED_HUB_PROJECT_ID="$proj_id"
+  export SCION_HUB_PROJECT_ID="$proj_id"
   PROJ_FLAGS=(--project "$proj_id")
 }
 

@@ -68,7 +68,7 @@ Veja lado a lado o que cada camada entrega:
 | Necessidade | Scion Nativo (Upstream) | O Que o `gcp-fde-factories` Acrescenta |
 | :--- | :--- | :--- |
 | **Infraestrutura GCP** | Você provisiona rede, VM/GKE, IAP e IAM manualmente. | **Stages 01 & 02 (Terraform):** VPC privada sem IP público, IAP, Artifact Registry, Secret Manager, Custom Roles Zero-PII e Hub pronto. |
-| **Time de Agentes & Prompts** | Você escreve seus templates e skills do zero. | **3 Packs prontos e offline (`generic`, `adk`, `gecx`):** times calibrados (`lean` 5 papéis ou `full` 15–16 papéis) com revisão cega e segurança. |
+| **Time de Agentes & Prompts** | Você escreve seus templates e skills do zero. | **3 Packs prontos e offline (`generic`, `adk`, `gecx`):** times calibrados (`lean` 5 papéis de entrega + `kaizen-analyst` efêmero ou `full` 15–16 papéis) com revisão cega e segurança. |
 | **Configuração de um Repo** | Você cria configs, secrets, skills e limites na mão. | **Onboarding guiado via AI Coding Agent (`/grill-me`):** escaneia o repo em `< 2 s`, entrevista PO + Engenharia, pede sign-off no resumo e gera `.factory/factory.yaml`. |
 | **Segurança na Nuvem** | Suporta anexar Service Accounts via modo `assign`. | **Isolamento Split-SA Zero-PII:** quem escreve código não faz deploy; quem faz deploy não avalia; `DEV/HML/PRD` nunca entram no Hub. |
 | **Qualidade & Anti-Falsificação** | Agentes abrem PRs normalmente. | **Verdict Gate no CI (WIF keyless) + Janitor:** o CI confere o resultado real no Sandbox amarrado ao `commit_sha` e destrói recursos `[CI]` temporários. |
@@ -278,9 +278,9 @@ Antes de fazer qualquer pergunta, o agente lê os workflows de CI detectados e t
 O agente nunca re-pergunta o que já descobriu no CI. Ele conduz 2 blocos curtos:
 - **Bloco 1 (Product Owner — 4 perguntas):**
   1. Missão em 1 frase + pelo menos 1 não-objetivo explícito + escopo (repo inteiro ou subpasta de monorepo).
-  2. Tamanho do time: **`lean` (5 papéis — padrão, mais rápido e barato)** ou `full` (15–16 papéis, mais completo e mais caro).
+  2. Tamanho do time: **`lean` (padrão: 5 papéis de entrega + `kaizen-analyst` diário efêmero a custo ocioso zero, desabilitável via `kaizen.enabled: false`)** ou `full` (15–16 papéis, mais completo e mais caro).
   3. Invariantes que nenhum PR pode quebrar + 1–3 tarefas iniciais da Wave-1.
-  4. Autonomia (`supervised`: Depth-1 executa direto e Depth-3 pausa em `web.decisions` aguardando aprovação humana; `standard`: `factory:ready` e chat despacham Depth-1 e Depth-3 direto; standby Dia 0 e merge humano seguem ativos em ambos), `max_wip` e se quer ligar o External Delta Watcher (`factory:ready`).
+  4. Autonomia (`supervised`: Depth-1 executa direto e Depth-3 pausa em `web.decisions` aguardando aprovação humana; `standard`: `factory:ready` e chat despacham Depth-1 e Depth-3 direto; standby Dia 0 e merge humano seguem ativos em ambos), `max_wip` e se quer ligar o External Delta Watcher (`factory:ready`, limite singleton de 1 fábrica com `intake.enabled: true` por deploy Stage 02).
 - **Bloco 2 (Engenharia — 4 perguntas já pré-preenchidas):**
   5. Confirmação dos comandos (`build`, `lint`, `test`, `e2e`) e pontos cegos do Sandbox (ex.: ERP interno atrás de VPN).
   6. Ferramentas extras → precisa de `.factory/Dockerfile.customer`?
@@ -381,7 +381,7 @@ Agora que você domina o Scion e o fluxo com AI Coding Agent, aqui está o mapa 
 
 ### 7.2 Como o Time Trabalha em Uma Entrega (Exemplo de Fluxo SEP Supervisionado)
 
-No preset **`lean` (5 papéis)**, o `coordinator` coordena diretamente `developer`, `code-reviewer`, `security-auditor` e `test-engineer` (mais `deployer`/`eval-tester` se houver Sandbox). No preset **`full` (15–16 papéis)**, entram também `investigator`, `architect` e `eng-manager` para demandas grandes (*Depth-3*):
+No preset **`lean` (5 papéis de entrega + `kaizen-analyst` diário efêmero a custo ocioso zero)**, o `coordinator` coordena diretamente `developer`, `code-reviewer`, `security-auditor` e `test-engineer` (mais `deployer`/`eval-tester` se houver Sandbox). No preset **`full` (15–16 papéis)**, entram também `investigator`, `architect` e `eng-manager` para demandas grandes (*Depth-3*):
 
 ```mermaid
 sequenceDiagram

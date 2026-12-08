@@ -17,7 +17,7 @@ NOTE: One Scion Hub safely hosts multiple factories across distinct repositories
 2. Apply Stage 01 Terraform (`deploy/01-landing-zone`) to create the Hub VPC, Artifact Registry, Staging bucket, and least-privilege Service Accounts.
    - Set `enable_sandbox_project = false` when onboarded repositories use `ci-only` or `deploy_target: none`.
    - Set `packs = ["gecx"]`, `["adk"]`, `["generic"]`, or `[]` explicitly (`packs` has no default so non-GECX deployments never inherit CES roles/APIs).
-   - Set `enable_delta_watcher = true` if you want zero-token GitHub Issue polling behind IAP (**Lite Single-VM runtime only**).
+   - Set `enable_delta_watcher = true` if you want zero-token GitHub Issue polling behind IAP (**Lite Single-VM runtime only**, singleton limit: at most 1 intake-enabled factory per Stage 02 Hub deployment).
    - Set `enable_scheduled_janitor = true` to run the out-of-band hourly Sandbox Janitor Cloud Run v2 Job (`ADR-021`).
 3. Apply Stage 02 Terraform (`deploy/02-factory-runtime/lite-vm`, or the upstream Scion GKE Helm/Terraform stack in `deploy/README.md`) to boot Scion Hub `v0.4.0-preview.5`, and save `terraform output -json > stage02-outputs.json`.
    - Optional HTTPS Web UI behind IAP (`enable_iap_proxy = true`): deploys the upstream `GoogleCloudPlatform/scion` `extras/cloudrun-iap-proxy` image on Cloud Run v2 with native `iap_enabled = true` (zero `allUsers`), Direct VPC Egress to the private Hub VM, explicit `iap_proxy_members`, and `server.auth` IAP JWT verification. Generate starter variables via `fde-factory prereqs --enable-iap-proxy`.
@@ -48,7 +48,8 @@ NOTE: One Scion Hub safely hosts multiple factories across distinct repositories
    ```
 2. Complete the 2-block `/grill-me` interview (4 PO questions + 4 Engineering questions pre-filled from real CI workflows).
    - Set `confirmed_by` to the human approver's name.
-   - Choose `roster.preset: lean` (default 5 roles: fastest setup, lowest token cost) or `roster.preset: full` (full `agent-team` hierarchy for complex multi-stream repositories; can be upgraded on Day 2).
+   - Choose `roster.preset: lean` (default: 5 delivery roles plus ephemeral daily `kaizen-analyst` at zero idle cost; set `kaizen.enabled: false` to opt out) or `roster.preset: full` (full `agent-team` hierarchy for complex multi-stream repositories; can be upgraded on Day 2).
+   - On Day-2 re-runs, `scan --emit-draft` automatically seeds from root `.factory/factory.yaml` (or explicit `--config .factory/<prefix>/factory.yaml` in monorepos) and `emit` fails closed on accidental `slug` renames unless `--replace-existing` is passed.
    - If you are attaching a second or subsequent factory to a shared Hub initialized in Phase A, set `existing_hub: true` in `.factory/[<prefix>/]factory.yaml` so Stage 03 `apply` never overwrites Hub-global limits or experiments, then run:
      ```bash
      fde-factory doctor --mode delta \
@@ -57,7 +58,7 @@ NOTE: One Scion Hub safely hosts multiple factories across distinct repositories
        --repo /path/to/repo
      ```
      to inspect incremental Stage 01/02 permissions, WIF repo additions, or prefix collisions (and run `fde-factory prereqs --profile /tmp/factory-draft.yaml --out-dir /tmp/prereqs` for any new SecOps request).
-   - In monorepos with multiple factories, set `monorepo.enabled: true`, `monorepo.subdir`, and a unique `monorepo.agent_prefix`. Config emits to `.factory/<prefix>/factory.yaml` without colliding with sibling factories.
+   - In monorepos with multiple factories, set `monorepo.enabled: true`, `monorepo.subdir`, and a unique `monorepo.agent_prefix`. Config emits to `.factory/<prefix>/factory.yaml`, Stage 03 isolates sibling Hub projects without modifying another factory's root `.scion/settings.yaml` (pass `--project <slug>` on Day-2 re-runs of non-root siblings to confirm linking per `H2`), and at most one factory per Stage 02 deployment may set `intake.enabled: true`.
 3. If the repository requires runtimes outside the pack base image, author `.factory/[<prefix>/]Dockerfile.customer` inheriting `ARG BASE_IMAGE` and list every required command in `toolchain.verify_binaries`.
 4. Preview rendered unified diffs (`emit --dry-run --preview`) or run the interactive TUI (`factory_onboard.py wizard --repo /path/to/repo`), open the onboarding PR (`emit --pr` or `emit --interactive`), and verify with one fail-closed command:
    ```bash

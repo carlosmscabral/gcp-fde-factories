@@ -95,7 +95,19 @@ do_plan() {
 }
 
 do_backup() {
-  local ts dir pulled=0
+  local ts dir pulled=0 bkp_proj_id="${RESOLVED_HUB_PROJECT_ID:-}"
+  # Resolve project ID only on standalone `backup` so `apply` keeps operator --project authoritative (M-3, N-6).
+  if [[ "$ACTION" == "backup" && -z "$bkp_proj_id" && -n "$TARGET_REPO" && ( -n "$CONFIG_PATH" || -f "$TARGET_REPO/.factory/factory.yaml" || -f "$TARGET_REPO/.factory/hub-project.yaml" ) ]]; then
+    local bkp_pack bkp_cfg
+    bkp_pack="$(jq -re '.pack' "$KIT_DIR/manifest.json")"
+    bkp_cfg="$(parse_repo_cfg "$bkp_pack")"
+    bkp_proj_id="$(resolve_project_id "$bkp_cfg")"
+    if [[ -n "$bkp_proj_id" ]]; then
+      RESOLVED_HUB_PROJECT_ID="$bkp_proj_id"
+      export SCION_HUB_PROJECT_ID="$bkp_proj_id"
+      PROJ_FLAGS=(--project "$bkp_proj_id")
+    fi
+  fi
   ts="$(date -u +%Y%m%dT%H%M%SZ)"
   # Store default backups outside TARGET_REPO so apply never leaves untracked .backups/ in customer repos (HC14-F1).
   dir="${BACKUP_DIR:-${TMPDIR:-/tmp}/scion-hub-backups/$ts}"
@@ -112,8 +124,8 @@ do_backup() {
       pulled=$((pulled + 1))
     fi
   done
-  jq -n --arg ts "$ts" --argjson templates_backed_up "$pulled" \
-    '{timestamp_utc: $ts, templates_backed_up: $templates_backed_up, settings_saved: true}' \
+  jq -n --arg ts "$ts" --argjson templates_backed_up "$pulled" --arg proj_id "${bkp_proj_id:-}" \
+    '{timestamp_utc: $ts, templates_backed_up: $templates_backed_up, settings_saved: true, project_id: $proj_id}' \
     > "$dir/backup-manifest.json"
   echo "BACKUP COMPLETE: $dir (templates_backed_up=$pulled)"
 }
@@ -355,7 +367,7 @@ do_apply() {
   # 4. Register and verify factory SAs idempotently (never register sandbox_janitor on the Hub).
   local resolved_proj_id coord_sa="" worker_sa="" deploy_target
   deploy_target="$(jq -r '.deploy_target // ""' <<< "$repo_cfg")"
-  resolved_proj_id="$(resolve_project_id)"
+  resolved_proj_id="$(resolve_project_id "$repo_cfg")"
   if [[ -n "$resolved_proj_id" ]]; then
     RESOLVED_HUB_PROJECT_ID="$resolved_proj_id"
     export SCION_HUB_PROJECT_ID="$resolved_proj_id"
@@ -412,7 +424,7 @@ do_apply() {
   # Reconcile project-scoped Scion native token budgets on both dedicated and shared Hubs (ADR-026, fail-closed H1).
   local tb_proj_id="${RESOLVED_HUB_PROJECT_ID:-${resolved_proj_id:-}}"
   if [[ -z "$tb_proj_id" && -n "$PROJECT_SLUG" ]]; then
-    tb_proj_id="$(resolve_project_id)"
+    tb_proj_id="$(resolve_project_id "$repo_cfg")"
   fi
   if ! reconcile_project_token_budgets "$repo_cfg" "$tb_proj_id"; then
     echo "APPLY FAILED: limits.token_budgets declared or stale caps could not be reconciled (export SCION_HUB_TOKEN with quota:read/create/update scopes or pass --allow-missing-project-limits)." >&2
@@ -424,7 +436,7 @@ do_apply() {
   if [[ -n "$inf_proj" ]]; then
     local proj_id="${RESOLVED_HUB_PROJECT_ID:-${resolved_proj_id:-}}"
     if [[ -z "$proj_id" && -n "$PROJECT_SLUG" ]]; then
-      proj_id="$(resolve_project_id)"
+      proj_id="$(resolve_project_id "$repo_cfg")"
     fi
     local env_target="${PROJECT_SLUG:-$proj_id}"
     if [[ -n "$env_target" ]]; then
@@ -482,10 +494,14 @@ do_overlay_sync() {
   disabled_roles_json="$(jq -c '.roster.disabled_roles // []' <<< "$repo_cfg")"
 
   # Scion v0.4 requires the Hub project UUID in project-scoped skill URIs:
-  # skill://scion/project/<project_id>/<name>@<version> (HC-03 F2).
-  proj_id="$(resolve_project_id)"
+  # skill://scion/project/<project_id>/<name>@<version> (HC-03 F2, P0-2).
+  proj_id="$(resolve_project_id "$repo_cfg")"
   if [[ -n "$proj_id" ]]; then
+    RESOLVED_HUB_PROJECT_ID="$proj_id"
     export SCION_HUB_PROJECT_ID="$proj_id"
+    if [[ "${#PROJ_FLAGS[@]}" -eq 0 ]]; then
+      PROJ_FLAGS=(--project "$proj_id")
+    fi
   fi
   local ov_proj_flags=("${PROJ_FLAGS[@]}")
   if [[ -n "${SCION_HUB_PROJECT_ID:-}" ]]; then
@@ -582,6 +598,40 @@ PYEOF
 
 do_rollback() {
   [[ -n "$BACKUP_DIR" && -d "$BACKUP_DIR/templates" ]] || { echo "--backup-dir is required for rollback" >&2; exit 2; }
+  local rb_proj_id="" manifest_pid="" effective_rb_pid=""
+  if [[ -f "$BACKUP_DIR/backup-manifest.json" ]]; then
+    manifest_pid="$(jq -r '.project_id // empty' "$BACKUP_DIR/backup-manifest.json" 2>/dev/null || true)"
+  fi
+  if [[ -n "$TARGET_REPO" && ( -n "$CONFIG_PATH" || -f "$TARGET_REPO/.factory/factory.yaml" || -f "$TARGET_REPO/.factory/hub-project.yaml" ) ]]; then
+    local rb_pack rb_cfg
+    rb_pack="$(jq -re '.pack' "$KIT_DIR/manifest.json")"
+    rb_cfg="$(parse_repo_cfg "$rb_pack")"
+    rb_proj_id="$(resolve_project_id "$rb_cfg")"
+  elif [[ -n "$PROJECT_SLUG" ]]; then
+    # Never let cwd ./.scion override an explicit --project <slug> when running rollback without --repo (N-3).
+    if is_valid_uuid "$PROJECT_SLUG"; then
+      rb_proj_id="$PROJECT_SLUG"
+    elif [[ -n "${SCION_HUB_TOKEN:-}" ]]; then
+      rb_proj_id="$(SIBLING_ROOT_SETTINGS_IGNORED="true" resolve_project_id)"
+    fi
+  fi
+  # Refuse cross-factory rollback when backup-manifest.json belongs to a different Hub project UUID (M-3).
+  if [[ -n "$manifest_pid" && -n "$rb_proj_id" && "$manifest_pid" != "$rb_proj_id" ]]; then
+    echo "ROLLBACK FAILED: Backup manifest project_id '${manifest_pid}' conflicts with target project '${rb_proj_id}'." >&2
+    exit 1
+  fi
+  # Keep explicit --project <slug> authoritative when tokenless rollback has no verified UUID (N-3).
+  if [[ -n "$PROJECT_SLUG" && -z "$rb_proj_id" ]]; then
+    PROJ_FLAGS=(--project "$PROJECT_SLUG")
+  else
+    effective_rb_pid="${rb_proj_id:-$manifest_pid}"
+    if [[ -n "$effective_rb_pid" ]]; then
+      validate_uuid_or_fail "$effective_rb_pid" "do_rollback" || exit 1
+      RESOLVED_HUB_PROJECT_ID="$effective_rb_pid"
+      export SCION_HUB_PROJECT_ID="$effective_rb_pid"
+      PROJ_FLAGS=(--project "$effective_rb_pid")
+    fi
+  fi
   local restored=0
   for tpl_dir in "$BACKUP_DIR"/templates/*; do
     [[ -d "$tpl_dir" ]] || continue

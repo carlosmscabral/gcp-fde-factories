@@ -21,11 +21,12 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from scripts.lib.dockerfile_recipes import validate_customer_dockerfile
-from scripts.lib.io_utils import load_yaml
+from scripts.lib.io_utils import assert_read_path_inside_repo, load_yaml
 from scripts.lib.model_routing import describe_spawn_routing
 from scripts.lib.onboard_emitter import emit_layer3_overlay
 from scripts.lib.onboard_factory_v2 import (
     check_v2_readiness,
+    compute_config_seed_provenance,
     compute_harness_config_prefix,
     validate_factory_repo,
 )
@@ -73,9 +74,19 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p_scan.add_argument("--toolchain-manifest", type=pathlib.Path, default=None)
     p_scan.add_argument("--pack", choices=("adk", "gecx", "generic"), default=None)
     p_scan.add_argument("--track", choices=("express", "complete"), default="complete", help="Deprecated alias; 2-block interview is unified.")
-    p_scan.add_argument("--roster-preset", choices=("lean", "full"), default="lean", help="Default 5-role lean preset or full agent-team SEP roster.")
+    p_scan.add_argument(
+        "--roster-preset",
+        choices=("lean", "full"),
+        default=None,
+        help="Default lean preset (5 delivery roles + ephemeral Kaizen) or full agent-team SEP roster.",
+    )
     p_scan.add_argument("--emit-draft", type=pathlib.Path, default=None)
-    p_scan.add_argument("--config", type=pathlib.Path, default=None, help="Explicit factory.yaml path for --drift.")
+    p_scan.add_argument(
+        "--config",
+        type=pathlib.Path,
+        default=None,
+        help="Explicit .factory/[<prefix>/]factory.yaml path for --drift or Day-2 --emit-draft seeding.",
+    )
     p_scan.add_argument("--drift", action="store_true")
     p_scan.add_argument("--summary", action="store_true", help="Print Markdown Brownfield Discovery Sanity Check instead of raw JSON.")
     p_scan.add_argument("--json", action="store_true", help="Emit JSON output (default behavior).")
@@ -126,7 +137,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p_wiz = sub.add_parser("wizard", help="Interactive TUI wizard composing scan, Blueprint Summary, diff preview, and emit.")
     p_wiz.add_argument("--repo", type=pathlib.Path, required=True)
     p_wiz.add_argument("--pack", choices=("adk", "gecx", "generic"), default=None)
-    p_wiz.add_argument("--roster-preset", choices=("lean", "full"), default="lean")
+    p_wiz.add_argument("--roster-preset", choices=("lean", "full"), default=None)
     p_wiz.add_argument("--toolchain-manifest", type=pathlib.Path, default=None)
     p_wiz.add_argument("--pack-image", default="")
     p_wiz.add_argument("--confirmed-by", default="", help="Human PO or engineer provenance for confirmed_by.")
@@ -200,16 +211,59 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd == "scan":
             if not args.repo.is_dir():
                 raise ValueError(f"Repository directory does not exist: {args.repo}")
-            tc_manifest = _resolve_toolchain_manifest(args.toolchain_manifest, args.pack)
+            repo_abs = args.repo.resolve()
+            seed_cfg: dict | None = None
+            seed_cfg_rel: str | None = None
+            seed_prov = ""
+            # Seed Day-2 drafts from explicit --config or root .factory/factory.yaml without guessing monorepo siblings (P0-1, M-5).
+            if args.emit_draft and not args.drift:
+                if args.config is not None:
+                    raw_cfg = args.config if args.config.is_absolute() else (repo_abs / args.config)
+                    safe_cfg = assert_read_path_inside_repo(repo_abs, raw_cfg)
+                    if not safe_cfg.is_file():
+                        raise ValueError(f"Declared --config file does not exist: {safe_cfg}")
+                    loaded_cfg = load_yaml(safe_cfg)
+                    if not isinstance(loaded_cfg, dict) or str(loaded_cfg.get("schema_version") or "") != "2":
+                        raise ValueError(
+                            f"Declared --config '{safe_cfg}' is not a valid schema_version '2' factory.yaml mapping."
+                        )
+                    seed_cfg = loaded_cfg
+                    seed_cfg_rel = safe_cfg.relative_to(repo_abs).as_posix()
+                    seed_prov = compute_config_seed_provenance(repo_abs, safe_cfg)
+                elif (repo_abs / ".factory" / "factory.yaml").is_file():
+                    safe_cfg = assert_read_path_inside_repo(repo_abs, repo_abs / ".factory" / "factory.yaml")
+                    loaded_cfg = load_yaml(safe_cfg)
+                    if isinstance(loaded_cfg, dict) and str(loaded_cfg.get("schema_version") or "") == "2":
+                        seed_cfg = loaded_cfg
+                        seed_cfg_rel = safe_cfg.relative_to(repo_abs).as_posix()
+                        seed_prov = compute_config_seed_provenance(repo_abs, safe_cfg)
+                        siblings = sorted((repo_abs / ".factory").glob("*/factory.yaml"))
+                        if siblings:
+                            print(
+                                "WARNING: Both root .factory/factory.yaml and monorepo sibling configs exist. "
+                                "Seeding draft from root .factory/factory.yaml. Pass --config .factory/<prefix>/factory.yaml to target a sibling.",
+                                file=sys.stderr,
+                            )
+
+            if seed_cfg and args.pack and str(seed_cfg.get("pack") or "") and args.pack != str(seed_cfg.get("pack")):
+                raise ValueError(
+                    f"Pack mismatch: --pack '{args.pack}' conflicts with seeded {seed_cfg_rel} (pack '{seed_cfg['pack']}'). "
+                    "Omit --pack to keep the existing pack or edit the draft explicitly."
+                )
+
+            effective_pack = args.pack or (str(seed_cfg.get("pack") or "") if seed_cfg else None) or None
+            existing_preset = str(((seed_cfg or {}).get("roster") or {}).get("preset") or "")
+            effective_scan_preset = args.roster_preset or (existing_preset if existing_preset in ("lean", "full") else "lean")
+            tc_manifest = _resolve_toolchain_manifest(args.toolchain_manifest, effective_pack)
             payload = (
                 detect_repo_drift(args.repo, tc_manifest, config_path=args.config)
                 if args.drift
                 else scan_repository_facts(
                     args.repo,
                     tc_manifest,
-                    pack=args.pack,
+                    pack=effective_pack,
                     track=args.track,
-                    roster_preset=args.roster_preset,
+                    roster_preset=effective_scan_preset,
                 )
             )
             if args.emit_draft and not args.drift:
@@ -217,11 +271,15 @@ def main(argv: list[str] | None = None) -> int:
                     payload,
                     pack=args.pack,
                     track=args.track,
-                    roster_preset=args.roster_preset,
+                    roster_preset=args.roster_preset if seed_cfg else effective_scan_preset,
+                    existing_config=seed_cfg,
+                    seed_provenance=seed_prov,
                 )
                 args.emit_draft.parent.mkdir(parents=True, exist_ok=True)
                 args.emit_draft.write_text(yaml.safe_dump(draft, sort_keys=False), encoding="utf-8")
                 payload["draft_profile_path"] = str(args.emit_draft)
+                if seed_cfg_rel:
+                    payload["seeded_from_existing_config"] = seed_cfg_rel
             encoded = (
                 render_scan_sanity_check_markdown(payload)
                 if (args.summary and not args.drift and not args.json)

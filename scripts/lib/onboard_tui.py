@@ -9,11 +9,11 @@ import pathlib
 import sys
 from typing import Any, Callable
 
-from scripts.lib.io_utils import load_json
+from scripts.lib.io_utils import assert_read_path_inside_repo, load_json, load_yaml
 from scripts.lib.model_family import claude_enablement_guidance
 from scripts.lib.model_routing import RECOMMENDED_DIVERSITY_PROFILE, build_default_harnesses_and_routing
 from scripts.lib.onboard_emitter import emit_layer3_overlay
-from scripts.lib.onboard_factory_v2 import default_token_budgets
+from scripts.lib.onboard_factory_v2 import compute_config_seed_provenance, default_token_budgets
 from scripts.lib.onboard_git_ops import open_onboarding_pr
 from scripts.lib.onboard_preview import render_diff_preview, sanitize_terminal_text, summarize_diff_stats, supports_ansi_color
 from scripts.lib.onboard_questions import build_draft_profile
@@ -164,21 +164,44 @@ def _apply_token_budgets_choice(
 
 
 def run_onboarding_wizard(
-    repo_dir: pathlib.Path, *, pack: str | None = None, roster_preset: str = "lean",
+    repo_dir: pathlib.Path, *, pack: str | None = None, roster_preset: str | None = None,
     toolchain_manifest: pathlib.Path | None = None, pack_image: str = "", schema_path: pathlib.Path | None = None,
     force_knowledge: bool = False, replace_existing: bool = False, color: bool = False, auto_yes: bool = False,
     open_pr: bool = False, confirmed_by: str = "", mission: str = "", diversity_profile: str = "",
     claude_enabled: bool = False, input_fn: Callable[[str], str] = _stderr_input, output_fn: Callable[[str], None] = _stderr_output,
 ) -> dict[str, Any]:
     """Guides an operator through scan, schema-aligned prompts, Blueprint Summary, diff preview, and emit."""
-    facts = scan_repository_facts(repo_dir, toolchain_manifest, pack=pack, roster_preset=roster_preset)
+    seed_cfg: dict[str, Any] | None = None
+    seed_prov = ""
+    repo_abs = repo_dir.resolve()
+    root_factory_cfg = repo_abs / ".factory" / "factory.yaml"
+    if not replace_existing and root_factory_cfg.is_file():
+        safe_seed_path = assert_read_path_inside_repo(repo_abs, root_factory_cfg)
+        loaded_seed = load_yaml(safe_seed_path)
+        if isinstance(loaded_seed, dict) and str(loaded_seed.get("schema_version") or "") == "2":
+            seed_cfg = loaded_seed
+            seed_prov = compute_config_seed_provenance(repo_abs, safe_seed_path)
+    seed_preset = str(((seed_cfg or {}).get("roster") or {}).get("preset") or "")
+    effective_scan_preset = roster_preset or (seed_preset if seed_preset in ("lean", "full") else "lean")
+    effective_scan_pack = pack or (str(seed_cfg.get("pack") or "") if seed_cfg else None) or None
+
+    facts = scan_repository_facts(repo_dir, toolchain_manifest, pack=effective_scan_pack, roster_preset=effective_scan_preset)
     output_fn(sanitize_terminal_text(render_scan_sanity_check_markdown(facts).rstrip("\n")))
 
     choices = load_wizard_schema_choices((schema_path.parent / "factory.schema.json") if schema_path else None)
-    rec_pack = pack or str((facts.get("recommended_pack") or {}).get("pack") or "generic")
+    rec_pack = effective_scan_pack or str((facts.get("recommended_pack") or {}).get("pack") or "generic")
     chosen_pack = rec_pack if auto_yes else _prompt_value("Factory pack", rec_pack, choices=("generic", "adk", "gecx"), input_fn=input_fn, output_fn=output_fn)
-    chosen_preset = roster_preset if auto_yes else _prompt_value("Roster preset", roster_preset, choices=("lean", "full"), input_fn=input_fn, output_fn=output_fn)
-    draft = build_draft_profile(facts, pack=chosen_pack, roster_preset=chosen_preset, schema_version="2")
+    chosen_preset = effective_scan_preset if auto_yes else _prompt_value("Roster preset", effective_scan_preset, choices=("lean", "full"), input_fn=input_fn, output_fn=output_fn)
+    # Preserve Day-2 roster on auto_yes unless the operator explicitly passed --roster-preset (H-1).
+    seed_override_preset = roster_preset if (auto_yes and seed_cfg is not None) else chosen_preset
+    draft = build_draft_profile(
+        facts,
+        pack=chosen_pack,
+        roster_preset=seed_override_preset,
+        schema_version="2",
+        existing_config=seed_cfg,
+        seed_provenance=seed_prov,
+    )
 
     pause_outcome = _apply_diversity_choice(
         draft, auto_yes=auto_yes, diversity_profile=diversity_profile, claude_enabled=claude_enabled, input_fn=input_fn, output_fn=output_fn
@@ -200,7 +223,7 @@ def run_onboarding_wizard(
         cmds["build"] = _prompt_value("Build command (optional)", str(cmds.get("build") or ""), input_fn=input_fn, output_fn=output_fn)
         draft["commands"] = cmds
     explicit_tb = _apply_token_budgets_choice(draft, auto_yes=auto_yes, input_fn=input_fn, output_fn=output_fn)
-    default_mission = mission or f"Autonomous software factory for {draft['slug']}."
+    default_mission = mission or str((seed_cfg or {}).get("mission") or "").strip() or f"Autonomous software factory for {draft['slug']}."
     draft["mission"] = default_mission if auto_yes else _prompt_value("Factory mission", default_mission, input_fn=input_fn, output_fn=output_fn)
     approver = confirmed_by
     if not approver:

@@ -13,6 +13,7 @@ import sys
 import threading
 from typing import Any
 
+import pytest
 import yaml
 
 from tests.helpers.fake_cli import write_executable
@@ -163,8 +164,16 @@ case "$*" in
     echo "Hub Status: healthy"
     exit 0
     ;;
-  *"--format json list"*|*"--format json project skills list"*|*"--format json schedule list"*)
+  *"--format json list"*|*"--format json project skills list"*|*"--format json schedule list"*|*"--format json service-accounts list"*)
     echo "[]"
+    exit 0
+    ;;
+  *"service-accounts add"*)
+    echo '{{"id":"sa-stub-1"}}'
+    exit 0
+    ;;
+  *"service-accounts verify"*)
+    echo '{{"verified":true}}'
     exit 0
     ;;
   *)
@@ -600,3 +609,462 @@ def test_parse_hub_project_sets_agy_adc_auth_for_antigravity(tmp_path: pathlib.P
     assert rendered["env"]["AGY_ADC_AUTH"] == "true"
     assert rendered["env"]["GOOGLE_CLOUD_PROJECT"] == "demo-inf-proj"
     assert rendered["env"]["GOOGLE_CLOUD_QUOTA_PROJECT"] == "demo-inf-proj"
+
+
+@pytest.mark.regression("DOGFOOD-P0-2")
+def test_p0_2_monorepo_sibling_ignores_root_scion_settings_and_isolates_hub_project(tmp_path: pathlib.Path) -> None:
+    """Locks P0-2: monorepo Factory 2 never inherits or overwrites Factory 1 root .scion/settings.yaml."""
+    kit_dir = tmp_path / "kit"
+    _write_minimal_kit(kit_dir)
+
+    repo = tmp_path / "mono-repo"
+    _make_git_repo(repo, "https://github.com/example-org/mono-repo.git")
+    (repo / "services" / "pay").mkdir(parents=True)
+    (repo / "apps" / "web").mkdir(parents=True)
+    (repo / ".factory" / "pay").mkdir(parents=True)
+    (repo / ".factory" / "web").mkdir(parents=True)
+    (repo / "skills" / "mono-web-web-repo-conventions").mkdir(parents=True)
+    (repo / "skills" / "mono-web-web-repo-conventions" / "SKILL.md").write_text(
+        "---\nname: mono-web-web-repo-conventions\ndescription: Web conventions.\n---\n# Web\n",
+        encoding="utf-8",
+    )
+
+    pay_uuid = "11111111-aaaa-4bbb-8ccc-111111111111"
+    web_uuid = "22222222-aaaa-4bbb-8ccc-222222222222"
+    broker_uuid = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+
+    pay_cfg = {
+        **_v2_profile(existing_hub=True),
+        "slug": "mono-pay",
+        "monorepo": {"enabled": True, "subdir": "services/pay", "agent_prefix": "pay"},
+        "kaizen": {"enabled": True, "schedule_cron": "0 0 * * *", "time_zone": "America/Sao_Paulo", "coordinator_agent": "pay-coordinator"},
+    }
+    web_cfg = {
+        **_v2_profile(existing_hub=True),
+        "slug": "mono-web",
+        "monorepo": {"enabled": True, "subdir": "apps/web", "agent_prefix": "web"},
+        "kaizen": {"enabled": True, "schedule_cron": "0 0 * * *", "time_zone": "America/Sao_Paulo", "coordinator_agent": "web-coordinator"},
+        "overlay_skills": [{"dir": "skills/mono-web-web-repo-conventions", "version": "1.0.0"}],
+    }
+    (repo / ".factory" / "pay" / "factory.yaml").write_text(yaml.safe_dump(pay_cfg, sort_keys=False), encoding="utf-8")
+    (repo / ".factory" / "web" / "factory.yaml").write_text(yaml.safe_dump(web_cfg, sort_keys=False), encoding="utf-8")
+    (repo / ".factory" / "web" / "coordinator-bootstrap-brief.md").write_text("# Web Brief\n", encoding="utf-8")
+
+    # Root .scion/settings.yaml already belongs to sibling Factory 1 (mono-pay).
+    (repo / ".scion").mkdir(parents=True)
+    root_settings = repo / ".scion" / "settings.yaml"
+    original_settings_txt = f'schema_version: "1"\nhub:\n  endpoint: http://127.0.0.1:18080\n  project_id: {pay_uuid}\n'
+    root_settings.write_text(original_settings_txt, encoding="utf-8")
+
+    state: dict[str, Any] = {
+        "requests": [],
+        "projects": [{"id": pay_uuid, "slug": "mono-pay", "gitRemote": "https://github.com/example-org/mono-repo.git"}],
+        "brokers": [{"id": broker_uuid, "colocated": True}],
+        "created_project_id": web_uuid,
+    }
+    server, port = _start_mock_hub(state)
+    bin_dir = tmp_path / "bin"
+    log_path = tmp_path / "scion.log"
+    _write_scion_stub(bin_dir, log_path)
+    base_env = dict(
+        os.environ,
+        PATH=f"{bin_dir}:{pathlib.Path(sys.executable).parent}:{os.environ['PATH']}",
+        SCION_HUB_TOKEN="fake-federated-token",
+    )
+    base_env.pop("SCION_HUB_PROJECT_ID", None)
+
+    try:
+        # 1. Factory 2 apply creates mono-web without touching Factory 1 root .scion/settings.yaml.
+        res_apply = subprocess.run(
+            [
+                str(BOOTSTRAP_SH), "apply",
+                "--kit", str(kit_dir),
+                "--hub", f"http://127.0.0.1:{port}",
+                "--repo", str(repo),
+                "--config", ".factory/web/factory.yaml",
+                "--allow-unpushed-factory",
+            ],
+            capture_output=True, text=True, env=base_env,
+        )
+        assert res_apply.returncode == 0, res_apply.stdout + res_apply.stderr
+        assert "MONOREPO ISOLATION" in res_apply.stdout
+        assert ("POST", "/api/v1/projects", {"name": "mono-web", "gitRemote": "https://github.com/example-org/mono-repo.git"}) in state["requests"]
+        assert ("POST", f"/api/v1/projects/{web_uuid}/providers", {"brokerId": broker_uuid}) in state["requests"]
+        assert root_settings.read_text(encoding="utf-8") == original_settings_txt
+        calls = log_path.read_text(encoding="utf-8")
+        assert f"--project {web_uuid}" in calls
+        assert pay_uuid not in calls
+
+        # 2. Once mono-web exists on Hub, standalone overlay-sync resolves web_uuid cleanly without --project.
+        state["projects"].append({"id": web_uuid, "slug": "mono-web", "gitRemote": "https://github.com/example-org/mono-repo.git"})
+        log_path.write_text("", encoding="utf-8")
+        res_ov = subprocess.run(
+            [
+                str(BOOTSTRAP_SH), "overlay-sync",
+                "--kit", str(kit_dir),
+                "--hub", f"http://127.0.0.1:{port}",
+                "--repo", str(repo),
+                "--config", ".factory/web/factory.yaml",
+            ],
+            capture_output=True, text=True, env=base_env,
+        )
+        assert res_ov.returncode == 0, res_ov.stdout + res_ov.stderr
+        ov_calls = log_path.read_text(encoding="utf-8")
+        assert f"skill://scion/project/{web_uuid}/mono-web-web-repo-conventions@1.0.0" in ov_calls
+        assert pay_uuid not in ov_calls
+
+        # 3. H2 guard remains active: if mono-web already exists and --project is omitted, apply requires explicit --project.
+        res_h2 = subprocess.run(
+            [
+                str(BOOTSTRAP_SH), "apply",
+                "--kit", str(kit_dir),
+                "--hub", f"http://127.0.0.1:{port}",
+                "--repo", str(repo),
+                "--config", ".factory/web/factory.yaml",
+                "--allow-unpushed-factory",
+            ],
+            capture_output=True, text=True, env=base_env,
+        )
+        assert res_h2.returncode == 1
+        assert "Pass --project 'mono-web' explicitly" in res_h2.stderr
+
+        # 4. Without SCION_HUB_TOKEN and without --project, monorepo apply fails closed instead of inheriting root .scion.
+        no_tok_env = dict(base_env)
+        no_tok_env.pop("SCION_HUB_TOKEN", None)
+        res_notok = subprocess.run(
+            [
+                str(BOOTSTRAP_SH), "apply",
+                "--kit", str(kit_dir),
+                "--hub", f"http://127.0.0.1:{port}",
+                "--repo", str(repo),
+                "--config", ".factory/web/factory.yaml",
+                "--allow-unpushed-factory",
+            ],
+            capture_output=True, text=True, env=no_tok_env,
+        )
+        assert res_notok.returncode == 1
+        assert "SCION_HUB_TOKEN is unset" in res_notok.stderr
+
+        # 5. Tokenless Factory 2 with --project slug (with or without inherited env) fails closed requiring --project <uuid> (H-3, N-4).
+        res_h3 = subprocess.run(
+            [
+                str(BOOTSTRAP_SH), "apply",
+                "--kit", str(kit_dir),
+                "--hub", f"http://127.0.0.1:{port}",
+                "--repo", str(repo),
+                "--config", ".factory/web/factory.yaml",
+                "--project", "mono-web",
+                "--allow-unpushed-factory",
+            ],
+            capture_output=True, text=True, env={**no_tok_env, "SCION_HUB_PROJECT_ID": pay_uuid},
+        )
+        assert res_h3.returncode == 1
+        assert "--project <hub-project-uuid>" in res_h3.stderr
+
+        # Tokenless Factory 2 with --project <web_uuid> succeeds and targets web_uuid cleanly (N-4).
+        log_path.write_text("", encoding="utf-8")
+        res_uuid = subprocess.run(
+            [
+                str(BOOTSTRAP_SH), "apply",
+                "--kit", str(kit_dir),
+                "--hub", f"http://127.0.0.1:{port}",
+                "--repo", str(repo),
+                "--config", ".factory/web/factory.yaml",
+                "--project", web_uuid,
+                "--allow-unpushed-factory",
+                "--no-start-coordinator",
+            ],
+            capture_output=True, text=True, env=no_tok_env,
+        )
+        assert res_uuid.returncode == 0, res_uuid.stdout + res_uuid.stderr
+        assert f"--project {web_uuid}" in log_path.read_text(encoding="utf-8")
+        assert pay_uuid not in log_path.read_text(encoding="utf-8")
+
+        # 6. Tokenless Factory 1 owner (with .scion/factory-owner marker) succeeds without --project (M-1).
+        (repo / ".scion" / "factory-owner").write_text("mono-pay\n", encoding="utf-8")
+        log_path.write_text("", encoding="utf-8")
+        res_m1 = subprocess.run(
+            [
+                str(BOOTSTRAP_SH), "apply",
+                "--kit", str(kit_dir),
+                "--hub", f"http://127.0.0.1:{port}",
+                "--repo", str(repo),
+                "--config", ".factory/pay/factory.yaml",
+                "--allow-unpushed-factory",
+                "--no-start-coordinator",
+            ],
+            capture_output=True, text=True, env=no_tok_env,
+        )
+        assert res_m1.returncode == 0, res_m1.stdout + res_m1.stderr
+        assert f"--project {pay_uuid}" in log_path.read_text(encoding="utf-8")
+
+        # 7. Backup records project_id, cross-factory rollback fails closed (M-3), and tokenless rollback --project <slug>
+        # without --repo keeps --project authoritative instead of targeting cwd .scion (N-3).
+        bkp_web = tmp_path / "bkp-web"
+        res_bkp = subprocess.run(
+            [
+                str(BOOTSTRAP_SH), "backup",
+                "--kit", str(kit_dir),
+                "--hub", f"http://127.0.0.1:{port}",
+                "--repo", str(repo),
+                "--config", ".factory/web/factory.yaml",
+                "--backup-dir", str(bkp_web),
+            ],
+            capture_output=True, text=True, env=base_env,
+        )
+        assert res_bkp.returncode == 0, res_bkp.stdout + res_bkp.stderr
+        bkp_manifest = json.loads((bkp_web / "backup-manifest.json").read_text(encoding="utf-8"))
+        assert bkp_manifest["project_id"] == web_uuid
+        (bkp_web / "templates" / "sw-coordinator").mkdir(parents=True, exist_ok=True)
+        res_rb_mismatch = subprocess.run(
+            [
+                str(BOOTSTRAP_SH), "rollback",
+                "--kit", str(kit_dir),
+                "--hub", f"http://127.0.0.1:{port}",
+                "--repo", str(repo),
+                "--config", ".factory/pay/factory.yaml",
+                "--backup-dir", str(bkp_web),
+            ],
+            capture_output=True, text=True, env=base_env,
+        )
+        assert res_rb_mismatch.returncode == 1
+        assert "ROLLBACK FAILED" in res_rb_mismatch.stderr
+
+        bkp_legacy = tmp_path / "bkp-legacy"
+        (bkp_legacy / "templates" / "sw-coordinator").mkdir(parents=True, exist_ok=True)
+        (bkp_legacy / "backup-manifest.json").write_text('{"templates_backed_up":1}', encoding="utf-8")
+        log_path.write_text("", encoding="utf-8")
+        res_rb_cwd = subprocess.run(
+            [
+                str(BOOTSTRAP_SH), "rollback",
+                "--kit", str(kit_dir),
+                "--hub", f"http://127.0.0.1:{port}",
+                "--project", "mono-web",
+                "--backup-dir", str(bkp_legacy),
+            ],
+            cwd=str(repo),
+            capture_output=True, text=True, env=no_tok_env,
+        )
+        assert res_rb_cwd.returncode == 0, res_rb_cwd.stdout + res_rb_cwd.stderr
+        rb_calls = log_path.read_text(encoding="utf-8")
+        assert "--project mono-web" in rb_calls
+        assert pay_uuid not in rb_calls
+
+        # 8. Malformed UUID in .scion/settings.yaml fails closed inside read_root_scion_project_id (M-2).
+        bad_repo = tmp_path / "bad-uuid-repo"
+        (bad_repo / ".scion").mkdir(parents=True)
+        (bad_repo / ".scion" / "settings.yaml").write_text('hub:\n  project_id: "not-a-uuid"\n', encoding="utf-8")
+        res_m2 = _run_bash(
+            f'SCRIPT_DIR="{REPO_ROOT / "deploy/03-hub-bootstrap"}"\n'
+            f'require_cmd() {{ command -v "$1" >/dev/null 2>&1; }}\n'
+            f'TARGET_REPO="{bad_repo}"\n'
+            f'PROJECT_SLUG=""\nRESOLVED_HUB_PROJECT_ID=""\nunset SCION_HUB_PROJECT_ID || true\n'
+            f'resolve_project_id\n',
+            env=dict(os.environ, PATH=f"{pathlib.Path(sys.executable).parent}:{os.environ['PATH']}"),
+        )
+        assert res_m2.returncode != 0
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.regression("DOGFOOD-P0-4")
+def test_p0_4_stage03_plan_and_apply_sync_kaizen_analyst_in_lean_preset(tmp_path: pathlib.Path) -> None:
+    """Locks P0-4 in Stage 03: lean syncs sw-kaizen-analyst when kaizen.enabled=true and skips when opted out."""
+    kit_dir = tmp_path / "kit"
+    _write_minimal_kit(kit_dir)
+    (kit_dir / "templates" / "sw-kaizen-analyst").mkdir(parents=True, exist_ok=True)
+    (kit_dir / "templates" / "sw-architect").mkdir(parents=True, exist_ok=True)
+
+    repo = tmp_path / "lean-stage03"
+    _make_git_repo(repo)
+    (repo / ".factory").mkdir(parents=True)
+    cfg = {
+        **_v2_profile(existing_hub=False),
+        "roster": {"preset": "lean", "enabled_roles": ["coordinator", "developer"], "disabled_roles": []},
+        "kaizen": {"enabled": True, "schedule_cron": "0 0 * * *", "time_zone": "America/Sao_Paulo", "coordinator_agent": "sw-coordinator"},
+    }
+    (repo / ".factory" / "factory.yaml").write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
+
+    bin_dir = tmp_path / "bin"
+    log_path = tmp_path / "scion.log"
+    _write_scion_stub(bin_dir, log_path)
+    env = dict(os.environ, PATH=f"{bin_dir}:{pathlib.Path(sys.executable).parent}:{os.environ['PATH']}")
+    env.pop("SCION_HUB_TOKEN", None)
+    env.pop("SCION_HUB_PROJECT_ID", None)
+
+    plan_on = subprocess.run(
+        [str(BOOTSTRAP_SH), "plan", "--kit", str(kit_dir), "--hub", "http://127.0.0.1:18080", "--repo", str(repo)],
+        capture_output=True, text=True, env=env,
+    )
+    assert plan_on.returncode == 0, plan_on.stdout + plan_on.stderr
+    assert "sw-kaizen-analyst [SKIP - disabled in roster]" not in plan_on.stdout
+    assert "\nsw-kaizen-analyst\n" in plan_on.stdout
+    assert "sw-architect [SKIP - disabled in roster]" in plan_on.stdout
+
+    apply_on = subprocess.run(
+        [
+            str(BOOTSTRAP_SH), "apply", "--kit", str(kit_dir), "--hub", "http://127.0.0.1:18080",
+            "--repo", str(repo), "--allow-unpushed-factory", "--no-start-coordinator",
+        ],
+        capture_output=True, text=True, env=env,
+    )
+    assert apply_on.returncode == 0, apply_on.stdout + apply_on.stderr
+    assert "templates sync" in log_path.read_text(encoding="utf-8")
+    assert "--name sw-kaizen-analyst" in log_path.read_text(encoding="utf-8")
+
+    # Explicit opt-out skips sw-kaizen-analyst cleanly and deletes any stale Day-2 daily-kaizen schedule (M-4).
+    cfg_off = {**cfg, "kaizen": {**cfg["kaizen"], "enabled": False}}
+    (repo / ".factory" / "factory.yaml").write_text(yaml.safe_dump(cfg_off, sort_keys=False), encoding="utf-8")
+    plan_off = subprocess.run(
+        [str(BOOTSTRAP_SH), "plan", "--kit", str(kit_dir), "--hub", "http://127.0.0.1:18080", "--repo", str(repo)],
+        capture_output=True, text=True, env=env,
+    )
+    assert plan_off.returncode == 0, plan_off.stdout + plan_off.stderr
+    assert "sw-kaizen-analyst [SKIP - disabled in roster]" in plan_off.stdout
+
+    reconcile_sh = REPO_ROOT / "deploy" / "03-hub-bootstrap" / "lib" / "hub_reconcile.sh"
+    sched_bin = tmp_path / "sched_bin"
+    sched_log = tmp_path / "sched_del.log"
+    write_executable(
+        sched_bin / "scion",
+        f"""#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "{sched_log}"
+if [[ "$*" == *"schedule list"* ]]; then
+  echo '[{{"id":"sched-old-kz","name":"daily-kaizen","agent":"sw-coordinator","status":"active"}}]'
+  exit 0
+fi
+exit 0
+""",
+    )
+    res_del = subprocess.run(
+        [
+            "bash", "-euo", "pipefail", "-c",
+            f'source "{reconcile_sh}"\nHUB_URL="http://127.0.0.1:18080"\nPROJ_FLAGS=(--project p1)\n'
+            f'ensure_kaizen_schedule "sw" "false" "0 0 * * *" "America/Sao_Paulo" "sw-coordinator" "false" "false"\n',
+        ],
+        capture_output=True, text=True, env=dict(os.environ, PATH=f"{sched_bin}:{os.environ['PATH']}"),
+    )
+    assert res_del.returncode == 0, res_del.stderr
+    assert "DELETED STALE KAIZEN SCHEDULE: daily-kaizen (sched-old-kz)" in res_del.stdout
+    assert "schedule delete sched-old-kz" in sched_log.read_text(encoding="utf-8")
+
+
+@pytest.mark.regression("DOGFOOD-P0-5")
+def test_p0_5_customer_dockerfile_cloud_build_failure_fails_closed_with_immutable_tag(tmp_path: pathlib.Path) -> None:
+    """Locks P0-5: failed gcloud builds submit inside $(...) fails closed and never falls back to stale :latest."""
+    kit_dir = tmp_path / "kit"
+    _write_minimal_kit(kit_dir)
+
+    repo = tmp_path / "cust-df-repo"
+    _make_git_repo(repo)
+    (repo / ".factory").mkdir(parents=True)
+    base_img = "us-central1-docker.pkg.dev/demo-hub/factory-images/generic-runtime@sha256:" + ("a" * 64)
+    (repo / ".factory" / "Dockerfile.customer").write_text(
+        f"ARG BASE_IMAGE={base_img}\nFROM ${{BASE_IMAGE}}\nUSER scion\nRUN jq --version\n",
+        encoding="utf-8",
+    )
+    cfg = {
+        **_v2_profile(existing_hub=False),
+        "toolchain": {"dockerfile": ".factory/Dockerfile.customer", "verify_binaries": ["jq --version"]},
+    }
+    (repo / ".factory" / "factory.yaml").write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
+
+    lz = tmp_path / "lz.json"
+    lz.write_text(
+        json.dumps({
+            "hub_project_id": {"value": "demo-hub"},
+            "region": {"value": "us-central1"},
+            "artifact_registry_url": {"value": "us-central1-docker.pkg.dev/demo-hub/factory-images"},
+            "inference_project_id": {"value": "demo-inf"},
+            "worker_sa_email": {"value": "worker@demo-inf.iam.gserviceaccount.com"},
+            "sandbox_project_id": {"value": "demo-sbx"},
+            "sandbox_artifact_registry_url": {"value": "us-central1-docker.pkg.dev/demo-sbx/sandbox-images"},
+            "sandbox_builder_sa_email": {"value": "sbx-builder@demo-sbx.iam.gserviceaccount.com"},
+            "sandbox_staging_bucket": {"value": "demo-sbx-staging"},
+        }),
+        encoding="utf-8",
+    )
+
+    bin_dir = tmp_path / "bin"
+    scion_log = tmp_path / "scion.log"
+    gcloud_log = tmp_path / "gcloud.log"
+    captured_cb = tmp_path / "captured_cloudbuild.yaml"
+    _write_scion_stub(bin_dir, scion_log)
+    write_executable(
+        bin_dir / "gcloud",
+        f"""#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\\n' "$*" >> "{gcloud_log}"
+if [[ "$1" == "builds" && "$2" == "submit" ]]; then
+  for arg in "$@"; do
+    case "$arg" in
+      --config=*) cp "${{arg#--config=}}" "{captured_cb}" ;;
+    esac
+  done
+  if [[ "${{FAKE_BUILD_FAIL:-true}}" == "true" ]]; then
+    echo "ERROR: build step 1 failed" >&2
+    exit 1
+  fi
+  exit 0
+fi
+if [[ "$1" == "artifacts" && "$2" == "docker" && "$3" == "images" && "$4" == "describe" ]]; then
+  echo "sha256:{'b' * 64}"
+  exit 0
+fi
+exit 0
+""",
+    )
+
+    env = dict(
+        os.environ,
+        PATH=f"{bin_dir}:{pathlib.Path(sys.executable).parent}:{os.environ['PATH']}",
+        FAKE_BUILD_FAIL="true",
+    )
+    env.pop("SCION_HUB_TOKEN", None)
+    env.pop("SCION_HUB_PROJECT_ID", None)
+
+    res_fail = subprocess.run(
+        [
+            str(BOOTSTRAP_SH), "apply",
+            "--kit", str(kit_dir),
+            "--hub", "http://127.0.0.1:18080",
+            "--landing-zone", str(lz),
+            "--repo", str(repo),
+            "--harness-image-antigravity", base_img,
+            "--allow-unpushed-factory",
+            "--no-start-coordinator",
+        ],
+        capture_output=True, text=True, env=env,
+    )
+    assert res_fail.returncode != 0
+    assert "APPLY FAILED: Customer Dockerfile Cloud Build failed" in res_fail.stderr
+    assert "PINNED CUSTOMER RUNTIME IMAGE" not in res_fail.stdout
+    gcloud_calls = gcloud_log.read_text(encoding="utf-8")
+    assert "artifacts docker images describe" not in gcloud_calls
+    cb_doc = yaml.safe_load(captured_cb.read_text(encoding="utf-8"))
+    built_tag = cb_doc["images"][0]
+    assert ":latest" not in built_tag
+    assert ":b-" in built_tag
+
+    # Success path pins the exact digest from the unique immutable build tag.
+    gcloud_log.write_text("", encoding="utf-8")
+    env_ok = {**env, "FAKE_BUILD_FAIL": "false"}
+    res_ok = subprocess.run(
+        [
+            str(BOOTSTRAP_SH), "apply",
+            "--kit", str(kit_dir),
+            "--hub", "http://127.0.0.1:18080",
+            "--landing-zone", str(lz),
+            "--repo", str(repo),
+            "--harness-image-antigravity", base_img,
+            "--allow-unpushed-factory",
+            "--no-start-coordinator",
+        ],
+        capture_output=True, text=True, env=env_ok,
+    )
+    assert res_ok.returncode == 0, res_ok.stdout + res_ok.stderr
+    assert f"PINNED CUSTOMER RUNTIME IMAGE: us-central1-docker.pkg.dev/demo-sbx/sandbox-images/" in res_ok.stdout
+    assert f"@sha256:{'b' * 64}" in res_ok.stdout
+    assert ":latest" not in gcloud_log.read_text(encoding="utf-8")
+
