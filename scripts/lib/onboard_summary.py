@@ -20,6 +20,7 @@ from scripts.lib.onboard_factory_v2 import (
     merge_factory_v2_config,
     resolve_conventions_skill_dir,
     resolve_factory_dir_rel,
+    should_emit_verdict_gate_workflow,
 )
 from scripts.lib.onboard_roles import PACK_PREFIXES, normalize_overlay_role
 from scripts.lib.onboard_summary_md import (
@@ -315,7 +316,7 @@ def build_blueprint_summary(
         f"{factory_dir_rel}/factory.yaml",
         f"{factory_dir_rel}/coordinator-bootstrap-brief.md",
         f"{conv_dir_rel}/SKILL.md",
-        "AGENTS.md (surgical <= 6 KB block)",
+        "AGENTS.md (surgical <= 2 KB factory block)",
     ]
     if tc.get("dockerfile") or effective.get("missing_binaries"):
         planned_outputs.append(str(tc.get("dockerfile") or f"{factory_dir_rel}/Dockerfile.customer"))
@@ -324,14 +325,7 @@ def build_blueprint_summary(
     for key, fname in (("requirements", "requirements.md"), ("decisions", "decisions.md"), ("glossary", "glossary.md")):
         if effective.get(key):
             planned_outputs.append(f"{factory_dir_rel}/knowledge/{fname}")
-    gf_eff = effective.get("git_flow") if isinstance(effective.get("git_flow"), dict) else {}
-    if (
-        repo_dir
-        and repo_dir.is_dir()
-        and str(effective.get("git_support_tier") or "native_github") == "native_github"
-        and str(gf_eff.get("ci_platform") or "") == "github-actions"
-        and not (repo_dir / ".github" / "workflows").exists()
-    ):
+    if should_emit_verdict_gate_workflow(repo_dir, effective):
         planned_outputs.append(f".github/workflows/{pack}-verdict-gate.yml")
 
     existing_hub = _safe_bool(effective.get("existing_hub"), default=False)

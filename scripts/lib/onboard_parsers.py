@@ -5,11 +5,14 @@ tools, Git branches, CI workflows, knowledge docs, and brownfield gaps without L
 """
 from __future__ import annotations
 
+import fnmatch
 import json
 import pathlib
 import re
 import tomllib
 from typing import Any
+
+import yaml
 
 MAKE_TARGET_RE = re.compile(r"^([A-Za-z0-9_.-]+)\s*:(?!=)", re.MULTILINE)
 
@@ -162,30 +165,207 @@ def detect_binaries_and_commands(repo: pathlib.Path) -> tuple[list[str], dict[st
     return sorted(binaries), commands, sorted(stacks), versions
 
 
+def _is_trusted_external_gitdir(gdir: pathlib.Path, cdir: pathlib.Path) -> bool:
+    """Validates real Git metadata structure (HEAD, config, objects/, refs/) for worktrees and separate git dirs (R2)."""
+    cfg = cdir / "config"
+    objs = cdir / "objects"
+    refs = cdir / "refs"
+    return (
+        cfg.is_file()
+        and not cfg.is_symlink()
+        and objs.is_dir()
+        and not objs.is_symlink()
+        and refs.is_dir()
+        and not refs.is_symlink()
+    )
+
+
+def _resolve_git_meta_dirs(repo: pathlib.Path) -> tuple[pathlib.Path | None, pathlib.Path | None]:
+    """Resolves (git_dir, common_dir) safely for standard repos, worktrees, and submodules (P1-1, L2)."""
+    resolved_repo = repo.resolve()
+    dot_git = resolved_repo / ".git"
+    if dot_git.is_symlink():
+        return None, None
+    if dot_git.is_dir():
+        return dot_git, dot_git
+    if dot_git.is_file():
+        line = read_text_safe(dot_git).strip()
+        if line.startswith("gitdir:"):
+            raw = line.split(":", 1)[1].strip()
+            if not raw:
+                return None, None
+            raw_p = pathlib.Path(raw)
+            joined = raw_p if raw_p.is_absolute() else (resolved_repo / raw_p)
+            if joined.is_symlink():
+                return None, None
+            gdir = joined.resolve()
+            if not gdir.is_dir() or (gdir / "HEAD").is_symlink() or not (gdir / "HEAD").is_file():
+                return None, None
+            cdir = gdir
+            cfile = gdir / "commondir"
+            if cfile.is_file() and not cfile.is_symlink():
+                rel_c = read_text_safe(cfile).strip()
+                if rel_c:
+                    c_p = pathlib.Path(rel_c)
+                    c_joined = c_p if c_p.is_absolute() else (gdir / c_p)
+                    if not c_joined.is_symlink() and c_joined.resolve().is_dir():
+                        cdir = c_joined.resolve()
+            inside_repo = False
+            try:
+                gdir.relative_to(resolved_repo)
+                cdir.relative_to(resolved_repo)
+                inside_repo = True
+            except ValueError:
+                inside_repo = False
+            if not inside_repo and not _is_trusted_external_gitdir(gdir, cdir):
+                return None, None
+            return gdir, cdir
+    return None, None
+
+
 def detect_base_branch(repo: pathlib.Path) -> str:
-    """Resolves the repository base branch from origin/HEAD before falling back to local HEAD."""
-    origin_head = repo / ".git" / "refs" / "remotes" / "origin" / "HEAD"
-    if origin_head.is_file():
-        m = re.match(r"ref:\s*refs/remotes/origin/(.+)", read_text_safe(origin_head).strip())
-        if m:
-            return m.group(1)
-    head_file = repo / ".git" / "HEAD"
-    if head_file.is_file():
-        m = re.match(r"ref:\s*refs/heads/(.+)", read_text_safe(head_file).strip())
-        if m and m.group(1) in ("main", "master", "develop", "trunk"):
-            return m.group(1)
+    """Resolves the repository base branch from origin/HEAD before falling back to local HEAD (worktree-aware)."""
+    git_dir, common_dir = _resolve_git_meta_dirs(repo)
+    if common_dir is not None:
+        origin_head = common_dir / "refs" / "remotes" / "origin" / "HEAD"
+        if origin_head.is_file() and not origin_head.is_symlink():
+            m = re.match(r"ref:\s*refs/remotes/origin/(.+)", read_text_safe(origin_head).strip())
+            if m:
+                return m.group(1)
+    if git_dir is not None:
+        head_file = git_dir / "HEAD"
+        if head_file.is_file() and not head_file.is_symlink():
+            m = re.match(r"ref:\s*refs/heads/(.+)", read_text_safe(head_file).strip())
+            if m and m.group(1) in ("main", "master", "develop", "trunk"):
+                return m.group(1)
     return "main"
 
 
-def detect_git_and_ci(repo: pathlib.Path) -> dict[str, Any]:
-    """Inspects Git base branch, CI workflow files, CODEOWNERS, and PR templates."""
+def _pattern_matches_subdir(pattern: str, subdir_norm: str) -> bool:
+    """Returns True when a GitHub Actions path glob can match at least one file under subdir_norm (M3)."""
+    pat = pattern.strip().lstrip("./").rstrip("/")
+    if not pat:
+        return False
+    if pat in ("**", "*") or pat.startswith("**"):
+        return True
+    pat_segs = [seg for seg in pat.split("/") if seg]
+    sub_segs = [seg for seg in subdir_norm.split("/") if seg]
+    for idx, p_seg in enumerate(pat_segs):
+        if "**" in p_seg:
+            # Wildcard double-star matches zero or more path segments including everything under subdir_norm.
+            return True
+        if idx >= len(sub_segs):
+            # All subdir segments already matched the pattern prefix so remaining segments live inside subdir_norm.
+            return True
+        if not fnmatch.fnmatchcase(sub_segs[idx], p_seg):
+            return False
+    # Pattern has <= subdir segments and matched every segment up to its end.
+    # A plain directory prefix (no wildcards in last segment) covers subdir_norm, whereas a file glob at parent level does not.
+    if len(pat_segs) < len(sub_segs):
+        last_seg = pat_segs[-1]
+        if any(ch in last_seg for ch in "*?["):
+            return False
+    return True
+
+
+def _pattern_covers_entire_subdir(pattern: str, subdir_norm: str) -> bool:
+    """Returns True when a GitHub Actions path pattern covers every file under subdir_norm (for negations and paths-ignore, M3)."""
+    pat = pattern.strip().lstrip("./").rstrip("/")
+    if not pat:
+        return False
+    if pat in ("**", "**/*"):
+        return True
+    pat_segs = [seg for seg in pat.split("/") if seg]
+    sub_segs = [seg for seg in subdir_norm.split("/") if seg]
+    for idx, p_seg in enumerate(pat_segs):
+        if p_seg == "**":
+            # Trailing ** (or **/*) covers everything beneath the matched prefix.
+            rest = pat_segs[idx + 1 :]
+            return not rest or rest == ["*"]
+        if idx >= len(sub_segs):
+            return False
+        if not fnmatch.fnmatchcase(sub_segs[idx], p_seg):
+            return False
+    return True
+
+
+def _trigger_matches_subdir(trig: Any, subdir_norm: str) -> bool:
+    """Evaluates GitHub Actions paths and paths-ignore rules (last-match-wins with ! negations) for one trigger (M3)."""
+    if not isinstance(trig, dict):
+        return True
+    raw_paths = trig.get("paths")
+    raw_ignore = trig.get("paths-ignore")
+    if raw_paths:
+        pats = [raw_paths] if isinstance(raw_paths, str) else [str(x) for x in raw_paths if isinstance(x, str)]
+        matched = False
+        for raw_pat in pats:
+            p = raw_pat.strip()
+            if not p:
+                continue
+            if p.startswith("!"):
+                if _pattern_covers_entire_subdir(p[1:], subdir_norm):
+                    matched = False
+            else:
+                if _pattern_matches_subdir(p, subdir_norm):
+                    matched = True
+        return matched
+    if raw_ignore:
+        pats = [raw_ignore] if isinstance(raw_ignore, str) else [str(x) for x in raw_ignore if isinstance(x, str)]
+        ignored = False
+        for raw_pat in pats:
+            p = raw_pat.strip()
+            if not p:
+                continue
+            if p.startswith("!"):
+                if _pattern_matches_subdir(p[1:], subdir_norm):
+                    ignored = False
+            else:
+                if _pattern_covers_entire_subdir(p, subdir_norm):
+                    ignored = True
+        return not ignored
+    return True
+
+
+def _workflow_matches_subdir(wf_path: pathlib.Path, subdir_norm: str) -> bool:
+    """Returns True if wf_path runs repo-wide or declares a paths/paths-ignore filter matching subdir_norm (P1-10, M3)."""
+    raw = read_text_safe(wf_path)
+    if not raw.strip():
+        return True
+    try:
+        doc = yaml.safe_load(raw)
+    except yaml.YAMLError:
+        return True
+    if not isinstance(doc, dict):
+        return True
+    # PyYAML 1.1 parses bare 'on:' keys as boolean True.
+    triggers = doc.get("on") if "on" in doc else doc.get(True)
+    if not isinstance(triggers, dict):
+        return True
+
+    path_triggers = [
+        triggers[key]
+        for key in ("push", "pull_request", "pull_request_target")
+        if key in triggers
+    ]
+    if not path_triggers:
+        return True
+    return any(_trigger_matches_subdir(trig, subdir_norm) for trig in path_triggers)
+
+
+def detect_git_and_ci(repo: pathlib.Path, *, subdir: str = "") -> dict[str, Any]:
+    """Inspects Git base branch, CI workflow files (optionally filtered by monorepo subdir), CODEOWNERS, and PR templates."""
     ci_platform = "none"
     workflows: list[str] = []
+    subdir_norm = pathlib.PurePosixPath(subdir.strip().strip("/")).as_posix() if subdir and subdir.strip() else ""
     gh_wf_dir = repo / ".github" / "workflows"
     if gh_wf_dir.is_dir():
-        workflows = sorted(p.relative_to(repo).as_posix() for p in gh_wf_dir.glob("*.y*ml"))
-        if workflows:
+        all_gh_wfs = sorted(gh_wf_dir.glob("*.y*ml"))
+        if all_gh_wfs:
             ci_platform = "github-actions"
+        for wf in all_gh_wfs:
+            if subdir_norm and not _workflow_matches_subdir(wf, subdir_norm):
+                continue
+            workflows.append(wf.relative_to(repo).as_posix())
     for ado in ("azure-pipelines.yml", "azure-pipelines.yaml"):
         if (repo / ado).is_file():
             workflows.append(ado)
@@ -210,13 +390,27 @@ def detect_git_and_ci(repo: pathlib.Path) -> dict[str, Any]:
     }
 
 
-def detect_knowledge_sources(repo: pathlib.Path) -> list[str]:
-    """Finds existing specs, ADRs, design docs, and READMEs for in-place indexing."""
-    found = [n for n in ("README.md", "ARCHITECTURE.md", "DESIGN.md", "SPEC.md") if (repo / n).is_file()]
-    for folder in ("docs", "adr", "adrs", "rfcs", "knowledge-plane"):
-        d = repo / folder
-        if d.is_dir():
-            found.extend(md.relative_to(repo).as_posix() for md in sorted(d.rglob("*.md"))[:25])
+def detect_knowledge_sources(repo: pathlib.Path, *, subdir: str = "") -> list[str]:
+    """Finds existing specs, ADRs, design docs, and READMEs at repo root and optional monorepo subdir."""
+    roots = [repo]
+    if subdir and subdir.strip():
+        sub_path = (repo / subdir.strip().strip("/")).resolve()
+        try:
+            sub_path.relative_to(repo.resolve())
+            if sub_path.is_dir() and sub_path != repo.resolve():
+                roots.append(sub_path)
+        except ValueError:
+            pass
+    found: list[str] = []
+    for base in roots:
+        for n in ("README.md", "ARCHITECTURE.md", "DESIGN.md", "SPEC.md"):
+            cand = base / n
+            if cand.is_file():
+                found.append(cand.relative_to(repo).as_posix())
+        for folder in ("docs", "adr", "adrs", "rfcs", "knowledge-plane"):
+            d = base / folder
+            if d.is_dir():
+                found.extend(md.relative_to(repo).as_posix() for md in sorted(d.rglob("*.md"))[:25])
     return sorted(set(found))
 
 

@@ -21,6 +21,7 @@ from scripts.lib.onboard_factory_v2 import (
     render_surgical_agents_block,
     resolve_conventions_skill_dir,
     resolve_factory_dir_rel,
+    should_emit_verdict_gate_workflow,
 )
 from scripts.lib.onboard_git_ops import compute_unified_diffs
 from scripts.lib.onboard_security import compute_hazard_digests, detect_hooks_and_ai_divergence
@@ -266,6 +267,31 @@ def emit_layer3_overlay(
         coordinator_name,
         force_knowledge=force_knowledge,
     )
+    # Emit the pack verdict-gate workflow on native GitHub repos lacking any existing *verdict* workflow (P1-6).
+    # Record the emitted workflow inside factory.yaml git_flow.workflows before serializing so Day-2 drift stays clean.
+    verdict_wf_write: tuple[pathlib.Path, bytes, str] | None = None
+    if should_emit_verdict_gate_workflow(repo, unified_cfg):
+        pack_name = str(unified_cfg.get("pack") or "")
+        wf_name = f"{pack_name}-verdict-gate.yml"
+        parents = pathlib.Path(__file__).resolve().parents
+        catalog_root = parents[2] if len(parents) > 2 else parents[-1]
+        for wf_src in (
+            catalog_root / "packs" / pack_name / "repo-scaffold" / ".github" / "workflows" / wf_name,
+            catalog_root / "repo-scaffold" / ".github" / "workflows" / wf_name,
+        ):
+            if wf_src.is_file():
+                wf_rel = f".github/workflows/{wf_name}"
+                verdict_wf_write = (assert_no_symlink_escape(repo, repo / wf_rel), wf_src.read_bytes(), wf_rel)
+                gf_mut = dict(unified_cfg.get("git_flow") or {}) if isinstance(unified_cfg.get("git_flow"), dict) else {}
+                wfs = list(gf_mut.get("workflows") or [])
+                if wf_rel not in wfs:
+                    wfs.append(wf_rel)
+                gf_mut["workflows"] = sorted(set(wfs))
+                if str(gf_mut.get("ci_platform") or "none") in ("", "none"):
+                    gf_mut["ci_platform"] = "github-actions"
+                unified_cfg["git_flow"] = gf_mut
+                break
+
     cfg_rel = f"{factory_dir_rel}/factory.yaml"
     # Fail closed in emit too if this config collides with an existing sibling (duplicate prefix or singleton intake, M-6).
     sibling_errs = check_monorepo_sibling_collisions(repo, pending_config=(cfg_rel, unified_cfg))
@@ -313,26 +339,8 @@ def emit_layer3_overlay(
     skill_path = assert_no_symlink_escape(repo, repo / conv_dir_rel / "SKILL.md")
     writes.append((skill_path, skill_text.encode("utf-8"), f"{conv_dir_rel}/SKILL.md"))
     writes.extend(kp_plan["writes"])
-
-    # Emit the pack verdict-gate workflow on greenfield GitHub Actions repos with no existing workflows directory.
-    gf_cfg = unified_cfg.get("git_flow") if isinstance(unified_cfg.get("git_flow"), dict) else {}
-    if (
-        str(unified_cfg.get("git_support_tier") or "native_github") == "native_github"
-        and str(gf_cfg.get("ci_platform") or "") == "github-actions"
-        and not (repo / ".github" / "workflows").exists()
-    ):
-        pack_name = str(unified_cfg.get("pack") or "")
-        wf_name = f"{pack_name}-verdict-gate.yml"
-        parents = pathlib.Path(__file__).resolve().parents
-        catalog_root = parents[2] if len(parents) > 2 else parents[-1]
-        for wf_src in (
-            catalog_root / "packs" / pack_name / "repo-scaffold" / ".github" / "workflows" / wf_name,
-            catalog_root / "repo-scaffold" / ".github" / "workflows" / wf_name,
-        ):
-            if wf_src.is_file():
-                wf_rel = f".github/workflows/{wf_name}"
-                writes.append((assert_no_symlink_escape(repo, repo / wf_rel), wf_src.read_bytes(), wf_rel))
-                break
+    if verdict_wf_write is not None:
+        writes.append(verdict_wf_write)
 
     writes.append((agents_path, merged_agents_bytes, "AGENTS.md"))
     if updated_gi_bytes is not None:

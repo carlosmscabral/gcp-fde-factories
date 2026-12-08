@@ -233,7 +233,7 @@ def test_dogfood_stage02_iap_proxy_and_delta_watcher_cloudbuild() -> None:
     assert "allUsers" not in hcl_non_comment and "allAuthenticatedUsers" not in hcl_non_comment
     assert 'path = "/proxy-healthz"' in iap_tf
     assert 'timeout = "3600s"' in iap_tf
-    assert "ignore_changes = [scaling]" in iap_tf
+    assert "ignore_changes = [scaling, launch_stage]" in iap_tf
 
     vars_tf = (lite_dir / "variables.tf").read_text(encoding="utf-8")
     assert 'variable "enable_iap_proxy"' in vars_tf

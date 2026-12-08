@@ -1093,3 +1093,331 @@ def test_p0_4_lean_enables_ephemeral_kaizen_by_default_with_explicit_opt_out_and
     parsed_full_off = parser_mod.parse_hub_project(repo, expected_pack="generic")
     assert "kaizen-analyst" in parsed_full_off["roster"]["disabled_roles"]
 
+
+@pytest.mark.regression("DOGFOOD-P1-3")
+def test_p1_3_doctor_delta_mode_skips_missing_factory_yaml_pre_emit_and_validates_day2(tmp_path: pathlib.Path) -> None:
+    """Locks P1-3: doctor --mode delta --repo --profile skips target_repo_factory_config pre-emit and validates on Day-2."""
+    from scripts.lib.doctor import run_doctor
+
+    repo = tmp_path / "pre-emit-repo"
+    repo.mkdir()
+    (repo / "pyproject.toml").write_text('[project]\nname = "demo"\n', encoding="utf-8")
+    scan = scan_repository_facts(repo, pack="generic", roster_preset="lean")
+    draft = build_draft_profile(scan, pack="generic", roster_preset="lean", schema_version="2")
+    draft.update({
+        "slug": "pre-emit-repo",
+        "confirmed_by": "Ana Silva",
+        "existing_hub": True,
+        "deploy_target": "none",
+        "mode": "ci-only",
+        "mission": "Run deterministic offline Python services.",
+        "commands": {"build": "", "lint": "ruff check .", "test": "pytest -q", "e2e": ""},
+        "missing_binaries": [],
+        "heavy_test_binaries": [],
+    })
+    draft_path = tmp_path / "draft.yaml"
+    draft_path.write_text(yaml.safe_dump(draft, sort_keys=False), encoding="utf-8")
+
+    lz_path = tmp_path / "lz.json"
+    lz_path.write_text(
+        json.dumps({
+            "hub_project_id": {"value": "hub-p"},
+            "inference_project_id": {"value": "inf-p"},
+            "sandbox_project_id": {"value": ""},
+        }),
+        encoding="utf-8",
+    )
+
+    rep_pre = run_doctor(
+        REPO_ROOT,
+        mode="delta",
+        target_repo=repo,
+        profile_path=draft_path,
+        landing_zone_path=lz_path,
+        existing_hub=True,
+        run_fn=lambda cmd: (0, "scion version v0.4.0-preview.5", ""),
+    )
+    by_name = {c["name"]: c for c in rep_pre["checks"]}
+    assert by_name["target_repo_factory_config"]["status"] == "skip", by_name["target_repo_factory_config"]
+    assert not any(c["status"] == "fail" for c in rep_pre["checks"]), rep_pre["checks"]
+
+    # Post-emit (Day-2): target_repo_factory_config validates cleanly without self-collision.
+    emit_layer3_overlay(repo, draft, PINNED_IMG, PROFILE_SCHEMA)
+    rep_day2 = run_doctor(
+        REPO_ROOT,
+        mode="delta",
+        target_repo=repo,
+        profile_path=draft_path,
+        landing_zone_path=lz_path,
+        existing_hub=True,
+        run_fn=lambda cmd: (0, "scion version v0.4.0-preview.5", ""),
+    )
+    by_name2 = {c["name"]: c for c in rep_day2["checks"]}
+    assert by_name2["target_repo_factory_config"]["status"] == "pass", by_name2["target_repo_factory_config"]
+    assert not any(c["status"] == "fail" for c in rep_day2["checks"]), rep_day2["checks"]
+
+    # Escaping monorepo.agent_prefix fails closed instead of returning skip (L7).
+    evil_draft = tmp_path / "evil-draft.yaml"
+    evil_draft.write_text(
+        yaml.safe_dump({**draft, "monorepo": {"enabled": True, "subdir": "apps/x", "agent_prefix": "../../escape"}}, sort_keys=False),
+        encoding="utf-8",
+    )
+    rep_evil = run_doctor(
+        REPO_ROOT,
+        mode="delta",
+        target_repo=repo,
+        profile_path=evil_draft,
+        landing_zone_path=lz_path,
+        existing_hub=True,
+        run_fn=lambda cmd: (0, "scion version v0.4.0-preview.5", ""),
+    )
+    evil_by_name = {c["name"]: c for c in rep_evil["checks"]}
+    assert evil_by_name["target_repo_factory_config"]["status"] == "fail"
+
+
+@pytest.mark.regression("DOGFOOD-P1-4")
+def test_p1_4_agents_md_cap_is_per_block_and_brownfield_4_5kb_prose_warns_only(tmp_path: pathlib.Path) -> None:
+    """Locks P1-4: 2 KB cap applies per monorepo block and 4.5 KB customer prose warns instead of hard-failing."""
+    repo = tmp_path / "bf-agents"
+    (repo / "services" / "pay").mkdir(parents=True)
+    (repo / "apps" / "web").mkdir(parents=True)
+    (repo / "pnpm-workspace.yaml").write_text("packages:\n  - 'apps/*'\n", encoding="utf-8")
+    (repo / "services" / "pay" / "go.mod").write_text("module example.com/pay\ngo 1.24\n", encoding="utf-8")
+    (repo / "apps" / "web" / "package.json").write_text('{"name":"web","scripts":{"test":"vitest"}}\n', encoding="utf-8")
+    # 5.9 KB customer prose (< 6,144 B alone, > 6,144 B with overlay: exact old 4.1-6 KB error cliff).
+    (repo / "AGENTS.md").write_text("# Customer Guide\n" + ("Customer rule line.\n" * 295), encoding="utf-8")
+
+    scan_pay = scan_repository_facts(repo, pack="generic", roster_preset="lean", subdir="services/pay")
+    pay = build_draft_profile(scan_pay, pack="generic", roster_preset="lean", schema_version="2")
+    pay.update({
+        "slug": "mono-pay",
+        "confirmed_by": "Ana Silva",
+        "deploy_target": "none",
+        "mission": "Serve Go payment APIs.",
+        "commands": {"build": "go build ./...", "lint": "go vet ./...", "test": "go test ./...", "e2e": ""},
+        "monorepo": {"enabled": True, "tool": "pnpm-workspace", "subdir": "services/pay", "agent_prefix": "pay"},
+        "missing_binaries": [],
+        "heavy_test_binaries": [],
+    })
+    emit_layer3_overlay(repo, pay, PINNED_IMG, PROFILE_SCHEMA)
+
+    # 1. Total > 6,144 B with 4.8 KB customer prose warns only (ok=True).
+    v1 = validate_factory_repo(repo)
+    assert v1["ok"] is True, v1
+    assert any("Pre-existing customer AGENTS.md" in w for w in v1["warnings"])
+
+    # 2. Two monorepo blocks each 1,400 B (sum 2,800 B > 2,048 B, each block <= 2,048 B) still pass.
+    scan_web = scan_repository_facts(repo, pack="generic", roster_preset="lean", subdir="apps/web")
+    web = build_draft_profile(scan_web, pack="generic", roster_preset="lean", schema_version="2")
+    web.update({
+        "slug": "mono-web",
+        "confirmed_by": "Ana Silva",
+        "deploy_target": "none",
+        "mission": "Serve web storefront UI.",
+        "commands": {"build": "", "lint": "npm run lint", "test": "npm test", "e2e": ""},
+        "monorepo": {"enabled": True, "tool": "pnpm-workspace", "subdir": "apps/web", "agent_prefix": "web"},
+        "missing_binaries": [],
+        "heavy_test_binaries": [],
+    })
+    emit_layer3_overlay(repo, web, PINNED_IMG, PROFILE_SCHEMA)
+    # Pad both blocks to ~1,400 B each so combined > 2,048 B while each block stays under 2,048 B.
+    txt = (repo / "AGENTS.md").read_text(encoding="utf-8")
+    pad = "\n" + ("# rule\n" * 160)
+    txt = txt.replace("<!-- gcp-fde-factory:pay:end -->", pad + "<!-- gcp-fde-factory:pay:end -->")
+    txt = txt.replace("<!-- gcp-fde-factory:web:end -->", pad + "<!-- gcp-fde-factory:web:end -->")
+    (repo / "AGENTS.md").write_text(txt, encoding="utf-8")
+    v2 = validate_factory_repo(repo)
+    assert v2["ok"] is True, v2
+
+    # 3. Single block > 2,048 B still hard-fails.
+    txt_bad = txt.replace("<!-- gcp-fde-factory:pay:end -->", ("x" * 1500) + "\n<!-- gcp-fde-factory:pay:end -->")
+    (repo / "AGENTS.md").write_text(txt_bad, encoding="utf-8")
+    v3 = validate_factory_repo(repo)
+    assert v3["ok"] is False
+    assert any("Emitted factory overlay" in e for e in v3["errors"])
+
+    # 4. Malformed or unbalanced factory markers fail closed, while backtick-quoted markers in customer prose pass (L3, R3).
+    (repo / "AGENTS.md").write_text("Use `<!-- gcp-fde-factory:start -->` markers carefully.\n" + txt, encoding="utf-8")
+    assert validate_factory_repo(repo)["ok"] is True
+    txt_unbalanced = txt.replace("<!-- gcp-fde-factory:pay:end -->", "")
+    (repo / "AGENTS.md").write_text(txt_unbalanced, encoding="utf-8")
+    v4 = validate_factory_repo(repo)
+    assert v4["ok"] is False
+    assert any("Malformed or unbalanced gcp-fde-factory marker" in e for e in v4["errors"])
+
+
+@pytest.mark.regression("DOGFOOD-P1-6")
+def test_p1_6_verdict_gate_emitted_on_greenfield_native_github_with_zero_drift(tmp_path: pathlib.Path) -> None:
+    """Locks P1-6: greenfield native_github repos (ci_platform=none) plan and emit verdict-gate.yml with zero drift."""
+    from scripts.lib.onboard_scanner import detect_repo_drift
+    from scripts.lib.onboard_summary import build_blueprint_summary
+
+    repo = tmp_path / "gf-adk"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-b", "main"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "remote", "add", "origin", "https://github.com/example-org/gf-adk.git"], cwd=repo, check=True, capture_output=True)
+
+    scan = scan_repository_facts(repo, pack="adk", roster_preset="lean")
+    assert scan["is_greenfield"] is True
+    assert scan["git_flow"]["ci_platform"] == "none"
+
+    draft = build_draft_profile(scan, pack="adk", roster_preset="lean", schema_version="2")
+    draft.update({
+        "confirmed_by": "Ana Silva",
+        "mission": "Deliver a greenfield ADK enterprise assistant.",
+        "commands": {"build": "", "lint": "ruff check .", "test": "pytest -q", "e2e": ""},
+        "missing_binaries": [],
+        "heavy_test_binaries": [],
+    })
+    summary = build_blueprint_summary(draft, repo_dir=repo)
+    assert ".github/workflows/adk-verdict-gate.yml" in summary["planned_outputs"]
+
+    res = emit_layer3_overlay(repo, draft, PINNED_IMG, PROFILE_SCHEMA)
+    assert ".github/workflows/adk-verdict-gate.yml" in res["emitted_files"]
+    assert (repo / ".github" / "workflows" / "adk-verdict-gate.yml").is_file()
+    emitted_cfg = yaml.safe_load((repo / ".factory" / "factory.yaml").read_text(encoding="utf-8"))
+    assert ".github/workflows/adk-verdict-gate.yml" in emitted_cfg["git_flow"]["workflows"]
+    drift = detect_repo_drift(repo)
+    assert not any("CI workflows" in n for n in drift["notes"]), drift
+
+    # Non-GitHub (best_effort) repos do not emit GitHub Actions verdict-gate.yml.
+    gl_repo = tmp_path / "gf-gitlab"
+    gl_repo.mkdir()
+    subprocess.run(["git", "init", "-b", "main"], cwd=gl_repo, check=True, capture_output=True)
+    subprocess.run(["git", "remote", "add", "origin", "https://gitlab.example.com/team/gf-gitlab.git"], cwd=gl_repo, check=True, capture_output=True)
+    gl_scan = scan_repository_facts(gl_repo, pack="adk", roster_preset="lean")
+    gl_draft = build_draft_profile(gl_scan, pack="adk", roster_preset="lean", schema_version="2")
+    gl_draft.update({
+        "confirmed_by": "Ana Silva",
+        "mission": "Deliver a greenfield GitLab ADK service.",
+        "commands": {"build": "", "lint": "ruff check .", "test": "pytest -q", "e2e": ""},
+        "missing_binaries": [],
+        "heavy_test_binaries": [],
+    })
+    gl_res = emit_layer3_overlay(gl_repo, gl_draft, PINNED_IMG, PROFILE_SCHEMA)
+    assert ".github/workflows/adk-verdict-gate.yml" not in gl_res["emitted_files"]
+
+    # Brownfield GitHub repos with existing CI do NOT get auto-injected verdict-gate.yml (INV-12, H2).
+    bf_repo = tmp_path / "bf-gh"
+    (bf_repo / ".github" / "workflows").mkdir(parents=True)
+    (bf_repo / ".github" / "workflows" / "ci.yml").write_text("name: CI\non: [pull_request]\njobs: {}\n", encoding="utf-8")
+    subprocess.run(["git", "init", "-b", "main"], cwd=bf_repo, check=True, capture_output=True)
+    subprocess.run(["git", "remote", "add", "origin", "https://github.com/example-org/bf-gh.git"], cwd=bf_repo, check=True, capture_output=True)
+    bf_scan = scan_repository_facts(bf_repo, pack="adk", roster_preset="lean")
+    bf_draft = build_draft_profile(bf_scan, pack="adk", roster_preset="lean", schema_version="2")
+    bf_draft.update({
+        "confirmed_by": "Ana Silva",
+        "mission": "Evolve an existing brownfield ADK service.",
+        "commands": {"build": "", "lint": "ruff check .", "test": "pytest -q", "e2e": ""},
+        "missing_binaries": [],
+        "heavy_test_binaries": [],
+    })
+    assert ".github/workflows/adk-verdict-gate.yml" not in build_blueprint_summary(bf_draft, repo_dir=bf_repo)["planned_outputs"]
+    bf_res = emit_layer3_overlay(bf_repo, bf_draft, PINNED_IMG, PROFILE_SCHEMA)
+    assert ".github/workflows/adk-verdict-gate.yml" not in bf_res["emitted_files"]
+
+
+@pytest.mark.regression("DOGFOOD-P1-10")
+def test_p1_10_scan_subdir_isolates_stacks_versions_workflows_tools_dir_and_no_fake_pytest(tmp_path: pathlib.Path) -> None:
+    """Locks P1-10: scan --subdir scopes stacks, pins, and path-filtered CI workflows, finds tools/, and never injects pytest."""
+    repo = tmp_path / "poly-mono"
+    (repo / "services" / "payments").mkdir(parents=True)
+    (repo / "apps" / "web").mkdir(parents=True)
+    (repo / "tools" / "score-calc").mkdir(parents=True)
+    (repo / ".github" / "workflows").mkdir(parents=True)
+
+    (repo / "services" / "payments" / "go.mod").write_text("module example.com/payments\ngo 1.24\n", encoding="utf-8")
+    (repo / "apps" / "web" / "package.json").write_text('{"name":"web","dependencies":{"react":"^19.0.0"}}\n', encoding="utf-8")
+    (repo / "apps" / "web" / ".nvmrc").write_text("20.18.0\n", encoding="utf-8")
+    (repo / "tools" / "score-calc" / "go.mod").write_text("module example.com/score\ngo 1.24\n", encoding="utf-8")
+
+    (repo / ".github" / "workflows" / "payments-ci.yml").write_text(
+        "name: Payments CI\non:\n  push:\n    paths:\n      - 'services/payments/**'\n  pull_request:\n    paths:\n      - 'services/payments/**'\njobs: {}\n",
+        encoding="utf-8",
+    )
+    (repo / ".github" / "workflows" / "web-ci.yml").write_text(
+        "name: Web CI\non:\n  pull_request:\n    paths:\n      - 'apps/web/**'\njobs: {}\n",
+        encoding="utf-8",
+    )
+    (repo / ".github" / "workflows" / "security.yml").write_text(
+        "name: Repo Security\non: [push, pull_request]\njobs: {}\n",
+        encoding="utf-8",
+    )
+    # Glob, paths-ignore, negation (M3), and root Bazel Tier-C hazard (M4).
+    (repo / ".github" / "workflows" / "go-lint.yml").write_text(
+        "name: Go Lint\non:\n  pull_request:\n    paths:\n      - '**/*.go'\njobs: {}\n",
+        encoding="utf-8",
+    )
+    (repo / ".github" / "workflows" / "all-services.yml").write_text(
+        "name: Services Src\non:\n  pull_request:\n    paths:\n      - 'services/*/src/**'\njobs: {}\n",
+        encoding="utf-8",
+    )
+    (repo / ".github" / "workflows" / "ignore-pay.yml").write_text(
+        "name: Ignore Pay\non:\n  pull_request:\n    paths-ignore:\n      - 'services/payments/**'\njobs: {}\n",
+        encoding="utf-8",
+    )
+    (repo / ".github" / "workflows" / "negate-pay.yml").write_text(
+        "name: Negate Pay\non:\n  pull_request:\n    paths:\n      - '**'\n      - '!services/payments/**'\njobs: {}\n",
+        encoding="utf-8",
+    )
+    (repo / "MODULE.bazel").write_text('module(name = "poly")\n', encoding="utf-8")
+
+    # 1. Root scan discovers tools/score-calc alongside services/payments and apps/web.
+    root_scan = scan_repository_facts(repo, pack="generic", roster_preset="lean")
+    assert "tools/score-calc" in root_scan["monorepo"]["candidates"]
+    assert "services/payments" in root_scan["monorepo"]["candidates"]
+
+    # 2. CLI scan --subdir services/payments isolates Go stack, excludes web-ci.yml and .nvmrc, pre-fills monorepo.subdir.
+    pay_draft_path = tmp_path / "pay-draft.yaml"
+    r_pay = subprocess.run(
+        [
+            sys.executable, str(ONBOARD_CLI), "scan",
+            "--repo", str(repo),
+            "--pack", "generic",
+            "--subdir", "services/payments",
+            "--emit-draft", str(pay_draft_path),
+        ],
+        capture_output=True, text=True, check=False,
+    )
+    assert r_pay.returncode == 0, r_pay.stderr
+    pay_facts = json.loads(r_pay.stdout)
+    assert pay_facts["stacks"] == ["go"]
+    assert "node" not in pay_facts["runtime_versions"]
+    assert pay_facts["commands"]["test"] == "go test ./..."
+    assert ".github/workflows/payments-ci.yml" in pay_facts["git_flow"]["workflows"]
+    assert ".github/workflows/security.yml" in pay_facts["git_flow"]["workflows"]
+    assert ".github/workflows/go-lint.yml" in pay_facts["git_flow"]["workflows"]
+    assert ".github/workflows/all-services.yml" in pay_facts["git_flow"]["workflows"]
+    assert ".github/workflows/web-ci.yml" not in pay_facts["git_flow"]["workflows"]
+    assert ".github/workflows/ignore-pay.yml" not in pay_facts["git_flow"]["workflows"]
+    assert ".github/workflows/negate-pay.yml" not in pay_facts["git_flow"]["workflows"]
+    # Root Tier-C Bazel warning survives --subdir scanning (M4).
+    assert any(w["code"] == "TIER_C_BAZEL" for w in pay_facts["tier_a"]["tier_c_warnings"])
+    pay_draft = yaml.safe_load(pay_draft_path.read_text(encoding="utf-8"))
+    assert pay_draft["monorepo"]["subdir"] == "services/payments"
+    assert pay_draft["evaluation_pyramid"]["l1_offline"] == "go test ./..."
+
+    # 3. CLI scan --subdir apps/web (no test script in package.json) never falls back to pytest -q.
+    web_draft_path = tmp_path / "web-draft.yaml"
+    r_web = subprocess.run(
+        [
+            sys.executable, str(ONBOARD_CLI), "scan",
+            "--repo", str(repo),
+            "--pack", "generic",
+            "--subdir", "apps/web",
+            "--emit-draft", str(web_draft_path),
+        ],
+        capture_output=True, text=True, check=False,
+    )
+    assert r_web.returncode == 0, r_web.stderr
+    web_facts = json.loads(r_web.stdout)
+    assert web_facts["stacks"] == ["node"]
+    assert web_facts["runtime_versions"].get("node") == "20.18.0"
+    assert ".github/workflows/web-ci.yml" in web_facts["git_flow"]["workflows"]
+    assert ".github/workflows/payments-ci.yml" not in web_facts["git_flow"]["workflows"]
+    web_draft = yaml.safe_load(web_draft_path.read_text(encoding="utf-8"))
+    assert web_draft["commands"]["test"] == ""
+    assert web_draft["evaluation_pyramid"]["l1_offline"] == ""
+    assert "pytest" not in str(web_draft["evaluation_pyramid"])
+
+

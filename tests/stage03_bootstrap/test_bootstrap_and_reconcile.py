@@ -102,7 +102,7 @@ def test_bootstrap_overlay_sync_uses_project_uuid_and_idempotency_guard() -> Non
     script = _read_stage03_shell()
     assert 'uri="skill://scion/project/${proj_id}/${sname}@${sver}"' in script
     assert "SKIP overlay attach:" in script
-    assert 'scion templates sync "$tpl_dir" --name "$tname" "${PROJ_FLAGS[@]}"' in script
+    assert 'scion templates sync "$tpl_dir" --name "$tname" --scope project "${PROJ_FLAGS[@]}"' in script
 
 
 @pytest.mark.regression("HC08-F2")

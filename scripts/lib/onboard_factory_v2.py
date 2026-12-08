@@ -214,6 +214,26 @@ def _merge_token_budgets_preserving_day2(
     return merged
 
 
+def should_emit_verdict_gate_workflow(repo: pathlib.Path | None, cfg: dict[str, Any]) -> bool:
+    """Returns True when emit should add the pack verdict-gate GitHub Actions workflow (P1-6, H2).
+
+    Targets native_github repositories with no existing .github/workflows/*.y*ml files so greenfield
+    repos (where scan sets ci_platform='none') receive the gate without breaking brownfield human PRs (INV-12).
+    """
+    if repo is None or not repo.is_dir():
+        return False
+    if str(cfg.get("git_support_tier") or "native_github") != "native_github":
+        return False
+    gf_cfg = cfg.get("git_flow") if isinstance(cfg.get("git_flow"), dict) else {}
+    ci_plat = str(gf_cfg.get("ci_platform") or "none").strip().lower()
+    if ci_plat not in ("", "none", "github-actions"):
+        return False
+    wf_dir = repo / ".github" / "workflows"
+    if wf_dir.is_dir() and any(wf_dir.glob("*.y*ml")):
+        return False
+    return True
+
+
 def merge_factory_v2_config(
     repo: pathlib.Path | None,
     profile: dict[str, Any],
@@ -528,6 +548,25 @@ def merge_factory_v2_config(
                     merged_cmds[cmd_key] = existing_cmd
                     preserved_notes.append(f"commands.{cmd_key}: kept Day-2 '{ex_s}' over unseeded draft '{pr_s}'")
             unified["commands"] = merged_cmds
+        existing_gf = existing.get("git_flow") if isinstance(existing.get("git_flow"), dict) else {}
+        profile_gf = unified.get("git_flow") if isinstance(unified.get("git_flow"), dict) else {}
+        if existing_gf and existing_gf.get("workflows"):
+            merged_wfs = list(profile_gf.get("workflows") or [])
+            for wf in existing_gf.get("workflows") or []:
+                wf_s = str(wf or "").strip()
+                if not wf_s or wf_s in merged_wfs or pathlib.Path(wf_s).is_absolute():
+                    continue
+                if repo is None:
+                    merged_wfs.append(wf_s)
+                else:
+                    try:
+                        safe_wf = assert_no_symlink_escape(repo, repo / wf_s)
+                        if safe_wf.is_file():
+                            merged_wfs.append(wf_s)
+                    except ValueError:
+                        continue
+            if merged_wfs != list(profile_gf.get("workflows") or []):
+                unified["git_flow"] = {**profile_gf, "workflows": sorted(set(merged_wfs))}
         for list_key in (
             "non_goals",
             "invariants",
@@ -557,6 +596,10 @@ def merge_factory_v2_config(
         "kaizen": kaizen_cfg,
         "wave_0": merged_w0,
     })
+    ep_cfg = unified.get("evaluation_pyramid") if isinstance(unified.get("evaluation_pyramid"), dict) else None
+    cmds_cfg = unified.get("commands") if isinstance(unified.get("commands"), dict) else {}
+    if ep_cfg is not None and not str(ep_cfg.get("l1_offline") or "").strip() and str(cmds_cfg.get("test") or "").strip():
+        unified["evaluation_pyramid"] = {**ep_cfg, "l1_offline": str(cmds_cfg["test"]).strip()}
     return unified, coordinator_name, preserved_notes, routing_errors
 
 

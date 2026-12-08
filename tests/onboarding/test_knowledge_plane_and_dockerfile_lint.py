@@ -7,6 +7,7 @@ import pathlib
 import subprocess
 import sys
 
+import pytest
 import yaml
 
 from scripts.lib.dockerfile_recipes import validate_customer_dockerfile
@@ -240,3 +241,78 @@ def test_four_rule_dockerfile_linter_and_stage03_v2_parser(tmp_path: pathlib.Pat
     spec.loader.exec_module(gate_mod)
     gate_res = gate_mod.run_generic_gate(repo, level=1)
     assert gate_res["ok"] is True, gate_res
+
+
+@pytest.mark.regression("DOGFOOD-P1-12")
+def test_p1_12_dockerfile_linter_blocks_playwright_below_1_55_or_unpinned_and_allows_catalog_pins(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Locks P1-12: strict lint rejects Playwright < 1.55 or unpinned (Trixie ttf-unifont break) and accepts >= 1.55."""
+    base_img = "us-central1-docker.pkg.dev/demo/repo/generic-antigravity@sha256:" + ("a" * 64)
+
+    for label, install_line in (
+        ("node_1_50_1", "RUN npm install -g @playwright/test@1.50.1 && npx playwright install --with-deps chromium"),
+        ("node_caret_1_50", "RUN npm install -g @playwright/test@^1.50.0"),
+        ("node_latest", "RUN npm install -g @playwright/test@latest"),
+        ("node_unpinned", "RUN npm install -g @playwright/test"),
+        ("node_major_only", "RUN npm i -g @playwright/test@1"),
+        ("node_major_x", "RUN npm i -g @playwright/test@1.x"),
+        ("node_range", 'RUN npm i -g "@playwright/test@>=1.40 <1.50"'),
+        ("node_env_prefix", "RUN DEBIAN_FRONTEND=noninteractive npm install -g @playwright/test"),
+        ("py_1_49", "RUN pip install --no-cache-dir playwright==1.49.0 && playwright install --with-deps chromium"),
+        ("py_m_pip", "RUN python3 -m pip install --upgrade playwright"),
+        ("py_lt_1_60", "RUN pip install 'playwright<1.60'"),
+        ("py_ne_1_60", "RUN pip install 'playwright!=1.60.0'"),
+        ("yarn_global", "RUN yarn global add @playwright/test@1.50.0"),
+        ("pipx_old", "RUN pipx install playwright==1.48.0"),
+        ("exec_json", 'RUN ["npm","install","-g","@playwright/test@1.50.0"]'),
+        ("npm_g_first", "RUN npm -g install @playwright/test@1.50.0"),
+        ("npm_prefix", "RUN npm --prefix /opt/pw install @playwright/test@1.50.0"),
+        ("pnpm_g_add", "RUN pnpm -g add @playwright/test@1.50.0"),
+        ("pnpm_dlx", "RUN pnpm dlx playwright@1.45.0 install"),
+        ("bunx_old", "RUN bunx playwright@1.45.0 install"),
+        ("npm_exec", "RUN npm exec --yes -- playwright@1.45.0 install"),
+        ("yarn_dlx", "RUN yarn dlx @playwright/test@1.50.0"),
+        ("shell_if", "RUN if true; then npm install -g @playwright/test@1.50.0; fi"),
+    ):
+        df = tmp_path / f"Dockerfile.{label}"
+        df.write_text(
+            f"ARG BASE_IMAGE={base_img}\nFROM ${{BASE_IMAGE}}\nUSER root\n{install_line}\nUSER scion\nRUN npx playwright --version\n",
+            encoding="utf-8",
+        )
+        rep = validate_customer_dockerfile(df, strict=True)
+        assert rep["ok"] is False, f"Expected {label} to fail Trixie Playwright check: {rep}"
+        codes = {f["code"] for f in rep["advisory_findings"]}
+        assert "PLAYWRIGHT_VERSION_INCOMPATIBLE_TRIXIE" in codes, rep
+
+    # Non-install echo mentioning playwright==1.50 must not false-positive (M6).
+    df_echo = tmp_path / "Dockerfile.echo_ok"
+    df_echo.write_text(
+        f"ARG BASE_IMAGE={base_img}\nFROM ${{BASE_IMAGE}}\nUSER root\n"
+        "RUN echo 'pin playwright==1.50 is broken' > /tmp/note\nUSER scion\nRUN true\n",
+        encoding="utf-8",
+    )
+    assert validate_customer_dockerfile(df_echo, strict=True)["ok"] is True
+
+    # Catalog-pinned Node (>= 1.55) + @playwright/cli@0.1.25 and Python 1.65.3 pass strict lint cleanly.
+    for label, install_line, smoke in (
+        (
+            "node_catalog",
+            "RUN npm install -g @playwright/test@1.65.2 && npx playwright install --with-deps chromium\n"
+            "RUN npm install -g @playwright/cli@0.1.25",
+            "RUN npx playwright --version && playwright-cli --version",
+        ),
+        (
+            "py_catalog",
+            "RUN pip install --no-cache-dir playwright==1.65.3 && playwright install --with-deps chromium",
+            "RUN playwright --version",
+        ),
+    ):
+        df_ok = tmp_path / f"Dockerfile.{label}"
+        df_ok.write_text(
+            f"ARG BASE_IMAGE={base_img}\nFROM ${{BASE_IMAGE}}\nUSER root\n{install_line}\nUSER scion\n{smoke}\n",
+            encoding="utf-8",
+        )
+        rep_ok = validate_customer_dockerfile(df_ok, strict=True)
+        assert rep_ok["ok"] is True, f"Expected {label} to pass strict lint: {rep_ok}"
+

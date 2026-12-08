@@ -34,8 +34,8 @@ warn_github_token_injection_mode() {
     GITHUB_TOKEN_MISSING_WARNING="true"
     echo "WARNING: Project has no active GitHub App (state='${gh_app_state:-unset}') and GITHUB_TOKEN has injectionMode='${mode:-missing}' (expected 'always' for private clones)." >&2
     echo "  Recommended (zero-PAT): configure Scion GitHub App in Hub Admin UI (/admin/server-config -> GitHub App)." >&2
-    echo "  Fallback (PAT): scion hub secret set --project GITHUB_TOKEN \"\$(gh auth token)\" --hub \"$HUB_URL\"" >&2
-    echo "  Fallback (PAT): scion hub secret update --project GITHUB_TOKEN --injection-mode always --hub \"$HUB_URL\"" >&2
+    echo "  Fallback (PAT, reads stdin so token stays out of argv): gh auth token | scion hub secret set --project=\"${proj_id}\" GITHUB_TOKEN - --hub \"$HUB_URL\"" >&2
+    echo "  Fallback (PAT): scion hub secret update --project=\"${proj_id}\" GITHUB_TOKEN --injection-mode always --hub \"$HUB_URL\"" >&2
   fi
 }
 
@@ -244,12 +244,53 @@ PYEOF
   printf '%s' "${build_ar}/${image_name}@${digest}"
 }
 
-build_and_pin_customer_dockerfile() {
-  # Runs only for schema_version 2 (M4). Builds core Dockerfile.customer (and optional Dockerfile.customer-tester, H2)
-  # using the isolated Sandbox Cloud Build SA when available, or fails closed on 2-project Hubs unless
-  # --allow-hub-customer-image-build is explicitly passed (C1, costela H3).
-  local repo_cfg="$1" pack_name="$2" pack_prefix="$3"
-  local schema_ver df_rel tester_df_rel verify_json tester_verify_json
+check_kit_harness_placeholders() {
+  # Rejects unstamped REPLACE_HUB_PROJECT or REPLACE_PACK_RUNTIME placeholders before apply mutates the Hub (P1-9).
+  local repo_cfg="$1"
+  [[ -d "$KIT_DIR/harness-configs" ]] || return 0
+  local claude_mg_enabled
+  claude_mg_enabled="$(jq -r '(.harnesses.claude_model_garden_enabled // false) | tostring' <<< "$repo_cfg")"
+  local hc_dir src_hc_name cfg_file
+  for hc_dir in "$KIT_DIR"/harness-configs/*; do
+    [[ -d "$hc_dir" && -f "$hc_dir/config.yaml" ]] || continue
+    src_hc_name="$(basename "$hc_dir")"
+    cfg_file="$hc_dir/config.yaml"
+    if [[ "$src_hc_name" == *"-claude-vertex" ]]; then
+      [[ "$claude_mg_enabled" == "true" ]] || continue
+      if [[ -n "$HARNESS_IMAGE_CLAUDE" && "$HARNESS_IMAGE_CLAUDE" != *"REPLACE_HUB_PROJECT"* && "$HARNESS_IMAGE_CLAUDE" != *"REPLACE_PACK_RUNTIME"* ]]; then
+        continue
+      fi
+    elif [[ "$src_hc_name" == *"-antigravity-vertex" ]]; then
+      if [[ -n "$HARNESS_IMAGE_ANTIGRAVITY" && "$HARNESS_IMAGE_ANTIGRAVITY" != *"REPLACE_HUB_PROJECT"* && "$HARNESS_IMAGE_ANTIGRAVITY" != *"REPLACE_PACK_RUNTIME"* ]]; then
+        continue
+      fi
+    fi
+    if grep -qE 'REPLACE_HUB_PROJECT|REPLACE_PACK_RUNTIME' "$cfg_file"; then
+      echo "PREFLIGHT FAILED: Release Kit harness-config '${cfg_file}' contains unstamped placeholder image (REPLACE_HUB_PROJECT or REPLACE_PACK_RUNTIME)." >&2
+      echo "  Run scripts/stage-release-kit.sh first or pass --harness-image-antigravity (and --harness-image-claude if enabled)." >&2
+      exit 1
+    fi
+  done
+}
+
+is_valid_custom_antigravity_image() {
+  # Returns 0 when candidate is a real @sha256 digest distinct from the pack base image digest (P1-11, L6).
+  local candidate="$1" pack_base_img="$2"
+  [[ -n "$candidate" && "$candidate" =~ @sha256:[0-9a-f]{64}$ && "$candidate" != *"REPLACE_HUB_PROJECT"* && "$candidate" != *"REPLACE_PACK_RUNTIME"* ]] || return 1
+  if [[ -n "$pack_base_img" ]]; then
+    local cand_digest="${candidate##*@}"
+    local base_digest="${pack_base_img##*@}"
+    if [[ "$candidate" == "$pack_base_img" || ( "$base_digest" =~ ^sha256:[0-9a-f]{64}$ && "$cand_digest" == "$base_digest" ) ]]; then
+      return 1
+    fi
+  fi
+  return 0
+}
+
+check_customer_image_prereqs() {
+  # Verifies gcloud auth, Landing Zone build outputs, Dockerfile lint, and non-base override before Hub mutation (P1-9, P1-11, M2).
+  local repo_cfg="$1" pack_name="$2"
+  local schema_ver df_rel tester_df_rel verify_json tester_verify_json pack_base_img
   schema_ver="$(jq -r '.schema_version // "2"' <<< "$repo_cfg")"
   [[ "$schema_ver" == "2" ]] || return 0
   df_rel="$(jq -r '.toolchain.dockerfile // ""' <<< "$repo_cfg")"
@@ -258,16 +299,106 @@ build_and_pin_customer_dockerfile() {
 
   verify_json="$(jq -c '.toolchain.verify_binaries // []' <<< "$repo_cfg")"
   tester_verify_json="$(jq -c '.toolchain.tester_verify_binaries // []' <<< "$repo_cfg")"
+  [[ -n "$df_rel" ]] && python3 "$SCRIPT_DIR/parse_hub_project.py" --lint-dockerfile "$TARGET_REPO/$df_rel" --verify-binaries-json "$verify_json"
+  [[ -n "$tester_df_rel" ]] && python3 "$SCRIPT_DIR/parse_hub_project.py" --lint-dockerfile "$TARGET_REPO/$tester_df_rel" --verify-binaries-json "$tester_verify_json"
+
+  pack_base_img="$(jq -r --arg k "${pack_name}-antigravity-runtime" '.images[$k] // empty' "$KIT_DIR/manifest.json")"
+  if [[ "$SKIP_CUSTOMER_IMAGE_BUILD" == "true" ]]; then
+    if [[ -n "$df_rel" ]] && ! is_valid_custom_antigravity_image "$HARNESS_IMAGE_ANTIGRAVITY" "$pack_base_img"; then
+      echo "PREFLIGHT FAILED: toolchain.dockerfile ('${df_rel}') is declared, but --skip-customer-image-build was passed without a pre-built custom --harness-image-antigravity @sha256 digest (P1-11)." >&2
+      echo "  Refusing to fall back silently to the pack base image without declared toolchain binaries." >&2
+      exit 1
+    fi
+    return 0
+  fi
+
+  # Skip gcloud auth checks whenever --landing-zone is absent because Cloud Build cannot run without it (M2).
+  if [[ -z "$LANDING_ZONE_JSON" || ! -f "$LANDING_ZONE_JSON" ]]; then
+    if [[ "$ACTION" == "apply" && -n "$df_rel" ]] && ! is_valid_custom_antigravity_image "$HARNESS_IMAGE_ANTIGRAVITY" "$pack_base_img"; then
+      echo "APPLY FAILED: toolchain.dockerfile ('${df_rel}') is declared, but --landing-zone outputs JSON is missing and no custom pre-built --harness-image-antigravity @sha256 digest was provided (P1-11)." >&2
+      echo "  Pass --landing-zone <outputs.json> to build the customer image, or pass --skip-customer-image-build with a pre-built --harness-image-antigravity digest." >&2
+      exit 1
+    fi
+    if [[ "$ACTION" == "preflight" ]]; then
+      echo "PREFLIGHT NOTE: --landing-zone outputs JSON not passed. Provide --landing-zone during apply to run customer Dockerfile Cloud Build."
+    fi
+    return 0
+  fi
+
+  require_cmd gcloud
+  local gcloud_flags=()
+  [[ -n "$GCLOUD_CONFIG" ]] && gcloud_flags+=(--configuration="$GCLOUD_CONFIG")
+  if ! gcloud "${gcloud_flags[@]}" auth print-access-token >/dev/null 2>&1; then
+    echo "PREFLIGHT FAILED: gcloud authentication is required to build declared customer Dockerfile (${df_rel:-$tester_df_rel}) (P1-9)." >&2
+    echo "  Run 'gcloud auth login' or pass --gcloud-config <config-name> before apply." >&2
+    exit 1
+  fi
+
+  local hub_p hub_ar hub_sa sbx_p sbx_ar sbx_sa staging_bkt base_img
+  hub_p="$(jq -r '.hub_project_id.value // empty' "$LANDING_ZONE_JSON")"
+  hub_ar="$(jq -r '.artifact_registry_url.value // empty' "$LANDING_ZONE_JSON")"
+  hub_sa="$(jq -r '.release_builder_sa_email.value // empty' "$LANDING_ZONE_JSON")"
+  sbx_p="$(jq -r '.sandbox_project_id.value // empty' "$LANDING_ZONE_JSON")"
+  sbx_ar="$(jq -r '.sandbox_artifact_registry_url.value // empty' "$LANDING_ZONE_JSON")"
+  sbx_sa="$(jq -r '.sandbox_builder_sa_email.value // empty' "$LANDING_ZONE_JSON")"
+  staging_bkt="$(jq -r '.sandbox_staging_bucket.value // empty' "$LANDING_ZONE_JSON")"
+  base_img="${HARNESS_IMAGE_ANTIGRAVITY:-$pack_base_img}"
+  if [[ ! "$base_img" =~ @sha256:[0-9a-f]{64}$ || "$base_img" == *"REPLACE_HUB_PROJECT"* ]]; then
+    echo "PREFLIGHT FAILED: Base antigravity image '${base_img:-missing}' is not pinned to a real @sha256 digest." >&2
+    exit 1
+  fi
+  [[ -n "$staging_bkt" ]] || { echo "PREFLIGHT FAILED: Missing sandbox_staging_bucket in landing-zone outputs." >&2; exit 1; }
+  if [[ -n "$sbx_p" && -n "$sbx_ar" && -n "$sbx_sa" ]]; then
+    return 0
+  elif [[ "$ALLOW_HUB_CUSTOMER_IMAGE_BUILD" == "true" ]]; then
+    [[ -n "$hub_p" && -n "$hub_ar" && -n "$hub_sa" ]] || { echo "PREFLIGHT FAILED: Missing Hub builder outputs in landing-zone JSON." >&2; exit 1; }
+  else
+    echo "PREFLIGHT FAILED: Refusing to build customer Dockerfile with Hub release_builder SA (costela H3 / C1)." >&2
+    echo "  Provision the isolated Sandbox project (enable_sandbox_project=true), OR pass --allow-hub-customer-image-build on 2-project Hubs." >&2
+    exit 1
+  fi
+}
+
+build_and_pin_customer_dockerfile() {
+  # Runs only for schema_version 2 (M4). Builds core Dockerfile.customer (and optional Dockerfile.customer-tester, H2)
+  # using the isolated Sandbox Cloud Build SA when available, or fails closed on 2-project Hubs unless
+  # --allow-hub-customer-image-build is explicitly passed (C1, costela H3).
+  local repo_cfg="$1" pack_name="$2" pack_prefix="$3"
+  local schema_ver df_rel tester_df_rel verify_json tester_verify_json pack_base_img
+  schema_ver="$(jq -r '.schema_version // "2"' <<< "$repo_cfg")"
+  [[ "$schema_ver" == "2" ]] || return 0
+  df_rel="$(jq -r '.toolchain.dockerfile // ""' <<< "$repo_cfg")"
+  tester_df_rel="$(jq -r '.toolchain.tester_dockerfile // ""' <<< "$repo_cfg")"
+  [[ ( -n "$df_rel" || -n "$tester_df_rel" ) && -n "$TARGET_REPO" ]] || return 0
+
+  verify_json="$(jq -c '.toolchain.verify_binaries // []' <<< "$repo_cfg")"
+  tester_verify_json="$(jq -c '.toolchain.tester_verify_binaries // []' <<< "$repo_cfg")"
+  pack_base_img="$(jq -r --arg k "${pack_name}-antigravity-runtime" '.images[$k] // empty' "$KIT_DIR/manifest.json")"
   if [[ "$SKIP_CUSTOMER_IMAGE_BUILD" == "true" ]]; then
     [[ -n "$df_rel" ]] && python3 "$SCRIPT_DIR/parse_hub_project.py" --lint-dockerfile "$TARGET_REPO/$df_rel" --verify-binaries-json "$verify_json"
     [[ -n "$tester_df_rel" ]] && python3 "$SCRIPT_DIR/parse_hub_project.py" --lint-dockerfile "$TARGET_REPO/$tester_df_rel" --verify-binaries-json "$tester_verify_json"
-    echo "SKIP customer image build (--skip-customer-image-build set)."
+    if [[ -n "$df_rel" ]] && ! is_valid_custom_antigravity_image "$HARNESS_IMAGE_ANTIGRAVITY" "$pack_base_img"; then
+      echo "APPLY FAILED: Refusing --skip-customer-image-build without a custom digest-pinned --harness-image-antigravity when toolchain.dockerfile ('${df_rel}') is declared (P1-11)." >&2
+      exit 1
+    fi
+    if [[ -n "$tester_df_rel" ]]; then
+      echo "WARNING: Skipping tester harness-config image build for '${tester_df_rel}' (--skip-customer-image-build set). Tester role spawns fail until the tester image exists on the Hub." >&2
+    fi
+    echo "SKIP customer image build (--skip-customer-image-build set with explicit custom image)."
     return 0
   fi
   if [[ -z "$LANDING_ZONE_JSON" || ! -f "$LANDING_ZONE_JSON" ]]; then
     [[ -n "$df_rel" ]] && python3 "$SCRIPT_DIR/parse_hub_project.py" --lint-dockerfile "$TARGET_REPO/$df_rel" --verify-binaries-json "$verify_json"
     [[ -n "$tester_df_rel" ]] && python3 "$SCRIPT_DIR/parse_hub_project.py" --lint-dockerfile "$TARGET_REPO/$tester_df_rel" --verify-binaries-json "$tester_verify_json"
-    echo "WARNING: Skipping customer Dockerfile Cloud Build (no --landing-zone outputs JSON provided)." >&2
+    if [[ -n "$df_rel" ]] && ! is_valid_custom_antigravity_image "$HARNESS_IMAGE_ANTIGRAVITY" "$pack_base_img"; then
+      echo "APPLY FAILED: Refusing to skip customer Dockerfile Cloud Build without --landing-zone or a custom digest-pinned --harness-image-antigravity (P1-11)." >&2
+      exit 1
+    fi
+    if [[ -n "$tester_df_rel" ]]; then
+      echo "WARNING: Skipping tester Dockerfile Cloud Build (no --landing-zone outputs JSON provided). Tester role spawns fail until the tester image is built." >&2
+    else
+      echo "WARNING: Skipping customer Dockerfile Cloud Build (no --landing-zone outputs JSON provided)." >&2
+    fi
     return 0
   fi
 
@@ -312,9 +443,7 @@ build_and_pin_customer_dockerfile() {
   mono_prefix="$(jq -r 'if .monorepo.enabled then (.monorepo.agent_prefix // "") else "" end' <<< "$repo_cfg")"
   target_cfg_rel="$(jq -r '.config_rel_path // ""' <<< "$repo_cfg")"
   base_branch="$(resolve_repo_base_branch "$target_cfg_rel")"
-  if command -v git >/dev/null 2>&1 && git -C "$TARGET_REPO" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-    origin_url="$(git -C "$TARGET_REPO" remote get-url origin 2>/dev/null || true)"
-  fi
+  origin_url="$(read_raw_git_origin_url "$TARGET_REPO")"
   if [[ -n "$origin_url" ]]; then
     origin_hash="$(printf '%s' "$origin_url" | python3 -c 'import hashlib, sys; print(hashlib.sha256(sys.stdin.read().strip().encode()).hexdigest()[:6])')"
   fi

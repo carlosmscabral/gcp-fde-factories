@@ -11,7 +11,7 @@ import pathlib
 from typing import Any
 
 from scripts.lib.dockerfile_recipes import INSTALL_RECIPES
-from scripts.lib.io_utils import load_json, load_yaml
+from scripts.lib.io_utils import assert_read_path_inside_repo, load_json, load_yaml
 from scripts.lib.onboard_parsers import (
     detect_binaries_and_commands,
     detect_git_and_ci,
@@ -54,12 +54,23 @@ def scan_repository_facts(
     pack: str | None = None,
     track: str = "complete",
     roster_preset: str = "lean",
+    subdir: str = "",
 ) -> dict[str, Any]:
-    """Scans repo_dir statically (<2s, zero jsonschema) and computes Tier-A facts, roles, and /grill-me bank."""
+    """Scans repo_dir statically (<2s, zero jsonschema), optionally scoped to a monorepo subdir (P1-10)."""
     repo = repo_dir.resolve()
-    tier_a = scan_tier_a_signals(repo)
-    binaries, commands, stacks, versions = detect_binaries_and_commands(repo)
-    ext = detect_extended_signals(repo)
+    subdir_rel = ""
+    scan_root = repo
+    if subdir and subdir.strip():
+        clean_sub = pathlib.PurePosixPath(subdir.strip().strip("/")).as_posix()
+        if clean_sub not in ("", "."):
+            scan_root = assert_read_path_inside_repo(repo, repo / clean_sub)
+            if not scan_root.is_dir():
+                raise ValueError(f"Declared --subdir does not exist in repository: {clean_sub}")
+            subdir_rel = scan_root.relative_to(repo).as_posix()
+
+    tier_a = scan_tier_a_signals(repo, scan_root=scan_root)
+    binaries, commands, stacks, versions = detect_binaries_and_commands(scan_root)
+    ext = detect_extended_signals(scan_root)
 
     merged_binaries = sorted(set(binaries) | set(ext["extra_binaries"]))
     merged_stacks = sorted(set(stacks) | set(ext["extra_stacks"]))
@@ -80,17 +91,19 @@ def scan_repository_facts(
     ):
         merged_commands["test"] = "pytest -q"
 
-    git_ci = detect_git_and_ci(repo)
+    git_ci = detect_git_and_ci(repo, subdir=subdir_rel)
     if (repo / "Jenkinsfile").is_file() and git_ci.get("ci_platform") == "none":
         git_ci["ci_platform"] = "jenkins"
         git_ci["workflows"] = sorted(set(git_ci.get("workflows") or []) | {"Jenkinsfile"})
 
     # Merge extended monorepo layouts (5 canonical layouts from Tier-A) with legacy ext monorepo object.
+    root_mono_ext = ext["monorepo"] if scan_root == repo else detect_extended_signals(repo)["monorepo"]
     monorepo = {
-        "detected": bool(tier_a["monorepo"]["detected"] or ext["monorepo"]["detected"]),
-        "tool": tier_a["monorepo"]["tool"] or ext["monorepo"]["tool"],
+        "detected": bool(subdir_rel or tier_a["monorepo"]["detected"] or root_mono_ext["detected"]),
+        "tool": tier_a["monorepo"]["tool"] or root_mono_ext["tool"],
         "layouts": tier_a["monorepo"]["layouts"],
-        "candidates": sorted(set(tier_a["monorepo"]["candidates"]) | set(ext["monorepo"]["candidates"]))[:25],
+        "candidates": sorted(set(tier_a["monorepo"]["candidates"]) | set(root_mono_ext["candidates"]))[:25],
+        **({"subdir": subdir_rel} if subdir_rel else {}),
     }
 
     is_greenfield = (
@@ -99,7 +112,7 @@ def scan_repository_facts(
         and not merged_binaries
         and not monorepo["detected"]
     )
-    knowledge = detect_knowledge_sources(repo)
+    knowledge = detect_knowledge_sources(repo, subdir=subdir_rel)
     untrusted_hooks, ai_divergence, advisory_findings = detect_hooks_and_ai_divergence(repo)
     gaps = detect_modernization_gaps(
         repo,
@@ -205,24 +218,33 @@ def detect_repo_drift(
     repo_dir: pathlib.Path,
     toolchain_manifest_path: pathlib.Path | None = None,
     config_path: pathlib.Path | None = None,
+    subdir: str = "",
 ) -> dict[str, Any]:
-    """Compares current repo scan against .factory/factory.yaml for Day-2 drift."""
-    scan = scan_repository_facts(repo_dir, toolchain_manifest_path)
+    """Compares current repo scan against .factory/factory.yaml for Day-2 drift (monorepo subdir aware)."""
     profile_path = config_path or (repo_dir / ".factory" / "factory.yaml")
+    effective_subdir = (subdir or "").strip()
+    prof: dict[str, Any] | None = None
+    if profile_path.is_file():
+        loaded_prof = load_yaml(profile_path)
+        if not isinstance(loaded_prof, dict):
+            raise ValueError(f"{profile_path} must contain a YAML mapping.")
+        prof = loaded_prof
+        if not effective_subdir:
+            mono_cfg = prof.get("monorepo") if isinstance(prof.get("monorepo"), dict) else {}
+            if mono_cfg.get("enabled") and str(mono_cfg.get("subdir") or "").strip():
+                effective_subdir = str(mono_cfg["subdir"]).strip()
+
+    scan = scan_repository_facts(repo_dir, toolchain_manifest_path, subdir=effective_subdir)
     notes: list[str] = []
     all_missing_vs_pack = set(scan["missing_binaries"]) | set(scan["heavy_test_binaries"])
 
-    if not profile_path.is_file():
+    if prof is None:
         missing_list = sorted(all_missing_vs_pack) if toolchain_manifest_path else []
         return {
             "drift_detected": bool(missing_list),
             "missing_binaries": missing_list,
             "notes": [_truncate_note("No .factory/factory.yaml found. Run factory-onboard for baseline.")],
         }
-
-    prof = load_yaml(profile_path)
-    if not isinstance(prof, dict):
-        raise ValueError(f"{profile_path} must contain a YAML mapping.")
 
     prev_bins = set(prof.get("detected_binaries") or [])
     curr_bins = set(scan["detected_binaries"])

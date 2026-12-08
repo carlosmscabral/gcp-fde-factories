@@ -65,7 +65,7 @@ ENV_KEY_RE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]{0,63})\s*=")
 GIT_REMOTE_RE = re.compile(r'\[remote\s+"origin"\](.*?)(?:\n\[|\Z)', re.DOTALL)
 GIT_URL_RE = re.compile(r"^\s*url\s*=\s*(.+)$", re.MULTILINE)
 GO_VER_RE = re.compile(r"^(go|toolchain)\s+(\S+)", re.MULTILINE)
-SUBPROJECT_PARENTS = ("apps", "services", "packages", "libs", "modules", "crates")
+SUBPROJECT_PARENTS = ("apps", "services", "packages", "libs", "modules", "crates", "tools")
 
 
 def _load_reserved_skills() -> frozenset[str]:
@@ -118,32 +118,88 @@ def _read_safe(repo_root: pathlib.Path, path: pathlib.Path, max_bytes: int = 131
         return ""
 
 
+def _read_bounded_regular_file(path: pathlib.Path, max_bytes: int = 65536) -> str:
+    """Reads up to max_bytes from a regular non-symlink file, returning an empty string on errors."""
+    try:
+        if path.is_symlink() or not path.is_file():
+            return ""
+        with path.open("rb") as fh:
+            return fh.read(max_bytes).decode("utf-8", errors="ignore")
+    except OSError:
+        return ""
+
+
+def _is_trusted_external_gitdir(target: pathlib.Path, common_resolved: pathlib.Path) -> bool:
+    """Validates real Git metadata structure (HEAD, config, objects/, refs/) for worktrees and separate git dirs (R2)."""
+    cfg = common_resolved / "config"
+    objs = common_resolved / "objects"
+    refs = common_resolved / "refs"
+    return (
+        cfg.is_file()
+        and not cfg.is_symlink()
+        and objs.is_dir()
+        and not objs.is_symlink()
+        and refs.is_dir()
+        and not refs.is_symlink()
+    )
+
+
 def _resolve_git_dir(repo_root: pathlib.Path) -> pathlib.Path | None:
-    """Resolves .git directory safely inside repo_root (handling both standard .git dirs and worktree files, L4)."""
-    dot_git = repo_root / ".git"
+    """Resolves the Git common metadata directory for standard repos, worktrees, and submodules (L4, P1-1, L2)."""
+    resolved_root = repo_root.resolve()
+    dot_git = resolved_root / ".git"
     if dot_git.is_symlink():
         return None
     if dot_git.is_dir():
         return dot_git
     if dot_git.is_file():
-        line = _read_safe(repo_root, dot_git, 2048).strip()
+        line = _read_safe(resolved_root, dot_git, 2048).strip()
         if line.startswith("gitdir:"):
-            target = (repo_root / line.split(":", 1)[1].strip()).resolve()
-            try:
-                target.relative_to(repo_root)
-                return target if target.is_dir() else None
-            except ValueError:
+            raw_target = line.split(":", 1)[1].strip()
+            if not raw_target:
                 return None
+            raw_path = pathlib.Path(raw_target)
+            joined = raw_path if raw_path.is_absolute() else (resolved_root / raw_path)
+            if joined.is_symlink():
+                return None
+            target = joined.resolve()
+            # Require a regular HEAD file so arbitrary non-Git directories cannot be read via .git pointers.
+            head_file = target / "HEAD"
+            if not target.is_dir() or head_file.is_symlink() or not head_file.is_file():
+                return None
+            common_resolved = target
+            # Follow git worktree commondir to reach the shared config and refs/heads directory (P1-1).
+            commondir_file = target / "commondir"
+            if commondir_file.is_file() and not commondir_file.is_symlink():
+                rel_common = _read_bounded_regular_file(commondir_file, 1024).strip()
+                if rel_common:
+                    common_path = pathlib.Path(rel_common)
+                    common_joined = common_path if common_path.is_absolute() else (target / common_path)
+                    if not common_joined.is_symlink():
+                        cand = common_joined.resolve()
+                        cand_cfg = cand / "config"
+                        if cand.is_dir() and cand_cfg.is_file() and not cand_cfg.is_symlink():
+                            common_resolved = cand
+            inside_repo = False
+            try:
+                target.relative_to(resolved_root)
+                common_resolved.relative_to(resolved_root)
+                inside_repo = True
+            except ValueError:
+                inside_repo = False
+            if not inside_repo and not _is_trusted_external_gitdir(target, common_resolved):
+                return None
+            return common_resolved
     return None
 
 
 def read_git_origin_url(repo_root: pathlib.Path) -> str:
-    """Reads the origin remote URL safely from .git/config (supporting worktree files, zero subprocess)."""
+    """Reads the raw origin remote URL from Git config across standard repos and linked worktrees (P1-1)."""
     resolved = repo_root.resolve()
     git_dir = _resolve_git_dir(resolved)
     if git_dir is None:
         return ""
-    cfg = _read_safe(resolved, git_dir / "config")
+    cfg = _read_bounded_regular_file(git_dir / "config")
     if not cfg:
         return ""
     m_sec = GIT_REMOTE_RE.search(cfg)
@@ -308,14 +364,26 @@ def _detect_tier_c_warnings(repo: pathlib.Path) -> list[dict[str, str]]:
     return warnings
 
 
-def scan_tier_a_signals(repo_dir: pathlib.Path) -> dict[str, Any]:
-    """Runs the universal <2s Tier-A structural probe on repo_dir and returns a JSON-safe report."""
+def scan_tier_a_signals(
+    repo_dir: pathlib.Path,
+    *,
+    scan_root: pathlib.Path | None = None,
+) -> dict[str, Any]:
+    """Runs the universal <2s Tier-A structural probe on repo_dir (optionally scoped to scan_root, P1-10)."""
     repo = repo_dir.resolve()
+    target = scan_root.resolve() if scan_root is not None else repo
     git_dir = _resolve_git_dir(repo)
     remote_host, git_support_tier = _parse_origin_host(repo, git_dir)
     monorepo = _detect_five_monorepo_layouts(repo)
     ai_files, skill_collisions = _detect_ai_files_and_collisions(repo)
+    # Merge root and subdir Tier-C hazards so monorepo --subdir never drops root Bazel/Nix/Jenkins warnings (M4).
     tier_c = _detect_tier_c_warnings(repo)
+    if target != repo:
+        seen_codes = {w["code"] for w in tier_c}
+        for warn in _detect_tier_c_warnings(target):
+            if warn["code"] not in seen_codes:
+                tier_c.append(warn)
+                seen_codes.add(warn["code"])
 
     heads_dir = (git_dir / "refs" / "heads") if git_dir else None
     branches_present = sorted(p.name for p in heads_dir.iterdir() if p.is_file()) if heads_dir and heads_dir.is_dir() else []
@@ -332,18 +400,19 @@ def scan_tier_a_signals(repo_dir: pathlib.Path) -> dict[str, Any]:
     wf_dir = repo / ".github" / "workflows"
     ci_pointers = sorted(p.relative_to(repo).as_posix() for p in wf_dir.glob("*.y*ml") if _safe_in_repo_file(repo, p)) if wf_dir.is_dir() else []
     ci_pointers.extend(f for f in (".gitlab-ci.yml", "Jenkinsfile", "azure-pipelines.yml", "azure-pipelines.yaml") if _safe_in_repo_file(repo, repo / f))
-    task_wrappers = [f for f in ("Makefile", "justfile", "Taskfile.yml", "Taskfile.yaml", "tox.ini", "noxfile.py") if _safe_in_repo_file(repo, repo / f)]
+    task_wrappers = [f for f in ("Makefile", "justfile", "Taskfile.yml", "Taskfile.yaml", "tox.ini", "noxfile.py") if _safe_in_repo_file(repo, target / f)]
 
+    # Read version pins and package metadata strictly from target (monorepo subdir when scoped, P1-10).
     version_pins: dict[str, str] = {}
     for fname, label in VERSION_PIN_FILES:
-        first_line = next((ln.strip() for ln in _read_safe(repo, repo / fname).splitlines() if ln.strip() and not ln.strip().startswith("#")), "")
+        first_line = next((ln.strip() for ln in _read_safe(repo, target / fname).splitlines() if ln.strip() and not ln.strip().startswith("#")), "")
         if first_line:
             version_pins[label] = first_line[:80]
-    for kind, val in GO_VER_RE.findall(_read_safe(repo, repo / "go.mod")):
+    for kind, val in GO_VER_RE.findall(_read_safe(repo, target / "go.mod")):
         version_pins[f"go_{kind}"] = val
 
     pkg_script_keys: list[str] = []
-    pkg_txt = _read_safe(repo, repo / "package.json")
+    pkg_txt = _read_safe(repo, target / "package.json")
     if pkg_txt:
         try:
             pkg = json.loads(pkg_txt)

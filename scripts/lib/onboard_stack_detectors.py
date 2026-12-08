@@ -29,7 +29,7 @@ MONOREPO_MARKERS = (
 )
 
 SUBPROJECT_MANIFESTS = ("package.json", "pyproject.toml", "go.mod", "Cargo.toml", "pom.xml", "build.gradle", "build.gradle.kts")
-SUBPROJECT_PARENT_DIRS = ("apps", "services", "packages", "libs", "modules")
+SUBPROJECT_PARENT_DIRS = ("apps", "services", "packages", "libs", "modules", "tools")
 
 
 def _detect_frontend_frameworks(repo: pathlib.Path) -> list[str]:

@@ -394,6 +394,97 @@ will_start_coordinator_for_cfg() {
   return 0
 }
 
+read_raw_git_origin_url() {
+  # Reads the raw [remote "origin"] url without applying url.*.insteadOf so Python and Bash hash identically (P1-1).
+  local repo_dir="$1"
+  [[ -n "$repo_dir" ]] || return 0
+  command -v git >/dev/null 2>&1 || return 0
+  git -C "$repo_dir" rev-parse --is-inside-work-tree >/dev/null 2>&1 || return 0
+  git -C "$repo_dir" config --get remote.origin.url 2>/dev/null || true
+}
+
+normalize_git_remote_identity() {
+  # Ports upstream Scion util.NormalizeGitRemote so scheme-less Hub values match HTTPS, SSH, SCP, and custom ports (P1-2, H1).
+  local raw="$1"
+  python3 - "$raw" <<'PYEOF'
+import re, sys
+from urllib.parse import urlparse
+
+raw = (sys.argv[1] or "").strip()
+if not raw:
+    sys.exit(0)
+
+if raw.lower().startswith("file://"):
+    local_path = (urlparse(raw).path or "").rstrip("/")
+    if local_path.lower().endswith(".git"):
+        local_path = local_path[:-4]
+    print(f"local:{local_path}" if local_path else "")
+    sys.exit(0)
+
+if raw.startswith(("/", "./", "../")):
+    local_path = raw.rstrip("/")
+    if local_path.lower().endswith(".git"):
+        local_path = local_path[:-4]
+    print(f"local:{local_path}" if local_path else "")
+    sys.exit(0)
+
+s = raw
+scheme = ""
+for pfx in ("https://", "http://", "ssh://", "git://"):
+    if s.lower().startswith(pfx):
+        scheme = pfx[:-3]
+        s = s[len(pfx):]
+        break
+
+if not scheme:
+    # Treat user@host:path (including numeric first path segments like git@github.com:1234/repo) as SCP, keeping host:port/path distinct (R4).
+    if "@" in s.split("/", 1)[0]:
+        scp_m = re.match(r"^[^@/\s]+@([A-Za-z0-9._-]+):/*(.+)$", s)
+        if scp_m:
+            s = f"{scp_m.group(1)}/{scp_m.group(2)}"
+    else:
+        port_m = re.match(r"^([A-Za-z0-9._-]+):(\d+)(/.*)$", s)
+        if port_m:
+            s = f"{port_m.group(1)}:{port_m.group(2)}{port_m.group(3)}"
+        else:
+            scp_m = re.match(r"^([A-Za-z0-9._-]+):/*(.+)$", s)
+            if scp_m:
+                s = f"{scp_m.group(1)}/{scp_m.group(2)}"
+
+# Strip URL query strings and fragments to match upstream normalizeRequestGitRemote (R4).
+s = re.split(r"[?#]", s, maxsplit=1)[0]
+slash_idx = s.find("/")
+if slash_idx == -1:
+    sys.exit(0)
+authority = s[:slash_idx]
+path = s[slash_idx + 1:]
+if "@" in authority:
+    authority = authority.rsplit("@", 1)[1]
+authority = authority.lower()
+default_ports = {"ssh": ":22", "https": ":443", "http": ":80"}
+if scheme in default_ports and authority.endswith(default_ports[scheme]):
+    authority = authority[:-len(default_ports[scheme])]
+
+path = path.strip("/")
+if path.lower().endswith(".git"):
+    path = path[:-4]
+path = path.strip("/").lower()
+print(f"{authority}/{path}" if authority and path else "")
+PYEOF
+}
+
+root_scion_tokenless_owned() {
+  # Returns 0 when a tokenless monorepo run may safely trust root .scion without SCION_HUB_TOKEN (M-1, M1).
+  local repo_dir="$1" slug="$2" root_pid="$3"
+  local owner_slug="" cfg_count=0
+  owner_slug="$(read_root_scion_owner "$repo_dir")" || return 1
+  cfg_count="$(count_repo_factory_configs "$repo_dir")"
+  if [[ -n "$root_pid" && ( ( -n "$owner_slug" && "$owner_slug" == "$slug" ) || ( -n "$PROJECT_SLUG" && "$PROJECT_SLUG" == "$root_pid" ) || ( -z "$owner_slug" && "$cfg_count" -le 1 ) ) ]]; then
+    return 0
+  fi
+  return 1
+}
+
 ensure_remote_hub_project() {
   # Registers and links a Git-backed Scion project over the Hub REST API on Dockerless workstations.
   # Enforces INV-17 symlink guards (H1), monorepo sibling isolation (P0-2), exact slug matching (H2),
@@ -425,11 +516,8 @@ ensure_remote_hub_project() {
     local root_pid="" root_slug=""
     root_pid="$(read_root_scion_project_id "$TARGET_REPO")" || exit 1
     if [[ -z "${SCION_HUB_TOKEN:-}" ]]; then
-      local owner_slug="" cfg_count=0
-      owner_slug="$(read_root_scion_owner "$TARGET_REPO")" || exit 1
-      cfg_count="$(count_repo_factory_configs "$TARGET_REPO")"
-      # Preserve tokenless apply for the factory that owns root .scion or single-factory monorepo-flagged repos (M-1).
-      if [[ -n "$root_pid" && ( ( -n "$owner_slug" && "$owner_slug" == "$slug" ) || ( -n "$PROJECT_SLUG" && "$PROJECT_SLUG" == "$root_pid" ) || ( -z "$owner_slug" && "$cfg_count" -le 1 ) ) ]]; then
+      # Preserve tokenless apply for the factory that owns root .scion or single-factory monorepo-flagged repos (M-1, M1).
+      if root_scion_tokenless_owned "$TARGET_REPO" "$slug" "$root_pid"; then
         if [[ -n "${SCION_HUB_PROJECT_ID:-}" && "${SCION_HUB_PROJECT_ID}" != "$root_pid" ]]; then
           echo "APPLY FAILED: Root project '${slug}' (${root_pid}) conflicts with inherited SCION_HUB_PROJECT_ID (${SCION_HUB_PROJECT_ID})." >&2
           exit 1
@@ -488,9 +576,7 @@ ensure_remote_hub_project() {
     projects_json="$(fetch_all_hub_projects)" || exit 1
   fi
 
-  if command -v git >/dev/null 2>&1 && git -C "$TARGET_REPO" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-    git_remote="$(git -C "$TARGET_REPO" remote get-url origin 2>/dev/null || true)"
-  fi
+  git_remote="$(read_raw_git_origin_url "$TARGET_REPO")"
 
   # Match strictly on exact slug or exact UUID, preventing monorepo sibling or foreign-project hijacking (H2).
   matches_json="$(jq -c --arg s "$slug" '[.[] | select((.slug // "") == $s or (.id // "") == $s)]' <<< "$projects_json")"
@@ -502,9 +588,19 @@ ensure_remote_hub_project() {
   elif [[ "$match_count" -eq 1 ]]; then
     proj_id="$(jq -re '.[0].id' <<< "$matches_json")"
     matched_remote="$(jq -r '(.[0].gitRemote // .[0].git_remote // "")' <<< "$matches_json")"
-    if [[ -n "$matched_remote" && -n "$git_remote" && "$matched_remote" != "$git_remote" ]]; then
-      echo "APPLY FAILED: Existing Hub project '${slug}' (${proj_id}) tracks gitRemote '${matched_remote}', which conflicts with local origin '${git_remote}'." >&2
-      exit 1
+    if [[ -n "$matched_remote" && -n "$git_remote" ]]; then
+      local norm_matched="" norm_local=""
+      norm_matched="$(normalize_git_remote_identity "$matched_remote" || true)"
+      norm_local="$(normalize_git_remote_identity "$git_remote" || true)"
+      if [[ -n "$norm_matched" && -n "$norm_local" ]]; then
+        if [[ "$norm_matched" != "$norm_local" ]]; then
+          echo "APPLY FAILED: Existing Hub project '${slug}' (${proj_id}) tracks gitRemote '${matched_remote}', which conflicts with local origin '${git_remote}'." >&2
+          exit 1
+        fi
+      elif [[ "$matched_remote" != "$git_remote" ]]; then
+        echo "APPLY FAILED: Existing Hub project '${slug}' (${proj_id}) tracks gitRemote '${matched_remote}', which conflicts with local origin '${git_remote}'." >&2
+        exit 1
+      fi
     fi
     if [[ -z "$PROJECT_SLUG" ]]; then
       echo "APPLY FAILED: Hub project slug '${slug}' (${proj_id}) already exists. Pass --project '${slug}' explicitly to confirm linking to the existing Hub project." >&2
@@ -579,7 +675,7 @@ ensure_remote_hub_project() {
     tmp_cfg="$(mktemp "${TARGET_REPO}/.scion/.settings.XXXXXX")"
     python3 - "$HUB_URL" "$proj_id" "$tmp_cfg" <<'PYEOF'
 import pathlib, sys, yaml
-payload = {"schema_version": "1", "hub": {"endpoint": sys.argv[1], "project_id": sys.argv[2]}}
+payload = {"schema_version": "1", "hub": {"linked": True, "endpoint": sys.argv[1], "project_id": sys.argv[2]}}
 pathlib.Path(sys.argv[3]).write_text(yaml.safe_dump(payload, sort_keys=False), encoding="utf-8")
 PYEOF
     mv -f -T "$tmp_cfg" "${TARGET_REPO}/.scion/settings.yaml"

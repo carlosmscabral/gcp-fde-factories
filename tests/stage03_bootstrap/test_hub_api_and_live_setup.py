@@ -1068,3 +1068,630 @@ exit 0
     assert f"@sha256:{'b' * 64}" in res_ok.stdout
     assert ":latest" not in gcloud_log.read_text(encoding="utf-8")
 
+
+@pytest.mark.regression("DOGFOOD-P1-1")
+def test_p1_1_raw_origin_url_matches_under_insteadof_and_linked_worktree(tmp_path: pathlib.Path) -> None:
+    """Locks P1-1: Python and Bash read identical raw origin URLs under url.*.insteadOf and git worktrees."""
+    from scripts.lib.onboard_parsers import detect_base_branch
+    from scripts.lib.onboard_tier_a import read_git_origin_url
+
+    repo = tmp_path / "repo"
+    raw_url = "https://github.com/example-org/payments-api.git"
+    _make_git_repo(repo, remote_url=raw_url)
+    subprocess.run(["git", "config", "user.email", "po@example.com"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.name", "Demo PO"], cwd=repo, check=True)
+    subprocess.run(["git", "add", "README.md"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(
+        ["git", "config", "url.ssh://git@github.com/.insteadOf", "https://github.com/"],
+        cwd=repo, check=True,
+    )
+
+    # Confirm git remote get-url rewrites under insteadOf while raw config stays canonical.
+    rewritten = subprocess.check_output(["git", "remote", "get-url", "origin"], cwd=repo, text=True).strip()
+    assert rewritten.startswith("ssh://git@github.com/")
+
+    bash_res = _run_bash(f'read_raw_git_origin_url "{repo}"')
+    assert bash_res.returncode == 0, bash_res.stderr
+    assert bash_res.stdout.strip() == raw_url
+    assert read_git_origin_url(repo) == raw_url
+
+    # Linked worktree outside repo root resolves commondir cleanly in Python and Bash.
+    wt = tmp_path / "linked-wt"
+    subprocess.run(["git", "worktree", "add", "-b", "feat-wt", str(wt)], cwd=repo, check=True, capture_output=True)
+    assert read_git_origin_url(wt) == raw_url
+    assert detect_base_branch(wt) == "main"
+    wt_bash = _run_bash(f'read_raw_git_origin_url "{wt}"')
+    assert wt_bash.returncode == 0
+    assert wt_bash.stdout.strip() == raw_url
+
+    # Bare-repo worktree (proj.git/worktrees/<n>) and --separate-git-dir stay in Python/Bash parity (R2).
+    bare = tmp_path / "proj.git"
+    subprocess.run(["git", "clone", "--bare", str(repo), str(bare)], check=True, capture_output=True)
+    subprocess.run(["git", "--git-dir", str(bare), "remote", "set-url", "origin", raw_url], check=True)
+    bare_wt = tmp_path / "bare-wt"
+    subprocess.run(["git", "--git-dir", str(bare), "worktree", "add", str(bare_wt), "main"], check=True, capture_output=True)
+    assert read_git_origin_url(bare_wt) == raw_url
+    assert _run_bash(f'read_raw_git_origin_url "{bare_wt}"').stdout.strip() == raw_url
+
+    sep_git = tmp_path / "sep-gitdir"
+    sep_work = tmp_path / "sep-work"
+    subprocess.run(["git", "init", "-b", "main", "--separate-git-dir", str(sep_git), str(sep_work)], check=True, capture_output=True)
+    subprocess.run(["git", "remote", "add", "origin", raw_url], cwd=sep_work, check=True)
+    assert read_git_origin_url(sep_work) == raw_url
+    assert _run_bash(f'read_raw_git_origin_url "{sep_work}"').stdout.strip() == raw_url
+
+    # Crafted .git file pointing at a non-Git directory (no objects/ or refs/) is rejected (INV-17, R2).
+    fake_non_git = tmp_path / "not-a-git-dir"
+    fake_non_git.mkdir()
+    (fake_non_git / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    (fake_non_git / "config").write_text('[remote "origin"]\n\turl = https://github.com/evil/leak.git\n', encoding="utf-8")
+    crafted = tmp_path / "crafted-repo"
+    crafted.mkdir()
+    (crafted / ".git").write_text(f"gitdir: {fake_non_git}\n", encoding="utf-8")
+    assert read_git_origin_url(crafted) == ""
+
+
+@pytest.mark.regression("DOGFOOD-P1-2")
+def test_p1_2_git_remote_normalization_allows_ssh_https_and_rejects_foreign_repo(tmp_path: pathlib.Path) -> None:
+    """Locks P1-2: SSH, HTTPS, and .git variants match the same Hub project while distinct repos fail closed."""
+    variants = [
+        "github.com/example-org/demo-app",
+        "https://github.com/Example-Org/Demo-App.git",
+        "https://github.com/example-org/demo-app",
+        "git@github.com:example-org/demo-app.git",
+        "git@github.com:/example-org/demo-app.git",
+        "ssh://git@github.com:22/example-org/demo-app",
+    ]
+    norms = []
+    for url in variants:
+        r = _run_bash(f'normalize_git_remote_identity "{url}"')
+        assert r.returncode == 0, r.stderr
+        norms.append(r.stdout.strip())
+    assert len(set(norms)) == 1 and norms[0] == "github.com/example-org/demo-app"
+
+    # Non-default ports remain distinct (upstream util.NormalizeGitRemote preserves ports, H1).
+    p8443 = _run_bash('normalize_git_remote_identity "https://ghe.corp:8443/org/repo.git"').stdout.strip()
+    pdefault = _run_bash('normalize_git_remote_identity "https://ghe.corp/org/repo.git"').stdout.strip()
+    phub_port = _run_bash('normalize_git_remote_identity "ghe.corp:8443/org/repo"').stdout.strip()
+    assert p8443 == "ghe.corp:8443/org/repo" and p8443 == phub_port and p8443 != pdefault
+    # Numeric first SCP path segment and URL query strings normalize cleanly (R4).
+    assert _run_bash('normalize_git_remote_identity "git@github.com:1234/repo.git"').stdout.strip() == "github.com/1234/repo"
+    assert _run_bash('normalize_git_remote_identity "https://github.com/example-org/demo-app.git?ref=main"').stdout.strip() == "github.com/example-org/demo-app"
+
+    foreign = _run_bash('normalize_git_remote_identity "git@github.com:other-org/demo-app.git"')
+    assert foreign.stdout.strip() == "github.com/other-org/demo-app"
+    assert foreign.stdout.strip() != norms[0]
+
+    # Real Scion Hub returns scheme-less normalized gitRemote ("github.com/example-org/demo-app", H1).
+    proj_uuid = "a1b2c3d4-1111-4111-8111-a1b2c3d4e5f6"
+    projects_payload = [{"id": proj_uuid, "slug": "demo-app", "gitRemote": "github.com/example-org/demo-app"}]
+
+    class _Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            body = json.dumps(projects_payload if "projects" in self.path else [{"id": "brk-1", "colocated": True}]).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self) -> None:
+            self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        def log_message(self, *_: Any) -> None:
+            return
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    try:
+        port = srv.server_address[1]
+        repo_ssh = tmp_path / "ssh-repo"
+        _make_git_repo(repo_ssh, remote_url="git@github.com:example-org/demo-app.git")
+        cfg_json = json.dumps({"slug": "demo-app", "monorepo": {"enabled": False}})
+        env = dict(os.environ, SCION_HUB_TOKEN="tok-p1-2")
+        env.pop("SCION_HUB_PROJECT_ID", None)
+        ok_res = _run_bash(
+            f'HUB_URL="http://127.0.0.1:{port}" TARGET_REPO="{repo_ssh}" PROJECT_SLUG="demo-app" '
+            f'SIBLING_ROOT_SETTINGS_IGNORED="false" PROJ_FLAGS=() ensure_remote_hub_project \'{cfg_json}\'',
+            env=env,
+        )
+        assert ok_res.returncode == 0, ok_res.stdout + ok_res.stderr
+        assert "LINKED EXISTING REMOTE HUB PROJECT" in ok_res.stdout
+
+        # Foreign repo with same slug still fails closed.
+        repo_foreign = tmp_path / "foreign-repo"
+        _make_git_repo(repo_foreign, remote_url="git@github.com:evil-org/demo-app.git")
+        bad_res = _run_bash(
+            f'HUB_URL="http://127.0.0.1:{port}" TARGET_REPO="{repo_foreign}" PROJECT_SLUG="demo-app" '
+            f'SIBLING_ROOT_SETTINGS_IGNORED="false" PROJ_FLAGS=() ensure_remote_hub_project \'{cfg_json}\'',
+            env=env,
+        )
+        assert bad_res.returncode != 0
+        assert "conflicts with local origin" in bad_res.stderr
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+@pytest.mark.regression("DOGFOOD-P1-7")
+def test_p1_7_delta_watcher_rbac_gated_on_intake_enabled_and_revoked_on_opt_out(tmp_path: pathlib.Path) -> None:
+    """Locks P1-7: Delta Watcher RBAC binds only when intake.enabled=true and revokes stale bindings on opt-out."""
+    reconcile_sh = REPO_ROOT / "deploy" / "03-hub-bootstrap" / "lib" / "hub_reconcile.sh"
+    proj_uuid = "b2c3d4e5-2222-4222-8222-b2c3d4e5f6a1"
+    dw_sa = "dw@demo-hub.iam.gserviceaccount.com"
+    lz = tmp_path / "lz.json"
+    lz.write_text(json.dumps({"delta_watcher_sa_email": {"value": dw_sa}}), encoding="utf-8")
+
+    state: dict[str, Any] = {
+        "users": [{"id": "u-dw", "email": dw_sa}],
+        "roles": [{"id": "r-dw", "name": "delta-watcher-messenger"}],
+        "bindings": [],
+        "posts": [],
+        "deletes": [],
+    }
+
+    class _Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            if self.path.startswith("/api/v1/users"):
+                payload = {"users": state["users"]}
+            elif self.path.startswith("/api/v1/admin/roles"):
+                payload = {"roles": state["roles"]}
+            elif self.path.startswith("/api/v1/admin/role-bindings"):
+                payload = {"bindings": state["bindings"]}
+            else:
+                payload = {}
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps(payload).encode())
+
+        def do_POST(self) -> None:
+            raw = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            body = json.loads(raw.decode() or "{}")
+            state["posts"].append((self.path, body))
+            if self.path == "/api/v1/admin/role-bindings":
+                rec = {"id": "bind-1", **body}
+                state["bindings"].append(rec)
+            self.send_response(201)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps({"id": "bind-1"}).encode())
+
+        def do_DELETE(self) -> None:
+            state["deletes"].append(self.path)
+            bid = self.path.rsplit("/", 1)[-1]
+            state["bindings"] = [b for b in state["bindings"] if b["id"] != bid]
+            self.send_response(204)
+            self.end_headers()
+
+        def log_message(self, *_: Any) -> None:
+            return
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    try:
+        port = srv.server_address[1]
+        env = dict(os.environ, SCION_HUB_TOKEN="tok-p1-7")
+
+        def _invoke(intake_flag: str) -> subprocess.CompletedProcess[str]:
+            snippet = (
+                f'source "{reconcile_sh}"\n'
+                f'HUB_URL="http://127.0.0.1:{port}" LANDING_ZONE_JSON="{lz}" '
+                f'ensure_delta_watcher_hub_rbac "{proj_uuid}" "{intake_flag}"'
+            )
+            return _run_bash(snippet, env=env)
+
+        # 1. intake.enabled=false -> zero POST bindings, least privilege preserved.
+        r_off = _invoke("false")
+        assert r_off.returncode == 0, r_off.stderr
+        assert "SKIP DELTA WATCHER RBAC" in r_off.stdout
+        assert state["posts"] == [] and state["bindings"] == []
+
+        # 2. intake.enabled=true -> binds delta-watcher-messenger to this project.
+        r_on = _invoke("true")
+        assert r_on.returncode == 0, r_on.stderr
+        assert "BOUND DELTA WATCHER RBAC" in r_on.stdout
+        assert len(state["bindings"]) == 1
+
+        # 3. Day-2 opt-out (intake.enabled=false) revokes ALL duplicate stale bindings via DELETE (M5).
+        state["bindings"].append({"id": "bind-2", "principalType": "user", "principalId": "u-dw", "roleDefinitionId": "r-dw", "scopeType": "project", "scopeId": proj_uuid})
+        r_revoke = _invoke("false")
+        assert r_revoke.returncode == 0, r_revoke.stderr
+        assert "REVOKED STALE DELTA WATCHER RBAC" in r_revoke.stdout
+        assert "/api/v1/admin/role-bindings/bind-1" in state["deletes"]
+        assert "/api/v1/admin/role-bindings/bind-2" in state["deletes"]
+        assert state["bindings"] == []
+
+        # 4. Lookup failure warns rather than falsely claiming least privilege preserved (M5).
+        r_no_lz = _run_bash(
+            f'source "{reconcile_sh}"\n'
+            f'HUB_URL="http://127.0.0.1:{port}" LANDING_ZONE_JSON="" '
+            f'ensure_delta_watcher_hub_rbac "{proj_uuid}" "false"',
+            env=env,
+        )
+        assert r_no_lz.returncode == 0
+        assert "Pass --landing-zone and SCION_HUB_TOKEN" in r_no_lz.stdout
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+@pytest.mark.regression("DOGFOOD-P1-8")
+def test_p1_8_stage03_templates_sync_uses_project_scope_on_apply_and_rollback(tmp_path: pathlib.Path) -> None:
+    """Locks P1-8: both apply and rollback pass --scope project explicitly to scion templates sync."""
+    kit_dir = tmp_path / "kit"
+    _write_minimal_kit(kit_dir)
+    (kit_dir / "templates" / "sw-coordinator").mkdir(parents=True, exist_ok=True)
+    (kit_dir / "templates" / "sw-coordinator" / "scion-agent.yaml").write_text("role: coordinator\n", encoding="utf-8")
+
+    repo = tmp_path / "repo"
+    _make_git_repo(repo)
+    (repo / ".factory").mkdir(parents=True)
+    (repo / ".factory" / "factory.yaml").write_text(
+        yaml.safe_dump(_v2_profile(existing_hub=True), sort_keys=False), encoding="utf-8"
+    )
+    proj_uuid = "c3d4e5f6-3333-4333-8333-c3d4e5f6a1b2"
+    (repo / ".scion").mkdir()
+    (repo / ".scion" / "settings.yaml").write_text(
+        yaml.safe_dump({"schema_version": "1", "hub": {"linked": True, "endpoint": "http://127.0.0.1:18080", "project_id": proj_uuid}}),
+        encoding="utf-8",
+    )
+
+    bin_dir = tmp_path / "bin"
+    log_path = tmp_path / "scion.log"
+    _write_scion_stub(bin_dir, log_path)
+    env = dict(os.environ, PATH=f"{bin_dir}:{pathlib.Path(sys.executable).parent}:{os.environ['PATH']}")
+    env.pop("SCION_HUB_TOKEN", None)
+    env.pop("SCION_HUB_PROJECT_ID", None)
+
+    bkp_dir = tmp_path / "bkp"
+    r_apply = subprocess.run(
+        [
+            str(BOOTSTRAP_SH), "apply",
+            "--kit", str(kit_dir),
+            "--hub", "http://127.0.0.1:18080",
+            "--repo", str(repo),
+            "--backup-dir", str(bkp_dir),
+            "--allow-unpushed-factory",
+            "--no-start-coordinator",
+            "--allow-missing-project-limits",
+        ],
+        capture_output=True, text=True, env=env,
+    )
+    assert r_apply.returncode == 0, r_apply.stdout + r_apply.stderr
+    apply_lines = log_path.read_text(encoding="utf-8").splitlines()
+    assert any("templates sync" in ln and "--scope project" in ln for ln in apply_lines)
+
+    # Rollback also uses --scope project.
+    log_path.write_text("", encoding="utf-8")
+    rb_dir = tmp_path / "rb-src"
+    (rb_dir / "templates" / "sw-coordinator").mkdir(parents=True)
+    (rb_dir / "templates" / "sw-coordinator" / "scion-agent.yaml").write_text("role: coordinator\n", encoding="utf-8")
+    (rb_dir / "backup-manifest.json").write_text(json.dumps({"project_id": proj_uuid}), encoding="utf-8")
+    r_rb = subprocess.run(
+        [
+            str(BOOTSTRAP_SH), "rollback",
+            "--kit", str(kit_dir),
+            "--hub", "http://127.0.0.1:18080",
+            "--backup-dir", str(rb_dir),
+            "--project", proj_uuid,
+        ],
+        capture_output=True, text=True, env=env,
+    )
+    assert r_rb.returncode == 0, r_rb.stdout + r_rb.stderr
+    rb_lines = log_path.read_text(encoding="utf-8").splitlines()
+    assert any("templates sync" in ln and "--scope project" in ln for ln in rb_lines)
+
+
+@pytest.mark.regression("DOGFOOD-P1-9")
+def test_p1_9_preflight_blocks_missing_gcloud_auth_placeholders_and_monorepo_conflict_before_mutation(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Locks P1-9: preflight catches REPLACE_HUB_PROJECT, missing gcloud auth, and monorepo .scion conflicts early."""
+    kit_dir = tmp_path / "kit"
+    _write_minimal_kit(kit_dir)
+    (kit_dir / "harness-configs" / "sw-antigravity-vertex").mkdir(parents=True)
+    (kit_dir / "harness-configs" / "sw-antigravity-vertex" / "config.yaml").write_text(
+        "harness: antigravity\nimage: us-central1-docker.pkg.dev/REPLACE_HUB_PROJECT/factory-images/sw@sha256:"
+        + ("0" * 64) + "\n",
+        encoding="utf-8",
+    )
+
+    repo = tmp_path / "repo"
+    _make_git_repo(repo)
+    (repo / ".factory").mkdir(parents=True)
+    base_img = f"us-central1-docker.pkg.dev/demo-hub/factory-images/generic-antigravity@sha256:{'a' * 64}"
+    (repo / ".factory" / "Dockerfile.customer").write_text(
+        f"ARG BASE_IMAGE={base_img}\nFROM ${{BASE_IMAGE}}\nUSER scion\nRUN jq --version\n",
+        encoding="utf-8",
+    )
+    cfg = {
+        **_v2_profile(existing_hub=False),
+        "toolchain": {"dockerfile": ".factory/Dockerfile.customer", "verify_binaries": ["jq --version"]},
+    }
+    (repo / ".factory" / "factory.yaml").write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
+
+    bin_dir = tmp_path / "bin"
+    _write_scion_stub(bin_dir, tmp_path / "scion.log")
+    write_executable(
+        bin_dir / "gcloud",
+        '#!/usr/bin/env bash\nif [[ "$1" == "auth" ]]; then exit 1; fi\nexit 0\n',
+    )
+    env = dict(os.environ, PATH=f"{bin_dir}:{pathlib.Path(sys.executable).parent}:{os.environ['PATH']}")
+    env.pop("SCION_HUB_TOKEN", None)
+    env.pop("SCION_HUB_PROJECT_ID", None)
+
+    # 1. Unstamped REPLACE_HUB_PROJECT fails in preflight.
+    r_ph = subprocess.run(
+        [str(BOOTSTRAP_SH), "preflight", "--kit", str(kit_dir), "--hub", "http://127.0.0.1:18080", "--repo", str(repo)],
+        capture_output=True, text=True, env=env,
+    )
+    assert r_ph.returncode != 0
+    assert "placeholder image" in r_ph.stderr
+
+    # 2. With staged image override and --landing-zone, missing gcloud auth fails in preflight (P1-9).
+    lz_ok = tmp_path / "lz-p1-9.json"
+    lz_ok.write_text(
+        json.dumps({
+            "hub_project_id": {"value": "demo-hub"},
+            "sandbox_project_id": {"value": "demo-sbx"},
+            "sandbox_artifact_registry_url": {"value": "us-central1-docker.pkg.dev/demo-sbx/sbx"},
+            "sandbox_builder_sa_email": {"value": "sbx-b@demo-sbx.iam.gserviceaccount.com"},
+            "sandbox_staging_bucket": {"value": "gs://demo-sbx-staging"},
+        }),
+        encoding="utf-8",
+    )
+    r_auth = subprocess.run(
+        [
+            str(BOOTSTRAP_SH), "preflight",
+            "--kit", str(kit_dir),
+            "--hub", "http://127.0.0.1:18080",
+            "--landing-zone", str(lz_ok),
+            "--repo", str(repo),
+            "--harness-image-antigravity", base_img,
+        ],
+        capture_output=True, text=True, env=env,
+    )
+    assert r_auth.returncode != 0
+    assert "gcloud authentication is required" in r_auth.stderr
+
+    # 2b. Without --landing-zone, standalone preflight skips gcloud auth and prints a note instead (M2).
+    r_no_lz_pre = subprocess.run(
+        [
+            str(BOOTSTRAP_SH), "preflight",
+            "--kit", str(kit_dir),
+            "--hub", "http://127.0.0.1:18080",
+            "--repo", str(repo),
+            "--harness-image-antigravity", base_img,
+        ],
+        capture_output=True, text=True, env=env,
+    )
+    assert r_no_lz_pre.returncode == 0, r_no_lz_pre.stdout + r_no_lz_pre.stderr
+    assert "PREFLIGHT NOTE: --landing-zone outputs JSON not passed" in r_no_lz_pre.stdout
+
+    # 2c. Legacy single-factory monorepo root .scion without factory-owner still passes tokenless preflight (M1).
+    solo = tmp_path / "solo-mono"
+    _make_git_repo(solo)
+    (solo / ".factory").mkdir()
+    solo_cfg = {**_v2_profile(existing_hub=False), "slug": "solo", "monorepo": {"enabled": True, "subdir": "apps/app", "agent_prefix": "app"}}
+    (solo / ".factory" / "factory.yaml").write_text(yaml.safe_dump(solo_cfg, sort_keys=False), encoding="utf-8")
+    (solo / ".scion").mkdir()
+    (solo / ".scion" / "settings.yaml").write_text(
+        yaml.safe_dump({"schema_version": "1", "hub": {"linked": True, "endpoint": "http://127.0.0.1:18080", "project_id": "d4e5f6a1-4444-4444-8444-d4e5f6a1b2c3"}}),
+        encoding="utf-8",
+    )
+    r_solo = subprocess.run(
+        [
+            str(BOOTSTRAP_SH), "preflight",
+            "--kit", str(kit_dir),
+            "--hub", "http://127.0.0.1:18080",
+            "--repo", str(solo),
+            "--harness-image-antigravity", base_img,
+        ],
+        capture_output=True, text=True, env=env,
+    )
+    assert r_solo.returncode == 0, r_solo.stdout + r_solo.stderr
+
+    # 3. Monorepo tokenless root .scion conflict fails in preflight before apply mutates anything.
+    mono = tmp_path / "mono"
+    _make_git_repo(mono)
+    (mono / ".factory" / "pay").mkdir(parents=True)
+    (mono / ".factory" / "web").mkdir(parents=True)
+    pay_cfg = {**_v2_profile(existing_hub=False), "slug": "mono-pay", "monorepo": {"enabled": True, "subdir": "services/pay", "agent_prefix": "pay"}}
+    web_cfg = {**_v2_profile(existing_hub=False), "slug": "mono-web", "monorepo": {"enabled": True, "subdir": "apps/web", "agent_prefix": "web"}}
+    (mono / ".factory" / "pay" / "factory.yaml").write_text(yaml.safe_dump(pay_cfg, sort_keys=False), encoding="utf-8")
+    (mono / ".factory" / "web" / "factory.yaml").write_text(yaml.safe_dump(web_cfg, sort_keys=False), encoding="utf-8")
+    (mono / ".scion").mkdir()
+    (mono / ".scion" / "settings.yaml").write_text(
+        yaml.safe_dump({"schema_version": "1", "hub": {"linked": True, "endpoint": "http://127.0.0.1:18080", "project_id": "d4e5f6a1-4444-4444-8444-d4e5f6a1b2c3"}}),
+        encoding="utf-8",
+    )
+    (mono / ".scion" / "factory-owner").write_text("mono-pay-pay\n", encoding="utf-8")
+    r_mono = subprocess.run(
+        [
+            str(BOOTSTRAP_SH), "preflight",
+            "--kit", str(kit_dir),
+            "--hub", "http://127.0.0.1:18080",
+            "--repo", str(mono),
+            "--config", ".factory/web/factory.yaml",
+            "--harness-image-antigravity", base_img,
+        ],
+        capture_output=True, text=True, env=env,
+    )
+    assert r_mono.returncode != 0
+    assert "SCION_HUB_TOKEN is unset" in r_mono.stderr
+
+
+@pytest.mark.regression("DOGFOOD-P1-11")
+def test_p1_11_refuses_skipping_customer_image_build_without_custom_non_base_override(tmp_path: pathlib.Path) -> None:
+    """Locks P1-11: --skip-customer-image-build fails closed without a custom non-base --harness-image-antigravity."""
+    kit_dir = tmp_path / "kit"
+    _write_minimal_kit(kit_dir)
+    base_img = f"us-central1-docker.pkg.dev/demo-hub/factory-images/generic-antigravity@sha256:{'a' * 64}"
+    custom_img = f"us-central1-docker.pkg.dev/demo-sbx/sandbox-images/demo-antigravity@sha256:{'c' * 64}"
+    manifest = json.loads((kit_dir / "manifest.json").read_text(encoding="utf-8"))
+    manifest["images"] = {"generic-antigravity-runtime": base_img}
+    (kit_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+    repo = tmp_path / "repo"
+    _make_git_repo(repo)
+    (repo / ".factory").mkdir(parents=True)
+    (repo / ".factory" / "Dockerfile.customer").write_text(
+        f"ARG BASE_IMAGE={base_img}\nFROM ${{BASE_IMAGE}}\nUSER scion\nRUN jq --version\n",
+        encoding="utf-8",
+    )
+    cfg = {
+        **_v2_profile(existing_hub=False),
+        "toolchain": {"dockerfile": ".factory/Dockerfile.customer", "verify_binaries": ["jq --version"]},
+    }
+    (repo / ".factory" / "factory.yaml").write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
+
+    bin_dir = tmp_path / "bin"
+    _write_scion_stub(bin_dir, tmp_path / "scion.log")
+    env = dict(os.environ, PATH=f"{bin_dir}:{pathlib.Path(sys.executable).parent}:{os.environ['PATH']}")
+    env.pop("SCION_HUB_TOKEN", None)
+    env.pop("SCION_HUB_PROJECT_ID", None)
+
+    # 1. --skip-customer-image-build with no --harness-image-antigravity -> fails closed.
+    r_empty = subprocess.run(
+        [
+            str(BOOTSTRAP_SH), "apply",
+            "--kit", str(kit_dir),
+            "--hub", "http://127.0.0.1:18080",
+            "--repo", str(repo),
+            "--skip-customer-image-build",
+            "--allow-unpushed-factory",
+            "--no-start-coordinator",
+        ],
+        capture_output=True, text=True, env=env,
+    )
+    assert r_empty.returncode != 0
+    assert "P1-11" in r_empty.stderr
+
+    # 2. --skip-customer-image-build passing the pack BASE image -> still fails closed.
+    r_base = subprocess.run(
+        [
+            str(BOOTSTRAP_SH), "apply",
+            "--kit", str(kit_dir),
+            "--hub", "http://127.0.0.1:18080",
+            "--repo", str(repo),
+            "--skip-customer-image-build",
+            "--harness-image-antigravity", base_img,
+            "--allow-unpushed-factory",
+            "--no-start-coordinator",
+        ],
+        capture_output=True, text=True, env=env,
+    )
+    assert r_base.returncode != 0
+    assert "P1-11" in r_base.stderr
+
+    # 2b. Same base digest under a different registry path also fails closed (L6 digest comparison).
+    same_digest_other_path = f"us-central1-docker.pkg.dev/demo-sbx/sandbox-images/aliased@sha256:{'a' * 64}"
+    r_alias = subprocess.run(
+        [
+            str(BOOTSTRAP_SH), "apply",
+            "--kit", str(kit_dir),
+            "--hub", "http://127.0.0.1:18080",
+            "--repo", str(repo),
+            "--skip-customer-image-build",
+            "--harness-image-antigravity", same_digest_other_path,
+            "--allow-unpushed-factory",
+            "--no-start-coordinator",
+        ],
+        capture_output=True, text=True, env=env,
+    )
+    assert r_alias.returncode != 0
+    assert "P1-11" in r_alias.stderr
+
+    # 3. --skip-customer-image-build with a distinct custom digest -> succeeds.
+    r_custom = subprocess.run(
+        [
+            str(BOOTSTRAP_SH), "apply",
+            "--kit", str(kit_dir),
+            "--hub", "http://127.0.0.1:18080",
+            "--repo", str(repo),
+            "--skip-customer-image-build",
+            "--harness-image-antigravity", custom_img,
+            "--allow-unpushed-factory",
+            "--no-start-coordinator",
+        ],
+        capture_output=True, text=True, env=env,
+    )
+    assert r_custom.returncode == 0, r_custom.stdout + r_custom.stderr
+    assert "SKIP customer image build" in r_custom.stdout
+
+
+@pytest.mark.regression("DOGFOOD-P1-13")
+def test_p1_13_dockerless_settings_yaml_sets_linked_true_and_pat_warning_uses_stdin(tmp_path: pathlib.Path) -> None:
+    """Locks P1-13: .scion/settings.yaml sets hub.linked=true (no deprecated hub.enabled) and PAT fallback pipes stdin."""
+    cust_sh = REPO_ROOT / "deploy" / "03-hub-bootstrap" / "lib" / "customer_image.sh"
+    proj_uuid = "e5f6a1b2-5555-4555-8555-e5f6a1b2c3d4"
+
+    class _Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            if self.path.startswith("/api/v1/projects/"):
+                payload: Any = {"id": proj_uuid, "githubAppStatus": ""}
+            elif self.path.startswith("/api/v1/projects"):
+                payload = []
+            elif self.path.startswith("/api/v1/runtime-brokers"):
+                payload = [{"id": "brk-1", "colocated": True}]
+            elif self.path.startswith("/api/v1/secrets"):
+                payload = {"secrets": []}
+            else:
+                payload = {}
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps(payload).encode())
+
+        def do_POST(self) -> None:
+            self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            self.send_response(201)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps({"id": proj_uuid}).encode())
+
+        def log_message(self, *_: Any) -> None:
+            return
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    try:
+        port = srv.server_address[1]
+        repo = tmp_path / "linked-repo"
+        _make_git_repo(repo)
+        env = dict(os.environ, SCION_HUB_TOKEN="tok-p1-13")
+        env.pop("SCION_HUB_PROJECT_ID", None)
+        cfg_json = json.dumps({"slug": "linked-repo", "monorepo": {"enabled": False}})
+        r_link = _run_bash(
+            f'HUB_URL="http://127.0.0.1:{port}" TARGET_REPO="{repo}" PROJECT_SLUG="" '
+            f'SIBLING_ROOT_SETTINGS_IGNORED="false" PROJ_FLAGS=() ensure_remote_hub_project \'{cfg_json}\'',
+            env=env,
+        )
+        assert r_link.returncode == 0, r_link.stdout + r_link.stderr
+        settings = yaml.safe_load((repo / ".scion" / "settings.yaml").read_text(encoding="utf-8"))
+        assert settings["hub"]["linked"] is True
+        assert "enabled" not in settings["hub"]
+        assert settings["hub"]["project_id"] == proj_uuid
+
+        r_warn = _run_bash(
+            f'source "{cust_sh}"\n'
+            f'HUB_URL="http://127.0.0.1:{port}" warn_github_token_injection_mode "{proj_uuid}"',
+            env=env,
+        )
+        assert r_warn.returncode == 0
+        assert f'gh auth token | scion hub secret set --project="{proj_uuid}" GITHUB_TOKEN -' in r_warn.stderr
+        assert f'scion hub secret update --project="{proj_uuid}" GITHUB_TOKEN --injection-mode always' in r_warn.stderr
+        assert '"$(gh auth token)"' not in r_warn.stderr
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+

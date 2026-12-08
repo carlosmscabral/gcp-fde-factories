@@ -195,11 +195,12 @@ scion use --hub fde-hub
 # Em estacoes sem Docker local (ex.: Cloudtop), exporte SCION_HUB_TOKEN no passo 5:
 #   o proprio `bootstrap-hub-project.sh apply --repo ...` cria e vincula o projeto remoto via API!
 
-# 4. Para repos privados no GitHub, grave GITHUB_TOKEN e GH_TOKEN com injectionMode=always (no Scion v0.4 o default e as_needed)
-scion hub secret set --project GITHUB_TOKEN "$(gh auth token)" --hub http://127.0.0.1:8080
-scion hub secret update --project GITHUB_TOKEN --injection-mode always --hub http://127.0.0.1:8080
-scion hub secret set --project GH_TOKEN "$(gh auth token)" --hub http://127.0.0.1:8080
-scion hub secret update --project GH_TOKEN --injection-mode always --hub http://127.0.0.1:8080
+# 4. Para repos privados no GitHub, grave GITHUB_TOKEN e GH_TOKEN via stdin (sem expor o segredo em argv) com injectionMode=always (no Scion v0.4 o default e as_needed)
+#    Substitua <PROJECT_ID_OU_SLUG> pelo UUID ou slug do projeto no Hub (ou use --project sem valor quando .scion/settings.yaml estiver vinculado).
+gh auth token | scion hub secret set --project="<PROJECT_ID_OU_SLUG>" GITHUB_TOKEN - --hub http://127.0.0.1:8080
+scion hub secret update --project="<PROJECT_ID_OU_SLUG>" GITHUB_TOKEN --injection-mode always --hub http://127.0.0.1:8080
+gh auth token | scion hub secret set --project="<PROJECT_ID_OU_SLUG>" GH_TOKEN - --hub http://127.0.0.1:8080
+scion hub secret update --project="<PROJECT_ID_OU_SLUG>" GH_TOKEN --injection-mode always --hub http://127.0.0.1:8080
 
 # 5. Exporte SCION_HUB_TOKEN sem gravar no historico do shell (use apenas sobre https:// ou tunel loopback 127.0.0.1)
 #    O Stage 03 envia o bearer token via arquivo temporario 0600 (`curl -K`), nunca na linha de comando.
