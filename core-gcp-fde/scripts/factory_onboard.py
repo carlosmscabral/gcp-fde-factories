@@ -87,6 +87,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=None,
         help="Explicit .factory/[<prefix>/]factory.yaml path for --drift or Day-2 --emit-draft seeding.",
     )
+    p_scan.add_argument(
+        "--subdir",
+        default="",
+        help="Optional monorepo subdirectory (maps 1:1 to monorepo.subdir) to scope stack, command, version, and CI workflow detection.",
+    )
     p_scan.add_argument("--drift", action="store_true")
     p_scan.add_argument("--summary", action="store_true", help="Print Markdown Brownfield Discovery Sanity Check instead of raw JSON.")
     p_scan.add_argument("--json", action="store_true", help="Emit JSON output (default behavior).")
@@ -254,9 +259,14 @@ def main(argv: list[str] | None = None) -> int:
             effective_pack = args.pack or (str(seed_cfg.get("pack") or "") if seed_cfg else None) or None
             existing_preset = str(((seed_cfg or {}).get("roster") or {}).get("preset") or "")
             effective_scan_preset = args.roster_preset or (existing_preset if existing_preset in ("lean", "full") else "lean")
+            effective_subdir = (args.subdir or "").strip()
+            if not effective_subdir and isinstance(seed_cfg, dict):
+                seed_mono = seed_cfg.get("monorepo") if isinstance(seed_cfg.get("monorepo"), dict) else {}
+                if seed_mono.get("enabled") and str(seed_mono.get("subdir") or "").strip():
+                    effective_subdir = str(seed_mono["subdir"]).strip()
             tc_manifest = _resolve_toolchain_manifest(args.toolchain_manifest, effective_pack)
             payload = (
-                detect_repo_drift(args.repo, tc_manifest, config_path=args.config)
+                detect_repo_drift(args.repo, tc_manifest, config_path=args.config, subdir=effective_subdir)
                 if args.drift
                 else scan_repository_facts(
                     args.repo,
@@ -264,6 +274,7 @@ def main(argv: list[str] | None = None) -> int:
                     pack=effective_pack,
                     track=args.track,
                     roster_preset=effective_scan_preset,
+                    subdir=effective_subdir,
                 )
             )
             if args.emit_draft and not args.drift:

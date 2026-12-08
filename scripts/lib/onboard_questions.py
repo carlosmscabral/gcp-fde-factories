@@ -357,9 +357,14 @@ def build_draft_profile(
     commands = scan_facts.get("commands") or {
         "build": "",
         "lint": "echo 'configure lint command'",
-        "test": "pytest -q",
+        "test": "",
         "e2e": "",
     }
+    detected_stacks = [str(s) for s in (scan_facts.get("stacks") or [])]
+    # Never inject pytest -q on non-Python stacks (Go, Node, Java, Rust) when no test command was detected (P1-10).
+    default_l1_offline = str(commands.get("test") or "")
+    if not default_l1_offline and ("python" in detected_stacks or (not detected_stacks and chosen_pack in ("adk", "gecx"))):
+        default_l1_offline = "pytest -q"
 
     verify_bins = _derive_recipe_verify_commands(list(scan_facts.get("missing_binaries") or []))
     tester_verify_bins = _derive_recipe_verify_commands(list(scan_facts.get("heavy_test_binaries") or []))
@@ -399,7 +404,7 @@ def build_draft_profile(
         "decisions": [],
         "glossary": [],
         "evaluation_pyramid": {
-            "l1_offline": str(commands.get("test") or "pytest -q"),
+            "l1_offline": default_l1_offline,
             **({} if deploy_target == "none" else {"l2_sandbox": l2_default}),
         },
         "not_verifiable_in_sandbox": [],
@@ -426,12 +431,12 @@ def build_draft_profile(
         "waves": [],
         "intake": _default_intake_from_scan(scan_facts),
     }
-    if monorepo_info.get("detected"):
+    if monorepo_info.get("detected") or monorepo_info.get("subdir"):
         # Leave agent_prefix empty so PO chooses a unique subproject prefix instead of colliding on pack_prefix (H3).
         draft["monorepo"] = {
             "enabled": True,
             "tool": str(monorepo_info.get("tool") or "custom"),
-            "subdir": "",
+            "subdir": str(monorepo_info.get("subdir") or ""),
             "agent_prefix": "",
         }
     return draft

@@ -159,6 +159,11 @@ def check_v2_readiness(profile: dict[str, Any], schema_path: pathlib.Path) -> di
     """Validates a Wave 2 factory.yaml mapping against factory.schema.json and semantic rules (M7)."""
     # Strip ephemeral in-draft seed provenance before strict additionalProperties=false schema validation (N-1).
     clean_profile = {k: v for k, v in profile.items() if k != "x_seeded_from"}
+    # Derive evaluation_pyramid.l1_offline from commands.test when l1_offline stays empty on non-Python drafts (P1-10).
+    cmds_raw = clean_profile.get("commands") if isinstance(clean_profile.get("commands"), dict) else {}
+    ep_raw = clean_profile.get("evaluation_pyramid") if isinstance(clean_profile.get("evaluation_pyramid"), dict) else None
+    if ep_raw is not None and not str(ep_raw.get("l1_offline") or "").strip() and str(cmds_raw.get("test") or "").strip():
+        clean_profile["evaluation_pyramid"] = {**ep_raw, "l1_offline": str(cmds_raw["test"]).strip()}
     issues = validate_against_schema(clean_profile, schema_path)
     warnings: list[str] = []
     # Return early on structural schema errors so malformed types never trigger AttributeError (M7).
@@ -444,27 +449,39 @@ def validate_factory_repo(
 
     errors.extend(_check_monorepo_sibling_collisions(repo))
 
-    # Validate AGENTS.md size: hard-fail if our emitted block > 2 KB or total > 6 KB without large pre-existing prose (M7).
+    # Validate AGENTS.md size: hard-fail only when an individual factory block exceeds 2 KB.
+    # Report customer-owned prose exceeding the 6 KB target as a warning rather than an error (M7, P1-4).
     agents_path = repo / "AGENTS.md"
     if not agents_path.is_file():
         errors.append("Missing AGENTS.md in repository root.")
     else:
         agents_bytes = agents_path.read_bytes()
         agents_text = agents_bytes.decode("utf-8", errors="ignore")
-        blocks = FACTORY_BLOCK_RE.findall(agents_text)
-        factory_bytes = sum(len(b.encode("utf-8")) for b in blocks)
+        # Fail closed on unbalanced or malformed gcp-fde-factory markers outside code spans so blocks cannot bypass the 2 KB cap (L3, R3).
+        prose_without_code = re.sub(r"```.*?```", "", agents_text, flags=re.DOTALL)
+        prose_without_code = re.sub(r"`[^`\n]+`", "", prose_without_code)
+        all_marker_tags = re.findall(r"<!--\s*gcp-fde-factory\b[^>]*-->", prose_without_code, re.IGNORECASE)
+        blocks = FACTORY_BLOCK_RE.findall(prose_without_code)
+        if len(all_marker_tags) != len(blocks) * 2:
+            errors.append(
+                f"Malformed or unbalanced gcp-fde-factory marker tags in AGENTS.md "
+                f"(found {len(all_marker_tags)} marker tag(s) for {len(blocks)} complete block(s))."
+            )
+        block_sizes = [len(b.encode("utf-8")) for b in blocks]
+        factory_total_bytes = sum(block_sizes)
+        max_block_bytes = max(block_sizes, default=0)
         customer_bytes = len(FACTORY_BLOCK_RE.sub("", agents_text).strip().encode("utf-8"))
-        if factory_bytes > FACTORY_BLOCK_MAX_BYTES:
-            errors.append(f"Emitted factory overlay in AGENTS.md is {factory_bytes} bytes (max {FACTORY_BLOCK_MAX_BYTES}).")
+        if max_block_bytes > FACTORY_BLOCK_MAX_BYTES:
+            errors.append(
+                f"Emitted factory overlay in AGENTS.md has a block of {max_block_bytes} bytes "
+                f"(max {FACTORY_BLOCK_MAX_BYTES} bytes per factory block)."
+            )
         elif len(agents_bytes) > AGENTS_MD_MAX_BYTES:
-            if customer_bytes > AGENTS_MD_MAX_BYTES:
-                warnings.append(
-                    f"Pre-existing customer AGENTS.md prose is {customer_bytes} bytes (above {AGENTS_MD_MAX_BYTES} B target). Consider trimming."
-                )
-            else:
-                errors.append(
-                    f"AGENTS.md is {len(agents_bytes)} bytes (exceeds anti-bloat budget of {AGENTS_MD_MAX_BYTES} bytes)."
-                )
+            warnings.append(
+                f"Pre-existing customer AGENTS.md prose ({customer_bytes} B) plus {factory_total_bytes} B across "
+                f"{len(blocks)} factory block(s) totals {len(agents_bytes)} B (above {AGENTS_MD_MAX_BYTES} B target). "
+                "Consider trimming customer prose."
+            )
         for cfg in configs:
             if cfg.is_file() and schema_ver == "2":
                 rel_cfg = cfg.relative_to(repo).as_posix()

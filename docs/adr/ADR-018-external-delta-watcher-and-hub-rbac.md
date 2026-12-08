@@ -1,7 +1,7 @@
 # ADR-018: External Delta Watcher and Least-Privilege Hub RBAC
 
 - **Status:** Accepted
-- **Date:** 2026-11-28 (Updated: 2026-12-07)
+- **Date:** 2026-11-28 (Updated: 2026-12-08)
 - **Invariants:** [INV-19](../INVARIANTS.md#inv-19-external-delta-watcher-least-privilege-and-anti-echo)
 
 ## Context
@@ -18,6 +18,7 @@ Exposing an ingress path from untrusted GitHub issue text to an autonomous Coord
    - Strip surrounding whitespace, reject embedded CR/LF in `GITHUB_TOKEN`, and pass error logs and HTTP `409`/`502` responses through `redact_secrets()` (`Q05-F2`).
 2. **Restrict Hub authorization to a 2-permission custom RBAC role:**
    - `deploy/03-hub-bootstrap/bootstrap-hub-project.sh` creates the Hub-side custom RBAC role `delta-watcher-messenger` with strictly two permissions: `agent.message` and `agent.read`.
+   - `deploy/03-hub-bootstrap/lib/hub_reconcile.sh` binds `delta-watcher-messenger` to a project strictly when `intake.enabled` is `true` and revokes any stale project binding via `DELETE /api/v1/admin/role-bindings/{id}` when `intake.enabled` is `false`.
    - `delta_watcher` authenticates to the Hub using its GCP Service Account OIDC bearer token and holds zero `agent.create`, `secret`, or `template` permissions.
 3. **Enforce atomic cursor locking, explicit opt-in, sanitization, and active-slot preservation:**
    - `scripts/delta-watcher/state_store.py` writes cursor state to GCS using `ifGenerationMatch` optimistic concurrency so overlapping ticks never emit duplicate wakes.

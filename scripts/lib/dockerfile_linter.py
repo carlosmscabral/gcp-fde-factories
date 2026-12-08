@@ -30,6 +30,20 @@ SAFE_SECRET_KEY_SUFFIXES = (
 )
 DOTENV_BASENAME_RE = re.compile(r"^\.env(?:\..+)?$", re.IGNORECASE)
 SAFE_DOTENV_SUFFIXES = (".example", ".sample", ".template", ".dist")
+MIN_TRIXIE_PLAYWRIGHT = (1, 55)
+SHELL_PREFIX_KW_RE = re.compile(r"^\s*(?:(?:if|then|elif|else|do|!)\s+)+", re.IGNORECASE)
+PLAYWRIGHT_PKG_INSTALL_RE = re.compile(
+    r"^\s*(?:(?:\S+=\S+\s+)*(?:(?:sudo|env)(?:\s+(?:-\S+|\S+=\S+))*\s+)*)*"
+    r"(?:(?:python3?(?:\.\d+)?\s+-m\s+)?(?:pip3?\s+install|pipx\s+install|uv\s+(?:pip\s+)?install|poetry\s+add)"
+    r"|(?:npm|pnpm|bun)(?:\s+(?:-g|--global|--prefix(?:\s+\S+|=\S+)|-C\s+\S+))*\s+(?:i|install|add|exec|dlx)"
+    r"|yarn(?:\s+global)?\s+(?:add|dlx)|(?:npx|bunx)(?:\s+--yes|\s+-y)?)\b",
+    re.IGNORECASE,
+)
+PLAYWRIGHT_ECHO_RE = re.compile(r"^\s*(?:echo|printf)\b", re.IGNORECASE)
+PLAYWRIGHT_BARE_PACKAGES = frozenset({"playwright", "@playwright/test", "playwright-core"})
+PLAYWRIGHT_NPM_SPEC_RE = re.compile(r"^(@playwright/test|playwright-core|playwright)@(.+)$", re.IGNORECASE)
+PLAYWRIGHT_PY_SPEC_RE = re.compile(r"^playwright(?:\[[^\]]+\])?\s*([<>=!~].+)$", re.IGNORECASE)
+PLAYWRIGHT_VER_PAIR_RE = re.compile(r"([<>=!~^]*)\s*(\d+)(?:\.(\d+))?(?:\.(\d+))?")
 
 
 def _parse_dockerfile_instructions(text: str) -> list[tuple[str, str]]:
@@ -152,6 +166,141 @@ def _check_copy_dotenv(body: str) -> tuple[bool, str | None]:
     return False, copy_from
 
 
+def _is_trixie_safe_npm_spec(spec: str) -> bool:
+    """Returns True only when an npm Playwright version spec constrains versions to >= 1.55 (M6)."""
+    clean = spec.strip()
+    if not clean or clean.lower() in ("latest", "next", "canary", "beta", "*"):
+        return False
+    # Reject ranges with upper bounds below 1.55 or loose major-only specs like @1 or @1.x.
+    matches = list(PLAYWRIGHT_VER_PAIR_RE.finditer(clean))
+    if not matches:
+        return False
+    has_safe_lower = False
+    for m in matches:
+        op, maj_s, min_s = m.group(1), m.group(2), m.group(3)
+        if min_s is None:
+            return False
+        ver = (int(maj_s), int(min_s))
+        if op in ("<", "<="):
+            if ver <= MIN_TRIXIE_PLAYWRIGHT:
+                return False
+        elif ver < MIN_TRIXIE_PLAYWRIGHT:
+            return False
+        else:
+            has_safe_lower = True
+    return has_safe_lower
+
+
+def _is_trixie_safe_py_spec(spec: str) -> bool:
+    """Returns True only when a Python Playwright specifier pins or lower-bounds >= 1.55 (M6)."""
+    clauses = [c.strip() for c in spec.split(",") if c.strip()]
+    if not clauses:
+        return False
+    has_safe_lower = False
+    for clause in clauses:
+        m = re.match(r"^(==|~=|>=|<=|<|!=)\s*(\d+)(?:\.(\d+))?(?:\.(\d+))?", clause)
+        if not m:
+            return False
+        op, maj_s, min_s = m.group(1), m.group(2), m.group(3)
+        if min_s is None:
+            return False
+        ver = (int(maj_s), int(min_s))
+        if op in ("==", "~=", ">="):
+            if ver < MIN_TRIXIE_PLAYWRIGHT:
+                return False
+            has_safe_lower = True
+        elif op in ("<", "<="):
+            if ver <= MIN_TRIXIE_PLAYWRIGHT:
+                return False
+        elif op == "!=":
+            continue
+    return has_safe_lower
+
+
+def _tokenize_run_subcommands(body: str) -> list[tuple[str, list[str]]]:
+    """Splits a RUN body (shell or JSON exec form) into (clean_subcmd, tokens) pairs (R1)."""
+    stripped = body.strip()
+    if stripped.startswith("["):
+        try:
+            arr = json.loads(stripped)
+            if isinstance(arr, list) and arr and all(isinstance(x, str) for x in arr):
+                joined = " ".join(arr)
+                return [(joined, [str(x) for x in arr])]
+        except json.JSONDecodeError:
+            pass
+    out: list[tuple[str, list[str]]] = []
+    for raw_sub in re.split(r"(?:&&|\|\||;|\n)", body):
+        clean_sub = SHELL_PREFIX_KW_RE.sub("", raw_sub).strip()
+        if not clean_sub or clean_sub.lower() in ("fi", "done"):
+            continue
+        try:
+            toks = shlex.split(clean_sub)
+        except ValueError:
+            toks = clean_sub.split()
+        if toks:
+            out.append((clean_sub, toks))
+    return out
+
+
+def _check_playwright_trixie_compat(body: str) -> list[str]:
+    """Detects unpinned or < 1.55 Playwright package installs that break on Debian 13 Trixie base images (P1-12, M6, R1)."""
+    issues: list[str] = []
+    seen: set[str] = set()
+
+    def _add(msg: str) -> None:
+        if msg not in seen:
+            seen.add(msg)
+            issues.append(msg)
+
+    for clean_sub, tokens in _tokenize_run_subcommands(body):
+        if PLAYWRIGHT_ECHO_RE.search(clean_sub):
+            continue
+        is_install_cmd = bool(PLAYWRIGHT_PKG_INSTALL_RE.search(clean_sub))
+        is_runner_exec = any(tok.lower() in ("npx", "bunx", "dlx", "exec") for tok in tokens[:5])
+        idx = 0
+        while idx < len(tokens):
+            tok = tokens[idx].strip()
+            low = tok.lower()
+            idx += 1
+            if low in PLAYWRIGHT_BARE_PACKAGES:
+                # Join split pip operator tokens such as `pip install playwright == 1.50.1` regardless of verb.
+                if idx < len(tokens) and tokens[idx].strip().startswith(("==", "~=", ">=", "<=", "<", "!=")):
+                    spec = tokens[idx].strip()
+                    idx += 1
+                    if spec in ("==", "~=", ">=", "<=", "<", "!=") and idx < len(tokens):
+                        spec = spec + tokens[idx].strip()
+                        idx += 1
+                    if not _is_trixie_safe_py_spec(spec):
+                        _add(
+                            f"Detected Playwright '{tok} {spec}' in RUN. Debian 13 (Trixie) base images lack ttf-unifont "
+                            "and fail Cloud Build below 1.55. Pin >= 1.55 (catalog recipe uses 1.65.3)."
+                        )
+                    continue
+                # Flag unpinned bare package names only on install commands (allowing `npx playwright install` after pinned install).
+                if is_install_cmd and not (is_runner_exec and low == "playwright"):
+                    _add(
+                        f"Detected unpinned Playwright package '{tok}' in RUN install. Pin an explicit version >= 1.55 "
+                        "(catalog recipe uses 1.65.2 for Node or 1.65.3 for Python) for Debian 13 (Trixie) compatibility."
+                    )
+                continue
+            npm_m = PLAYWRIGHT_NPM_SPEC_RE.match(tok)
+            if npm_m:
+                if not _is_trixie_safe_npm_spec(npm_m.group(2)):
+                    _add(
+                        f"Detected Playwright '{tok}' in RUN. Debian 13 (Trixie) base images lack ttf-unifont "
+                        "and fail Cloud Build below 1.55. Pin an explicit version >= 1.55 (catalog recipe uses 1.65.2)."
+                    )
+                continue
+            py_m = PLAYWRIGHT_PY_SPEC_RE.match(tok)
+            if py_m:
+                if not _is_trixie_safe_py_spec(py_m.group(1)):
+                    _add(
+                        f"Detected Playwright '{tok}' in RUN. Debian 13 (Trixie) base images lack ttf-unifont "
+                        "and fail Cloud Build below 1.55. Pin an explicit version >= 1.55 (catalog recipe uses 1.65.3)."
+                    )
+    return issues
+
+
 def validate_customer_dockerfile(
     dockerfile_path: pathlib.Path,
     *,
@@ -233,6 +382,13 @@ def validate_customer_dockerfile(
                 "severity": "high",
                 "message": f"Detected shell-pipe installer in RUN '{body.splitlines()[0][:100]}'. Prefer pinned package manager installs.",
             })
+        if instr == "RUN":
+            for pw_msg in _check_playwright_trixie_compat(body):
+                advisory_findings.append({
+                    "code": "PLAYWRIGHT_VERSION_INCOMPATIBLE_TRIXIE",
+                    "severity": "high",
+                    "message": pw_msg,
+                })
         if instr in ("ENV", "ARG") and _check_secret_leak(body):
             advisory_findings.append({
                 "code": "BAKED_SECRET_DETECTED",

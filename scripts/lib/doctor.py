@@ -21,8 +21,9 @@ from scripts.lib.doctor_delta import compute_shared_hub_delta
 from scripts.lib.doctor_gcp import HttpGetFn, HttpPostFn, RunFn, check_post_hub_readiness, check_pre_hub_readiness, lz_val, make_check
 from scripts.lib.doctor_hub_budgets import check_hub_token_budgets_readiness
 from scripts.lib.doctor_probes import is_remote_hub_local_docker_only_fail
-from scripts.lib.io_utils import load_json, load_yaml
+from scripts.lib.io_utils import assert_read_path_inside_repo, load_json, load_yaml
 from scripts.lib.lock_verifier import verify_skills_lock
+from scripts.lib.onboard_factory_v2 import resolve_factory_dir_rel
 from scripts.lib.onboard_validator import discover_factory_configs, validate_factory_repo
 from scripts.lib.prereqs_generator import generate_prereqs_plan
 from scripts.lib.sanitizer import scan_repository
@@ -159,10 +160,6 @@ def run_doctor(
         san_errs = scan_repository(repo_root)
         checks.append(make_check("clean_room_sanitizer", "pass" if not san_errs else "fail", "0 clean-room violations." if not san_errs else f"{len(san_errs)} violation(s) detected."))
 
-    if target_repo is not None:
-        rep = validate_factory_repo(target_repo, schemas_dir=repo_root / "schemas")
-        checks.append(make_check("target_repo_factory_config", "pass" if rep["ok"] else "fail", f"Validated {target_repo} factory config." if rep["ok"] else "; ".join(rep.get("errors", [])[:3])))
-
     profile, eff_prof_path, prof_errs = _load_profile_safely(profile_path, target_repo, config_name)
     checks.extend(prof_errs)
 
@@ -181,6 +178,31 @@ def run_doctor(
     eff_sbx = sandbox_project or (gcp_project if (gcp_project and not hub_project) else "")
     has_projects = bool(eff_hub or eff_inf or eff_sbx)
     resolved_mode = _resolve_mode(mode, existing_hub=existing_hub, profile=profile, landing_zone=landing_zone, has_projects=has_projects)
+
+    # In delta mode with an explicit draft --profile, skip target_repo_factory_config before emit (P1-3, L7).
+    if target_repo is not None:
+        if resolved_mode == "delta" and profile_path is not None and isinstance(profile, dict):
+            expected_rel = f"{resolve_factory_dir_rel(profile)}/factory.yaml"
+            try:
+                expected_cfg = assert_read_path_inside_repo(target_repo.resolve(), target_repo.resolve() / expected_rel)
+            except ValueError as exc:
+                checks.append(make_check("target_repo_factory_config", "fail", f"Unsafe target factory config path '{expected_rel}': {exc}"))
+                expected_cfg = None
+            if expected_cfg is not None:
+                if not expected_cfg.is_file():
+                    checks.append(
+                        make_check(
+                            "target_repo_factory_config",
+                            "skip",
+                            f"Pre-emit delta check: {expected_rel} does not exist yet in {target_repo}.",
+                        )
+                    )
+                else:
+                    rep = validate_factory_repo(target_repo, config_path=expected_cfg, schemas_dir=repo_root / "schemas")
+                    checks.append(make_check("target_repo_factory_config", "pass" if rep["ok"] else "fail", f"Validated {target_repo} factory config." if rep["ok"] else "; ".join(rep.get("errors", [])[:3])))
+        else:
+            rep = validate_factory_repo(target_repo, schemas_dir=repo_root / "schemas")
+            checks.append(make_check("target_repo_factory_config", "pass" if rep["ok"] else "fail", f"Validated {target_repo} factory config." if rep["ok"] else "; ".join(rep.get("errors", [])[:3])))
 
     skip_native = resolved_mode in ("pre-hub", "post-hub", "delta") and not hub_url
     scion_checks, native_doctor = _check_scion_cli(repo_root, scion_bin, hub_url, run_fn, skip_native_doctor=skip_native)

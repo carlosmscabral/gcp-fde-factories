@@ -46,32 +46,85 @@ print_delta_watcher_alignment() {
 
 ensure_delta_watcher_hub_rbac() {
   # Pre-registers the External Delta Watcher SA as a Hub user and grants a 2-permission project role
-  # (agent.message and agent.read only) so Cloud Run OIDC wakes succeed without Hub admin rights (HC13-F7).
-  local proj_id="$1"
-  [[ -n "$proj_id" && -n "${SCION_HUB_TOKEN:-}" && -n "$LANDING_ZONE_JSON" && -f "$LANDING_ZONE_JSON" ]] || return 0
+  # (agent.message and agent.read only) strictly when intake.enabled=true, revoking all stale bindings on opt-out (HC13-F7, P1-7, M5).
+  local proj_id="$1" intake_enabled="${2:-false}"
+  if [[ -z "$proj_id" || -z "${SCION_HUB_TOKEN:-}" || -z "$LANDING_ZONE_JSON" || ! -f "$LANDING_ZONE_JSON" ]]; then
+    if [[ "$intake_enabled" != "true" && -n "$proj_id" ]]; then
+      echo "NOTE: intake.enabled=false on project ${proj_id}. Pass --landing-zone and SCION_HUB_TOKEN if revoking any prior Delta Watcher RBAC bindings."
+    fi
+    return 0
+  fi
   validate_uuid_or_fail "$proj_id" "ensure_delta_watcher_hub_rbac" || return 0
   local dw_sa
   dw_sa="$(jq -r '.delta_watcher_sa_email.value // empty' "$LANDING_ZONE_JSON")"
   [[ -n "$dw_sa" ]] || return 0
 
-  # Provision user idempotently or look up an already-federated user record by email (L1: zero argv token).
-  local dw_uid="" users_json=""
+  # Lookup existing user and role records without creating new Hub entries when intake is disabled (P1-7, M5).
+  local dw_uid="" users_json="" roles_json="" role_id="" lookup_ok="true"
   if hub_api_request "GET" "/api/v1/users" 2>/dev/null && [[ "$HUB_HTTP_STATUS" =~ ^2[0-9][0-9]$ ]]; then
     users_json="$HUB_HTTP_BODY"
+  else
+    lookup_ok="false"
   fi
   if [[ -n "$users_json" ]]; then
     dw_uid="$(jq -r --arg e "$dw_sa" '(.users // .items // [])[] | select(.email == $e) | .id' <<< "$users_json" | head -n 1 || true)"
   fi
+
+  if [[ "$intake_enabled" != "true" ]]; then
+    local revoke_failed="false"
+    if [[ "$lookup_ok" != "true" ]]; then
+      echo "WARNING: Could not query Hub /api/v1/users (HTTP ${HUB_HTTP_STATUS:-err}) to verify or revoke stale Delta Watcher RBAC bindings on project ${proj_id}." >&2
+      return 0
+    fi
+    if [[ -n "$dw_uid" ]]; then
+      if hub_api_request "GET" "/api/v1/admin/roles" 2>/dev/null && [[ "$HUB_HTTP_STATUS" =~ ^2[0-9][0-9]$ ]]; then
+        roles_json="$HUB_HTTP_BODY"
+      else
+        lookup_ok="false"
+        echo "WARNING: Could not query Hub /api/v1/admin/roles (HTTP ${HUB_HTTP_STATUS:-err}) to verify stale Delta Watcher RBAC bindings on project ${proj_id}." >&2
+      fi
+      if [[ -n "$roles_json" ]]; then
+        role_id="$(jq -r '(.roles // .items // [])[] | select(.name == "delta-watcher-messenger") | .id' <<< "$roles_json" | head -n 1 || true)"
+      fi
+      if [[ -n "$role_id" ]]; then
+        local off_bindings="" off_bind_ids="" off_bind_id=""
+        if hub_api_request "GET" "/api/v1/admin/role-bindings?principalType=user&principalId=${dw_uid}" 2>/dev/null && [[ "$HUB_HTTP_STATUS" =~ ^2[0-9][0-9]$ ]]; then
+          off_bindings="$HUB_HTTP_BODY"
+        else
+          lookup_ok="false"
+          echo "WARNING: Could not query Hub /api/v1/admin/role-bindings (HTTP ${HUB_HTTP_STATUS:-err}) to verify stale Delta Watcher RBAC bindings on project ${proj_id}." >&2
+        fi
+        if [[ -n "$off_bindings" ]]; then
+          off_bind_ids="$(jq -r --arg rid "$role_id" --arg pid "$proj_id" \
+            '(.bindings // .items // [])[] | select(.roleDefinitionId == $rid and .scopeType == "project" and .scopeId == $pid) | .id' \
+            <<< "$off_bindings" || true)"
+        fi
+        while IFS= read -r off_bind_id; do
+          [[ -n "$off_bind_id" ]] || continue
+          if hub_api_request "DELETE" "/api/v1/admin/role-bindings/${off_bind_id}" 2>/dev/null && [[ "$HUB_HTTP_STATUS" =~ ^(2[0-9][0-9]|404)$ ]]; then
+            echo "REVOKED STALE DELTA WATCHER RBAC: ${dw_sa} -> delta-watcher-messenger on project ${proj_id} (${off_bind_id})"
+          else
+            revoke_failed="true"
+            echo "WARNING: Failed to revoke stale Delta Watcher RBAC binding '${off_bind_id}' on project ${proj_id} (HTTP ${HUB_HTTP_STATUS:-err})." >&2
+          fi
+        done <<< "$off_bind_ids"
+      fi
+    fi
+    if [[ "$lookup_ok" == "true" && "$revoke_failed" == "false" ]]; then
+      echo "SKIP DELTA WATCHER RBAC: intake.enabled=false (least privilege preserved for project ${proj_id})."
+    fi
+    return 0
+  fi
+
   if [[ -z "$dw_uid" ]]; then
     dw_uid="$(scion hub users provision "$dw_sa" --display-name "External Delta Watcher" --json --hub "$HUB_URL" 2>/dev/null | jq -r '.id // .user.id // empty' || true)"
   fi
   if [[ -z "$dw_uid" ]]; then
-    echo "WARNING: Could not provision Delta Watcher user '${dw_sa}' on Hub; skipping role binding." >&2
+    echo "WARNING: Could not provision Delta Watcher user '${dw_sa}' on Hub. Skipping role binding." >&2
     return 0
   fi
 
   # Ensure the custom 2-permission project role exists (agent.message + agent.read only).
-  local roles_json="" role_id=""
   if hub_api_request "GET" "/api/v1/admin/roles" 2>/dev/null && [[ "$HUB_HTTP_STATUS" =~ ^2[0-9][0-9]$ ]]; then
     roles_json="$HUB_HTTP_BODY"
   fi
@@ -84,7 +137,7 @@ ensure_delta_watcher_hub_rbac() {
     fi
   fi
   if [[ -z "$role_id" ]]; then
-    echo "WARNING: Hub /api/v1/admin/roles unavailable; bind delta-watcher-messenger manually for '${dw_sa}'." >&2
+    echo "WARNING: Hub /api/v1/admin/roles unavailable. Bind delta-watcher-messenger manually for '${dw_sa}'." >&2
     return 0
   fi
 
@@ -276,6 +329,18 @@ ensure_coordinator_started() {
   if [[ "$coord_disabled" == "true" ]]; then
     echo "SKIP coordinator start: coordinator role is disabled in roster.disabled_roles."
     return 0
+  fi
+
+  # Defense in depth (P1-11): refuse starting the Coordinator on the pack base image when toolchain.dockerfile is declared.
+  local df_declared_coord pack_name_coord pack_base_coord
+  df_declared_coord="$(jq -r '.toolchain.dockerfile // ""' <<< "$repo_cfg")"
+  pack_name_coord="$(jq -re '.pack' "$KIT_DIR/manifest.json")"
+  pack_base_coord="$(jq -r --arg k "${pack_name_coord}-antigravity-runtime" '.images[$k] // empty' "$KIT_DIR/manifest.json")"
+  if [[ -n "$df_declared_coord" && "$coord_harness" == *"-antigravity-vertex" ]]; then
+    if ! is_valid_custom_antigravity_image "$HARNESS_IMAGE_ANTIGRAVITY" "$pack_base_coord"; then
+      echo "APPLY FAILED: Refusing to start coordinator '${coord_name}' on pack base image when toolchain.dockerfile ('${df_declared_coord}') is declared (P1-11)." >&2
+      exit 1
+    fi
   fi
 
   # Never pass -w <monorepo.subdir> on coordinator start (C1): keep full repo mounted so

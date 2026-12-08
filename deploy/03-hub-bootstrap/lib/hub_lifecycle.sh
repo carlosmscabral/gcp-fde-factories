@@ -21,19 +21,44 @@ do_preflight() {
     fi
   fi
   scion hub status --hub "$HUB_URL"
-  if [[ "$ACTION" == "preflight" ]]; then
+  if [[ "$ACTION" == "preflight" || "$ACTION" == "apply" ]]; then
+    local pre_pack pre_cfg pre_existing_hub
+    pre_pack="$(jq -re '.pack' "$KIT_DIR/manifest.json")"
     if [[ -n "$TARGET_REPO" && ( -n "$CONFIG_PATH" || -f "$TARGET_REPO/.factory/factory.yaml" || -f "$TARGET_REPO/.factory/hub-project.yaml" ) ]]; then
-      local pre_pack pre_cfg pre_existing_hub
-      pre_pack="$(jq -re '.pack' "$KIT_DIR/manifest.json")"
       pre_cfg="$(parse_repo_cfg "$pre_pack")"
       pre_existing_hub="$(jq -r '(.existing_hub // false) | tostring' <<< "$pre_cfg")"
-      if [[ "$pre_existing_hub" == "true" ]]; then
-        check_never_suspend_experiment "check"
-      else
-        echo "PREFLIGHT NOTE: Dedicated Hub (existing_hub=false) enables lifecycle.never_suspend during Stage 03 apply."
+      if [[ "$ACTION" == "preflight" ]]; then
+        if [[ "$pre_existing_hub" == "true" ]]; then
+          check_never_suspend_experiment "check"
+        else
+          echo "PREFLIGHT NOTE: Dedicated Hub (existing_hub=false) enables lifecycle.never_suspend during Stage 03 apply."
+        fi
       fi
+      # Pre-mutation checks prevent partial Hub state when placeholders, gcloud auth, or monorepo .scion fail (P1-9, P1-11).
+      if [[ -L "${TARGET_REPO}/.scion" || -L "${TARGET_REPO}/.scion/settings.yaml" || -L "${TARGET_REPO}/.scion/project-id" || -L "${TARGET_REPO}/.scion/factory-owner" ]]; then
+        echo "PREFLIGHT FAILED: refusing symlinked ${TARGET_REPO}/.scion metadata path (INV-17)." >&2
+        exit 1
+      fi
+      if is_monorepo_factory_cfg "$pre_cfg" && [[ -f "${TARGET_REPO}/.scion/settings.yaml" || -f "${TARGET_REPO}/.scion/project-id" ]]; then
+        local pre_slug pre_pid
+        pre_slug="$(compute_target_project_slug "$pre_cfg")"
+        pre_pid="$(read_root_scion_project_id "$TARGET_REPO" || true)"
+        if [[ -z "${SCION_HUB_TOKEN:-}" ]] && ! root_scion_tokenless_owned "$TARGET_REPO" "$pre_slug" "$pre_pid"; then
+          if ! ( [[ -n "$PROJECT_SLUG" ]] && is_valid_uuid "$PROJECT_SLUG" ); then
+            echo "PREFLIGHT FAILED: Monorepo factory '${pre_slug}' detected root ${TARGET_REPO}/.scion (${pre_pid:-unknown}), but SCION_HUB_TOKEN is unset and ownership does not match (P1-9, P0-2)." >&2
+            echo "  Export SCION_HUB_TOKEN or pass --project <hub-project-uuid> explicitly before running apply." >&2
+            exit 1
+          fi
+        fi
+      fi
+      check_kit_harness_placeholders "$pre_cfg"
+      check_customer_image_prereqs "$pre_cfg" "$pre_pack"
     else
-      check_never_suspend_experiment "check"
+      if [[ "$ACTION" == "preflight" ]]; then
+        check_never_suspend_experiment "check"
+      fi
+      pre_cfg="$(parse_repo_cfg "$pre_pack")"
+      check_kit_harness_placeholders "$pre_cfg"
     fi
   fi
 }
@@ -237,9 +262,7 @@ do_apply() {
     if [[ -n "$mono_prefix" && "$mono_prefix" != "$pack_prefix" ]]; then
       hc_prefix="${hc_prefix}-${mono_prefix}"
     fi
-    if [[ -n "$TARGET_REPO" ]] && command -v git >/dev/null 2>&1 && git -C "$TARGET_REPO" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-      origin_url="$(git -C "$TARGET_REPO" remote get-url origin 2>/dev/null || true)"
-    fi
+    origin_url="$(read_raw_git_origin_url "$TARGET_REPO")"
     if [[ -n "$origin_url" ]]; then
       origin_hash="$(printf '%s' "$origin_url" | python3 -c 'import hashlib, sys; print(hashlib.sha256(sys.stdin.read().strip().encode()).hexdigest()[:6])')"
       hc_prefix="${hc_prefix}-${origin_hash}"
@@ -361,7 +384,8 @@ do_apply() {
       echo "SKIP template (disabled in roster): $tname"
       continue
     fi
-    scion templates sync "$tpl_dir" --name "$tname" "${PROJ_FLAGS[@]}" --hub "$HUB_URL"
+    # Sync explicitly into project scope so sibling factories on a shared Hub never overwrite global templates (P1-8).
+    scion templates sync "$tpl_dir" --name "$tname" --scope project "${PROJ_FLAGS[@]}" --hub "$HUB_URL"
   done
 
   # 4. Register and verify factory SAs idempotently (never register sandbox_janitor on the Hub).
@@ -458,8 +482,10 @@ do_apply() {
       done
     fi
     if [[ -n "$proj_id" ]]; then
+      local intake_enabled
+      intake_enabled="$(jq -r '(.intake.enabled // false) | tostring' <<< "$repo_cfg")"
       warn_github_token_injection_mode "$proj_id"
-      ensure_delta_watcher_hub_rbac "$proj_id"
+      ensure_delta_watcher_hub_rbac "$proj_id" "$intake_enabled"
     fi
   fi
 
@@ -637,7 +663,7 @@ do_rollback() {
     [[ -d "$tpl_dir" ]] || continue
     local tname
     tname="$(basename "$tpl_dir")"
-    scion templates sync "$tpl_dir" --name "$tname" "${PROJ_FLAGS[@]}" --hub "$HUB_URL"
+    scion templates sync "$tpl_dir" --name "$tname" --scope project "${PROJ_FLAGS[@]}" --hub "$HUB_URL"
     restored=$((restored + 1))
   done
   if [[ "$restored" -eq 0 ]]; then

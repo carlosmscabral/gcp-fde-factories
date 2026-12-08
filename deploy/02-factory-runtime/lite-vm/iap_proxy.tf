@@ -71,8 +71,8 @@ resource "google_cloud_run_v2_service" "iap_proxy" {
   }
 
   lifecycle {
-    # Ignore API-populated service-level scaling zeroes so subsequent plans remain clean (Q04-B-F1).
-    ignore_changes = [scaling]
+    # Ignore API-populated scaling zeroes (Q04-B-F1) and GA promotion of launch_stage (P1-14) so plans stay clean.
+    ignore_changes = [scaling, launch_stage]
 
     precondition {
       condition     = length(trimspace(var.iap_proxy_image)) > 0 && length(trimspace(var.iap_proxy_sa_email)) > 0 && length(var.iap_proxy_members) > 0
