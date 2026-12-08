@@ -7,7 +7,7 @@
 ## Context
 
 Cloud Billing Budget Pub/Sub alerts lag actual Vertex AI spend by hours, take no automated stop action, and clash with Domain Restricted Sharing (`constraints/iam.allowedPolicyMemberDomains`).
-Meanwhile, pinned Scion `v0.4.0-preview.5` natively ships real-time project-scoped token budgets (`tokenomics.token_budgets`) and canonical Track 1 usage ledgers (`scion usage --by agent,model --json` plus `scion --format json list --deleted`).
+Meanwhile, pinned Scion `v0.4.0` natively ships real-time project-scoped token budgets (`tokenomics.token_budgets`) and canonical Track 1 usage ledgers (`scion usage --by agent,model --json` plus `scion --format json list --deleted`).
 Operators need real-time declarative token caps, zero-token per-PR estimated cost visibility in Git, and honest pricing disclosures without maintaining custom Cloud Billing IAM revokers or an active BigQuery data warehouse during pilots.
 
 ## Decision
@@ -22,7 +22,7 @@ Operators need real-time declarative token caps, zero-token per-PR estimated cos
    - Stage 01 never deploys custom billing-triggered IAM revocation services or Pub/Sub billing alert topics, keeping `constraints/iam.allowedPolicyMemberDomains` compatible by design.
 3. **Provide zero-token per-PR estimated cost summaries with L0 rate-card parity:**
    - `core-gcp-fde/data/model-pricing.yaml` maintains verified public Vertex AI Global list prices for every active model pinned in root `compat.yaml` plus auxiliary harness models (`claude-haiku-4-5`, `Q06-F1`), enforced by an L0 parity test in `tests/kaizen/test_kaizen_unit_economics.py`.
-   - `scripts/lib/pr_cost_estimate.py` consolidates rate-card matching (exact keys, aliases, effort-tier suffixes `-low`/`-medium`/`-high`, and version/date suffixes while rejecting unrelated SKU siblings like `-lite` or `-image`), deterministic `agent_id` join against `scion list --deleted` (`server.hub.soft_delete_retention 168h`), honest `null` preservation for `calls_only` or unpriced models, and Markdown PR comment rendering carrying `<!-- scion-factory -->` (`INV-19`).
+   - `scripts/lib/pr_cost_estimate.py` consolidates rate-card matching (exact keys, aliases, effort-tier suffixes `-low`/`-medium`/`-high`, and version/date suffixes while rejecting unrelated SKU siblings like `-lite` or `-image`), deterministic `agent_id` join against `scion list --deleted` (`server.hub.soft_delete_retention 168h`), honest `null` preservation for `calls_only` or unpriced models (such as Antigravity `agy >= 1.5.20` tracked in `WORKAROUNDS.yaml` `WK-008`), and Markdown PR comment rendering carrying `<!-- scion-factory -->` (`INV-19`).
    - `core-gcp-fde/scripts/pr_unit_economics.py` and `core-gcp-fde/scripts/kaizen_collect.py` stamp every USD estimate with `pricing_basis: "public_list_estimate_not_invoice"`. Work-item anchoring (`--label work_item=`/`work_phase=`, formerly `INV-22`) is documented as an optional recommended convention for per-PR attribution and never blocks Verdicts or pull requests.
 
 ## Deferred Roadmap: BigQuery Analytical Plane (`ADR-024`)

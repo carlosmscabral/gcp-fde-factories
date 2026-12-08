@@ -16,6 +16,7 @@ name_prefix = "gecx-fac"
 # Set create_custom_vpc = false and provide existing_subnet_self_link for Shared VPC.
 create_custom_vpc = true
 subnet_cidr       = "10.42.0.0/20"
+# existing_subnet_self_link = "projects/<host-project>/regions/us-central1/subnetworks/<subnet>"
 
 # Customer operators who start coordinator and assign factory SAs under gcp_iam_check_mode=enforce.
 factory_operator_members = [
@@ -27,6 +28,12 @@ factory_operator_members = [
 enable_sandbox_project = true
 packs                  = ["gecx"]
 
-# Optional extras (GitHub WIF requires enable_sandbox_project = true).
+# Optional extras (GitHub WIF requires enable_sandbox_project = true; use github_repositories for multi-repo Hubs).
 enable_github_wif = false
 github_repository = ""
+# github_repositories = ["org/repo-a", "org/repo-b"]
+
+# Optional private Cloud Run External Delta Watcher (ADR-018) and hourly Scheduled Sandbox Janitor (ADR-005).
+# enable_delta_watcher            = false
+# enable_scheduled_janitor        = false
+# enable_agent_engine_re_ar_reader = false

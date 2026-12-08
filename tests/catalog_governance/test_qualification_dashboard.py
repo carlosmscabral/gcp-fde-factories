@@ -45,16 +45,19 @@ def test_qualification_status_markdown_matches_ledger_v2() -> None:
 @pytest.mark.regression("ADR-022")
 def test_freshness_detects_stale_pin_and_regressions() -> None:
     """Verifies freshness degrades to STALE on Scion upgrade and REGRESSED on suite FAIL."""
+    from scripts.lib.hillclimbing_matrix import read_current_scion_pin
+
+    current_pin = read_current_scion_pin()
     runs, _ = load_ledger(REPO_ROOT / "docs/hillclimbing-runs.jsonl")
-    fresh = compute_coverage_freshness(runs, current_scion_version="v0.4.0-preview.5")
+    fresh = compute_coverage_freshness(runs, current_scion_version=current_pin)
     assert all(row["freshness"] == "FRESH" for row in fresh)
 
-    stale = compute_coverage_freshness(runs, current_scion_version="v0.4.0-preview.9")
+    stale = compute_coverage_freshness(runs, current_scion_version="v0.9.9-future")
     assert all(row["freshness"] == "STALE" for row in stale)
 
     regressed_runs = copy.deepcopy(runs)
     regressed_runs[-1]["suites"]["S1"] = {"status": "FAIL", "reason": "Simulated regression."}
-    reg = {row["id"]: row for row in compute_coverage_freshness(regressed_runs, current_scion_version="v0.4.0-preview.5")}
+    reg = {row["id"]: row for row in compute_coverage_freshness(regressed_runs, current_scion_version=current_pin)}
     assert reg["S1"]["freshness"] == "REGRESSED"
 
 

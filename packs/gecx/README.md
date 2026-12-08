@@ -1,4 +1,4 @@
-# `packs/gecx` — CX Agent Studio Autonomous Factory Pack (`v0.9.0`)
+# `packs/gecx` — CX Agent Studio Autonomous Factory Pack (`v0.10.0`)
 
 Reusable autonomous software factory pack for **Google Cloud Customer Engagement Suite (CES) / CX Agent Studio (GECX)** supporting text, callback unit tests, golden/simulation evaluations, and synthetic `BidiRunSession` audio verification.
 
@@ -6,7 +6,7 @@ Reusable autonomous software factory pack for **Google Cloud Customer Engagement
 
 ## 1. Architecture & 16-Role SEP Hierarchy
 
-`packs/gecx` composes all 13 upstream roles from `scion-frontiers/agent-team@94e4161` (read-only Layer 0) with 3 domain/operations specialists (`gecx-deployer`, `gecx-eval-tester`, `gecx-kaizen-analyst`). Every role stays under the **1,800-line context budget** enforced by `./build.sh --check packs/gecx`.
+`packs/gecx` composes all 13 upstream roles from `scion-frontiers/agent-team@ed3296f9` (read-only Layer 0) with 3 domain/operations specialists (`gecx-deployer`, `gecx-eval-tester`, `gecx-kaizen-analyst`). Every role stays under the **1,800-line context budget** enforced by `./build.sh --check packs/gecx`.
 
 ```mermaid
 flowchart TD

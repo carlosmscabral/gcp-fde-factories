@@ -180,9 +180,9 @@ def is_legacy_lean_kaizen_disable(entry: Any, preset: str, pack: str = "") -> bo
     return reason.startswith(LEGACY_LEAN_KAIZEN_REASON_PREFIX)
 
 PACK_DEFAULT_VERSIONS: dict[str, str] = {
-    "adk": "0.9.0",
-    "gecx": "0.9.0",
-    "generic": "0.9.0",
+    "adk": "0.10.0",
+    "gecx": "0.10.0",
+    "generic": "0.10.0",
 }
 
 _PACK_VERSION_RE = re.compile(r'^\s*pack_version\s*:\s*["\']?([0-9]+\.[0-9]+\.[0-9]+)["\']?\s*$', re.MULTILINE)
@@ -205,7 +205,7 @@ def default_pack_version(pack: str, repo_root: pathlib.Path | None = None) -> st
             match = pack_block_re.search(raw) or _PACK_VERSION_RE.search(raw)
             if match:
                 return match.group(1)
-    return PACK_DEFAULT_VERSIONS.get(pack, "0.9.0")
+    return PACK_DEFAULT_VERSIONS.get(pack, "0.10.0")
 
 ROSTER_PRESET_TRADEOFFS: dict[str, str] = {
     "lean": (

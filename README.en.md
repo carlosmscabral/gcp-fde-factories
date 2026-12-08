@@ -1,8 +1,8 @@
 <p align="center">
   <a href="https://carlosmscabral.github.io/gcp-fde-factories/"><img src="https://img.shields.io/badge/Docs_Site-Starlight_Live-1A73E8?style=for-the-badge&logo=astro&logoColor=white" alt="Docs Site" /></a>
-  <a href="docs/AGENT_AUTHORING_AND_OPERATIONS.md"><img src="https://img.shields.io/badge/Guia_Didático-0_→_100_(12_Caps)-1E8E3E?style=for-the-badge&logo=bookstack&logoColor=white" alt="Guia Didático" /></a>
+  <a href="docs/AGENT_AUTHORING_AND_OPERATIONS.md"><img src="https://img.shields.io/badge/Guia_Didático-0_→_100_(7_Caps)-1E8E3E?style=for-the-badge&logo=bookstack&logoColor=white" alt="Guia Didático" /></a>
   <img src="https://img.shields.io/badge/Scion-v0.4.0-4285F4?style=for-the-badge&logo=googlecloud&logoColor=white" alt="Scion v0.4.0" />
-  <img src="https://img.shields.io/badge/Release-v0.9.0-E37400?style=for-the-badge" alt="Release v0.9.0" />
+  <img src="https://img.shields.io/badge/Release-v0.10.0_(entrecôte)-E37400?style=for-the-badge" alt="Release v0.10.0 (entrecôte)" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-34A853?style=for-the-badge" alt="License Apache-2.0" /></a>
 </p>
 
@@ -32,7 +32,7 @@
 - **Private GCP infrastructure:** Terraform without public IPs (IAP + Cloud NAT) under a `1 Hub → N Factories` topology.
 - **Guided onboarding without hand-written YAML:** `/grill-me` interview via AI Coding Agent backed by 3 fully offline packs (`generic`, `adk`, `gecx`).
 - **Zero-Key Split-SA security:** no static keys, strict separation between roles, and `DEV / HML / PRD` excluded from the Hub.
-- **Quality, per-PR FinOps, and continuous improvement:** anti-forgery `Verdict Gate` in CI, mandatory work-item anchoring (`INV-22`) with upstream-first per-PR Tokenomics attribution (`pr_unit_economics.py`, 0 tokens), `External Delta Watcher` (`0` tokens while polling), and daily `Kaizen` at `00:00 BRT`.
+- **Quality, per-PR FinOps, and continuous improvement:** anti-forgery `Verdict Gate` in CI, zero-token per-PR cost estimation (`pr_unit_economics.py`, public Vertex AI list-price estimates only), native Scion Token Budgets (`ADR-026`), `External Delta Watcher` (`0` tokens while polling), and daily `Kaizen` enabled by default at `00:00 BRT`. *(Multi-factory BigQuery analytics remains on the deferred roadmap in [ADR-026](docs/adr/ADR-026-native-scion-token-budgets-and-estimated-finops.md#deferred-roadmap-bigquery-analytical-plane-adr-024).)*
 
 ### Where to Start
 
@@ -54,7 +54,7 @@
 You do not write YAML files by hand or memorize CLI commands to configure a factory. The main path is opening your **AI Coding Agent** (Antigravity, Gemini CLI, Claude Code, or Cursor), pointing it to [`core-gcp-fde/skills/factory-onboard/SKILL.md`](core-gcp-fde/skills/factory-onboard/SKILL.md), and completing the guided `/grill-me` interview.
 
 <p align="center">
-  <a href="docs/AGENT_AUTHORING_AND_OPERATIONS.md#capítulo-11--como-um-usuário-configura-e-opera-uma-fábrica-usando-um-ai-coding-agent">
+  <a href="docs/AGENT_AUTHORING_AND_OPERATIONS.md#capítulo-6--como-um-usuário-configura-e-opera-uma-fábrica-usando-um-ai-coding-agent">
     <img src="docs/assets/06_ai_coding_agent_onboarding_flow.png" alt="Guided Onboarding via AI Coding Agent + /grill-me" width="96%" />
   </a>
 </p>
@@ -90,8 +90,9 @@ Consolidated output shown at the **HARD GATE** before writing any file to `payme
 
 ```markdown
 # Factory Blueprint Summary (`payments-service`)
-- Pack: `generic@0.9.0` | Mode: `sandbox-direct` | Deploy: `cloud-run` | Autonomy: `supervised`
+- Pack: `generic@0.10.0` | Mode: `sandbox-direct` | Deploy: `cloud-run` | Autonomy: `supervised` | Diversity: `cross-vendor`
 - Agent Limits: `max_duration=2h` | `max_turns=60` | `max_model_calls=150` | `auto_suspend_idle=true`
+- Token Budgets (`ADR-026`): `25M/day` | `300M/month` (`action=pause_new`, resets `21:00 BRT`)
 - Kaizen Schedule: `enabled=true` | `0 0 * * *` (`America/Sao_Paulo`, 00:00 BRT) -> `sw-coordinator`
 ```
 
@@ -99,8 +100,8 @@ Consolidated output shown at the **HARD GATE** before writing any file to `payme
 | :--- | :--- | :--- | :--- | :--- |
 | `coordinator` | `sw-coordinator` | `antigravity-vertex` | `extra-large` | `100` |
 | `developer` | `sw-developer` | `antigravity-vertex` | `extra-large` | `100` |
-| `code-reviewer` | `sw-code-reviewer` | `antigravity-vertex` | `large` | `100` |
-| `security-auditor` | `sw-security-auditor` | `antigravity-vertex` | `large` | `100` |
+| `code-reviewer` | `sw-code-reviewer` | `claude-vertex` | `large` | `75` |
+| `security-auditor` | `sw-security-auditor` | `claude-vertex` | `large` | `75` |
 | `test-engineer` | `sw-test-engineer` | `antigravity-vertex` | `extra-large` | `100` |
 
 **Interactive adjustment loop in chat:**
@@ -125,10 +126,8 @@ Once the onboarding PR lands on `main` and the Coordinator enters standby on the
 - **Verifiable delivery:** the anti-forgery **Verdict Gate** in CI requires real Sandbox execution proof before approving a PR, while the **Janitor** cleans up temporary resources (`if: always()`).
 - **Controlled continuous improvement:** daily **Kaizen** closes at `00:00 BRT` (`America/Sao_Paulo`), collects telemetry, and proposes versioned updates (skills, limits, prompts) without mutating production directly.
 
-<details>
-<summary><strong>See Day-2 views: Scion Web UI &amp; Closed-Loop Kaizen</strong></summary>
-
-</details>
+> [!TIP]
+> **Want to explore the Day-2 flow visually?** Open the **[Interactive HTML Walkthrough (5 tabs)](https://carlosmscabral.github.io/gcp-fde-factories/interactive/gcp-factory-architectures.html)** or **[Chapter 7 on the Docs Site](https://carlosmscabral.github.io/gcp-fde-factories/plataforma/dia-2-operacoes/)**.
 
 ---
 
@@ -193,7 +192,14 @@ Yes, following the `1 Hub → N Factories` model. Each subproject or team gets i
 <details>
 <summary><strong>What does it cost when idle, and how do I prevent runaway token burn?</strong></summary>
 
-Idle agents run with `auto_suspend_idle: true`, the **External Delta Watcher** polls issues and PRs at `0` tokens, and the Coordinator starts in supervised standby waiting for human sign-off. Every factory also enforces *fail-closed* per-agent limits (`max_duration=2h`, `max_turns=60`, `max_model_calls=150`), all editable in the Blueprint Summary before PR creation.
+Idle agents run with `auto_suspend_idle: true`, the **External Delta Watcher** polls issues and PRs at `0` tokens, and the Coordinator starts in supervised standby waiting for human sign-off. Every factory also enforces *fail-closed* per-agent limits (`max_duration=2h`, `max_turns=60`, `max_model_calls=150`) and **native Scion project-scoped Token Budgets** (`limits.token_budgets`, e.g. `25M/day` and `300M/month` on `lean`, or `0` unlimited, resetting automatically at `21:00 BRT` / `00:00 UTC`, `ADR-026`), all editable in the Blueprint Summary before PR creation. All USD figures are public Vertex AI list-price estimates only (not Cloud Billing invoices).
+
+</details>
+
+<details>
+<summary><strong>Can I see per-PR cost estimates and track team delivery metrics?</strong></summary>
+
+Yes. `pr_unit_economics.py` (0 LLM tokens, backed by `scripts/lib/pr_cost_estimate.py` + `model-pricing.yaml`) computes basic USD estimates (public Vertex AI list prices only, not Cloud Billing invoices) and token counts directly from `scion usage --by agent,model`, posting a concise Markdown summary on the PR or Issue. Daily `Kaizen` (`00:00 BRT`, enabled by default) persists snapshots and closed-loop verification in Git (`.factory/kaizen/`). A multi-factory BigQuery analytical warehouse remains documented on the deferred roadmap in [ADR-026 §Deferred Roadmap](docs/adr/ADR-026-native-scion-token-budgets-and-estimated-finops.md#deferred-roadmap-bigquery-analytical-plane-adr-024).
 
 </details>
 
@@ -206,12 +212,12 @@ Idle agents run with `auto_suspend_idle: true`, the **External Delta Watcher** p
 ### Learn & Operate
 | Resource | Description |
 | :--- | :--- |
-| **[📖 Docs Site (Astro Starlight)](https://carlosmscabral.github.io/gcp-fde-factories/)** | Searchable documentation site (`docs-site/`) published on GitHub Pages with guides, ADRs, Invariants, and 17 diagrams/UI mockups (PT-BR). |
+| **[📖 Docs Site (Astro Starlight)](https://carlosmscabral.github.io/gcp-fde-factories/)** | Searchable documentation site (`docs-site/`) published on GitHub Pages with guides, ADRs, Invariants, Mermaid diagrams, 2 architecture diagrams, and an interactive 5-tab HTML walkthrough (PT-BR). |
 | **[🎓 Full Didactic Guide (0 → 100)](docs/AGENT_AUTHORING_AND_OPERATIONS.md)** | Single-file edition (7 chapters with direct official Scion pointers): fundamentals, Scion quick-map + FDE deltas, Split-SA security, AI Coding Agent onboarding, and Day 2 (PT-BR). |
 | **[🛠️ Hands-On Walkthrough (Zero → `$0` Teardown)](docs/HANDS_ON_WALKTHROUGH.md)** | Step-by-step live GCP guide for `generic`, `adk`, and `gecx`, paired with `./scripts/hands-on-walkthrough.sh`. |
 | **[🏢 Platform Hub Setup (`1 Hub → N Factories`)](docs/PLATFORM_HUB_SETUP.md)** | Phase A (`platform-init`, 1×) vs. Phase B (`apply`, N×) separation, `fde-factory prereqs`/`doctor`, and multi-factory isolation on a shared Hub. |
 | **[🔄 Upgrades, Upstream Bump & Distillation](docs/UPGRADE_AND_MAINTENANCE.md)** | `fde-factory bump` (single root `compat.yaml`), weekly Drift Watch (`09:00 BRT`), two-stage promotion (`L0`–`L3`), and Kaizen `[CATALOG-CANDIDATE]` distillation. |
-| **[🗺️ GCP Architectures (Interactive HTML Walkthrough)](https://carlosmscabral.github.io/gcp-fde-factories/interactive/gcp-factory-architectures.html)** | Interactive 5-tab visual guide comparing Scion Core + FDE X-Ray, 2-Project No-Sandbox, 3-Project Lite VM + Sandbox, Enterprise HA GKE, and FinOps, Token Budgets & Kaizen (`ADR-023`/`ADR-026`). |
+| **[🗺️ GCP Architectures (Interactive HTML Walkthrough)](https://carlosmscabral.github.io/gcp-fde-factories/interactive/gcp-factory-architectures.html)** | Interactive 5-tab visual guide comparing Scion Core + FDE X-Ray, 2-Project No-Sandbox, 3-Project Lite VM + Sandbox, Enterprise HA GKE, and FinOps, Token Budgets & Kaizen (`ADR-007`/`ADR-026`). |
 
 ### Architecture, Governance & Live Evidence
 | Resource | Description |
@@ -219,6 +225,6 @@ Idle agents run with `auto_suspend_idle: true`, the **External Delta Watcher** p
 | **[🔐 Landing Zone & Org Policies](docs/CUSTOMER_LANDING_ZONE_REQUIREMENTS.md)** | 3/2/1-project topologies, API matrix, 7 Custom Roles, 12 Split-SA identities, `fde-factory prereqs`, and [Enterprise Checklist](deploy/ENTERPRISE_PREREQUISITES.md). |
 | **[📐 12 active Architecture Decision Records (`ADR-001`–`ADR-026`)](docs/adr/README.md)** | Consolidated architectural decisions (with full historical ID lineage) covering offline kits, 3-stage deploy, Zero-PII Split-SA + `INV-18`, Verdict Gate + Janitor, closed-loop Kaizen, clean-room, native ADK (`ADR-014`), Delta Watcher (`ADR-018`), unified `factory.yaml` onboarding (`ADR-019`), `L0`–`L3` pyramid (`ADR-022`), zero-hardcode `cross-vendor` routing (`ADR-025`), and native Scion Token Budgets + estimated FinOps (`ADR-026`). |
 | **[⚖️ 12 active Architectural Invariants (`INV-01`–`INV-25`)](docs/INVARIANTS.md)** | Non-negotiable platform contracts linking active ADRs, enforcing code paths, and automated domain test suites (plus optional conventions and lineage). |
-| **[🏔️ Tiered Qualification & Hillclimbing (`Q-01`–`Q-06`)](docs/HILLCLIMBING_CHARTER.md)** | `L0`–`L3` pyramid, `$0` `L1` smoke (`scripts/ci-l1-smoke.sh`), `S1`–`S6` Freshness Matrix (`6/6 FRESH`), Phase 2 benchmarks (`canaries/benchmarks/tasks.yaml`: `BM-ADK-01` and `BM-GENERIC-01` Pass@1 in live `cross-vendor` Gemini + Claude Opus 5.5 mode), and 6 live GCP campaigns with `$0` residual ([Qualification Status `S1`–`S6`](docs/QUALIFICATION_STATUS.md)). |
+| **[🏔️ Tiered Qualification & Hillclimbing (`Q-01`–`Q-07`)](docs/HILLCLIMBING_CHARTER.md)** | `L0`–`L3` pyramid, `$0` `L1` smoke (`scripts/ci-l1-smoke.sh`), `S1`–`S6` Freshness Matrix (`6/6 FRESH` on `Scion v0.4.0` GA), Phase 2 benchmarks (`canaries/benchmarks/tasks.yaml`: `BM-ADK-01` and `BM-GENERIC-01` Pass@1 in live `cross-vendor` Gemini + Claude Opus 5.5 mode), and 7 live GCP campaigns with `$0` residual ([Qualification Status `S1`–`S6`](docs/QUALIFICATION_STATUS.md)). |
 | **[🧪 Contributing & Local Validation (`CONTRIBUTING.md`)](CONTRIBUTING.md)** | Local `uv` + `build.sh` setup, offline test suite execution, offline Release Kit packaging, and local Docs Site build. |
 | **Repository Layers** | [`core-gcp-fde/`](core-gcp-fde/README.md) · [`deploy/`](deploy/README.md) · [`schemas/`](schemas/README.md) · [`canaries/`](canaries/README.md) |
