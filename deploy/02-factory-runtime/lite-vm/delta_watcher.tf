@@ -118,8 +118,8 @@ resource "google_cloud_run_v2_service" "delta_watcher" {
     ignore_changes = [scaling]
 
     precondition {
-      condition     = length(trimspace(var.delta_watcher_image)) > 0 && length(trimspace(var.delta_watcher_sa_email)) > 0 && length(trimspace(var.delta_watcher_invoker_sa_email)) > 0 && length(trimspace(var.delta_watcher_state_bucket)) > 0 && length(trimspace(var.delta_watcher_tracker_repo)) > 0
-      error_message = "Set delta_watcher_image, delta_watcher_sa_email, delta_watcher_invoker_sa_email, delta_watcher_state_bucket, and delta_watcher_tracker_repo when enable_delta_watcher is true."
+      condition     = length(trimspace(var.delta_watcher_image)) > 0 && length(trimspace(var.delta_watcher_sa_email)) > 0 && length(trimspace(var.delta_watcher_state_bucket)) > 0 && length(trimspace(var.delta_watcher_tracker_repo)) > 0
+      error_message = "Set delta_watcher_image, delta_watcher_sa_email, delta_watcher_state_bucket, and delta_watcher_tracker_repo when enable_delta_watcher is true."
     }
   }
 }
@@ -131,7 +131,7 @@ resource "google_cloud_run_v2_service_iam_member" "delta_watcher_invoker" {
   location = var.region
   name     = google_cloud_run_v2_service.delta_watcher[0].name
   role     = "roles/run.invoker"
-  member   = "serviceAccount:${var.delta_watcher_invoker_sa_email}"
+  member   = "serviceAccount:${var.delta_watcher_sa_email}"
 }
 
 resource "google_cloud_scheduler_job" "delta_watcher_tick" {
@@ -150,7 +150,7 @@ resource "google_cloud_scheduler_job" "delta_watcher_tick" {
     uri         = "${google_cloud_run_v2_service.delta_watcher[0].uri}/tick"
 
     oidc_token {
-      service_account_email = var.delta_watcher_invoker_sa_email
+      service_account_email = var.delta_watcher_sa_email
       audience              = google_cloud_run_v2_service.delta_watcher[0].uri
     }
   }

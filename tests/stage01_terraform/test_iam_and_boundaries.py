@@ -59,8 +59,18 @@ def test_stage01_cross_project_iam_and_apis_hc01_hardening() -> None:
     assert 'resource "google_project_service_identity" "ces_service_agent"' in finops_tf
     assert 'resource "google_storage_bucket_iam_member" "builder_staging_rw"' in finops_tf
 
-    # F27: worker, deployer, and eval must never receive broad roles/aiplatform.user.
-    assert "roles/aiplatform.user" not in iam_tf
+    # F27 / Issue #41: worker, evaluator, adk_runtime, and ALL inference_project_id bindings must NEVER receive roles/aiplatform.user.
+    # On disposable sandbox_project_id, sandbox_deployer and sandbox_janitor may use predefined roles/aiplatform.user when ADK is enabled.
+    aiplatform_user_blocks = [
+        (name, body) for _, name, body in iter_blocks(iam_tf, "resource", "google_project_iam_member")
+        if '"roles/aiplatform.user"' in body
+    ]
+    assert {name for name, _ in aiplatform_user_blocks} == {"deployer_adk_aiplatform_user", "janitor_adk_aiplatform_user"}
+    for name, body in aiplatform_user_blocks:
+        assert "project = var.sandbox_project_id" in body, f"{name} must target disposable sandbox_project_id only"
+        assert "google_service_account.worker" not in body
+        assert "google_service_account.sandbox_evaluator" not in body
+        assert "google_service_account.adk_runtime" not in body
     assert 'role_id     = "vertexInferencePredict"' in iam_tf
     for res_name in (
         "worker_vertex_predict",
@@ -104,7 +114,8 @@ def test_hc02_stage01_gke_node_adk_runtime_and_ge_manage_iam() -> None:
     ):
         assert res_name in iam_tf, f"Missing HC-02 IAM block: {res_name}"
 
-    assert iam_tf.count('"discoveryengine.agents.manage"') == 2
+    assert iam_tf.count('"discoveryengine.agents.manage"') == 1
+    assert 'role    = google_project_iam_custom_role.adk_sandbox_deployer[0].id' in iam_tf
 
     for out_name in ("vpc_name", "sandbox_project_number", "adk_runtime_sa_email"):
         assert f'output "{out_name}"' in outputs_tf, f"Missing Stage 01 output: {out_name}"
@@ -112,55 +123,49 @@ def test_hc02_stage01_gke_node_adk_runtime_and_ge_manage_iam() -> None:
 
 @pytest.mark.regression("HC03-F3")
 def test_adk_sandbox_evaluator_role_grants_cloud_run_invoke() -> None:
-    """Verifies HC03-F3: adkSandboxEvaluator includes run.routes.invoke for authenticated Cloud Run A2A."""
-    iam_tf = load_tf_tree(LZ_DIR, "iam*.tf")
-    blocks = [
-        body for _, name, body in iter_blocks(iam_tf, "resource", "google_project_iam_custom_role")
-        if name == "adk_sandbox_evaluator"
-    ]
-    assert len(blocks) == 1
-    assert '"run.routes.invoke"' in blocks[0]
-    assert '"run.services.create"' not in blocks[0]
-    assert '"run.services.delete"' not in blocks[0]
+    """Verifies HC03-F3 / Issue #41: ADK sandbox_evaluator uses predefined read/invoke roles (zero mutate)."""
+    iam_tf = strip_hcl_comments(load_tf_tree(LZ_DIR, "iam*.tf"))
+    eval_roles = {
+        re.search(r'role\s*=\s*"([^"]+)"', body).group(1)
+        for _, name, body in iter_blocks(iam_tf, "resource", "google_project_iam_member")
+        if name.startswith("evaluator_adk_") and re.search(r'role\s*=\s*"([^"]+)"', body)
+    }
+    assert eval_roles == {
+        "roles/aiplatform.viewer",
+        "roles/discoveryengine.viewer",
+        "roles/run.invoker",
+        "roles/run.viewer",
+    }
+    assert "roles/run.developer" not in eval_roles
+    assert "roles/aiplatform.user" not in eval_roles
 
 
 @pytest.mark.regression("HC10-F6")
 def test_hc10_discoveryengine_identity_and_adk_runtime_permissions() -> None:
-    """Confirms Discovery Engine identity and least-privilege adkSandboxRuntime session/telemetry grants."""
-    iam_tf = load_tf_tree(LZ_DIR, "iam*.tf")
+    """Confirms Discovery Engine identity and predefined adk_runtime session/memory/observability grants (Issue #41)."""
+    iam_tf = strip_hcl_comments(load_tf_tree(LZ_DIR, "iam*.tf"))
     assert 'resource "google_project_service_identity" "sandbox_discoveryengine_agent"' in iam_tf
     assert 'service = "discoveryengine.googleapis.com"' in iam_tf
 
-    rt_blocks = [
-        body for _, name, body in iter_blocks(iam_tf, "resource", "google_project_iam_custom_role")
-        if name == "adk_sandbox_runtime"
-    ]
-    assert len(rt_blocks) == 1
-    role_block = rt_blocks[0]
-    for required in (
-        "aiplatform.sessions.create",
-        "aiplatform.sessions.get",
-        "aiplatform.sessions.list",
-        "aiplatform.sessionEvents.append",
-        "aiplatform.sessionEvents.list",
-        "logging.logEntries.create",
+    rt_roles = {
+        re.search(r'role\s*=\s*"([^"]+)"', body).group(1)
+        for _, name, body in iter_blocks(iam_tf, "resource", "google_project_iam_member")
+        if name.startswith("adk_runtime_sandbox_") and re.search(r'role\s*=\s*"([^"]+)"', body)
+    }
+    for required_role in (
+        "roles/aiplatform.sessionUser",
+        "roles/aiplatform.memoryUser",
+        "roles/cloudtrace.agent",
+        "roles/logging.logWriter",
+        "roles/monitoring.metricWriter",
+        "roles/browser",
     ):
-        assert f'"{required}"' in role_block
-    for forbidden in (
-        "aiplatform.reasoningEngines.create",
-        "aiplatform.reasoningEngines.delete",
-        "resourcemanager.projects.setIamPolicy",
-        "iam.roles.update",
-        "iam.serviceAccounts.getAccessToken",
-    ):
-        assert forbidden not in role_block
+        assert required_role in rt_roles
+    for forbidden_role in ("roles/aiplatform.user", "roles/aiplatform.admin", "roles/run.developer"):
+        assert forbidden_role not in rt_roles
 
-    dep_blocks = [
-        body for _, name, body in iter_blocks(iam_tf, "resource", "google_project_iam_custom_role")
-        if name == "adk_sandbox_deployer"
-    ]
-    assert len(dep_blocks) == 1
-    assert '"logging.logEntries.list"' in dep_blocks[0]
+    assert 'resource "google_project_iam_member" "deployer_sandbox_logging_viewer"' in iam_tf
+    assert 'role    = "roles/logging.viewer"' in iam_tf
 
 
 @pytest.mark.regression("HC11-F2")
@@ -200,9 +205,9 @@ def test_hc13_f2_delta_watcher_provisions_empty_secret_container_with_no_state_v
 
 @pytest.mark.regression("ADV-v0.6.0-H7")
 def test_h7_m8_stage01_optional_sandbox_and_generic_custom_roles() -> None:
-    """Locks in Stage 01 enable_sandbox_project=false support and narrow genericSandboxDeployer IAM."""
+    """Locks in Stage 01 enable_sandbox_project=false support and predefined Generic Cloud Run IAM (Issue #41)."""
     vars_tf = (LZ_DIR / "variables.tf").read_text(encoding="utf-8")
-    gen_tf = (LZ_DIR / "iam_generic.tf").read_text(encoding="utf-8")
+    gen_tf = strip_hcl_comments((LZ_DIR / "iam_generic.tf").read_text(encoding="utf-8"))
     finops_tf = (LZ_DIR / "finops.tf").read_text(encoding="utf-8")
 
     assert 'variable "enable_sandbox_project"' in vars_tf
@@ -215,8 +220,11 @@ def test_h7_m8_stage01_optional_sandbox_and_generic_custom_roles() -> None:
         r"staging_project_id\s+=\s+var\.enable_sandbox_project \? var\.sandbox_project_id : var\.hub_project_id",
         finops_tf,
     )
-    assert 'role_id     = "genericSandboxDeployer"' in gen_tf
-    assert '"aiplatform.reasoningEngines' not in gen_tf
+    assert iter_blocks(gen_tf, "resource", "google_project_iam_custom_role") == []
+    assert '"roles/run.developer"' in gen_tf
+    assert '"roles/run.invoker"' in gen_tf
+    assert '"roles/run.viewer"' in gen_tf
+    assert '"aiplatform.' not in gen_tf
     assert '"discoveryengine.' not in gen_tf
     assert '"ces.' not in gen_tf
     assert '".*"' not in gen_tf
@@ -241,17 +249,9 @@ def test_h3_m2_m3_m4_landing_zone_isolates_sandbox_builder_trims_runtime_and_pre
     assert 'output "sandbox_artifact_registry_url"' in out_tf
     assert 'output "sandbox_builder_sa_email"' in out_tf
 
-    rt_blocks = [
-        body for _, name, body in iter_blocks(iam_tf, "resource", "google_project_iam_custom_role")
-        if name == "adk_sandbox_runtime"
-    ]
-    assert len(rt_blocks) == 1
-    rt_block = rt_blocks[0]
-    for dropped in ('"aiplatform.memories.delete"', '"aiplatform.memories.update"'):
-        assert dropped not in rt_block
-    assert '"aiplatform.sessions.delete"' in rt_block
-    assert '"telemetry.traces.write"' in rt_block
     for predefined_role in (
+        '"roles/aiplatform.sessionUser"',
+        '"roles/aiplatform.memoryUser"',
         '"roles/cloudtrace.agent"',
         '"roles/logging.logWriter"',
         '"roles/monitoring.metricWriter"',
@@ -343,10 +343,60 @@ def test_stage01_hcl_structural_invariants() -> None:
 
     all_lz = load_tf_tree(LZ_DIR, "*.tf")
     custom_roles = iter_blocks(all_lz, "resource", "google_project_iam_custom_role")
-    assert len(custom_roles) >= 7
+    assert len(custom_roles) == 6
     for _, role_name, body in custom_roles:
         assert '".*"' not in body and '"*"' not in body, f"Wildcard permission forbidden in custom role {role_name}"
         assert "ces.conversations." not in body and "contactcenterinsights." not in body, f"PII perm in {role_name}"
+        assert "discoveryengine.userStores.listUserLicenses" not in body, f"PII perm in {role_name}"
+
+
+@pytest.mark.regression("ISSUE-41")
+def test_issue41_simplified_split_sa_custom_roles_and_retired_invoker_sas() -> None:
+    """Locks Issue #41: 6 max Custom Roles, 11 max SAs, zero arrow invoker SAs, and upgrade-safe removed blocks."""
+    all_lz = load_tf_tree(LZ_DIR, "*.tf")
+    code_lz = strip_hcl_comments(all_lz)
+
+    custom_roles = [name for _, name, _ in iter_blocks(code_lz, "resource", "google_project_iam_custom_role")]
+    assert set(custom_roles) == {
+        "inference_vertex_predict",
+        "sandbox_evaluator_predict",
+        "gecx_sandbox_deployer",
+        "gecx_sandbox_evaluator",
+        "gecx_sandbox_janitor",
+        "adk_sandbox_deployer",
+    }
+    assert len(custom_roles) <= 6
+
+    sas = [name for _, name, _ in iter_blocks(code_lz, "resource", "google_service_account")]
+    assert "delta_watcher_invoker" not in sas
+    assert "sandbox_janitor_invoker" not in sas
+    assert len(sas) == 11
+
+    # Upgrade safety: retired Custom Roles and invoker SAs use removed { destroy = false } handover blocks.
+    for retired in (
+        "google_project_iam_custom_role.generic_sandbox_deployer",
+        "google_project_iam_custom_role.generic_sandbox_evaluator",
+        "google_project_iam_custom_role.generic_sandbox_janitor",
+        "google_project_iam_custom_role.adk_sandbox_evaluator",
+        "google_project_iam_custom_role.adk_sandbox_janitor",
+        "google_project_iam_custom_role.adk_sandbox_runtime",
+        "google_service_account.delta_watcher_invoker",
+        "google_service_account.sandbox_janitor_invoker",
+    ):
+        assert f"from = {retired}" in code_lz, f"Missing upgrade-safe removed block for {retired}"
+
+    # INV-03: adkSandboxDeployer stays strictly narrowed to 8 Zero-PII Discovery Engine permissions.
+    adk_dep = [body for _, name, body in iter_blocks(code_lz, "resource", "google_project_iam_custom_role") if name == "adk_sandbox_deployer"][0]
+    perms = re.findall(r'"([a-z0-9_]+\.[A-Za-z0-9_]+\.[A-Za-z0-9_]+)"', adk_dep)
+    assert len(perms) == 8
+    assert all(p.startswith("discoveryengine.") for p in perms)
+    assert "discoveryengine.userStores.listUserLicenses" not in perms
+
+    # Outputs expose scheduled_janitor_enabled and drop retired invoker SA email outputs.
+    outputs_tf = (LZ_DIR / "outputs.tf").read_text(encoding="utf-8")
+    assert 'output "scheduled_janitor_enabled"' in outputs_tf
+    assert 'output "delta_watcher_invoker_sa_email"' not in outputs_tf
+    assert 'output "sandbox_janitor_invoker_sa_email"' not in outputs_tf
 
 
 @pytest.mark.regression("Q04-A-F3")

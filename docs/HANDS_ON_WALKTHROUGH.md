@@ -1,6 +1,6 @@
 # Guia Didático Hands-On — Fábricas Autônomas do Zero ao Teardown (`packs/gecx`, `packs/adk` e `packs/generic`)
 
-**Versão:** `v0.9.0` (`dry-aged · Q-01–Q-06 · 6/6 FRESH`) · **Scion Pinado:** `v0.4.0-preview.5`
+**Versão:** `v0.9.0` (`dry-aged · Q-01–Q-06`) · **Scion Pinado:** `v0.4.0`
 **Audiência:** FDEs e engenheiros Google Cloud executando o fluxo completo de `packs/gecx`, `packs/adk` ou `packs/generic` (`sw-*`) do zero até o teardown a `$0`, sem passos ocultos.
 
 ---
@@ -9,7 +9,7 @@
 
 ```mermaid
 flowchart LR
-    P0["Passo 0 · Pré-requisitos + E1<br/>Binários pinados + scan<br/>+ /grill-me + prereqs"] -->|"Toggles tfvars"| B["Passo 1 · Estágios 01 + 02<br/>Terraform GCP<br/>(VPC, AR, 5-13 SAs, Hub VM)"]
+    P0["Passo 0 · Pré-requisitos + E1<br/>Binários pinados + scan<br/>+ /grill-me + prereqs"] -->|"Toggles tfvars"| B["Passo 1 · Estágios 01 + 02<br/>Terraform GCP<br/>(VPC, AR, 5-11 SAs, Hub VM)"]
     B -->|"landing-zone-outputs.json<br/>+ Túnel IAP + Login"| C["Passo 2 · Imagens + E2 + Stage 03<br/>stage-release-kit -> emit (@sha256)<br/>-> bootstrap apply"]
     C -->|"Standby coordinator<br/>+ PR + Veredito"| D["Passo 3 · Ciclo PR & Teardown<br/>L1/L2 -> CI Verdict Gate<br/>-> always() Janitor -> Destroy"]
 ```

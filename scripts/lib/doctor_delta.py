@@ -121,7 +121,7 @@ def compute_shared_hub_delta(
     gen_en = lz_bool(landing_zone, "generic_sandbox_roles_enabled")
     has_wif = bool(lz_val(landing_zone, "github_wif_provider_name"))
     has_dw = bool(lz_val(landing_zone, "delta_watcher_sa_email"))
-    has_janitor = bool(lz_val(landing_zone, "sandbox_janitor_invoker_sa_email"))
+    has_janitor = bool(lz_bool(landing_zone, "scheduled_janitor_enabled") or lz_val(landing_zone, "sandbox_janitor_invoker_sa_email"))
 
     checks: list[dict[str, Any]] = []
     missing_caps: list[str] = []
@@ -146,17 +146,17 @@ def compute_shared_hub_delta(
     if req["enable_adk_sandbox_roles"] and (adk_en is False or (adk_en is None and not has_adk)):
         missing_caps.append("adk_sandbox_roles")
         tfvars_lines.append('# Add "adk" to Stage 01 packs = [...]')
-        secops_items.append("Enable ADK/Gemini Enterprise APIs and provision adk_runtime + adkSandbox* roles on Sandbox.")
+        secops_items.append("Enable ADK/Gemini Enterprise APIs and provision adk_runtime + adkSandboxDeployer and predefined ADK roles on Sandbox.")
         checks.append(make_check("delta_adk_sandbox_roles", "warn", "Landing Zone lacks ADK Sandbox roles."))
 
     if req["enable_generic_sandbox_roles"]:
         if gen_en is False or (gen_en is None and not has_sandbox_ar and not has_adk):
             missing_caps.append("generic_sandbox_roles")
             tfvars_lines.append('# Add "generic" to Stage 01 packs = [...]')
-            secops_items.append("Provision genericSandbox* Cloud Run Custom Roles and sandbox_builder SA on Sandbox.")
+            secops_items.append("Provision Generic Cloud Run predefined roles and sandbox_builder SA on Sandbox.")
             checks.append(make_check("delta_generic_sandbox_roles", "warn", "Landing Zone lacks Generic Cloud Run Sandbox roles."))
         elif gen_en is None and has_adk:
-            checks.append(make_check("delta_generic_sandbox_roles", "warn", 'Confirm "generic" is included in Stage 01 packs if this shared ADK Hub omitted Generic Custom Roles.'))
+            checks.append(make_check("delta_generic_sandbox_roles", "warn", 'Confirm "generic" is included in Stage 01 packs if this shared ADK Hub omitted Generic Cloud Run Sandbox roles.'))
 
     if req["enable_github_wif"]:
         repo_slug = github_repo

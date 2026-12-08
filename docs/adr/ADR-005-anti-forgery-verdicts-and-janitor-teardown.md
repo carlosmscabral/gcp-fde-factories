@@ -22,7 +22,7 @@ Failed runs or interrupted sessions also leak ephemeral Sandbox apps, Cloud Run 
 3. **Enforce `[CI]` naming and dual TTL Janitor teardown (CI + Scheduled Out-of-Band):**
    - Tag every ephemeral Sandbox resource with the `[CI]` display-name prefix or `factory_ci=true` label.
    - Run pack Janitor scripts (`packs/gecx/scripts/sandbox_janitor.py`, `packs/adk/scripts/sandbox_janitor.py`, `packs/generic/scripts/sandbox_janitor.py`, sharing `core-gcp-fde/scripts/janitor_common.py`) in `if: always()` CI steps under `sandbox_janitor` SA to delete only expired `[CI]` resources.
-   - Provide an opt-in out-of-band hourly Scheduled Janitor (`enable_scheduled_janitor = false` in `deploy/01-landing-zone/scheduled_janitor.tf` and `deploy/02-factory-runtime/lite-vm/scheduled_janitor.tf`) running a digest-pinned `@sha256:` Cloud Run v2 Job under `sandbox_janitor` invoked via Cloud Scheduler OAuth2 (`sandbox_janitor_invoker`), keeping `sandbox_janitor` excluded from Scion Hub registration and Coordinator `actAs` (`INV-04`).
+   - Provide an opt-in out-of-band hourly Scheduled Janitor (`enable_scheduled_janitor = false` in `deploy/01-landing-zone/scheduled_janitor.tf` and `deploy/02-factory-runtime/lite-vm/scheduled_janitor.tf`) running a digest-pinned `@sha256:` Cloud Run v2 Job under `sandbox_janitor` invoked directly via Sandbox Cloud Scheduler OAuth2 (`roles/run.invoker` scoped to the single Job), keeping `sandbox_janitor` excluded from Scion Hub registration and Coordinator `actAs` (`INV-04`).
 
 ## Consequences
 

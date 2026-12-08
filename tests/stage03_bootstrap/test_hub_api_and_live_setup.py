@@ -571,7 +571,8 @@ def test_delta_watcher_tf_least_privilege_openid_token_creator_and_modular_hub_a
     assert 'resource "google_service_account_iam_member" "delta_watcher_scheduler_token_creator"' in text
     assert re.search(r'role\s+=\s+"roles/iam\.serviceAccountOpenIdTokenCreator"', text)
     assert "roles/iam.serviceAccountTokenCreator" not in text
-    assert "google_service_account.delta_watcher_invoker[0].name" in text
+    assert "google_service_account.delta_watcher[0].name" in text
+    assert "from = google_service_account.delta_watcher_invoker" in text
     assert HUB_API_SH.is_file()
 
     if shutil.which("terraform") and (DELTA_WATCHER_TF.parent / ".terraform").is_dir():
