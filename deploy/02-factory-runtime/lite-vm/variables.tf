@@ -154,13 +154,7 @@ variable "delta_watcher_image" {
 }
 
 variable "delta_watcher_sa_email" {
-  description = "Delta Watcher Cloud Run runtime Service Account email from Stage 01."
-  type        = string
-  default     = ""
-}
-
-variable "delta_watcher_invoker_sa_email" {
-  description = "Delta Watcher Cloud Scheduler OIDC invoker Service Account email from Stage 01."
+  description = "Delta Watcher Cloud Run runtime and Cloud Scheduler OIDC invoker Service Account email from Stage 01."
   type        = string
   default     = ""
 }
@@ -267,13 +261,7 @@ variable "sandbox_project_id" {
 }
 
 variable "sandbox_janitor_sa_email" {
-  description = "Least-privilege Sandbox Janitor runtime Service Account email from Stage 01 (never registered on Scion Hub, INV-04)."
-  type        = string
-  default     = ""
-}
-
-variable "sandbox_janitor_invoker_sa_email" {
-  description = "Dedicated Cloud Scheduler OAuth invoker Service Account email from Stage 01 for the Scheduled Sandbox Janitor Job."
+  description = "Least-privilege Sandbox Janitor runtime and Cloud Scheduler OAuth invoker Service Account email from Stage 01 (never registered on Scion Hub, INV-04)."
   type        = string
   default     = ""
 }

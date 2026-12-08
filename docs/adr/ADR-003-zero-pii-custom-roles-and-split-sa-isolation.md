@@ -1,7 +1,7 @@
 # ADR-003: Zero-PII Custom Roles, Split-SA Isolation, Coordinator Delegation, and Zero-Silent-403 IAM
 
 - **Status:** Accepted (consolidates former ADR-013 and ADR-017)
-- **Date:** 2026-11-22 (Consolidated: 2026-12-04)
+- **Date:** 2026-11-22 (Consolidated: 2026-12-04, Amended: 2026-12-08)
 - **Invariants:** [INV-03](../INVARIANTS.md#inv-03-additive-iam-only-zero-pii-explicit-custom-roles-and-decoupled-stage-contracts), [INV-04](../INVARIANTS.md#inv-04-split-sa-isolation-coordinator-delegation-and-janitor-exclusion), [INV-18](../INVARIANTS.md#inv-18-zero-silent-403-runtime-audit-and-predefined-observability-iam)
 
 ## Context
@@ -12,12 +12,14 @@ Enterprise organizations also enforce `constraints/iam.disableCrossProjectServic
 
 ## Decision
 
-1. **Define explicit non-wildcard Custom Roles (`12` max in Stage 01, zero PII):**
+1. **Define explicit non-wildcard Custom Roles strictly for PII or escalation gaps (`6` max in Stage 01, zero PII):**
    - `vertexInferencePredict` (`aiplatform.endpoints.predict` only on `inference_project_id`, replacing broad `roles/aiplatform.user`) plus `sandboxEvaluatorPredict` when `sandbox_project_id` differs.
-   - Pack-gated explicit roles: `gecxSandboxDeployer`, `gecxSandboxEvaluator`, `gecxSandboxJanitor`, `adkSandboxDeployer`, `adkSandboxEvaluator`, `adkSandboxJanitor`, `adkSandboxRuntime` (`17` session and memory permissions), `genericSandboxDeployer`, `genericSandboxEvaluator`, and `genericSandboxJanitor`.
-   - Forbid `*`, `contactcenterinsights.*`, and `ces.conversations.*` across every custom role and Hub RBAC role.
-2. **Isolate duties across dedicated Split Service Accounts (`13` max in Stage 01):**
-   - Separate `scion_hub`, optional `iap_proxy`, `coordinator`, `worker`, `sandbox_deployer`, `sandbox_evaluator`, `sandbox_janitor`, `sandbox_janitor_invoker`, `release_builder`, `sandbox_builder`, `adk_runtime`, `delta_watcher`, and `dw_invoker`.
+   - Pack-gated explicit roles strictly where Google predefined roles carry PII or privilege-escalation risk: `gecxSandboxDeployer`, `gecxSandboxEvaluator`, `gecxSandboxJanitor` (blocking 79 `contactcenterinsights.*` and `ces.conversations.*` permissions), and `adkSandboxDeployer` (`8` Discovery Engine permissions only, blocking `discoveryengine.userStores.listUserLicenses`, `batchUpdateUserLicenses`, and `conversations.*`).
+   - Prefer verified Google predefined roles on disposable non-PII Sandboxes: `roles/run.developer`, `roles/run.invoker`, `roles/run.viewer`, `roles/aiplatform.user` (on `sandbox_deployer` and `sandbox_janitor` in `sandbox_project_id` only), `roles/aiplatform.viewer`, `roles/discoveryengine.viewer`, `roles/aiplatform.sessionUser`, and `roles/aiplatform.memoryUser`.
+   - Forbid `*`, `contactcenterinsights.*`, `ces.conversations.*`, and `discoveryengine.userStores.listUserLicenses` across every custom role and Hub RBAC role.
+2. **Isolate duties across dedicated Split Service Accounts (`11` max in Stage 01):**
+   - Separate `scion_hub`, optional `iap_proxy`, `coordinator`, `worker`, `sandbox_deployer`, `sandbox_evaluator`, `sandbox_janitor`, `release_builder`, `sandbox_builder`, `adk_runtime`, and `delta_watcher`.
+   - Consolidate Cloud Scheduler invocation directly onto the owning runtime SA (`delta_watcher` via `roles/iam.serviceAccountOpenIdTokenCreator` and `sandbox_janitor` via Sandbox Cloud Scheduler `roles/iam.serviceAccountTokenCreator`) with resource-scoped `roles/run.invoker` on the single target Cloud Run Service or Job.
    - Provision `adk_runtime` inside `sandbox_project_id` so Cloud Run and Agent Engine runtime attachment stays compliant with `constraints/iam.disableCrossProjectServiceAccountUsage`.
    - Route cross-project Vertex AI quota explicitly through `GOOGLE_CLOUD_QUOTA_PROJECT=<inference_project_id>` (`roles/serviceusage.serviceUsageConsumer`).
    - Never grant `scion_hub` `roles/iam.serviceAccountTokenCreator` or GKE `roles/iam.workloadIdentityUser` on `sandbox_janitor`, and never register `sandbox_janitor` or `DEV`/`HML`/`PRD` identities on the Hub.

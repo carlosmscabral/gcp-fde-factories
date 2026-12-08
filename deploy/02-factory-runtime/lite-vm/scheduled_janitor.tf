@@ -64,8 +64,8 @@ resource "google_cloud_run_v2_job" "sandbox_janitor" {
 
   lifecycle {
     precondition {
-      condition     = length(trimspace(var.sandbox_project_id)) > 0 && length(trimspace(var.sandbox_janitor_sa_email)) > 0 && length(trimspace(var.sandbox_janitor_invoker_sa_email)) > 0 && length(trimspace(var.scheduled_janitor_image)) > 0
-      error_message = "Set sandbox_project_id, sandbox_janitor_sa_email, sandbox_janitor_invoker_sa_email, and scheduled_janitor_image when enable_scheduled_janitor is true."
+      condition     = length(trimspace(var.sandbox_project_id)) > 0 && length(trimspace(var.sandbox_janitor_sa_email)) > 0 && length(trimspace(var.scheduled_janitor_image)) > 0
+      error_message = "Set sandbox_project_id, sandbox_janitor_sa_email, and scheduled_janitor_image when enable_scheduled_janitor is true."
     }
   }
 }
@@ -77,7 +77,7 @@ resource "google_cloud_run_v2_job_iam_member" "sandbox_janitor_invoker" {
   location = var.region
   name     = google_cloud_run_v2_job.sandbox_janitor[0].name
   role     = "roles/run.invoker"
-  member   = "serviceAccount:${var.sandbox_janitor_invoker_sa_email}"
+  member   = "serviceAccount:${var.sandbox_janitor_sa_email}"
 }
 
 resource "google_cloud_scheduler_job" "sandbox_janitor_hourly" {
@@ -104,7 +104,7 @@ resource "google_cloud_scheduler_job" "sandbox_janitor_hourly" {
     }
 
     oauth_token {
-      service_account_email = var.sandbox_janitor_invoker_sa_email
+      service_account_email = var.sandbox_janitor_sa_email
       scope                 = "https://www.googleapis.com/auth/cloud-platform"
     }
   }

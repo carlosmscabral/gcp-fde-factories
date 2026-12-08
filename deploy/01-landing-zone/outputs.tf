@@ -77,9 +77,9 @@ output "sandbox_janitor_sa_email" {
   value = var.enable_sandbox_project ? google_service_account.sandbox_janitor[0].email : null
 }
 
-output "sandbox_janitor_invoker_sa_email" {
-  description = "Cloud Scheduler OAuth invoker Service Account email for the Scheduled Sandbox Janitor Job (ADR-021)."
-  value       = var.enable_sandbox_project && var.enable_scheduled_janitor ? google_service_account.sandbox_janitor_invoker[0].email : null
+output "scheduled_janitor_enabled" {
+  description = "True when Stage 01 enabled Scheduled Sandbox Janitor Scheduler IAM on sandbox_project_id (Issue #41)."
+  value       = var.enable_sandbox_project && var.enable_scheduled_janitor
 }
 
 output "release_builder_sa_email" {
@@ -109,11 +109,6 @@ output "delta_watcher_sa_email" {
   value       = var.enable_delta_watcher ? google_service_account.delta_watcher[0].email : null
 }
 
-output "delta_watcher_invoker_sa_email" {
-  description = "Cloud Scheduler OIDC invoker Service Account email for the External Delta Watcher."
-  value       = var.enable_delta_watcher ? google_service_account.delta_watcher_invoker[0].email : null
-}
-
 output "delta_watcher_state_bucket" {
   description = "Hub-project GCS bucket storing External Delta Watcher optimistic-concurrency cursors."
   value       = var.enable_delta_watcher ? google_storage_bucket.delta_watcher_state[0].name : null
@@ -130,7 +125,7 @@ output "adk_sandbox_roles_enabled" {
 }
 
 output "generic_sandbox_roles_enabled" {
-  description = "True when Stage 01 provisioned Generic Cloud Run Sandbox custom roles and APIs."
+  description = "True when Stage 01 provisioned Generic Cloud Run Sandbox predefined roles and APIs."
   value       = var.enable_sandbox_project && local.enable_generic_sandbox_roles
 }
 

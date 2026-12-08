@@ -18,7 +18,7 @@ import yaml
 from scripts.lib.budget_engine import check_workarounds_ttl
 from scripts.lib.compat_checks import check_cross_pack_compat_parity
 from scripts.lib.doctor_delta import compute_shared_hub_delta
-from scripts.lib.doctor_gcp import HttpGetFn, HttpPostFn, RunFn, check_post_hub_readiness, check_pre_hub_readiness, lz_val, make_check
+from scripts.lib.doctor_gcp import HttpGetFn, HttpPostFn, RunFn, check_post_hub_readiness, check_pre_hub_readiness, lz_bool, lz_val, make_check
 from scripts.lib.doctor_hub_budgets import check_hub_token_budgets_readiness
 from scripts.lib.doctor_probes import is_remote_hub_local_docker_only_fail
 from scripts.lib.io_utils import assert_read_path_inside_repo, load_json, load_yaml
@@ -230,7 +230,7 @@ def run_doctor(
         else:
             try:
                 eff_rt = runtime or "lite-vm"
-                eff_jan = True if lz_val(landing_zone, "sandbox_janitor_invoker_sa_email") else None
+                eff_jan = True if (lz_bool(landing_zone, "scheduled_janitor_enabled") or lz_val(landing_zone, "sandbox_janitor_invoker_sa_email")) else None
                 eff_iap = enable_iap_proxy if enable_iap_proxy is not None else (True if lz_val(landing_zone, "iap_proxy_sa_email") else None)
                 plan = generate_prereqs_plan(repo_root, profile, runtime=eff_rt, hub_project_id=lz_val(landing_zone, "hub_project_id"), inference_project_id=lz_val(landing_zone, "inference_project_id"), sandbox_project_id=lz_val(landing_zone, "sandbox_project_id"), enable_scheduled_janitor=eff_jan, enable_github_wif=enable_github_wif, enable_iap_proxy=eff_iap, github_repo=github_repo, strict_project_ids=False)
                 http_kw: dict[str, Any] = {}

@@ -13,7 +13,7 @@ flowchart LR
     subgraph S1["Stage 01: 01-landing-zone (Platform / SecOps)"]
         NET["Custom VPC + Cloud NAT<br/>or Shared VPC"]
         AR["Artifact Registry<br/>(factory-images)"]
-        IAM["5-13 Service Accounts<br/>+ 12 Explicit Custom Roles<br/>+ Optional GitHub WIF"]
+        IAM["5-11 Service Accounts<br/>+ 6 Explicit Custom Roles<br/>+ Optional GitHub WIF"]
         STGB["Sandbox Staging Bucket<br/>(Optional CMEK, 7d TTL)"]
     end
 
@@ -64,8 +64,8 @@ Stage 03 distinguishes clearly between two container classes so CI stays fast an
 | `packs` | *(required, no default)* | Explicit list of target packs (`"gecx"`, `"adk"`, `"generic"`, or `[]` when `enable_sandbox_project = false`). Replaces legacy boolean pack toggles so non-GECX projects never inherit CES roles or APIs by omission (`B-8`) |
 | `enable_agent_engine_re_ar_reader` | `false` | Grants `roles/artifactregistry.reader` on `hub_project_id` to `service-<sandbox_num>@gcp-sa-aiplatform-re.iam.gserviceaccount.com` once materialized by the first ReasoningEngine API call (`HC-02 F11`) |
 | `enable_github_wif` | `false` | Provisions keyless GitHub Actions WIF pool/provider restricted strictly to `github_repository` / `github_repositories` (`owner/repo`) for `sandbox_evaluator` and `sandbox_janitor` |
-| `enable_delta_watcher` | `false` | Enables `cloudscheduler.googleapis.com`, provisions least-privilege `<prefix>-delta-watcher@` + `<prefix>-dw-invoker@` SAs, IAM-conditioned GCS cursor bucket (`delta-watcher/`), and empty Secret Manager container (`delta_watcher_token_secret_id`, zero secret value in state). Stage 03 auto-binds the 2-permission `delta-watcher-messenger` Hub role (`agent.message`, `agent.read` only) |
-| `enable_scheduled_janitor` | `false` | Enables `run.googleapis.com` + `cloudscheduler.googleapis.com` in `sandbox_project_id` and provisions `<prefix>-jan-invoker@` for the hourly out-of-band Cloud Run v2 Job Sandbox Janitor (`ADR-021`) |
+| `enable_delta_watcher` | `false` | Enables `cloudscheduler.googleapis.com`, provisions least-privilege `<prefix>-delta-watcher@` SA (serving both Cloud Run runtime and resource-scoped Cloud Scheduler OIDC invocation), IAM-conditioned GCS cursor bucket (`delta-watcher/`), and empty Secret Manager container (`delta_watcher_token_secret_id`, zero secret value in state). Stage 03 auto-binds the 2-permission `delta-watcher-messenger` Hub role (`agent.message`, `agent.read` only) |
+| `enable_scheduled_janitor` | `false` | Enables `run.googleapis.com` + `cloudscheduler.googleapis.com` in `sandbox_project_id` and grants Sandbox Cloud Scheduler OAuth2 token creation directly on `<prefix>-janitor@` for the hourly out-of-band Cloud Run v2 Job Sandbox Janitor (`ADR-005`, `INV-04`) |
 | `staging_bucket_kms_key_name` / `delta_watcher_bucket_kms_key_name` | `""` | Optional Cloud KMS CryptoKey resource names for CMEK encryption when `constraints/gcp.restrictNonCmekServices` is enforced |
 | `enable_vpc_flow_logs` / `enable_nat_logging` | `false` | Enables VPC Flow Logs on the custom Hub subnet and Cloud NAT error logging |
 

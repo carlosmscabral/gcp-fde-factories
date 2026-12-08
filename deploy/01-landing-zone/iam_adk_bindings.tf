@@ -1,4 +1,4 @@
-# Optional multi-pack ADK runtime Service Account and Sandbox IAM bindings.
+# Optional multi-pack ADK runtime Service Account and Sandbox IAM bindings (Issue #41, ADR-003).
 
 resource "google_service_account" "adk_runtime" {
   count = var.enable_sandbox_project && local.enable_adk_sandbox_roles ? 1 : 0
@@ -58,19 +58,25 @@ resource "google_project_iam_member" "adk_runtime_hub_ar_reader" {
   member  = "serviceAccount:${google_service_account.adk_runtime[0].email}"
 }
 
-# Least-privilege Vertex AI Agent Engine session, memory, and OTEL telemetry role for adk_runtime (HC-11 F1).
-# Grants session/memory CRUD and telemetry writes inside sandbox_project_id without reasoningEngines create/delete or IAM rights.
-
-resource "google_project_iam_member" "adk_runtime_sandbox_sessions" {
+# Predefined Vertex AI Session User and Memory Bank User on disposable Sandbox (Issue #41).
+# Grants session/memory CRUD without reasoningEngines lifecycle or IAM mutations.
+resource "google_project_iam_member" "adk_runtime_sandbox_session_user" {
   count = var.enable_sandbox_project && local.enable_adk_sandbox_roles ? 1 : 0
 
   project = var.sandbox_project_id
-  role    = google_project_iam_custom_role.adk_sandbox_runtime[0].id
+  role    = "roles/aiplatform.sessionUser"
   member  = "serviceAccount:${google_service_account.adk_runtime[0].email}"
 }
 
-# Predefined observability roles on disposable Sandbox prevent SDK drift (e.g. OTLP telemetry.traces.write)
-# while adkSandboxRuntime enforces M2 session/memory boundaries without engine lifecycle rights.
+resource "google_project_iam_member" "adk_runtime_sandbox_memory_user" {
+  count = var.enable_sandbox_project && local.enable_adk_sandbox_roles ? 1 : 0
+
+  project = var.sandbox_project_id
+  role    = "roles/aiplatform.memoryUser"
+  member  = "serviceAccount:${google_service_account.adk_runtime[0].email}"
+}
+
+# Predefined observability roles on disposable Sandbox prevent SDK drift (e.g. OTLP telemetry.traces.write).
 resource "google_project_iam_member" "adk_runtime_sandbox_trace_agent" {
   count = var.enable_sandbox_project && local.enable_adk_sandbox_roles ? 1 : 0
 
@@ -104,19 +110,61 @@ resource "google_project_iam_member" "adk_runtime_sandbox_browser" {
   member  = "serviceAccount:${google_service_account.adk_runtime[0].email}"
 }
 
-resource "google_project_iam_member" "evaluator_adk_custom_role" {
+# Read-only and invoke predefined roles for ADK Sandbox Evaluator (zero mutate, zero roles/aiplatform.user, INV-07).
+resource "google_project_iam_member" "evaluator_adk_aiplatform_viewer" {
   count = var.enable_sandbox_project && local.enable_adk_sandbox_roles ? 1 : 0
 
   project = var.sandbox_project_id
-  role    = google_project_iam_custom_role.adk_sandbox_evaluator[0].id
+  role    = "roles/aiplatform.viewer"
   member  = "serviceAccount:${google_service_account.sandbox_evaluator[0].email}"
 }
 
+resource "google_project_iam_member" "evaluator_adk_discoveryengine_viewer" {
+  count = var.enable_sandbox_project && local.enable_adk_sandbox_roles ? 1 : 0
+
+  project = var.sandbox_project_id
+  role    = "roles/discoveryengine.viewer"
+  member  = "serviceAccount:${google_service_account.sandbox_evaluator[0].email}"
+}
+
+resource "google_project_iam_member" "evaluator_adk_run_invoker" {
+  count = var.enable_sandbox_project && local.enable_adk_sandbox_roles ? 1 : 0
+
+  project = var.sandbox_project_id
+  role    = "roles/run.invoker"
+  member  = "serviceAccount:${google_service_account.sandbox_evaluator[0].email}"
+}
+
+resource "google_project_iam_member" "evaluator_adk_run_viewer" {
+  count = var.enable_sandbox_project && local.enable_adk_sandbox_roles ? 1 : 0
+
+  project = var.sandbox_project_id
+  role    = "roles/run.viewer"
+  member  = "serviceAccount:${google_service_account.sandbox_evaluator[0].email}"
+}
+
+# Out-of-band ADK Sandbox Janitor bindings (sandbox_janitor stays excluded from Scion Hub, INV-04).
 resource "google_project_iam_member" "janitor_adk_custom_role" {
   count = var.enable_sandbox_project && local.enable_adk_sandbox_roles ? 1 : 0
 
   project = var.sandbox_project_id
-  role    = google_project_iam_custom_role.adk_sandbox_janitor[0].id
+  role    = google_project_iam_custom_role.adk_sandbox_deployer[0].id
+  member  = "serviceAccount:${google_service_account.sandbox_janitor[0].email}"
+}
+
+resource "google_project_iam_member" "janitor_adk_aiplatform_user" {
+  count = var.enable_sandbox_project && local.enable_adk_sandbox_roles ? 1 : 0
+
+  project = var.sandbox_project_id
+  role    = "roles/aiplatform.user"
+  member  = "serviceAccount:${google_service_account.sandbox_janitor[0].email}"
+}
+
+resource "google_project_iam_member" "janitor_adk_run_developer" {
+  count = var.enable_sandbox_project && local.enable_adk_sandbox_roles ? 1 : 0
+
+  project = var.sandbox_project_id
+  role    = "roles/run.developer"
   member  = "serviceAccount:${google_service_account.sandbox_janitor[0].email}"
 }
 
@@ -168,4 +216,3 @@ resource "google_project_iam_member" "janitor_sandbox_apphub_editor" {
   role    = "roles/apphub.editor"
   member  = "serviceAccount:${google_service_account.sandbox_janitor[0].email}"
 }
-

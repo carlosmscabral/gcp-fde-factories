@@ -53,13 +53,9 @@ def test_hc07_f1_github_wif_pool_depends_on_project_services() -> None:
     assert len(wif_blocks) == 1
     assert "depends_on = [google_project_service.enabled]" in wif_blocks[0]
 
-    dep_blocks = [
-        body for _, name, body in iter_blocks(iam_tf, "resource", "google_project_iam_custom_role")
-        if name == "adk_sandbox_deployer"
-    ]
-    assert len(dep_blocks) == 1
-    assert '"run.revisions.get"' in dep_blocks[0]
-    assert '"run.revisions.list"' in dep_blocks[0]
+    # Issue #41: Cloud Run revision read/list permissions are now provided by predefined roles/run.developer.
+    assert 'resource "google_project_iam_member" "deployer_adk_run_developer"' in iam_tf
+    assert 'role    = "roles/run.developer"' in iam_tf
 
 
 @pytest.mark.parametrize(
@@ -119,13 +115,16 @@ def test_scheduled_janitor_terraform_and_adr021_invariants() -> None:
     assert "scion_hub" not in s1_jan
     assert "coordinator" not in s1_jan
     assert "roles/iam.serviceAccountTokenCreator" in s1_jan
-    assert "sandbox_janitor_invoker" in s1_jan
+    assert "google_service_account.sandbox_janitor[0].name" in s1_jan
+    assert "from = google_service_account.sandbox_janitor_invoker" in s1_jan
 
     assert 'variable "scheduled_janitor_image"' in s2_vars
     assert "@sha256:[0-9a-f]{64}$" in s2_vars
     assert 'resource "google_cloud_run_v2_job" "sandbox_janitor"' in s2_jan
     assert 'resource "google_cloud_run_v2_job_iam_member" "sandbox_janitor_invoker"' in s2_jan
     assert 'role     = "roles/run.invoker"' in s2_jan
+    assert 'member   = "serviceAccount:${var.sandbox_janitor_sa_email}"' in s2_jan
+    assert "service_account_email = var.sandbox_janitor_sa_email" in s2_jan
     assert 'resource "google_cloud_scheduler_job" "sandbox_janitor_hourly"' in s2_jan
     assert "https://run.googleapis.com/v2/projects/${var.sandbox_project_id}/locations/${var.region}/jobs/" in s2_jan
     assert ":run" in s2_jan

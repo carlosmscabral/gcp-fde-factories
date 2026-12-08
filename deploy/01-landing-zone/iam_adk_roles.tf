@@ -1,24 +1,16 @@
-# Optional multi-pack ADK and Gemini Enterprise Sandbox custom IAM roles (explicit, zero wildcards).
-
-# --- Optional Multi-Pack ADK + Gemini Enterprise Sandbox Custom Roles (Explicit, Zero Wildcards) ---
+# Optional multi-pack ADK and Gemini Enterprise Sandbox IAM (Issue #41, ADR-003).
+# Uses verified Google Cloud predefined roles for Vertex AI Agent Engine, Cloud Run, and Sessions/Memory,
+# while keeping a single 8-permission Zero-PII Custom Role (adkSandboxDeployer) strictly for Gemini Enterprise
+# Discovery Engine agent registration so predefined roles/discoveryengine.editor never leaks userStores.listUserLicenses.
 
 resource "google_project_iam_custom_role" "adk_sandbox_deployer" {
   count = var.enable_sandbox_project && local.enable_adk_sandbox_roles ? 1 : 0
 
   project     = var.sandbox_project_id
   role_id     = "adkSandboxDeployer"
-  title       = "ADK and Gemini Enterprise Sandbox Ephemeral Deployer"
-  description = "Builds ADK Docker images via Cloud Build, deploys ephemeral Agent Engine or Cloud Run runtimes, and registers ephemeral Sandbox agents in Gemini Enterprise."
+  title       = "ADK Gemini Enterprise Sandbox Agent Lifecycle (Zero-PII)"
+  description = "Registers, inspects, and cleans up ephemeral Sandbox agents in Gemini Enterprise without listing user licenses or reading conversations."
   permissions = [
-    "aiplatform.reasoningEngines.create",
-    "aiplatform.reasoningEngines.delete",
-    "aiplatform.reasoningEngines.get",
-    "aiplatform.reasoningEngines.list",
-    "aiplatform.reasoningEngines.query",
-    "aiplatform.reasoningEngines.update",
-    "cloudbuild.builds.create",
-    "cloudbuild.builds.get",
-    "cloudbuild.builds.list",
     "discoveryengine.agents.create",
     "discoveryengine.agents.delete",
     "discoveryengine.agents.get",
@@ -27,59 +19,6 @@ resource "google_project_iam_custom_role" "adk_sandbox_deployer" {
     "discoveryengine.agents.update",
     "discoveryengine.licenseConfigs.list",
     "discoveryengine.userStores.get",
-    "logging.logEntries.list",
-    "run.operations.get",
-    "run.revisions.get",
-    "run.revisions.list",
-    "run.services.create",
-    "run.services.delete",
-    "run.services.get",
-    "run.services.list",
-    "run.services.update",
-  ]
-
-  depends_on = [google_project_service.enabled]
-}
-
-resource "google_project_iam_custom_role" "adk_sandbox_evaluator" {
-  count = var.enable_sandbox_project && local.enable_adk_sandbox_roles ? 1 : 0
-
-  project     = var.sandbox_project_id
-  role_id     = "adkSandboxEvaluator"
-  title       = "ADK and Gemini Enterprise Sandbox Evaluator"
-  description = "Queries ephemeral Vertex AI Agent Engine runtimes, invokes authenticated Cloud Run A2A services, and inspects Gemini Enterprise Sandbox agents without mutating them."
-  permissions = [
-    "aiplatform.reasoningEngines.get",
-    "aiplatform.reasoningEngines.list",
-    "aiplatform.reasoningEngines.query",
-    "discoveryengine.agents.get",
-    "discoveryengine.agents.list",
-    "run.routes.invoke",
-    "run.services.get",
-    "run.services.list",
-  ]
-
-  depends_on = [google_project_service.enabled]
-}
-
-resource "google_project_iam_custom_role" "adk_sandbox_janitor" {
-  count = var.enable_sandbox_project && local.enable_adk_sandbox_roles ? 1 : 0
-
-  project     = var.sandbox_project_id
-  role_id     = "adkSandboxJanitor"
-  title       = "ADK and Gemini Enterprise Sandbox Ephemeral Janitor"
-  description = "Lists and deletes expired [CI] Vertex AI Agent Engine runtimes, Cloud Run services, and Gemini Enterprise Sandbox registrations."
-  permissions = [
-    "aiplatform.reasoningEngines.delete",
-    "aiplatform.reasoningEngines.get",
-    "aiplatform.reasoningEngines.list",
-    "discoveryengine.agents.delete",
-    "discoveryengine.agents.get",
-    "discoveryengine.agents.list",
-    "discoveryengine.agents.manage",
-    "run.services.delete",
-    "run.services.get",
-    "run.services.list",
   ]
 
   depends_on = [google_project_service.enabled]
@@ -90,6 +29,23 @@ resource "google_project_iam_member" "deployer_adk_custom_role" {
 
   project = var.sandbox_project_id
   role    = google_project_iam_custom_role.adk_sandbox_deployer[0].id
+  member  = "serviceAccount:${google_service_account.sandbox_deployer[0].email}"
+}
+
+# Predefined Vertex AI User and Cloud Run Developer on disposable Sandbox only (never on inference_project_id, worker, or evaluator, INV-03).
+resource "google_project_iam_member" "deployer_adk_aiplatform_user" {
+  count = var.enable_sandbox_project && local.enable_adk_sandbox_roles ? 1 : 0
+
+  project = var.sandbox_project_id
+  role    = "roles/aiplatform.user"
+  member  = "serviceAccount:${google_service_account.sandbox_deployer[0].email}"
+}
+
+resource "google_project_iam_member" "deployer_adk_run_developer" {
+  count = var.enable_sandbox_project && local.enable_adk_sandbox_roles ? 1 : 0
+
+  project = var.sandbox_project_id
+  role    = "roles/run.developer"
   member  = "serviceAccount:${google_service_account.sandbox_deployer[0].email}"
 }
 
@@ -128,37 +84,27 @@ resource "google_service_account_iam_member" "deployer_worker_act_as" {
   member             = "serviceAccount:${google_service_account.sandbox_deployer[0].email}"
 }
 
-# Same-project Sandbox ADK Runtime SA for Cloud Run and Agent Engine workloads (HC-02 F10).
-# Avoids cross-project SA attachment rejections under constraints/iam.disableCrossProjectServiceAccountUsage
-# while holding predict-only rights on inference_project_id and session/telemetry-only rights (zero engine lifecycle or IAM mutations) on sandbox_project_id.
+# Forget retired ADK Custom Roles from Terraform state without triggering 7-day IAM soft-delete collisions (Issue #41).
+removed {
+  from = google_project_iam_custom_role.adk_sandbox_evaluator
 
-resource "google_project_iam_custom_role" "adk_sandbox_runtime" {
-  count = var.enable_sandbox_project && local.enable_adk_sandbox_roles ? 1 : 0
-
-  project     = var.sandbox_project_id
-  role_id     = "adkSandboxRuntime"
-  title       = "ADK Sandbox Container Runtime (Sessions, Memory, Telemetry)"
-  description = "Allows deployed ADK containers to persist VertexAiSessionService sessions, Memory Bank entries, and OTEL telemetry without engine lifecycle or IAM mutations."
-  permissions = [
-    "aiplatform.memories.create",
-    "aiplatform.memories.generate",
-    "aiplatform.memories.get",
-    "aiplatform.memories.list",
-    "aiplatform.memories.retrieve",
-    "aiplatform.sessionEvents.append",
-    "aiplatform.sessionEvents.list",
-    "aiplatform.sessions.create",
-    "aiplatform.sessions.delete",
-    "aiplatform.sessions.get",
-    "aiplatform.sessions.list",
-    "aiplatform.sessions.run",
-    "aiplatform.sessions.update",
-    "cloudtrace.traces.patch",
-    "logging.logEntries.create",
-    "monitoring.timeSeries.create",
-    "telemetry.traces.write",
-  ]
-
-  depends_on = [google_project_service.enabled]
+  lifecycle {
+    destroy = false
+  }
 }
 
+removed {
+  from = google_project_iam_custom_role.adk_sandbox_janitor
+
+  lifecycle {
+    destroy = false
+  }
+}
+
+removed {
+  from = google_project_iam_custom_role.adk_sandbox_runtime
+
+  lifecycle {
+    destroy = false
+  }
+}

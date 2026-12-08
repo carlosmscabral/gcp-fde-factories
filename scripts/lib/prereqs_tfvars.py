@@ -206,7 +206,6 @@ def render_stage02_tfvars(plan: dict[str, Any]) -> str:
         lines.extend([
             'delta_watcher_image            = "<DIGEST_PINNED_DELTA_WATCHER_IMAGE>"',
             'delta_watcher_sa_email         = "<FROM_STAGE01:delta_watcher_sa_email>"',
-            'delta_watcher_invoker_sa_email = "<FROM_STAGE01:delta_watcher_invoker_sa_email>"',
             'delta_watcher_state_bucket     = "<FROM_STAGE01:delta_watcher_state_bucket>"',
             f'delta_watcher_tracker_repo     = "{flags["github_repository"]}"',
             f'delta_watcher_token_secret_id  = "{flags["delta_watcher_token_secret_id"]}"',
@@ -219,7 +218,6 @@ def render_stage02_tfvars(plan: dict[str, Any]) -> str:
         lines.extend([
             f'sandbox_project_id               = "{proj["sandbox"] or "<FROM_STAGE01:sandbox_project_id>"}"',
             'sandbox_janitor_sa_email         = "<FROM_STAGE01:sandbox_janitor_sa_email>"',
-            'sandbox_janitor_invoker_sa_email = "<FROM_STAGE01:sandbox_janitor_invoker_sa_email>"',
             f'scheduled_janitor_pack           = "{ident["pack"]}"',
             'scheduled_janitor_image          = "<DIGEST_PINNED_PACK_RUNTIME_IMAGE>"',
         ])
