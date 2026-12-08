@@ -17,14 +17,14 @@ A fábrica roda integralmente dentro da organização Google Cloud do cliente. N
 
 ```mermaid
 flowchart LR
-    P1["Estágio 01: Landing Zone<br/>(Plataforma / SecOps)<br/>VPC, AR, 5-11 SAs, 6 Custom Roles, WIF"] -->|"landing-zone-outputs.json"| P2["Estágio 02: Factory Runtime<br/>(lite-vm Shielded ou Scion GKE upstream)"]
+    P1["Estágio 01: Landing Zone<br/>(Plataforma / SecOps)<br/>VPC, AR, 6-12 SAs, 6 Custom Roles, WIF"] -->|"landing-zone-outputs.json"| P2["Estágio 02: Factory Runtime<br/>(lite-vm Shielded ou Scion GKE upstream)"]
     P2 -->|"Hub saudável via IAP"| P3["Estágio 03: Hub Bootstrap<br/>(Principal do Cliente + FDE)<br/>stage-release-kit -> apply"]
     P3 -->|"PR + Veredito verificado"| CI["GitHub Actions do Cliente<br/>(WIF -> Verdict Gate -> DEV/HML/PRD)"]
 ```
 
 | Estágio | Executor Recomendado | O que Provisiona | Privilégio Necessário |
 | :--- | :--- | :--- | :--- |
-| **01 — `01-landing-zone`** | Plataforma / SecOps do Cliente | Rede (VPC nova ou Shared VPC), Artifact Registry, **5 a 11 SAs** (5 base sem Sandbox, 8 base com Sandbox, até 11 com `adk-runtime`, `sbx-builder` e `delta-watcher`), **6 Custom Roles explícitas sem curingas** (mais papéis pré-definidos verificados nos Sandboxes sem PII), opcional GitHub WIF (requer Sandbox ativo) e bucket efêmero. | `Owner` temporário nos projetos alvo (ou `Project IAM Admin` + `Service Account Admin` + `Role Administrator` + `Service Usage Admin` + `Compute Network Admin` + `Artifact Registry Admin` + `Storage Admin` + `Workload Identity Pool Admin`) |
+| **01 — `01-landing-zone`** | Plataforma / SecOps do Cliente | Rede (VPC nova ou Shared VPC), Artifact Registry, **6 a 12 SAs** (6 base sem Sandbox, 9 base com Sandbox, até 12 com `adk-runtime`, `sbx-builder` e `delta-watcher`), **6 Custom Roles explícitas sem curingas** (mais papéis pré-definidos verificados nos Sandboxes sem PII), opcional GitHub WIF (requer Sandbox ativo) e bucket efêmero. | `Owner` temporário nos projetos alvo (ou `Project IAM Admin` + `Service Account Admin` + `Role Administrator` + `Service Usage Admin` + `Compute Network Admin` + `Artifact Registry Admin` + `Storage Admin` + `Workload Identity Pool Admin`) |
 | **02 — `02-factory-runtime`** | Plataforma ou FDE | Perfil **`lite-vm`** (Shielded VM sem IP público, SHA-256 pinado do binário Scion). Para GKE HA corporativo, use diretamente o stack Helm/Terraform upstream do Scion (referências em `deploy/README.md`). | Compute Admin (sem IAM Admin) |
 | **03 — `03-hub-bootstrap`** | **Principal do Cliente** (+ FDE) | Rebuild/espelhamento de imagens por `@sha256:`, Phase A `platform-init` (1× por Hub: governança global, `web.decisions`, `hub.artifacts`, `lifecycle.never_suspend`) + Phase B `apply` (N× por fábrica: registro de SAs, skills, harness-configs Vertex AI globais, templates filtrados por `roster`, agenda `daily-kaizen` às `00:00 BRT` e start do `<prefix>-coordinator` sob posse do cliente). | Hub Admin + `roles/iam.serviceAccountUser` nas SAs atribuíveis + `cloudbuild.builds.editor` (modo `rebuild`) |
 
@@ -107,12 +107,13 @@ A arquitetura proíbe chaves estáticas JSON de Service Account. O Scion Hub emi
 > [!NOTE]
 > **Simplificação IAM (`#41`):** Os Sandboxes não-PII (`packs/generic` e runtimes ADK/Cloud Run) usam papéis pré-definidos verificados da Google Cloud (`roles/run.developer`, `roles/run.invoker`, `roles/run.viewer`, `roles/aiplatform.user` apenas em `deployer`/`janitor` no Sandbox, `roles/aiplatform.viewer`, `roles/discoveryengine.viewer`, `roles/aiplatform.sessionUser` e `roles/aiplatform.memoryUser`), mantendo as **6 Custom Roles** acima exclusivamente onde papéis pré-definidos carregam risco comprovado de PII ou escalada (`INV-03`).
 
-### 4.2 Matriz Completa de Service Accounts (5 a 11 SAs conforme Toggles)
+### 4.2 Matriz Completa de Service Accounts (6 a 12 SAs conforme Toggles)
 
 | Service Account | Projeto | Registrada no Hub? | Permissões Mínimas |
 | :--- | :--- | :--- | :--- |
 | `<prefix>-hub@` | Hub (`iam.tf`) | Runtime do Hub | `roles/iam.securityReviewer` nos projetos alvo + `roles/iam.serviceAccountTokenCreator` apenas nas SAs atribuíveis (`coordinator`, `worker`, e se ativos: `deployer`, `eval`) + `artifactregistry.reader` + `logging.logWriter` + `monitoring.viewer`/`metricWriter` + `cloudtrace.agent`. |
 | `<prefix>-iap@` | Hub (`iam.tf`) | Não (Proxy IAP) | Zero roles de projeto (invocação interna do backend apenas). |
+| `<prefix>-hub-admin@` | Hub (`iam.tf`, `iam_hub.tf`) | Não agente (Admin IAP opcional) | Zero roles de projeto GCP (`factory_operator_members` e a própria SA recebem `roles/iam.serviceAccountTokenCreator` exclusivamente nela para assinar JWTs curtos `signJwt` contra o Cloud Run IAP Proxy via `--auth-mode iap-sa`, com `roles/iap.httpsResourceAccessor` estrito no proxy quando `enable_iap_proxy=true`). |
 | `<prefix>-builder@` | Hub (`iam.tf`) | Não (Cloud Build) | `artifactregistry.writer`, `logging.logWriter`, `storage.objectViewer` (usada no `--mode rebuild`). |
 | `<prefix>-coordinator@` | Inferência (`iam.tf`, `iam_inference.tf`) | **Sim (Label: `factory-coordinator`)** | `vertexInferencePredict`, `serviceusage.serviceUsageConsumer`, `logging.logWriter`, `monitoring.metricWriter` + `roles/iam.serviceAccountUser` (`actAs` apenas, nunca `TokenCreator`) em `worker`, `deployer` e `eval` (`ADR-003`). |
 | `<prefix>-worker@` | Inferência (`iam.tf`, `iam_inference.tf`) | **Sim (Label: `factory-worker`)** | **`vertexInferencePredict`** (nunca `roles/aiplatform.user`, zero `actAs`), `serviceusage.serviceUsageConsumer`, `logging.logWriter`, `monitoring.metricWriter`. |
@@ -133,7 +134,7 @@ A arquitetura proíbe chaves estáticas JSON de Service Account. O Scion Hub emi
 ## 5. Rede, Acesso, Entrega de Imagens, GitHub e Modelos Vertex AI
 
 1. **Rede sem VPC `default`:** Stage 01 cria VPC customizada + Private Google Access + Cloud NAT ou conecta a uma **Shared VPC** existente (`create_custom_vpc = false`). A VM `lite-vm` é Shielded e possui **zero IP público**.
-2. **Acesso de Controle (IAP):** acesso administrativo via IAP TCP forwarding (`35.235.240.0/20`, porta 22) no perfil `lite-vm`, ou proxy HTTPS Cloud Run v2 nativo com IAP (`deploy/02-factory-runtime/lite-vm/iap_proxy.tf`, `enable_iap_proxy = true`, `iap_enabled = true`, zero `allUsers`) restrito aos principais explícitos em `iap_proxy_members`.
+2. **Acesso de Controle (IAP):** acesso administrativo via IAP TCP forwarding (`35.235.240.0/20`, porta 22) no perfil `lite-vm`, ou proxy HTTPS Cloud Run v2 nativo com IAP (`deploy/02-factory-runtime/lite-vm/iap_proxy.tf`, `enable_iap_proxy = true`, `iap_enabled = true`, zero `allUsers`) restrito aos principais explícitos em `iap_proxy_members` e à `<prefix>-hub-admin@` para automação headless de Stage 03 e `fde-factory doctor` via `--auth-mode iap-sa` (`signJwt` + `Proxy-Authorization`, zero túnel SSH e zero login interativo no navegador).
 3. **Entrega Híbrida do Release Kit (`stage-release-kit.sh`):**
    - **Modo `rebuild` (padrão — SecOps / Binary Authorization):** reconstrói a imagem lean de CI (`<pack>-runtime`) e, quando `--antigravity-base-image` / `--claude-base-image` são informados, reconstrói também as imagens completas de agente Scion com `sciontool` e carimba os `@sha256:` reais no `manifest.json` e nos `harness-configs/*/config.yaml`.
    - **Modo `mirror`:** espelha imagens já construídas por `@sha256:` via `crane`/`gcrane` (recusa placeholders `REPLACE_` ou digests zerados).

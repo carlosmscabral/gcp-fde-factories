@@ -1,8 +1,9 @@
-"""Post-Hub Scion native token budget diagnostics for `fde-factory doctor` (ADR-026, INV-25).
+"""Post-Hub Scion native token budget diagnostics for `fde-factory doctor` (ADR-026, INV-25, Issue #53).
 
 Verifies that `tokenomics.usage_ledger` and `tokenomics.token_budgets` experiments are enabled
 on the target Hub and probes `/api/v1/admin/limits` for system-seeded project token limits
-without leaking bearer tokens or hiding HTTP 403 denials (`INV-18`).
+over either bearer token auth (`token`) or headless Cloud Run IAP SA auth (`iap-sa`)
+without leaking tokens or hiding HTTP 403 denials (`INV-18`).
 """
 from __future__ import annotations
 
@@ -13,14 +14,22 @@ import urllib.request
 from typing import Any
 
 from scripts.lib.doctor_gcp import HttpGetFn, RunFn, make_check
+from scripts.lib.iap_sa_auth import (
+    IAPLoopbackProxy,
+    SignFn,
+    mint_iap_sa_jwt,
+    redact_auth_secrets,
+    validate_https_hub_url,
+    validate_service_account_email,
+)
 
 REQUIRED_EXPERIMENTS = ("tokenomics.usage_ledger", "tokenomics.token_budgets")
 REQUIRED_SEEDED_LIMITS = ("llm_tokens_per_project_day", "llm_tokens_per_project_month")
 
 
-def _default_hub_get(url: str, token: str) -> tuple[int, dict[str, Any]]:
-    """Sends a bounded GET request with a Hub bearer token and returns (status, body_dict)."""
-    req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}", "Accept": "application/json"})
+def _default_hub_get(url: str, headers: dict[str, str]) -> tuple[int, dict[str, Any]]:
+    """Sends a bounded GET request with explicit auth headers and returns (status, body_dict)."""
+    req = urllib.request.Request(url, headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=15) as resp:
             raw = resp.read().decode("utf-8", errors="replace")
@@ -33,7 +42,7 @@ def _default_hub_get(url: str, token: str) -> tuple[int, dict[str, Any]]:
             body = {}
         return exc.code, body if isinstance(body, dict) else {}
     except Exception as exc:
-        return 0, {"error": str(exc)}
+        return 0, {"error": redact_auth_secrets(str(exc))}
 
 
 def _has_active_caps(profile: dict[str, Any] | None) -> bool:
@@ -68,11 +77,21 @@ def check_hub_token_budgets_readiness(
     run_fn: RunFn,
     http_get_fn: HttpGetFn | None = None,
     hub_token: str | None = None,
+    auth_mode: str = "token",
+    hub_admin_sa: str = "",
+    gcloud_config: str = "",
+    sign_fn: SignFn | None = None,
+    cli_hub_url: str = "",
+    prefetched_iap_jwt: str = "",
 ) -> list[dict[str, Any]]:
     """Checks Hub tokenomics experiments and system-seeded token budget limits when --hub is set."""
     if not hub_url:
         return []
     checks: list[dict[str, Any]] = []
+    if auth_mode not in ("token", "iap-sa"):
+        checks.append(make_check("post_hub_auth_mode", "fail", f"Invalid --auth-mode '{auth_mode}'. Expected 'token' or 'iap-sa'."))
+        return checks
+
     if _uses_antigravity_with_deny(profile):
         checks.append(
             make_check(
@@ -81,53 +100,81 @@ def check_hub_token_budgets_readiness(
                 "WK-008: Antigravity on Scion v0.4.0 degrades Track 1 usage to calls_only until upstream agydecode accepts agy 1.5.20+. Set unmeasured_harness_policy to allow to avoid blocking Antigravity runs.",
             )
         )
+
     caps_active = _has_active_caps(profile)
-    if scion_bin:
-        rc, out, err = run_fn([scion_bin, "hub", "experiments", "list", "--format", "json", "--hub", hub_url])
-        if rc == 0 and out.strip():
+    iap_jwt = prefetched_iap_jwt
+    effective_cli_hub = cli_hub_url or hub_url
+    proxy: IAPLoopbackProxy | None = None
+
+    if auth_mode == "iap-sa":
+        if not iap_jwt:
             try:
-                parsed = json.loads(out)
-                items = parsed if isinstance(parsed, list) else (parsed.get("items") or parsed.get("experiments") or [])
-                enabled = {
-                    str(it.get("key") or it.get("name") or "")
-                    for it in items
-                    if isinstance(it, dict) and bool(it.get("enabled"))
-                }
-                missing = [k for k in REQUIRED_EXPERIMENTS if k not in enabled]
-                if not missing:
-                    checks.append(make_check("post_hub_token_budget_experiments", "pass", "Hub experiments tokenomics.usage_ledger and tokenomics.token_budgets are enabled."))
-                else:
-                    checks.append(make_check("post_hub_token_budget_experiments", "fail" if caps_active else "warn", f"Disabled Hub tokenomics experiment(s): {missing}. Run platform-init or scion hub experiments set."))
-            except json.JSONDecodeError:
-                checks.append(make_check("post_hub_token_budget_experiments", "warn", "scion hub experiments list returned non-JSON output."))
-        else:
-            checks.append(make_check("post_hub_token_budget_experiments", "warn", f"Could not inspect Hub experiments (rc={rc}): {(err or out).strip()[:140]}"))
+                clean_hub = validate_https_hub_url(hub_url)
+                clean_sa = validate_service_account_email(hub_admin_sa)
+                iap_jwt, _ = mint_iap_sa_jwt(clean_hub, clean_sa, gcloud_config=gcloud_config, sign_fn=sign_fn)
+            except (ValueError, RuntimeError) as exc:
+                checks.append(make_check("post_hub_iap_sa_auth", "fail", redact_auth_secrets(str(exc))))
+                return checks
+            checks.append(make_check("post_hub_iap_sa_auth", "pass", f"Minted short-lived IAP JWT for {clean_sa} targeting {clean_hub}."))
+            # Start a loopback forwarder only when invoking real scion CLI without an already-bound cli_hub_url.
+            if scion_bin and not cli_hub_url and sign_fn is None and http_get_fn is None:
+                proxy = IAPLoopbackProxy(clean_hub, clean_sa, gcloud_config=gcloud_config)
+                effective_cli_hub = proxy.start()
 
-    token = os.environ.get("SCION_HUB_TOKEN", "").strip() if hub_token is None else hub_token.strip()
-    if "\r" in token or "\n" in token:
-        checks.append(make_check("post_hub_token_budget_limits", "fail", "SCION_HUB_TOKEN contains embedded CR/LF characters. Export a single-line token."))
-        return checks
-    if not token:
-        checks.append(make_check("post_hub_token_budget_limits", "warn", "SCION_HUB_TOKEN unset. Export a token with quota:read scope to verify system-seeded token budget limits."))
-        return checks
+    try:
+        if scion_bin:
+            rc, out, err = run_fn([scion_bin, "hub", "experiments", "list", "--format", "json", "--hub", effective_cli_hub])
+            if rc == 0 and out.strip():
+                try:
+                    parsed = json.loads(out)
+                    items = parsed if isinstance(parsed, list) else (parsed.get("items") or parsed.get("experiments") or [])
+                    enabled = {
+                        str(it.get("key") or it.get("name") or "")
+                        for it in items
+                        if isinstance(it, dict) and bool(it.get("enabled"))
+                    }
+                    missing = [k for k in REQUIRED_EXPERIMENTS if k not in enabled]
+                    if not missing:
+                        checks.append(make_check("post_hub_token_budget_experiments", "pass", "Hub experiments tokenomics.usage_ledger and tokenomics.token_budgets are enabled."))
+                    else:
+                        checks.append(make_check("post_hub_token_budget_experiments", "fail" if caps_active else "warn", f"Disabled Hub tokenomics experiment(s): {missing}. Run platform-init or scion hub experiments set."))
+                except json.JSONDecodeError:
+                    checks.append(make_check("post_hub_token_budget_experiments", "warn", "scion hub experiments list returned non-JSON output."))
+            else:
+                checks.append(make_check("post_hub_token_budget_experiments", "warn", f"Could not inspect Hub experiments (rc={rc}): {redact_auth_secrets((err or out).strip())[:140]}"))
 
-    getter = http_get_fn or _default_hub_get
-    code, body = getter(f"{hub_url.rstrip('/')}/api/v1/admin/limits", token)
-    if code == 200:
-        raw_items = body.get("items") or body.get("limits") or []
-        names = {str(it.get("name") or "") for it in raw_items if isinstance(it, dict)}
-        missing = [n for n in REQUIRED_SEEDED_LIMITS if n not in names]
-        if not missing:
-            checks.append(make_check("post_hub_token_budget_limits", "pass", "System-seeded Hub limits llm_tokens_per_project_day and llm_tokens_per_project_month are present."))
+        limits_url = f"{hub_url.rstrip('/')}/api/v1/admin/limits"
+        getter = http_get_fn or _default_hub_get
+        if auth_mode == "iap-sa":
+            code, body = getter(limits_url, {"Proxy-Authorization": f"Bearer {iap_jwt}", "Accept": "application/json"})
         else:
-            checks.append(make_check("post_hub_token_budget_limits", "fail" if caps_active else "warn", f"Missing system-seeded Hub token limit(s): {missing}. Verify tokenomics.token_budgets is enabled."))
-    elif code == 403:
-        checks.append(make_check("post_hub_token_budget_limits", "fail" if caps_active else "warn", "Hub returned HTTP 403 on GET /api/v1/admin/limits (caller requires quota:read scope, INV-18)."))
-    elif code in (404, 501):
-        checks.append(make_check("post_hub_token_budget_limits", "warn", f"Hub returned HTTP {code} on /api/v1/admin/limits. Upgrade Hub to Scion v0.4.0-preview.5+."))
-    else:
-        checks.append(make_check("post_hub_token_budget_limits", "warn", f"Could not probe /api/v1/admin/limits (HTTP {code})."))
-    return checks
+            token = os.environ.get("SCION_HUB_TOKEN", "").strip() if hub_token is None else hub_token.strip()
+            if "\r" in token or "\n" in token:
+                checks.append(make_check("post_hub_token_budget_limits", "fail", "SCION_HUB_TOKEN contains embedded CR/LF characters. Export a single-line token."))
+                return checks
+            if not token:
+                checks.append(make_check("post_hub_token_budget_limits", "warn", "SCION_HUB_TOKEN unset. Export a token with quota:read scope or pass --auth-mode iap-sa to verify system-seeded token budget limits."))
+                return checks
+            code, body = getter(limits_url, {"Authorization": f"Bearer {token}", "Accept": "application/json"})
+
+        if code == 200:
+            raw_items = body.get("items") or body.get("limits") or []
+            names = {str(it.get("name") or "") for it in raw_items if isinstance(it, dict)}
+            missing = [n for n in REQUIRED_SEEDED_LIMITS if n not in names]
+            if not missing:
+                checks.append(make_check("post_hub_token_budget_limits", "pass", "System-seeded Hub limits llm_tokens_per_project_day and llm_tokens_per_project_month are present."))
+            else:
+                checks.append(make_check("post_hub_token_budget_limits", "fail" if caps_active else "warn", f"Missing system-seeded Hub token limit(s): {missing}. Verify tokenomics.token_budgets is enabled."))
+        elif code == 403:
+            checks.append(make_check("post_hub_token_budget_limits", "fail" if caps_active else "warn", "Hub returned HTTP 403 on GET /api/v1/admin/limits (caller requires quota:read scope, INV-18)."))
+        elif code in (404, 501):
+            checks.append(make_check("post_hub_token_budget_limits", "warn", f"Hub returned HTTP {code} on /api/v1/admin/limits. Upgrade Hub to Scion v0.4.0+."))
+        else:
+            checks.append(make_check("post_hub_token_budget_limits", "warn", f"Could not probe /api/v1/admin/limits (HTTP {code})."))
+        return checks
+    finally:
+        if proxy is not None:
+            proxy.stop()
 
 
 __all__ = ["REQUIRED_EXPERIMENTS", "REQUIRED_SEEDED_LIMITS", "check_hub_token_budgets_readiness"]

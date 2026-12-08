@@ -26,23 +26,168 @@ validate_hub_url_for_api() {
   return 1
 }
 
+validate_https_hub_url_for_iap() {
+  # Fails closed on non-HTTPS Hub URLs when using --auth-mode iap-sa (Issue #53).
+  local url="$1"
+  if [[ "$url" =~ ^https://[^[:space:]]+$ ]]; then
+    return 0
+  fi
+  echo "ERROR: --auth-mode iap-sa requires an https:// Hub URL (refusing '${url}')." >&2
+  return 1
+}
+
+has_hub_api_auth() {
+  # Returns 0 when Stage 03 can execute authenticated Hub REST API requests (SCION_HUB_TOKEN or --auth-mode iap-sa).
+  [[ "${AUTH_MODE:-token}" == "iap-sa" || -n "${SCION_HUB_TOKEN:-}" ]]
+}
+
+resolve_iap_sa_auth_py() {
+  # Resolves the single-source scripts/lib/iap_sa_auth.py helper inside a Release Kit or source checkout.
+  local cand
+  for cand in \
+    "${SCRIPT_DIR}/../scripts/lib/iap_sa_auth.py" \
+    "${SCRIPT_DIR}/../../scripts/lib/iap_sa_auth.py" \
+    "${KIT_DIR:-}/scripts/lib/iap_sa_auth.py"; do
+    if [[ -n "$cand" && -f "$cand" ]]; then
+      printf '%s\n' "$cand"
+      return 0
+    fi
+  done
+  echo "ERROR: Could not locate scripts/lib/iap_sa_auth.py for --auth-mode iap-sa." >&2
+  return 1
+}
+
+resolve_iap_hub_admin_sa() {
+  # Resolves --hub-admin-sa from explicit CLI flag, Stage 02 outputs JSON, or Stage 01 landing-zone JSON.
+  if [[ -n "${HUB_ADMIN_SA:-}" ]]; then
+    printf '%s\n' "$HUB_ADMIN_SA"
+    return 0
+  fi
+  local candidate=""
+  if [[ -n "${STAGE02_OUTPUTS_JSON:-}" && -f "$STAGE02_OUTPUTS_JSON" ]]; then
+    candidate="$(jq -r '.hub_admin_sa_email.value // empty' "$STAGE02_OUTPUTS_JSON" 2>/dev/null || true)"
+  fi
+  if [[ -z "$candidate" && -n "${LANDING_ZONE_JSON:-}" && -f "$LANDING_ZONE_JSON" ]]; then
+    candidate="$(jq -r '.hub_admin_sa_email.value // empty' "$LANDING_ZONE_JSON" 2>/dev/null || true)"
+  fi
+  if [[ -z "$candidate" ]]; then
+    echo "ERROR: --auth-mode iap-sa requires --hub-admin-sa or hub_admin_sa_email in --stage02-outputs / --landing-zone." >&2
+    return 1
+  fi
+  HUB_ADMIN_SA="$candidate"
+  printf '%s\n' "$HUB_ADMIN_SA"
+}
+
+ensure_iap_sa_jwt_file() {
+  # Mints or reuses a cached 0600 IAP signed JWT file without passing JWT bytes on command lines (Issue #53).
+  local target_url="${CANONICAL_HUB_URL:-$HUB_URL}"
+  validate_https_hub_url_for_iap "$target_url" || return 1
+  local sa_email auth_py now_ts exp_ts
+  sa_email="$(resolve_iap_hub_admin_sa)" || return 1
+  auth_py="$(resolve_iap_sa_auth_py)" || return 1
+  now_ts="$(date +%s)"
+  if [[ -n "${IAP_JWT_CACHE_FILE:-}" && -f "$IAP_JWT_CACHE_FILE" && -f "${IAP_JWT_CACHE_FILE}.exp" ]]; then
+    local cached_exp
+    cached_exp="$(tr -d '[:space:]' < "${IAP_JWT_CACHE_FILE}.exp" 2>/dev/null || echo 0)"
+    if [[ "$cached_exp" =~ ^[0-9]+$ && $(( cached_exp - now_ts )) -ge 60 ]]; then
+      return 0
+    fi
+  fi
+  local own_tmp="false"
+  if [[ -z "${IAP_JWT_CACHE_FILE:-}" ]]; then
+    local cache_dir
+    cache_dir="$(mktemp -d)"
+    chmod 0700 "$cache_dir"
+    TMP_CLEANUP_DIRS+=("$cache_dir")
+    IAP_JWT_CACHE_FILE="${cache_dir}/iap.jwt"
+    own_tmp="true"
+  fi
+  local sign_args=(sign-jwt --hub "$target_url" --sa "$sa_email" --out "$IAP_JWT_CACHE_FILE")
+  if [[ -n "${GCLOUD_CONFIG:-}" ]]; then
+    sign_args+=(--gcloud-config "$GCLOUD_CONFIG")
+  fi
+  exp_ts="$(python3 "$auth_py" "${sign_args[@]}")" || return 1
+  if [[ "$own_tmp" == "false" || -d "$(dirname "$IAP_JWT_CACHE_FILE")" ]]; then
+    printf '%s\n' "${exp_ts:-0}" > "${IAP_JWT_CACHE_FILE}.exp"
+    chmod 0600 "${IAP_JWT_CACHE_FILE}.exp"
+  fi
+}
+
+init_iap_sa_auth_session() {
+  # Starts a loopback-only 127.0.0.1:0 IAP Proxy-Authorization forwarder for scion CLI commands (Issue #53).
+  validate_https_hub_url_for_iap "$CANONICAL_HUB_URL" || exit 1
+  local sa_email auth_py proxy_dir ready_file err_log local_url waited=0
+  sa_email="$(resolve_iap_hub_admin_sa)" || exit 1
+  auth_py="$(resolve_iap_sa_auth_py)" || exit 1
+  proxy_dir="$(mktemp -d)"
+  chmod 0700 "$proxy_dir"
+  TMP_CLEANUP_DIRS+=("$proxy_dir")
+  IAP_JWT_CACHE_FILE="${proxy_dir}/iap.jwt"
+  ready_file="${proxy_dir}/ready.url"
+  err_log="${proxy_dir}/proxy.err"
+
+  local proxy_args=(proxy --hub "$CANONICAL_HUB_URL" --sa "$sa_email" --ready-file "$ready_file")
+  if [[ -n "${GCLOUD_CONFIG:-}" ]]; then
+    proxy_args+=(--gcloud-config "$GCLOUD_CONFIG")
+  fi
+  python3 "$auth_py" "${proxy_args[@]}" 2>"$err_log" &
+  IAP_PROXY_PID=$!
+
+  while [[ "$waited" -lt 100 ]]; do
+    if [[ -s "$ready_file" ]]; then
+      local_url="$(tr -d '\r\n' < "$ready_file")"
+      break
+    fi
+    if ! kill -0 "$IAP_PROXY_PID" 2>/dev/null; then
+      echo "ERROR: Headless IAP loopback forwarder failed to start: $(cat "$err_log" 2>/dev/null || true)" >&2
+      IAP_PROXY_PID=""
+      exit 1
+    fi
+    sleep 0.1
+    waited=$((waited + 1))
+  done
+  if [[ -z "${local_url:-}" ]]; then
+    echo "ERROR: Timed out waiting for headless IAP loopback forwarder to bind." >&2
+    exit 1
+  fi
+  # Route scion CLI calls via loopback forwarder while keeping CANONICAL_HUB_URL for settings.yaml and direct HTTPS REST.
+  HUB_URL="$local_url"
+  unset SCION_HUB_TOKEN || true
+  echo "HEADLESS IAP SA AUTH ACTIVE: ${sa_email} -> ${CANONICAL_HUB_URL} (loopback forwarder bound)"
+}
+
 hub_api_request() {
   # Executes an authenticated Hub REST call with timeout, zero argv token exposure (L1), and HTTP status capture (M8).
+  # Supports both --auth-mode token (Authorization: Bearer) and --auth-mode iap-sa (Proxy-Authorization: Bearer, Issue #53).
   # Optional 4th argument passes one extra HTTP header (for example If-Match for optimistic concurrency, ADR-026).
   # Sets HUB_HTTP_STATUS and HUB_HTTP_BODY in the caller scope.
   local method="$1" path="$2" body="${3:-}" extra_header="${4:-}"
-  validate_hub_url_for_api "$HUB_URL" || return 1
-  if [[ -z "${SCION_HUB_TOKEN:-}" ]]; then
-    echo "ERROR: SCION_HUB_TOKEN is required for Hub REST request ${method} ${path}." >&2
-    return 1
-  fi
+  local target_base="${CANONICAL_HUB_URL:-$HUB_URL}"
   local cfg_file resp_file body_file="" status rc=0
   cfg_file="$(mktemp)"
   resp_file="$(mktemp)"
   chmod 0600 "$cfg_file" "$resp_file"
   # Clean temporary auth/body files even on SIGINT/SIGTERM (ADV-L25).
   trap 'rm -f "${cfg_file:-}" "${resp_file:-}" "${body_file:-}"' RETURN
-  printf 'header = "Authorization: Bearer %s"\n' "$SCION_HUB_TOKEN" > "$cfg_file"
+
+  if [[ "${AUTH_MODE:-token}" == "iap-sa" ]]; then
+    validate_https_hub_url_for_iap "$target_base" || return 1
+    ensure_iap_sa_jwt_file || return 1
+    local iap_jwt
+    iap_jwt="$(tr -d '\r\n' < "$IAP_JWT_CACHE_FILE")"
+    printf 'header = "Proxy-Authorization: Bearer %s"\n' "$iap_jwt" > "$cfg_file"
+  else
+    validate_hub_url_for_api "$target_base" || return 1
+    if [[ -z "${SCION_HUB_TOKEN:-}" ]]; then
+      echo "ERROR: SCION_HUB_TOKEN is required for Hub REST request ${method} ${path}." >&2
+      return 1
+    fi
+    if [[ "$SCION_HUB_TOKEN" == *$'\r'* || "$SCION_HUB_TOKEN" == *$'\n'* ]]; then
+      echo "ERROR: SCION_HUB_TOKEN contains embedded CR/LF characters." >&2
+      return 1
+    fi
+    printf 'header = "Authorization: Bearer %s"\n' "$SCION_HUB_TOKEN" > "$cfg_file"
+  fi
   local curl_args=(
     -sS
     --max-time 30
@@ -64,7 +209,7 @@ hub_api_request() {
     printf '%s' "$body" > "$body_file"
     curl_args+=(-H "Content-Type: application/json" --data-binary "@${body_file}")
   fi
-  status="$(curl "${curl_args[@]}" "${HUB_URL%/}${path}")" || rc=$?
+  status="$(curl "${curl_args[@]}" "${target_base%/}${path}")" || rc=$?
   HUB_HTTP_STATUS="${status:-000}"
   HUB_HTTP_BODY="$(cat "$resp_file" 2>/dev/null || true)"
   rm -f "$cfg_file" "$resp_file" "${body_file:-}"
@@ -214,7 +359,7 @@ resolve_project_id() {
     if [[ -n "$file_pid" && -n "$repo_cfg" ]] && is_monorepo_factory_cfg "$repo_cfg"; then
       local file_slug=""
       expected_slug="$(compute_target_project_slug "$repo_cfg")"
-      if [[ -n "${SCION_HUB_TOKEN:-}" ]]; then
+      if has_hub_api_auth; then
         if ! all_projs="$(fetch_all_hub_projects 2>/dev/null)"; then
           echo "ERROR: Failed to query Hub projects while verifying monorepo ownership of ${base_dir}/.scion (${file_pid})." >&2
           return 1
@@ -263,7 +408,7 @@ resolve_project_id() {
     fi
   fi
 
-  if [[ -n "$PROJECT_SLUG" && -n "${SCION_HUB_TOKEN:-}" ]]; then
+  if [[ -n "$PROJECT_SLUG" ]] && has_hub_api_auth; then
     local matches="" mcount=0
     if [[ -z "$all_projs" ]]; then
       if ! all_projs="$(fetch_all_hub_projects 2>/dev/null)"; then
@@ -515,7 +660,7 @@ ensure_remote_hub_project() {
     # In monorepos, verify whether root .scion belongs to this factory or a sibling before trusting it (P0-2).
     local root_pid="" root_slug=""
     root_pid="$(read_root_scion_project_id "$TARGET_REPO")" || exit 1
-    if [[ -z "${SCION_HUB_TOKEN:-}" ]]; then
+    if ! has_hub_api_auth; then
       # Preserve tokenless apply for the factory that owns root .scion or single-factory monorepo-flagged repos (M-1, M1).
       if root_scion_tokenless_owned "$TARGET_REPO" "$slug" "$root_pid"; then
         if [[ -n "${SCION_HUB_PROJECT_ID:-}" && "${SCION_HUB_PROJECT_ID}" != "$root_pid" ]]; then
@@ -572,7 +717,7 @@ ensure_remote_hub_project() {
     skip_root_settings_write="true"
     echo "MONOREPO ISOLATION: Root ${TARGET_REPO}/.scion points to sibling project '${root_slug:-unknown}' (${root_pid}). Resolving '${slug}' without modifying root .scion/settings.yaml."
   else
-    [[ -n "${SCION_HUB_TOKEN:-}" ]] || return 0
+    has_hub_api_auth || return 0
     projects_json="$(fetch_all_hub_projects)" || exit 1
   fi
 
@@ -673,7 +818,7 @@ ensure_remote_hub_project() {
     fi
     local tmp_cfg
     tmp_cfg="$(mktemp "${TARGET_REPO}/.scion/.settings.XXXXXX")"
-    python3 - "$HUB_URL" "$proj_id" "$tmp_cfg" <<'PYEOF'
+    python3 - "${CANONICAL_HUB_URL:-$HUB_URL}" "$proj_id" "$tmp_cfg" <<'PYEOF'
 import pathlib, sys, yaml
 payload = {"schema_version": "1", "hub": {"linked": True, "endpoint": sys.argv[1], "project_id": sys.argv[2]}}
 pathlib.Path(sys.argv[3]).write_text(yaml.safe_dump(payload, sort_keys=False), encoding="utf-8")

@@ -57,6 +57,11 @@ output "iap_proxy_sa_email" {
   value = google_service_account.iap_proxy.email
 }
 
+output "hub_admin_sa_email" {
+  description = "Zero-project-role headless Hub admin Service Account email for Stage 03 behind Cloud Run IAP (Issue #53)."
+  value       = google_service_account.hub_admin.email
+}
+
 output "coordinator_sa_email" {
   value = google_service_account.coordinator.email
 }

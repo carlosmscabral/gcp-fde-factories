@@ -243,7 +243,7 @@ reconcile_project_token_budgets() {
 
   # When token_budgets is omitted or null, declaratively clear any stale positive project entitlements if SCION_HUB_TOKEN is set (M1).
   if [[ "$configured" != "true" ]]; then
-    if [[ -z "$proj_id" || -z "${SCION_HUB_TOKEN:-}" ]]; then
+    if [[ -z "$proj_id" ]] || ! has_hub_api_auth; then
       echo "SKIP token budgets: limits.token_budgets not declared in factory config."
       echo "TOKEN BUDGETS: UNMANAGED"
       return 0
@@ -299,8 +299,8 @@ reconcile_project_token_budgets() {
     _tb_handle_error "$unmeasured_fail" "Could not set usageUnmeasuredPolicy=${unmeasured} on project ${settings_target} (requires project:update scope): ${set_err}" || true
   fi
 
-  if [[ -z "${SCION_HUB_TOKEN:-}" ]]; then
-    _tb_handle_error "$needs_enforcement" "SCION_HUB_TOKEN is unset; cannot reconcile limits.token_budgets with Hub (export SCION_HUB_TOKEN with quota:read, quota:create, and quota:update scopes)." || {
+  if ! has_hub_api_auth; then
+    _tb_handle_error "$needs_enforcement" "SCION_HUB_TOKEN is unset; cannot reconcile limits.token_budgets with Hub (export SCION_HUB_TOKEN with quota:read, quota:create, and quota:update scopes, or pass --auth-mode iap-sa)." || {
       echo "TOKEN BUDGETS: FAILED"
       return 1
     }

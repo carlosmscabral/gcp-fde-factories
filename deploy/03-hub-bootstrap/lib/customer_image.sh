@@ -7,7 +7,7 @@ warn_github_token_injection_mode() {
   # before warning about missing GITHUB_TOKEN with injectionMode=always (HC-10 F4, Scion v0.4.0-preview.4, H3).
   GITHUB_TOKEN_MISSING_WARNING="false"
   local proj_id="$1"
-  [[ -n "$proj_id" && -n "${SCION_HUB_TOKEN:-}" ]] || return 0
+  [[ -n "$proj_id" ]] && has_hub_api_auth || return 0
   validate_uuid_or_fail "$proj_id" "warn_github_token_injection_mode" || return 0
   local proj_json="" gh_install_id="" gh_app_state=""
   if hub_api_request "GET" "/api/v1/projects/${proj_id}" 2>/dev/null && [[ "$HUB_HTTP_STATUS" =~ ^2[0-9][0-9]$ ]]; then

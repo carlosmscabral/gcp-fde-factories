@@ -169,6 +169,8 @@ def check_post_hub_readiness(
     if (plan.get("iap_proxy") or {}).get("enabled"):
         iap_sa = lz_val(landing_zone, "iap_proxy_sa_email")
         checks.append(make_check("post_hub_iap_proxy_sa", "pass" if iap_sa else "fail", f"IAP proxy SA present: {iap_sa}" if iap_sa else "enable_iap_proxy expected iap_proxy_sa_email in landing-zone outputs."))
+        hub_admin_sa = lz_val(landing_zone, "hub_admin_sa_email")
+        checks.append(make_check("post_hub_iap_hub_admin_sa", "pass" if hub_admin_sa else "warn", f"Headless IAP Hub admin SA present: {hub_admin_sa}" if hub_admin_sa else "hub_admin_sa_email missing in landing-zone outputs. Re-apply Stage 01 to enable headless --auth-mode iap-sa (Issue #53)."))
     if (plan.get("finops_and_licensing") or {}).get("model_garden_partner_opt_in") and projects["inference"]:
         t_rc, t_out, _ = run_fn([*base, "auth", "print-access-token"])
         token = t_out.strip().splitlines()[0] if t_rc == 0 and t_out.strip() else ""

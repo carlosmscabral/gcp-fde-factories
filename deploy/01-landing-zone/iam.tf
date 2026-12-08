@@ -149,6 +149,14 @@ resource "google_service_account" "iap_proxy" {
   depends_on = [google_project_service.enabled]
 }
 
+resource "google_service_account" "hub_admin" {
+  project      = var.hub_project_id
+  account_id   = "${var.name_prefix}-hub-admin"
+  display_name = "Scion Headless Hub Admin Behind Cloud Run IAP (Zero Project Roles)"
+
+  depends_on = [google_project_service.enabled]
+}
+
 resource "google_service_account" "coordinator" {
   project      = var.inference_project_id
   account_id   = "${var.name_prefix}-coordinator"

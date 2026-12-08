@@ -50,3 +50,8 @@ output "iap_proxy_audience" {
   description = "Deterministic Cloud Run IAP JWT audience configured in Scion Hub server.auth.proxy.iap.audience when enable_iap_proxy is true."
   value       = var.enable_iap_proxy ? "/projects/${data.google_project.hub[0].number}/locations/${var.region}/services/${var.name_prefix}-iap-proxy" : null
 }
+
+output "hub_admin_sa_email" {
+  description = "Headless Hub admin Service Account email wired into Cloud Run IAP and Scion admin_emails when enable_iap_proxy is true (Issue #53)."
+  value       = var.enable_iap_proxy && length(trimspace(var.hub_admin_sa_email)) > 0 ? trimspace(var.hub_admin_sa_email) : null
+}
