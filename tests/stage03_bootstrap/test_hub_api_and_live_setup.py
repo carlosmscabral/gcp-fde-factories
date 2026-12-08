@@ -1908,7 +1908,17 @@ esac
     assert "[REDACTED]" in r_warn_m4.stderr
 
     # F6 + H3 + P2-L3 + L8: stage-release-kit.sh resolves trusted PYTHON_BIN lazily on real stamping and never executes CWD .venv binaries.
-    stage_sh = REPO_ROOT / "deploy" / "03-hub-bootstrap" / "stage-release-kit.sh"
+    # Copy stage-release-kit.sh into an isolated fake repo root so CI runners without REPO_ROOT/.venv exercise the exact fallback path.
+    fake_factory_repo = tmp_path / "fake-factory-repo"
+    fake_stage_dir = fake_factory_repo / "deploy" / "03-hub-bootstrap"
+    fake_stage_dir.mkdir(parents=True)
+    stage_sh = fake_stage_dir / "stage-release-kit.sh"
+    shutil.copy2(REPO_ROOT / "deploy" / "03-hub-bootstrap" / "stage-release-kit.sh", stage_sh)
+    (fake_factory_repo / ".venv" / "bin").mkdir(parents=True)
+    write_executable(
+        fake_factory_repo / ".venv" / "bin" / "python3",
+        f'#!/usr/bin/env bash\nexec "{sys.executable}" "$@"\n',
+    )
     no_yaml_bin = tmp_path / "no-yaml-bin"
     no_yaml_bin.mkdir()
     write_executable(no_yaml_bin / "python3", "#!/usr/bin/env bash\nexit 1\n")
