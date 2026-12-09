@@ -98,7 +98,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p_scan.add_argument("--json", action="store_true", help="Emit JSON output (default behavior).")
     p_scan.add_argument("--out", type=pathlib.Path, default=None)
 
-    p_validate = sub.add_parser("validate", help="Unified fail-closed check: schema, confirmed_by, AGENTS.md <= 6 KB, links, collisions, and Dockerfile.")
+    p_validate = sub.add_parser("validate", help="Unified fail-closed check: schema, confirmed_by, <= 2 KB AGENTS.md factory block, links, collisions, and Dockerfile.")
     p_validate.add_argument("--repo", type=pathlib.Path, required=True)
     p_validate.add_argument("--config", type=pathlib.Path, default=None, help="Optional relative or absolute path to .factory/[<prefix>/]factory.yaml.")
     p_validate.add_argument("--advisory-dockerfile", action="store_true", help="Downgrade Dockerfile linter findings to advisory.")

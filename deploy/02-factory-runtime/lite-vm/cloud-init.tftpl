@@ -141,7 +141,7 @@ runcmd:
     set -eu
     if [ ! -f /home/scion/.scion/hub.env ]; then
       SECRET="$(head -c 32 /dev/urandom | base64 | tr -d '\n')"
-      # Scion v0.4.0-preview.5 rejects non-HTTPS SCION_SERVER_BASE_URL when listening on 0.0.0.0 with --enable-web (HC16-F2).
+      # Scion v0.4.0 rejects non-HTTPS SCION_SERVER_BASE_URL when listening on 0.0.0.0 with --enable-web (HC16-F2).
       BASE_URL="${hub_public_url != "" ? hub_public_url : "https://${name_prefix}-hub-vm.internal:8080"}"
       printf "SCION_SERVER_SESSION_SECRET=%s\nSCION_GCP_PROJECT_ID=%s\nGOOGLE_CLOUD_PROJECT=%s\nSCION_SERVER_BASE_URL=%s\n" \
         "$SECRET" "${hub_project_id}" "${hub_project_id}" "$BASE_URL" > /home/scion/.scion/hub.env

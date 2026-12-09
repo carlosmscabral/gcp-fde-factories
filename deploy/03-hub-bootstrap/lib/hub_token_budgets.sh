@@ -335,7 +335,7 @@ reconcile_project_token_budgets() {
         return 1
       }
     elif [[ "$HUB_HTTP_STATUS" == "404" || "$HUB_HTTP_STATUS" == "501" ]]; then
-      _tb_handle_error "$needs_enforcement" "Hub does not expose /api/v1/admin/limits (HTTP ${HUB_HTTP_STATUS}); upgrade to Scion v0.4.0-preview.5+ and enable tokenomics.token_budgets." || {
+      _tb_handle_error "$needs_enforcement" "Hub does not expose /api/v1/admin/limits (HTTP ${HUB_HTTP_STATUS}); upgrade to Scion v0.4.0+ and enable tokenomics.token_budgets." || {
         echo "TOKEN BUDGETS: FAILED"
         return 1
       }

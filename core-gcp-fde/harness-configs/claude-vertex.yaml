@@ -1,4 +1,4 @@
-# Harness configuration for Claude Code via Vertex AI Model Garden (aligned to Scion v0.4.0-preview.4).
+# Harness configuration for Claude Code via Vertex AI Model Garden (aligned to Scion v0.4.0).
 # Uses Scion's generic model tier (`large`) without hardcoding model_aliases so upstream Scion
 # updates the concrete Opus model over time. ANTHROPIC_MODEL is omitted from env: so `--model` works.
 # Passes --setting-sources user and --strict-mcp-config so Claude keeps Scion's ~/.claude/settings.json

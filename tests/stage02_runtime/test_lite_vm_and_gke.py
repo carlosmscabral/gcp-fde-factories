@@ -168,8 +168,7 @@ def test_compat_scion_v040_pins_and_stage02_defaults() -> None:
     root_compat = REPO_ROOT / "compat.yaml"
     data = yaml.safe_load(root_compat.read_text(encoding="utf-8"))
     scion_cfg = data["scion"]
-    assert expected_tag in scion_cfg["tested"], f"{root_compat} missing {expected_tag}"
-    assert "v0.4.0-preview.5" in scion_cfg["tested"], f"{root_compat} dropped backward compat for v0.4.0-preview.5"
+    assert scion_cfg["tested"] == [expected_tag], f"{root_compat} should pin GA {expected_tag} only (no preview tags)"
     assert scion_cfg["binary_sha256"] == expected_sha, f"{root_compat} sha mismatch"
     assert expected_tag in scion_cfg["binary_url"], f"{root_compat} binary_url mismatch"
     for pack_name in ("adk", "gecx", "generic", "_template-pack"):

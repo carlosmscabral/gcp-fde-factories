@@ -325,7 +325,7 @@ def test_adv_h5_m7_m15_l8_l9_cli_stage03_and_gate_fixes(tmp_path: pathlib.Path) 
 
     def fake_run(cmd: list[str]) -> tuple[int, str, str]:
         if cmd[-1] == "version":
-            return 0, "scion v0.4.0-preview.5", ""
+            return 0, "scion v0.4.0", ""
         if "doctor" in cmd:
             return 1, json.dumps({"formatVersion": 2, "status": "fail"}), ""
         return 0, "", ""

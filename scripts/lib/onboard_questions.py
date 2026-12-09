@@ -14,7 +14,11 @@ from typing import Any
 from scripts.lib.dockerfile_recipes import INSTALL_RECIPES
 from scripts.lib.io_utils import load_yaml
 from scripts.lib.model_routing import RECOMMENDED_DIVERSITY_PROFILE, build_default_harnesses_and_routing
-from scripts.lib.onboard_factory_v2 import SEED_PROVENANCE_KEY, default_token_budgets
+from scripts.lib.onboard_factory_v2 import (
+    DEFAULT_FACTORY_INTAKE,
+    SEED_PROVENANCE_KEY,
+    default_token_budgets,
+)
 from scripts.lib.onboard_roles import (
     default_pack_version,
     is_legacy_lean_kaizen_disable,
@@ -65,17 +69,7 @@ def _default_intake_from_scan(scan_facts: dict[str, Any]) -> dict[str, Any]:
         "gitlab-ci": "gitlab",
     }
     provider = remote_host if remote_host in ("github", "gitlab", "azure_devops") else provider_map.get(ci_platform, "github")
-    return {
-        "enabled": False,
-        "provider": provider,
-        "max_concurrent_issues": 2,
-        "scope_label": "",
-        "release_label": "factory:ready",
-        "hold_label": "factory:hold",
-        "cadence_cron": "*/5 * * * *",
-        "time_zone": "America/Sao_Paulo",
-        "paused": False,
-    }
+    return {**DEFAULT_FACTORY_INTAKE, "provider": provider}
 
 
 def _prefill_for_field(field_path: str, scan_facts: dict[str, Any], pack: str, roster: dict[str, Any]) -> Any:

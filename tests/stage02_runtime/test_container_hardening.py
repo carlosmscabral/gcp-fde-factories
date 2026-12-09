@@ -158,6 +158,22 @@ def test_ci_l1_smoke_script_live_scion_and_containers_contract(tmp_path: pathlib
         '  "--format json schedule list --show recurring"*) '
         'printf \'%s\\n\' \'{"schedules":{"schedules":[{"id":"sch-1","payload":"{\\"agentName\\":\\"sw-coordinator\\",\\"message\\":\\"kaizen-contract-probe\\"}"}]}}\' ;;'
     )
+    cases.append(
+        '  "--format json list"*) '
+        'printf \'%s\\n\' \'[{"id":"ag-1","slug":"sw-coordinator","name":"sw-coordinator"}]\' ;;'
+    )
+    cases.append(
+        '  "--format json project skills list"*) '
+        'printf \'%s\\n\' \'{"entries":[{"skillUri":"skill://scion/project/a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d/gcp-kaizen-light@1.0.0"}]}\' ;;'
+    )
+    cases.append(
+        '  "--format json service-accounts list"*) '
+        'printf \'%s\\n\' \'[{"id":"sa-1","email":"worker@demo-inf.iam.gserviceaccount.com","verified":true}]\' ;;'
+    )
+    cases.append(
+        '  "hub experiments list --format json"*) '
+        'printf \'%s\\n\' \'{"revision":1,"experiments":[{"name":"lifecycle.never_suspend","enabled":true}]}\' ;;'
+    )
     cases.append('  *) ;;')
     cases.append("esac")
     bad_scion = bin_dir / "scion-bad"

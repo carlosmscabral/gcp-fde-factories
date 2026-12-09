@@ -132,7 +132,7 @@ def test_hc08_f2_bootstrap_plan_reflects_roster_and_no_sandbox(tmp_path: pathlib
     scion_stub = bin_dir / "scion"
     scion_stub.write_text(
         """#!/usr/bin/env bash
-if [[ "$1" == "version" ]]; then echo "scion version v0.4.0-preview.5"; exit 0; fi
+if [[ "$1" == "version" ]]; then echo "scion version v0.4.0"; exit 0; fi
 exit 0
 """,
         encoding="utf-8",
@@ -197,7 +197,7 @@ def test_hc09_f1_shared_hub_concurrent_409_and_existing_hub_default_guard(tmp_pa
     stub.write_text(
         f"""#!/usr/bin/env bash
 echo "$*" >> "{log_file}"
-if [[ "$1" == "version" ]]; then echo "scion version v0.4.0-preview.5"; exit 0; fi
+if [[ "$1" == "version" ]]; then echo "scion version v0.4.0"; exit 0; fi
 if [[ "$1" == "skills" && "$2" == "resolve" ]]; then
   key="$(echo "$3" | tr '/:@' '___')"
   if [[ -f "{state_dir}/$key" ]]; then exit 0; fi
@@ -695,7 +695,9 @@ def test_h1_h2_h3_m7_stage03_contract_fail_closed_idempotency_and_core_version(t
 
     kit_dir = tmp_path / "generic-kit"
     manifest = build_release_kit(REPO_ROOT, REPO_ROOT / "packs/generic", kit_dir)
-    assert manifest["core_version"] == "0.9.0"
+    root_compat = yaml.safe_load((REPO_ROOT / "compat.yaml").read_text(encoding="utf-8"))
+    expected_core = str(root_compat["pack_version"])
+    assert manifest["core_version"] == expected_core
 
     lz = tmp_path / "lz.json"
     lz.write_text(
@@ -714,7 +716,7 @@ def test_h1_h2_h3_m7_stage03_contract_fail_closed_idempotency_and_core_version(t
         capture_output=True, text=True, check=False,
     )
     assert dry.returncode == 0, dry.stderr
-    assert "_CORE_VERSION=0.9.0" in dry.stdout
+    assert f"_CORE_VERSION={expected_core}" in dry.stdout
 
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -724,7 +726,7 @@ def test_h1_h2_h3_m7_stage03_contract_fail_closed_idempotency_and_core_version(t
     stub.write_text(
         f"""#!/usr/bin/env bash
 echo "$*" >> "{log_file}"
-if [[ "$1" == "version" ]]; then echo "scion version v0.4.0-preview.5"; exit 0; fi
+if [[ "$1" == "version" ]]; then echo "scion version v0.4.0"; exit 0; fi
 if [[ "$*" == *"--format json list"* ]]; then
   mode="$(cat "{list_mode}")"
   if [[ "$mode" == "fail" ]]; then exit 1; fi
@@ -866,7 +868,7 @@ def test_stage03_filters_roster_skips_sa_on_deploy_none_and_starts_coordinator_i
     stub.write_text(
         f"""#!/usr/bin/env bash
 echo "$*" >> "{log_file}"
-if [[ "$1" == "version" ]]; then echo "scion version v0.4.0-preview.5"; exit 0; fi
+if [[ "$1" == "version" ]]; then echo "scion version v0.4.0"; exit 0; fi
 if [[ "$*" == *"--format json list"* ]]; then cat "{state_file}"; exit 0; fi
 if [[ "$*" == *"service-accounts list"* || "$*" == *"schedule list"* || "$*" == *"project skills list"* ]]; then echo "[]"; exit 0; fi
 if [[ "$*" == *"service-accounts add"* ]]; then echo '{{"id":"sa-stub-1"}}'; exit 0; fi
@@ -1124,7 +1126,7 @@ def test_wave0_b1_deny_unknown_policy_no_silent_downgrade_and_kaizen_default_ena
     fake_scion.write_text(
         f"""#!/usr/bin/env bash
 echo "$*" >> "{log_file}"
-if [[ "$1" == "version" ]]; then echo "scion v0.4.0-preview.5"; exit 0; fi
+if [[ "$1" == "version" ]]; then echo "scion v0.4.0"; exit 0; fi
 if [[ "$1 $2 $3" == "hub settings get" && "$4" == "server.hub.gcp_iam_deny_unknown_policy" ]]; then
   echo "${{FAKE_HUB_DENY_POLICY:-}}"
   exit 0

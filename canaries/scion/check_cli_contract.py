@@ -263,6 +263,111 @@ def check_live_schedule_list_json(scion_bin: str) -> list[str]:
     return []
 
 
+def check_live_stage03_output_shapes(scion_bin: str) -> list[str]:
+    """Verifies live Scion v0.4.0 GA JSON output shapes parsed by Stage 03 jq queries.
+
+    Starts one loopback HTTP stub and checks list, project skills list, service-accounts list,
+    and hub experiments list so Stage 03 can rely on verified GA envelopes without speculative
+    multi-shape jq polyfills.
+    """
+    import http.server
+    import tempfile
+    import threading
+
+    proj_uuid = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d"
+    sa_email = "worker@demo-inf.iam.gserviceaccount.com"
+    skill_uri = f"skill://scion/project/{proj_uuid}/gcp-kaizen-light@1.0.0"
+
+    class _Stage03Stub(http.server.BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+            return
+
+        def do_GET(self) -> None:  # noqa: N802
+            path = self.path.split("?", 1)[0]
+            if path == "/healthz":
+                body: object = {"status": "ok"}
+            elif "/agents" in path:
+                body = {"agents": [{"id": "ag-1", "slug": "sw-coordinator", "name": "sw-coordinator", "projectId": proj_uuid, "status": "running"}], "totalCount": 1}
+            elif "/injected-skills" in path:
+                body = {"entries": [{"skillUri": skill_uri}]}
+            elif "/gcp-service-accounts" in path:
+                body = {"items": [{"id": "sa-1", "email": sa_email, "displayName": "factory-worker", "verified": True}]}
+            elif "/admin/experiments" in path:
+                body = {"revision": 1, "experiments": [{"name": "lifecycle.never_suspend", "enabled": True}]}
+            elif "/projects/" in path:
+                body = {"id": proj_uuid, "slug": "contract-probe", "name": "contract-probe"}
+            else:
+                body = {"projects": [{"id": proj_uuid, "slug": "contract-probe", "name": "contract-probe"}]}
+            payload = json.dumps(body).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(payload)
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Stage03Stub)
+    port = srv.server_address[1]
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    hub = f"http://127.0.0.1:{port}"
+    errors: list[str] = []
+    try:
+        with tempfile.TemporaryDirectory(prefix="scion-stage03-contract-") as tmp:
+            work = pathlib.Path(tmp) / "work"
+            (work / ".scion").mkdir(parents=True)
+            (work / ".scion" / "settings.yaml").write_text(
+                f'schema_version: "1"\nhub:\n  linked: true\n  endpoint: {hub}\n  project_id: {proj_uuid}\n',
+                encoding="utf-8",
+            )
+            env = {**os.environ, "HOME": tmp, "SCION_HUB_TOKEN": "contract-probe-token"}
+
+            def _run_json(cmd_args: list[str], label: str) -> object | None:
+                proc = subprocess.run(
+                    [scion_bin, *cmd_args],
+                    cwd=work,
+                    env=env,
+                    stdin=subprocess.DEVNULL,
+                    text=True,
+                    capture_output=True,
+                    timeout=20,
+                    check=False,
+                )
+                if proc.returncode != 0:
+                    errors.append(f"Live '{label}' failed (rc={proc.returncode}): {proc.stderr.strip()[:120]}")
+                    return None
+                try:
+                    return json.loads(proc.stdout)
+                except json.JSONDecodeError as exc:
+                    errors.append(f"Live '{label}' emitted invalid JSON: {exc}")
+                    return None
+
+            agents = _run_json(["--format", "json", "list", "--project", proj_uuid, "--hub", hub], "list")
+            if agents is not None and not (isinstance(agents, list) and agents and agents[0].get("name") == "sw-coordinator"):
+                errors.append(f"Live 'list' JSON shape drifted: {agents!r}")
+
+            skills = _run_json(["--format", "json", "project", "skills", "list", "--project", proj_uuid, "--hub", hub], "project skills list")
+            entries = skills.get("entries") if isinstance(skills, dict) else None
+            if skills is not None and not (isinstance(entries, list) and entries and entries[0].get("skillUri") == skill_uri):
+                errors.append(f"Live 'project skills list' JSON shape drifted: {skills!r}")
+
+            sas = _run_json(["--format", "json", "service-accounts", "list", "--global", "--hub", hub], "service-accounts list")
+            if sas is not None and not (isinstance(sas, list) and sas and sas[0].get("email") == sa_email):
+                errors.append(f"Live 'service-accounts list' JSON shape drifted: {sas!r}")
+
+            exps = _run_json(["hub", "experiments", "list", "--format", "json", "--hub", hub], "hub experiments list")
+            exp_list = exps.get("experiments") if isinstance(exps, dict) else None
+            if exps is not None and not (
+                isinstance(exps.get("revision"), int)
+                and isinstance(exp_list, list)
+                and exp_list
+                and exp_list[0].get("name") == "lifecycle.never_suspend"
+            ):
+                errors.append(f"Live 'hub experiments list' JSON shape drifted: {exps!r}")
+    finally:
+        srv.shutdown()
+        srv.server_close()
+    return errors
+
+
 def main(argv: list[str] | None = None) -> int:
     """Runs snapshot validation and optional live scion binary contract validation."""
     base_dir = pathlib.Path(__file__).resolve().parent
@@ -285,6 +390,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.live_scion:
         errors.extend(check_live_cli(args.live_scion))
         errors.extend(check_live_schedule_list_json(args.live_scion))
+        errors.extend(check_live_stage03_output_shapes(args.live_scion))
         live_aliases, alias_errors = read_live_model_aliases(args.live_scion)
         errors.extend(alias_errors)
         if not alias_errors:

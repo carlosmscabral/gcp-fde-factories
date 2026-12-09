@@ -13,7 +13,19 @@ from typing import Any
 
 from scripts.lib.io_utils import load_json, load_yaml
 
-CORE_VERSION = "0.9.0"
+def resolve_core_version(repo_root: pathlib.Path | None = None) -> str:
+    """Reads the canonical catalog core version from root compat.yaml without hardcoded literals (INV-24)."""
+    here = pathlib.Path(__file__).resolve()
+    root = repo_root or (here.parents[2] if len(here.parents) > 2 else here.parents[-1])
+    for cand in (root / "compat.yaml", pathlib.Path("/opt/gcp-fde/compat.yaml")):
+        if cand.is_file():
+            ver = str(load_yaml(cand).get("pack_version") or "").strip()
+            if ver:
+                return ver
+    raise FileNotFoundError(f"Cannot resolve core version: compat.yaml missing under '{root}'.")
+
+
+CORE_VERSION = resolve_core_version()
 _SCION_URL_TAG_RE = re.compile(r"/releases/download/([^/]+)/")
 _TF_VAR_DEFAULT_RE = r'variable\s+"{name}"\s*\{{[^}}]*?default\s*=\s*"([^"]+)"'
 
@@ -105,6 +117,13 @@ def check_cross_pack_compat_parity(repo_root: pathlib.Path) -> list[str]:
             errors.append(f"Root compat.yaml packs block lacks entry for pack '{pname}'.")
         elif str(packs_map[pname].get("pack_version") or "") != pver:
             errors.append(f"compat.yaml packs.{pname}.pack_version != {pack_yaml.relative_to(repo_root)} '{pver}'.")
+        tc_manifest = pack_yaml.parent / "toolchain-manifest.json"
+        if tc_manifest.is_file():
+            tc_ver = str(load_json(tc_manifest).get("pack_version") or "")
+            if tc_ver and tc_ver != pver:
+                errors.append(
+                    f"{tc_manifest.relative_to(repo_root)} pack_version '{tc_ver}' != pack.yaml '{pver}'."
+                )
     return errors
 
 

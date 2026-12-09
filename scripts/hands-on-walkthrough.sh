@@ -123,7 +123,7 @@ step_6() {
     return 0
   fi
   pause_step "STEP 6: Live Read-Only Check on Hub VM (via IAP SSH)" \
-    "Connects through IAP TCP forwarding (zero public IP) to inspect live Scion v0.4.0-preview.5 health and hardened settings.yaml."
+    "Connects through IAP TCP forwarding (zero public IP) to inspect live Scion v0.4.0 health and hardened settings.yaml."
   GCLOUD_ARGS=()
   if [[ -n "$GCLOUD_CONFIG" ]]; then
     GCLOUD_ARGS=(--configuration="$GCLOUD_CONFIG")

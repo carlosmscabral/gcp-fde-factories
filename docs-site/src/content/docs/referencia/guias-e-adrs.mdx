@@ -1,6 +1,6 @@
 ---
 title: ADRs, Invariantes & Dashboards Interativos
-description: Índice direto para os 12 Architecture Decision Records ativos, 12 Invariantes de plataforma, pirâmide L0-L3, guias operacionais de provisionamento GCP e páginas HTML interativas.
+description: Índice direto para os Architecture Decision Records ativos, Invariantes de plataforma, pirâmide L0-L3, guias operacionais de provisionamento GCP e páginas HTML interativas.
 ---
 
 import { CardGrid, LinkCard } from '@astrojs/starlight/components';
@@ -14,8 +14,8 @@ import { CardGrid, LinkCard } from '@astrojs/starlight/components';
     href="/gcp-fde-factories/interactive/gcp-factory-architectures.html"
   />
   <LinkCard
-    title="Live Qualification Status & S1–S6 Matrix (Q-01–Q-07) [EN]"
-    description="Pirâmide L0–L3, matriz de frescor 6/6 FRESH das suítes S1–S6 em Scion v0.4.0 GA, benchmarks Fase 2 (BM-ADK-01 & BM-GENERIC-01 Pass@1 cross-vendor Gemini + Claude Opus 5.5) e 7 campanhas live v2 no GCP com teardown a $0."
+    title="Live Qualification Status & S1–S6 Matrix [EN]"
+    description="Pirâmide L0–L3, matriz de frescor das suítes S1–S6 em Scion v0.4.0 GA, benchmarks Fase 2 (BM-ADK-01 & BM-GENERIC-01 Pass@1 cross-vendor) e ledger auto-gerado de campanhas live no GCP com teardown a $0."
     href="/gcp-fde-factories/guias/qualification-status/"
   />
 </CardGrid>
@@ -31,11 +31,7 @@ import { CardGrid, LinkCard } from '@astrojs/starlight/components';
 | [Enterprise GCP Prerequisites (`deploy/ENTERPRISE_PREREQUISITES.md`)](https://github.com/carlosmscabral/gcp-fde-factories/blob/main/deploy/ENTERPRISE_PREREQUISITES.md) | Checklist pré-voo de Org Policies (`DRS`, `requireShieldedVm`, `disableCrossProjectServiceAccountUsage`). |
 | [Guia Didático em Arquivo Único (`AGENT_AUTHORING_AND_OPERATIONS.md`)](https://github.com/carlosmscabral/gcp-fde-factories/blob/main/docs/AGENT_AUTHORING_AND_OPERATIONS.md) | Versão consolidada em um único Markdown (fonte sincronizada automaticamente com este site). |
 
-## Governança Formal (`INV-01`–`INV-25` & `ADR-001`–`ADR-026`)
+## Governança Formal (`docs/INVARIANTS.md` & `docs/adr/README.md`)
 
-- **[12 Invariantes Arquiteturais ativos (`docs/INVARIANTS.md`)](https://github.com/carlosmscabral/gcp-fde-factories/blob/main/docs/INVARIANTS.md):** contratos verificáveis de plataforma ligando regras de segurança/isolamento aos caminhos de código e testes automatizados por domínio (com seção dedicada de convenções opcionais e linhagem de IDs consolidados).
-- **[12 Architecture Decision Records ativos (`docs/adr/README.md`)](https://github.com/carlosmscabral/gcp-fde-factories/blob/main/docs/adr/README.md):**
-  - `ADR-001`, `ADR-002`, `ADR-003`: 4 camadas & Release Kits offline com supply chain pinado, deploy em 3 estágios e Custom Roles Zero-PII + Split-SA + delegação Coordinator + Zero-Silent-403 (`INV-18`).
-  - `ADR-005`, `ADR-007`, `ADR-011`: Verdict Gate anti-falsificação + Janitor efêmero/agendado, motor Kaizen closed-loop (`0` tokens) e clean-room público + redação de segredos.
-  - `ADR-014`, `ADR-018`, `ADR-019`: `packs/adk` nativo `agents-cli` Dockerfile-first, External Delta Watcher privado (`INV-19`) e onboarding brownfield unificado `factory.yaml` + `packs/generic` + `1 Hub → N Factories` + linter estrito de Dockerfile.
-  - `ADR-022`, `ADR-025`, `ADR-026`: pirâmide `L0`–`L3` + matriz `S1`–`S6` (`ADR-022`), roteamento Vertex AI `cross-vendor` zero-hardcode com gate fail-closed de família (`ADR-025`) e Token Budgets nativos do Scion + custo estimado por PR + roadmap BigQuery adiado (`ADR-026`).
+- **[Invariantes Arquiteturais ativos (`docs/INVARIANTS.md`)](https://github.com/carlosmscabral/gcp-fde-factories/blob/main/docs/INVARIANTS.md):** contratos verificáveis de plataforma ligando regras de segurança/isolamento aos caminhos de código e testes automatizados por domínio (com seção dedicada de convenções opcionais e linhagem de IDs consolidados).
+- **[Architecture Decision Records ativos (`docs/adr/README.md`)](https://github.com/carlosmscabral/gcp-fde-factories/blob/main/docs/adr/README.md):** índice canônico de decisões arquiteturais consolidadas (kits offline, deploy em 3 estágios, Custom Roles Zero-PII + Split-SA, Verdict Gate + Janitor, Kaizen closed-loop, clean-room, ADK nativo, External Delta Watcher, onboarding unificado `factory.yaml`, pirâmide `L0`–`L3`, roteamento `cross-vendor` zero-hardcode e Token Budgets nativos + FinOps estimado).

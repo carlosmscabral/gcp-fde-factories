@@ -4,7 +4,7 @@
 
 warn_github_token_injection_mode() {
   # Checks whether the Hub project already uses an active Scion GitHub App (zero-PAT short-lived tokens)
-  # before warning about missing GITHUB_TOKEN with injectionMode=always (HC-10 F4, Scion v0.4.0-preview.4, H3).
+  # before warning about missing GITHUB_TOKEN with injectionMode=always (HC-10 F4, Scion v0.4.0, H3).
   GITHUB_TOKEN_MISSING_WARNING="false"
   local proj_id="$1"
   [[ -n "$proj_id" ]] && has_hub_api_auth || return 0

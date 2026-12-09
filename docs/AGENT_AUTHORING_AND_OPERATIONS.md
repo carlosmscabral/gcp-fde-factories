@@ -310,29 +310,14 @@ python3 core-gcp-fde/scripts/factory_onboard.py emit --repo ~/loja-pagamentos --
 # 2. Emitir e abrir PR (passe --pack-image <DIGEST> apenas se houver missing_binaries/heavy_test_binaries):
 python3 core-gcp-fde/scripts/factory_onboard.py emit --repo ~/loja-pagamentos --profile "$DRAFT" --pr
 
-# 3. Validar tudo fail-closed (schema, confirmed_by, AGENTS.md <= 6 KB, links, colisoes, Dockerfile):
+# 3. Validar tudo fail-closed (schema, confirmed_by, bloco AGENTS.md <= 2 KB, links, colisoes, Dockerfile):
 python3 core-gcp-fde/scripts/factory_onboard.py validate --repo ~/loja-pagamentos
 ```
 
-Nenhum arquivo legado da `loja-pagamentos` é destruído: o `AGENTS.md` existente recebe apenas um bloco cirúrgico (`<= 6 KB`) entre marcadores `<!-- gcp-fde-factory:start/end -->`, o `CLAUDE.md` ganha bridge `@AGENTS.md`, e todas as configurações da fábrica vivem consolidadas em **um único `.factory/factory.yaml`**.
+Nenhum arquivo legado da `loja-pagamentos` é destruído: o `AGENTS.md` existente recebe apenas um bloco cirúrgico (`<= 2 KB` por fábrica, com aviso se o total exceder `6 KB`) entre marcadores `<!-- gcp-fde-factory:start/end -->`, o `CLAUDE.md` ganha bridge `@AGENTS.md`, e todas as configurações da fábrica vivem consolidadas em **um único `.factory/factory.yaml`**.
 
 #### Passo 5 — Merge do PR → Stage 03 `apply` → Operar a Fábrica
-Depois que o PR de onboarding é mergeado em `origin/main`:
-
-```bash
-# Phase A (1x por Hub — pule se o Hub ja foi inicializado para outra fabrica):
-/tmp/generic-kit/bootstrap/bootstrap-hub-project.sh platform-init \
-  --kit /tmp/generic-kit --hub http://127.0.0.1:8080 \
-  --landing-zone /tmp/landing-zone-outputs.json \
-  --stage02-outputs /tmp/stage02-outputs.json
-
-# Phase B (1x por fabrica — funciona ate em estacoes SEM Docker local):
-# Com Cloud Run IAP Proxy (enable_iap_proxy = true), troque --hub por https://<iap-proxy>.run.app e adicione --auth-mode iap-sa --stage02-outputs /tmp/stage02-outputs.json (zero SSH/SCION_HUB_TOKEN).
-/tmp/generic-kit/bootstrap/bootstrap-hub-project.sh apply \
-  --kit /tmp/generic-kit --hub http://127.0.0.1:8080 \
-  --landing-zone /tmp/landing-zone-outputs.json \
-  --repo ~/loja-pagamentos
-```
+Depois que o PR de onboarding é mergeado em `origin/main`, execute o Stage 03 (`platform-init` 1× por Hub + `apply` 1× por fábrica) conforme o runbook único em [HANDS_ON_WALKTHROUGH.md §Etapa F](HANDS_ON_WALKTHROUGH.md#etapa-f--reconciliar-o-scion-hub-no-stage-03-bootstrap-hub-projectsh) (ou [PLATFORM_HUB_SETUP.md](PLATFORM_HUB_SETUP.md) para uso headless `--auth-mode iap-sa`).
 
 Pronto! O `@sw-coordinator` sobe em **standby** (`blocked` aguardando o PO), envia o resumo de prontidão no Web Chat e não abre nenhum PR até você responder `"Aprovado, pode iniciar a Wave-1"` (ou etiquetar uma issue com `factory:ready` quando o Delta Watcher estiver ativo).
 
@@ -607,7 +592,7 @@ Em seguida, **`@sw-coordinator` encerra (`stop`) o `kaizen-2026-12-01`** e apres
 
 ---
 
-# Apêndice A — Convenção dos 3 Prefixos, Glossário, Ledger `Q-01`–`Q-07` e Referências
+# Apêndice A — Convenção dos 3 Prefixos, Glossário, Qualificação Live e Referências
 
 Esta seção fica no final de propósito: consulte apenas quando precisar decifrar uma sigla, conferir o nome exato de um recurso ou consultar o histórico de provas reais no GCP.
 
@@ -638,21 +623,14 @@ Esta seção fica no final de propósito: consulte apenas quando precisar decifr
 | **WIF & DRS** | **WIF:** *Workload Identity Federation* (OIDC keyless no GitHub Actions). **DRS:** *Domain Restricted Sharing* (`constraints/iam.allowedPolicyMemberDomains`). |
 | **Work-Item Anchoring & PR Cost Estimate (`ADR-026`)** | Convenção que ancora entregas de código a um `work_item` (`issue-<N>`/`pr-<M>`) via `--label` no `scion start` e estima tokens e custo USD em preço público de lista por PR a 0 tokens (`public_list_estimate_not_invoice`). |
 
-### A.3 Ledger de Qualificação Live no GCP (`Q-01`–`Q-07`)
+### A.3 Qualificação Live no GCP (Pirâmide `L0`–`L3` & Matriz `S1`–`S6`)
 
-Todas as decisões deste guia foram validadas em **7 campanhas reais** Schema v2 (**6/6 suítes `S1`–`S6` `FRESH`** em `scion v0.4.0` GA) sobre projetos GCP efêmeros com teardown verificado a `$0` ([HILLCLIMBING_CHARTER.md](HILLCLIMBING_CHARTER.md), [QUALIFICATION_STATUS.md](QUALIFICATION_STATUS.md); o histórico legado `HC-01`–`HC-16` permanece arquivado nas GitHub Releases `v0.8.0`):
+Todas as decisões deste guia são verificadas em campanhas reais Schema v2 sobre projetos GCP efêmeros com teardown a `$0`, organizadas em 4 camadas (`L0` testes unitários/domínio, `L1` `scripts/ci-l1-smoke.sh` para containers e `scion` CLI a `$0`, `L2` smoke GCP direcionado, `L3` matriz completa + benchmarks Phase 2 em `canaries/benchmarks/tasks.yaml`) e nas 6 suítes permanentes **`S1`–`S6`** (`ADR-022`).
 
-| Campanha | Marco / Release | O Que Foi Provado ao Vivo |
-| :--- | :--- | :--- |
-| **`Q-2026-12-03-01`** | **`cupim v0.8.0+q01` (Ledger v2)** | Estreia completa do Ledger Schema v2 (`ADR-022`): `S2` ADK + benchmark Fase 2 `BM-ADK-01` (**Pass@1 em 4,1 min**, `0` rounds de revisão, `7/7` pytest, H3 `sandbox_builder`, Agent Engine + Agent Registry + `VERDICT PASS`), `S3` GECX/CES `v1beta` (`runSession` + `GOLDEN` `evaluationRuns`), `S4` HA GKE `1.36.4` WI/Filestore CSI (`4/4` pods), `S6` (`8/8` `403` + `8/8` PT + `INV-18` `0` denials), `fde-factory prereqs`/`doctor` live (`Q01-F1`/`Q01-F2` corrigidos) e **6/6 suítes `S1`–`S6` `FRESH`**. |
-| **`Q-2026-12-03-02`** | **`cupim v0.8.0+q02` (Issue `#22`)** | Qualificação completa de Ancoragem de Work-Item & Custo por PR (`ADR-023`): `S1` Generic + **`BM-GENERIC-01` Pass@1 autônomo em 10,5 min** (`@sw-coordinator` acordado via Delta Watcher privado `[work_item=issue-1]` spawnou `i1-dev` com `--label work_item=issue-1 --label work_phase=build` abrindo PR `#2` com `Closes #1` + `6/6` pytest, e `i1-rev-1` cross-model com `pr_number=2` aprovando com `4/4` mutation probes mortos), `S5` (`INV-19` zero loop de eco + join real `usage`/`list --deleted` no host e dentro do container `--role baseline` como `USER scion`), `S6` (`HTTP 403` em `--role baseline`, `10/10` PT, `/opt/*` RO, `INV-18` `0` denials), `Q02-F1`–`Q02-F4` corrigidos e **6/6 suítes `S1`–`S6` `FRESH`**. |
-| **`Q-2026-12-03-03`** | **`cupim v0.8.0+q03` (Issue `#30`)** | Spike histórico do Plano Analítico BigQuery (`ADR-024`, posteriormente adiado para o roadmap na Wave 1A): `S6` + `INV-18` com `Q03-F1`..`Q03-F3` corrigidos (auditoria passou a contar status code `7`). |
-| **`Q-2026-12-03-04`** | **`cupim v0.8.0+q04` (L0–L3)** | Matriz completa em 2 topologias paralelas: `S1`–`S6` requalificadas com a auditoria `INV-18` corrigida, `BM-ADK-01` (Pass@1 em 1,6 min) e `BM-GENERIC-01` (Pass@1 em 14,6 min), 9 escapes corrigidos e `Q04-B-F3` (preset `cross-model` na mesma família Gemini) mapeado. |
-| **`Q-2026-12-04-05`** | **`cupim v0.8.0+q05` (ADR-025 Live)** | Prova live `cross-vendor` completa (`S1`–`S6` 6/6 `FRESH`) em 2 topologias paralelas compartilhando 1 projeto de Inferência persistente com Claude habilitado (`existing_inference_predict_role_id`): `BM-GENERIC-01` (Pass@1, 18,8 min, 8/8 mutantes mortos) e `BM-ADK-01` (Pass@1, 7,05 min, 4/4 mutantes mortos) com autores Google `gemini-4-neon-high` e revisores cegos Anthropic `claude-opus-5-5`, zero model IDs hardcoded, preflight `$0` de Claude no `doctor`, `INV-18` com `0` negações inesperadas e `Q05-F1`..`Q05-F3` corrigidos. |
-| **`Q-2026-12-04-06`** | **`cupim v0.8.0+q06` (ADR-026 Live)** | Qualificação `L2` de Token Budgets nativos do Scion e FinOps estimado (`S1` + `S6`, `6/6` `FRESH`): Stage 01 sem Billing Budget (`90` recursos, `0` diff), auto-seeding do Hub (`5 -> 13`), ciclo completo Stage 03 (`H1` fail-closed + `--allow-missing-project-limits`, `If-Match` update, limpeza declarativa `M1` para `0`, isolamento de projeto irmão `consumed=0`), prova empírica de contabilização (`consumed=43564 == summable_tokens` com cache), `doctor --mode post-hub`, `INV-18` `0` negações e escape `Q06-F1` (`claude-haiku-4-5` auxiliar) corrigido. |
-| **`Q-2026-12-08-07`** | **`entrecôte v0.10.0` (Scion v0.4.0 GA)** | Matriz completa `L3` (`S1`–`S6` **6/6 `FRESH`**) em `Scion v0.4.0` GA com Split-SA simplificado (`#41`, `7` Custom Roles, `sandboxJanitor` 10-perm delete-only) e Stage 03/`doctor` 100% headless sob Cloud Run IAP (`#53`, `--auth-mode iap-sa` via `signJwt` -> `/api/v1/auth/me` `HTTP 200` `role=admin`, `M2.6` backup/rollback `7/7` templates). Provou `BM-GENERIC-01` `cross-vendor` Pass@1 (`gemini-4-neon-high` -> `claude-opus-5-5`, `7/7` mutantes mortos, `593.960` tokens no `/usage/budgets`, `WK-008` confirmado), `S2` ADK Cloud Run + Scheduled Janitor, `S3` CES `v1beta`, `S4` Shielded GKE `1.36.4` (`4/4` WI Tentativa 1), `S5` Delta Watcher + Kaizen in-container, `S6` `16/16` GCP `403` + `2/2` container probes + `INV-18` `0` negações inesperadas e 7 escapes (`Q07-F1`–`Q07-F7`) travados com testes de regressão. |
-
-A partir do **`ADR-022`**, o ledger evoluiu para o modelo **Schema v2** com pirâmide em 4 camadas (`L0` testes de domínio + cobertura, `L1` `scripts/ci-l1-smoke.sh` para containers e `scion` CLI a `$0`, `L2` smoke GCP direcionado, `L3` matriz completa + benchmarks Phase 2 em `canaries/benchmarks/tasks.yaml`) e matriz de frescor sobre as 6 suítes permanentes **`S1`–`S6`** com estado explícito `NOT_RUN`.
+Consulte a fonte única gerada automaticamente do ledger para status atualizado, frescor das suítes `S1`–`S6`, resultados dos benchmarks e histórico completo de campanhas:
+- **Status & Matriz `S1`–`S6` (auto-gerado):** [docs/QUALIFICATION_STATUS.md](QUALIFICATION_STATUS.md) (`docs/hillclimbing-runs.jsonl`)
+- **Charter & Regras de Qualificação (`L0`–`L3`):** [docs/HILLCLIMBING_CHARTER.md](HILLCLIMBING_CHARTER.md)
+- **Governança Formal:** [docs/adr/README.md](adr/README.md) e [docs/INVARIANTS.md](INVARIANTS.md) *(o histórico legado `HC-01`–`HC-16` permanece arquivado nas GitHub Releases `v0.8.0`)*
 
 ### A.4 Referências Oficiais & Roadmap
 

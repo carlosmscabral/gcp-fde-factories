@@ -2,7 +2,7 @@
 
 Consolidates factory-profile.yaml + hub-project.yaml into a single .factory/[<prefix>/]factory.yaml,
 preserves Day-2 operational overrides (M6), derives non-colliding monorepo coordinator names and
-harness_config_prefix hints (H2, H3), renders surgical <6 KB AGENTS.md blocks, and omits empty
+harness_config_prefix hints (H2, H3), renders surgical <= 2 KB per-factory AGENTS.md blocks (warning > 6 KB total), and omits empty
 Day-0 Knowledge Plane placeholders. Validation logic lives in scripts/lib/onboard_validator.py.
 """
 from __future__ import annotations
@@ -23,7 +23,11 @@ from scripts.lib.onboard_validator import (
     validate_confirmed_by,
     validate_factory_repo,
 )
-from scripts.lib.schema_validator import validate_against_schema
+from scripts.lib.schema_validator import (
+    extract_schema_defaults,
+    find_schema_path,
+    validate_against_schema,
+)
 
 __all__ = [
     "AGENTS_MD_MAX_BYTES",
@@ -80,53 +84,37 @@ def compute_config_seed_provenance(repo_root: pathlib.Path, cfg_path: pathlib.Pa
     digest = hashlib.sha256(cfg_path.read_bytes()).hexdigest()
     return f"{rel}@sha256:{digest}"
 
-DEFAULT_FACTORY_LIMITS: dict[str, Any] = {
-    "default_max_duration": "2h",
-    "default_max_turns": 60,
-    "default_max_model_calls": 150,
-    "auto_suspend_idle": True,
-}
+def _load_factory_schema_section(section: str, *, exclude: tuple[str, ...] = ()) -> dict[str, Any]:
+    """Reads section defaults directly from schemas/factory.schema.json (M-01 SSOT)."""
+    schema_path = find_schema_path("factory.schema.json")
+    if schema_path is None:
+        raise FileNotFoundError("Required schema 'factory.schema.json' not found.")
+    data = extract_schema_defaults(schema_path, section=section)
+    for key in exclude:
+        data.pop(key, None)
+    return data
+
+
+DEFAULT_FACTORY_LIMITS: dict[str, Any] = _load_factory_schema_section("limits")
 
 
 def default_token_budgets(roster_preset: str = "lean") -> dict[str, Any]:
     """Returns preset-scaled Scion native token budget defaults for onboarding suggestions (ADR-026)."""
+    base = _load_factory_schema_section("limits.token_budgets")
     if str(roster_preset or "lean").strip().lower() == "full":
-        return {
-            "project_daily_tokens": 50_000_000,
-            "project_monthly_tokens": 600_000_000,
-            "action": "pause_new",
-            "unmeasured_harness_policy": "allow",
-        }
-    return {
-        "project_daily_tokens": 25_000_000,
-        "project_monthly_tokens": 300_000_000,
-        "action": "pause_new",
-        "unmeasured_harness_policy": "allow",
-    }
+        return {**base, "project_daily_tokens": 50_000_000, "project_monthly_tokens": 600_000_000}
+    return {**base, "project_daily_tokens": 25_000_000, "project_monthly_tokens": 300_000_000}
 
-DEFAULT_FACTORY_KAIZEN: dict[str, Any] = {
-    "enabled": True,
-    "schedule_cron": "0 0 * * *",
-    "time_zone": "America/Sao_Paulo",
-}
 
-DEFAULT_FACTORY_HARNESSES: dict[str, Any] = {
-    "default": "antigravity-vertex",
-    "claude_model_garden_enabled": False,
-    "vertex_gemini_location": "global",
-    "vertex_claude_region": "global",
-}
+DEFAULT_FACTORY_KAIZEN: dict[str, Any] = _load_factory_schema_section(
+    "kaizen", exclude=("coordinator_agent",)
+)
 
-DEFAULT_FACTORY_INTAKE: dict[str, Any] = {
-    "enabled": False,
-    "max_concurrent_issues": 2,
-    "scope_label": "",
-    "release_label": "factory:ready",
-    "hold_label": "factory:hold",
-    "cadence_cron": "*/5 * * * *",
-    "time_zone": "America/Sao_Paulo",
-    "paused": False,
-}
+DEFAULT_FACTORY_HARNESSES: dict[str, Any] = _load_factory_schema_section("harnesses")
+
+DEFAULT_FACTORY_INTAKE: dict[str, Any] = _load_factory_schema_section(
+    "intake", exclude=("provider",)
+)
 
 
 def resolve_factory_dir_rel(profile: dict[str, Any]) -> str:
@@ -211,11 +199,12 @@ def _merge_token_budgets_preserving_day2(
         )
         return None
 
+    tb_schema_defaults = _load_factory_schema_section("limits.token_budgets")
     parser_defaults: dict[str, Any] = {
         "project_daily_tokens": 0,
         "project_monthly_tokens": 0,
-        "action": "pause_new",
-        "unmeasured_harness_policy": "allow",
+        "action": tb_schema_defaults["action"],
+        "unmeasured_harness_policy": tb_schema_defaults["unmeasured_harness_policy"],
     }
     preset_defaults = default_token_budgets(roster_preset)
     all_preset_vals = {

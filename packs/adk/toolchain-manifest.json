@@ -1,7 +1,7 @@
 {
   "schema_version": "1",
   "pack": "adk",
-  "pack_version": "0.9.0",
+  "pack_version": "0.10.0",
   "baked_binaries": {
     "python": "3.12",
     "uv": "0.6.14",

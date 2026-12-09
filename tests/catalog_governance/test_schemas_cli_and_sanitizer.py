@@ -225,7 +225,7 @@ def test_skill_section_without_source_fails(tmp_path: pathlib.Path) -> None:
 def test_doctor_composes_native_scion_doctor_and_validates_catalog_and_repo(tmp_path: pathlib.Path) -> None:
     """Confirms doctor checks compat parity, skills.lock, TTL, target repo, and native `scion doctor --format json`."""
     fake_bin = tmp_path / "bin"
-    fake_scion = create_fake_scion(fake_bin, version="v0.4.0-preview.5")
+    fake_scion = create_fake_scion(fake_bin, version="v0.4.0")
 
     report = run_doctor(
         REPO_ROOT,
@@ -276,7 +276,7 @@ def test_doctor_fails_closed_on_untested_scion_version_and_reports_gcp_org_polic
 def test_cli_doctor_json_and_check_entrypoint(capsys: Any, tmp_path: pathlib.Path) -> None:
     """Confirms `fde-factory doctor --json` and `fde-factory check` execute cleanly via CLI."""
     fake_bin = tmp_path / "bin"
-    fake_scion = create_fake_scion(fake_bin, version="v0.4.0-preview.5")
+    fake_scion = create_fake_scion(fake_bin, version="v0.4.0")
 
     rc = cli.main(["doctor", "--scion-bin", str(fake_scion), "--json"])
     assert rc == 0
@@ -396,3 +396,39 @@ def test_b12_sibling_secret_readers_reject_crlf_without_leaking_token(monkeypatc
     assert "supersecret123" not in red
     assert "0123456789abcdef0123" not in red
     assert fake_gh_tok not in red
+
+
+@pytest.mark.regression("M-01")
+def test_m01_schema_defaults_ssot_matches_onboarding_and_stage03() -> None:
+    """Locks M-01: factory.schema.json drives onboarding defaults, Stage 03 parser, and --defaults CLI."""
+    from scripts.lib.onboard_factory_v2 import (
+        DEFAULT_FACTORY_HARNESSES,
+        DEFAULT_FACTORY_INTAKE,
+        DEFAULT_FACTORY_KAIZEN,
+        DEFAULT_FACTORY_LIMITS,
+    )
+    from scripts.lib.schema_validator import apply_schema_defaults, extract_schema_defaults
+
+    schema_path = REPO_ROOT / "schemas" / "factory.schema.json"
+    schema_defaults = extract_schema_defaults(schema_path)
+    assert DEFAULT_FACTORY_LIMITS == schema_defaults["limits"]
+    assert DEFAULT_FACTORY_HARNESSES == schema_defaults["harnesses"]
+    assert DEFAULT_FACTORY_KAIZEN["schedule_cron"] == schema_defaults["kaizen"]["schedule_cron"] == "0 0 * * *"
+    assert DEFAULT_FACTORY_INTAKE["release_label"] == schema_defaults["intake"]["release_label"]
+
+    applied = apply_schema_defaults({"slug": "demo"}, schema_path)
+    assert applied["slug"] == "demo"
+    assert applied["kaizen"]["schedule_cron"] == "0 0 * * *"
+    assert applied["limits"]["default_max_turns"] == 60
+
+    # Stage 03 parse_hub_project.py --defaults prints the schema-derived runtime defaults cleanly.
+    res = subprocess.run(
+        [sys.executable, str(REPO_ROOT / "deploy" / "03-hub-bootstrap" / "parse_hub_project.py"), "--defaults"],
+        capture_output=True, text=True, check=False, timeout=20,
+    )
+    assert res.returncode == 0, res.stderr
+    stage03_defaults = json.loads(res.stdout)
+    assert stage03_defaults["kaizen"] == schema_defaults["kaizen"]
+    assert stage03_defaults["intake"] == schema_defaults["intake"]
+    assert stage03_defaults["harnesses"] == schema_defaults["harnesses"]
+    assert stage03_defaults["limits"]["default_max_turns"] == schema_defaults["limits"]["default_max_turns"]

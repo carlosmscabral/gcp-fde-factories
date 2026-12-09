@@ -185,7 +185,7 @@ exit 0
 
     mode_file.write_text("transient", encoding="utf-8")
     res_ok = subprocess.run(
-        [stage_sh, "--mode", "rebuild", "--kit", str(kit_dir), "--landing-zone", str(lz)],
+        [stage_sh, "--mode", "rebuild", "--ci-only", "--kit", str(kit_dir), "--landing-zone", str(lz)],
         env=env, capture_output=True, text=True, check=False,
     )
     assert res_ok.returncode == 0, res_ok.stderr
@@ -195,8 +195,17 @@ exit 0
     count_file.write_text("0", encoding="utf-8")
     mode_file.write_text("hard_fail", encoding="utf-8")
     res_fail = subprocess.run(
-        [stage_sh, "--mode", "rebuild", "--kit", str(kit_dir), "--landing-zone", str(lz)],
+        [stage_sh, "--mode", "rebuild", "--ci-only", "--kit", str(kit_dir), "--landing-zone", str(lz)],
         env=env, capture_output=True, text=True, check=False,
     )
     assert res_fail.returncode != 0
     assert count_file.read_text(encoding="utf-8").strip() == "1"
+
+    # Q07-F2 / INV-24: default rebuild auto-loads pinned GHCR antigravity digest from kit compat.yaml (--with-claude loads claude).
+    dry = subprocess.run(
+        [stage_sh, "--mode", "rebuild", "--with-claude", "--kit", str(kit_dir), "--landing-zone", str(lz), "--dry-run"],
+        env=env, capture_output=True, text=True, check=False,
+    )
+    assert dry.returncode == 0, dry.stderr
+    assert "ghcr.io/homebrew-scion/scion-antigravity@sha256:" in dry.stdout
+    assert "ghcr.io/homebrew-scion/scion-claude@sha256:" in dry.stdout

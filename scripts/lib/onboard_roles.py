@@ -179,22 +179,21 @@ def is_legacy_lean_kaizen_disable(entry: Any, preset: str, pack: str = "") -> bo
     reason = str(entry.get("reason") or "").strip()
     return reason.startswith(LEGACY_LEAN_KAIZEN_REASON_PREFIX)
 
-PACK_DEFAULT_VERSIONS: dict[str, str] = {
-    "adk": "0.10.0",
-    "gecx": "0.10.0",
-    "generic": "0.10.0",
-}
-
 _PACK_VERSION_RE = re.compile(r'^\s*pack_version\s*:\s*["\']?([0-9]+\.[0-9]+\.[0-9]+)["\']?\s*$', re.MULTILINE)
 
 
 def default_pack_version(pack: str, repo_root: pathlib.Path | None = None) -> str:
-    """Reads the current pack_version from root compat.yaml without requiring PyYAML (Q05-F3)."""
+    """Reads the current pack_version from root compat.yaml without requiring PyYAML (Q05-F3, INV-24).
+
+    Fails closed when compat.yaml is unavailable or omits pack_version so stale hardcoded
+    version literals never silently drift across releases.
+    """
     parents = pathlib.Path(__file__).resolve().parents
     inferred_root = parents[2] if len(parents) > 2 else parents[-1]
     roots = [repo_root] if repo_root else [inferred_root]
     candidates: list[pathlib.Path] = [root / "compat.yaml" for root in roots]
-    candidates.append(pathlib.Path("/opt/gcp-fde/compat.yaml"))
+    if repo_root is None:
+        candidates.append(pathlib.Path("/opt/gcp-fde/compat.yaml"))
     pack_block_re = re.compile(
         rf"^\s{{2}}{re.escape(pack)}:\s*\n(?:\s{{4}}.*\n)*?\s{{4}}pack_version\s*:\s*[\"']?([0-9]+\.[0-9]+\.[0-9]+)[\"']?",
         re.MULTILINE,
@@ -205,7 +204,9 @@ def default_pack_version(pack: str, repo_root: pathlib.Path | None = None) -> st
             match = pack_block_re.search(raw) or _PACK_VERSION_RE.search(raw)
             if match:
                 return match.group(1)
-    return PACK_DEFAULT_VERSIONS.get(pack, "0.10.0")
+    raise FileNotFoundError(
+        f"Cannot resolve pack_version for pack '{pack}': no compat.yaml with pack_version found in {candidates}."
+    )
 
 ROSTER_PRESET_TRADEOFFS: dict[str, str] = {
     "lean": (

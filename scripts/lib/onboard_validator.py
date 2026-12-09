@@ -3,7 +3,7 @@
 Extracted from onboard_factory_v2.py to keep both modules cleanly under 250 lines.
 Enforces strict repo containment on --config, auto-discovers monorepo `.factory/*/factory.yaml`
 siblings, detects cross-factory prefix/coordinator/skill collisions, validates human `confirmed_by`
-provenance (blocking LLM/bot tokens), enforces AGENTS.md <= 6 KB without blocking legacy customer
+provenance (blocking LLM/bot tokens), enforces `<= 2 KB` per factory AGENTS.md block (warning when total AGENTS.md > 6 KB) without blocking legacy customer
 prose, and runs the 4-rule Dockerfile linter.
 """
 from __future__ import annotations

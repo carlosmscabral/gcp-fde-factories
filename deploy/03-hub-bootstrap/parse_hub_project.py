@@ -11,35 +11,40 @@ import json
 import pathlib
 import sys
 
-import yaml
-
 SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from lib.harness_renderer import (  # noqa: E402
-    ADVISORY_OVERLAY_SKILL_LINES,
-    MAX_OVERLAY_SKILL_LINES,
-    ZERO_DIGEST,
-    _assert_real_container_image,
-    _lint_dockerfile_cli,
-    check_overlay_skill,
-    inject_template_overlay_skills,
-    render_harness_config,
-)
 from lib.hub_project_parser import (  # noqa: E402
     ALL_OPTIONAL_ROLES,
     DEFAULT_CONFIG,
     LEAN_CORE_ROLES,
     MODEL_GARDEN_URL,
     UUID_RE,
+    build_default_config,
     parse_hub_project,
     read_scion_project_id,
 )
 
+# Re-export harness renderer helpers lazily when PyYAML is available, while keeping --defaults stdlib-only.
+try:
+    from lib.harness_renderer import (  # noqa: E402, F401
+        ADVISORY_OVERLAY_SKILL_LINES,
+        MAX_OVERLAY_SKILL_LINES,
+        ZERO_DIGEST,
+        _assert_real_container_image,
+        _lint_dockerfile_cli,
+        check_overlay_skill,
+        inject_template_overlay_skills,
+        render_harness_config,
+    )
+except ImportError:  # pragma: no cover - bare python3 invoked only with --defaults
+    pass
+
 def main(argv: list[str] | None = None) -> int:
     """CLI entrypoint parsing factory.yaml, linting Dockerfiles, checking skills, or rendering harnesses."""
     parser = argparse.ArgumentParser(description="Parse .factory/[<prefix>/]factory.yaml (schema_version 2).")
+    parser.add_argument("--defaults", action="store_true", help="Print schema-derived Stage 03 default config JSON.")
     parser.add_argument("--repo", type=pathlib.Path)
     parser.add_argument("--config", type=pathlib.Path, default=None)
     parser.add_argument("--expected-pack", default="")
@@ -62,6 +67,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--verify-binaries-json", default="[]")
     args = parser.parse_args(argv)
     try:
+        if args.defaults:
+            print(json.dumps(build_default_config(), separators=(",", ":")))
+            return 0
         if args.lint_dockerfile:
             return _lint_dockerfile_cli(args.lint_dockerfile, args.verify_binaries_json)
         if args.read_scion_project_id:
@@ -97,9 +105,11 @@ def main(argv: list[str] | None = None) -> int:
         if not args.repo:
             parser.error("--repo is required unless another action flag is set.")
         result = parse_hub_project(args.repo, expected_pack=args.expected_pack, config_path=args.config)
-    except (OSError, ValueError, yaml.YAMLError, json.JSONDecodeError) as exc:
-        print(f"HUB-PROJECT PARSE ERROR: {exc}", file=sys.stderr)
-        return 1
+    except Exception as exc:  # noqa: BLE001
+        if isinstance(exc, (OSError, ValueError, json.JSONDecodeError)) or type(exc).__module__.startswith("yaml"):
+            print(f"HUB-PROJECT PARSE ERROR: {exc}", file=sys.stderr)
+            return 1
+        raise
     print(json.dumps(result, indent=2))
     return 0
 

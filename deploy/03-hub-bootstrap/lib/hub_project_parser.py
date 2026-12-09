@@ -5,13 +5,12 @@ enforcing pack matching, symlink/path-traversal guards, and fail-closed Claude o
 """
 from __future__ import annotations
 
+import copy
 import json
 import pathlib
 import re
 import sys
 from typing import Any
-
-import yaml
 
 SCRIPT_DIR = pathlib.Path(__file__).resolve().parent.parent
 REPO_ROOT = SCRIPT_DIR.parent.parent
@@ -41,6 +40,8 @@ def read_scion_project_id(settings_path: pathlib.Path) -> str:
     """Reads and UUID-validates hub.project_id from a Scion v0.4 .scion/settings.yaml file (costela H4)."""
     if not settings_path.is_file():
         return ""
+    import yaml
+
     raw = yaml.safe_load(settings_path.read_text(encoding="utf-8"))
     if not isinstance(raw, dict):
         return ""
@@ -55,61 +56,6 @@ def read_scion_project_id(settings_path: pathlib.Path) -> str:
     return pid
 
 
-DEFAULT_CONFIG: dict[str, Any] = {
-    "schema_version": "2",
-    "slug": "",
-    "config_rel_path": ".factory/factory.yaml",
-    "coordinator_brief_rel": ".factory/coordinator-bootstrap-brief.md",
-    "pack": "",
-    "mode": "sandbox-direct",
-    "diversity_profile": "cross-model",
-    "existing_hub": False,
-    "limits": {
-        "default_max_duration": "2h",
-        "default_max_turns": 60,
-        "default_max_model_calls": 150,
-        "auto_suspend_idle": True,
-        "token_budgets": {
-            "configured": False,
-            "project_daily_tokens": 0,
-            "project_monthly_tokens": 0,
-            "action": "pause_new",
-            "unmeasured_harness_policy": "allow",
-        },
-    },
-    "exclude_skills": [],
-    "overlay_skills": [],
-    "kaizen": {
-        "enabled": True,
-        "schedule_cron": "0 0 * * *",
-        "time_zone": "America/Sao_Paulo",
-        "coordinator_agent": "coordinator",
-    },
-    "harnesses": {
-        "default": "antigravity-vertex",
-        "claude_model_garden_enabled": False,
-        "vertex_gemini_location": "global",
-        "vertex_claude_region": "global",
-    },
-    "model_routing": {},
-    "deploy_target": "",
-    "monorepo": {"enabled": False, "subdir": "", "agent_prefix": ""},
-    "roster": {"preset": "lean", "enabled_roles": [], "disabled_roles": [], "max_wip": 3, "reviewer_replicas": 1},
-    "toolchain": {"dockerfile": "", "tester_dockerfile": "", "verify_binaries": [], "tester_verify_binaries": [], "pinned_image": ""},
-    "intake": {
-        "enabled": False,
-        "provider": "github",
-        "max_concurrent_issues": 2,
-        "scope_label": "",
-        "release_label": "factory:ready",
-        "hold_label": "factory:hold",
-        "cadence_cron": "*/5 * * * *",
-        "time_zone": "America/Sao_Paulo",
-        "paused": False,
-    },
-}
-
-
 def _find_schema(filename: str) -> pathlib.Path | None:
     """Locates schemas/<filename> inside a Release Kit, catalog repo, or container image."""
     candidates = (
@@ -121,6 +67,81 @@ def _find_schema(filename: str) -> pathlib.Path | None:
         if cand.is_file():
             return cand
     return None
+
+
+def _extract_schema_defaults_stdlib(node: dict[str, Any]) -> dict[str, Any]:
+    """Walks a JSON Schema object node using pure stdlib so --defaults needs zero third-party deps (M-01)."""
+    out: dict[str, Any] = {}
+    props = node.get("properties")
+    if not isinstance(props, dict):
+        return out
+    for key, spec in props.items():
+        if not isinstance(spec, dict):
+            continue
+        if "default" in spec:
+            out[key] = copy.deepcopy(spec["default"])
+        elif spec.get("type") == "object" and isinstance(spec.get("properties"), dict):
+            nested = _extract_schema_defaults_stdlib(spec)
+            if nested:
+                out[key] = nested
+    return out
+
+
+def build_default_config() -> dict[str, Any]:
+    """Derives the Stage 03 runtime default config directly from schemas/factory.schema.json (M-01)."""
+    schema_path = _find_schema("factory.schema.json")
+    if schema_path is None:
+        raise FileNotFoundError("Required schema 'factory.schema.json' not found alongside Stage 03 parser.")
+    schema = json.loads(schema_path.read_text(encoding="utf-8"))
+    sdef = _extract_schema_defaults_stdlib(schema)
+    tb_props = schema["properties"]["limits"]["properties"]["token_budgets"]["properties"]
+    tb_defaults = {
+        "configured": False,
+        "project_daily_tokens": 0,
+        "project_monthly_tokens": 0,
+        "action": str(tb_props["action"]["default"]),
+        "unmeasured_harness_policy": str(tb_props["unmeasured_harness_policy"]["default"]),
+    }
+    limits = {**sdef["limits"], "token_budgets": tb_defaults}
+    roster = {
+        "preset": sdef["roster"]["preset"],
+        "enabled_roles": [],
+        "disabled_roles": [],
+        "max_wip": sdef["roster"]["max_wip"],
+        "reviewer_replicas": sdef["roster"]["reviewer_replicas"],
+    }
+    monorepo = {**sdef["monorepo"], "agent_prefix": ""}
+    toolchain = {
+        "dockerfile": "",
+        "tester_dockerfile": "",
+        "verify_binaries": list(sdef["toolchain"]["verify_binaries"]),
+        "tester_verify_binaries": list(sdef["toolchain"]["tester_verify_binaries"]),
+        "pinned_image": "",
+    }
+    return {
+        "schema_version": str(schema["properties"]["schema_version"]["const"]),
+        "slug": "",
+        "config_rel_path": ".factory/factory.yaml",
+        "coordinator_brief_rel": ".factory/coordinator-bootstrap-brief.md",
+        "pack": "",
+        "mode": sdef["mode"],
+        "deploy_target": "",
+        "existing_hub": sdef["existing_hub"],
+        "diversity_profile": sdef["diversity_profile"],
+        "limits": limits,
+        "exclude_skills": list(sdef["exclude_skills"]),
+        "overlay_skills": list(sdef["overlay_skills"]),
+        "kaizen": dict(sdef["kaizen"]),
+        "harnesses": dict(sdef["harnesses"]),
+        "model_routing": {},
+        "monorepo": monorepo,
+        "roster": roster,
+        "toolchain": toolchain,
+        "intake": dict(sdef["intake"]),
+    }
+
+
+DEFAULT_CONFIG: dict[str, Any] = build_default_config()
 
 
 def _validate_schema(raw: dict[str, Any], schema_filename: str, *, require_validator: bool = False) -> None:
@@ -218,6 +239,8 @@ def parse_hub_project(
     cfg_path = _resolve_config_path(repo, config_path)
     if cfg_path is None:
         return json.loads(json.dumps(DEFAULT_CONFIG))
+
+    import yaml
 
     raw = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
     if not isinstance(raw, dict):

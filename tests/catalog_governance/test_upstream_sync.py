@@ -249,5 +249,8 @@ def test_compat_and_docs_pin_upstream_harness_base_images_by_digest() -> None:
         text = (REPO_ROOT / doc_rel).read_text(encoding="utf-8")
         assert "scion-antigravity:v0.4.0" not in text, f"{doc_rel} must not use missing :v0.4.0 GHCR tag"
         assert "scion-claude:v0.4.0" not in text, f"{doc_rel} must not use missing :v0.4.0 GHCR tag"
-        assert base_imgs["antigravity"] in text, f"{doc_rel} must reference compat.yaml antigravity digest"
+        assert "compat.yaml" in text, f"{doc_rel} must defer GHCR harness base digests to compat.yaml"
+
+    stage_sh = (REPO_ROOT / "deploy/03-hub-bootstrap/stage-release-kit.sh").read_text(encoding="utf-8")
+    assert "harness_base_images" in stage_sh, "stage-release-kit.sh must read pinned harness_base_images from compat.yaml"
 
