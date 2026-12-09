@@ -1,8 +1,10 @@
-"""Deterministic 0-token closed-loop Kaizen proposal verifier (v0.4.0).
+"""Deterministic 0-token closed-loop Kaizen proposal verifier.
 
 Tracks proposals from `proposed` through `implemented` (auto-detected via `Kaizen-Ref: <id>`
 in merged PR titles, bodies, or commit messages) and `measuring` into `verified_pass`,
-`rollback_triggered`, or `invalidated_regression` (anti-reward-hacking quality guard).
+`rollback_triggered`, `invalidated_regression` (anti-reward-hacking quality guard),
+`regressed_standing` (continuous standing invariant checks), `reverted`, `retired`,
+or `superseded`, persisting durable lifecycle state across rolling PR windows.
 """
 from __future__ import annotations
 
@@ -11,6 +13,8 @@ import json
 import os
 import pathlib
 import re
+import stat
+import subprocess
 import tempfile
 from typing import Any
 
@@ -20,6 +24,18 @@ KAIZEN_REF_RE = re.compile(r"Kaizen-Ref:\s*(KZ-[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{
 VALID_OPERATORS = frozenset({"<=", ">=", "<", ">"})
 ANTI_HACK_MIN_VERDICTS = 2
 ANTI_HACK_TOLERANCE = 0.05
+MAX_STANDING_FILE_BYTES = 2 * 1024 * 1024
+MAX_REASON_LEN = 240
+MAX_STANDING_PATH_LEN = 200
+_HUMAN_TERMINAL_STATUSES = frozenset({"retired", "superseded", "reverted", "rejected"})
+_DURABLE_PROGRESS_STATUSES = frozenset({
+    "implemented",
+    "measuring",
+    "verified_pass",
+    "regressed_standing",
+    "rollback_triggered",
+    "invalidated_regression",
+})
 
 
 def _safe_int(value: Any, default: int = 0) -> int:
@@ -186,18 +202,58 @@ def _compute_window_metrics(
     return metrics, verdict_total
 
 
-def load_latest_prior_snapshot(history_dir: pathlib.Path | None, current_date: str) -> dict[str, Any] | None:
-    """Loads the most recent dated snapshot prior to current_date for cumulative metric deltas."""
+def _default_snapshot_schema() -> pathlib.Path | None:
+    """Resolves schemas/kaizen-snapshot.schema.json inside repo or /opt/gcp-fde."""
+    repo_root = pathlib.Path(__file__).resolve().parent.parent.parent
+    for cand in (
+        repo_root / "schemas" / "kaizen-snapshot.schema.json",
+        pathlib.Path("/opt/gcp-fde/schemas/kaizen-snapshot.schema.json"),
+    ):
+        if cand.is_file():
+            return cand
+    return None
+
+
+def load_latest_prior_snapshot(
+    history_dir: pathlib.Path | None,
+    current_date: str,
+    schema_path: pathlib.Path | None = None,
+) -> dict[str, Any] | None:
+    """Loads and schema-validates the most recent dated snapshot prior to current_date."""
     if not (history_dir and history_dir.is_dir()):
         return None
     candidates = sorted(p for p in history_dir.glob("*.json") if p.stem < current_date)
     if not candidates:
         return None
+    resolved_schema = schema_path or _default_snapshot_schema()
     try:
         data = json.loads(candidates[-1].read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else None
     except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return None
+    if not isinstance(data, dict):
+        return None
+    if resolved_schema and resolved_schema.is_file():
+        if validate_against_schema(data, resolved_schema):
+            return None
+    return data
+
+
+def load_proposal_state(state_path: pathlib.Path | None) -> dict[str, dict[str, Any]]:
+    """Loads persisted proposal verification states keyed by proposal_id for cross-cycle durability."""
+    if not (state_path and state_path.is_file()):
+        return {}
+    try:
+        raw = json.loads(state_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return {}
+    items = raw.get("proposals") if isinstance(raw, dict) else None
+    if not isinstance(items, list):
+        return {}
+    by_id: dict[str, dict[str, Any]] = {}
+    for entry in items:
+        if isinstance(entry, dict) and isinstance(entry.get("proposal_id"), str) and entry["proposal_id"].strip():
+            by_id[entry["proposal_id"].strip()] = entry
+    return by_id
 
 
 def write_proposal_state(state_path: pathlib.Path, verifications: list[dict[str, Any]]) -> None:
@@ -228,14 +284,302 @@ def _resolve_baseline_live_rate(prop: dict[str, Any], prior_snapshot: dict[str, 
     return None
 
 
+def _normalize_ws(text: str) -> str:
+    """Collapses all whitespace runs into single spaces for literal standing checks."""
+    return " ".join(text.split())
+
+
+def _cap_reason(text: str) -> str:
+    """Truncates a verification reason string to the snapshot schema maximum length."""
+    cleaned = _normalize_ws(text)
+    if len(cleaned) <= MAX_REASON_LEN:
+        return cleaned
+    return cleaned[: MAX_REASON_LEN - 3] + "..."
+
+
+def _validate_standing_path(rel_path: Any) -> str | None:
+    """Validates a repo-relative standing_check path and returns an error string when malformed."""
+    if not isinstance(rel_path, str) or not rel_path or rel_path != rel_path.strip() or "\x00" in rel_path:
+        return f"Malformed standing_check path rejected: {rel_path!r}"
+    if len(rel_path) > MAX_STANDING_PATH_LEN:
+        return f"Standing check path exceeds {MAX_STANDING_PATH_LEN} characters."
+    if rel_path.startswith("/") or "\\" in rel_path or pathlib.Path(rel_path).is_absolute():
+        return f"Absolute or backslash path rejected in standing_check: {rel_path}"
+    candidate_rel = pathlib.PurePosixPath(rel_path)
+    if candidate_rel.is_absolute() or not candidate_rel.parts:
+        return f"Invalid standing_check path rejected: {rel_path}"
+    if any(part in ("", ".", "..", ".git") for part in candidate_rel.parts):
+        return f"Disallowed path segment rejected in standing_check: {rel_path}"
+    return None
+
+
+def _validate_standing_check_shape(standing_check: Any) -> tuple[list[str], list[tuple[str, str]], list[tuple[str, str]], str | None]:
+    """Validates standing_check syntax and returns parsed files and pattern tuples or a shape error."""
+    if not isinstance(standing_check, dict):
+        return [], [], [], "Malformed standing_check object."
+    raw_files = standing_check.get("files")
+    if not isinstance(raw_files, list) or not raw_files or len(raw_files) > 20:
+        return [], [], [], "Malformed standing_check: files must contain 1 to 20 entries."
+    files: list[str] = []
+    for rel_path in raw_files:
+        path_err = _validate_standing_path(rel_path)
+        if path_err is not None:
+            return [], [], [], path_err
+        files.append(rel_path)
+
+    raw_must = standing_check.get("must_contain") or []
+    raw_forbid = standing_check.get("forbid_patterns") or []
+    if not isinstance(raw_must, list) or not isinstance(raw_forbid, list):
+        return [], [], [], "Malformed standing_check: must_contain and forbid_patterns must be lists."
+    if not raw_must and not raw_forbid:
+        return [], [], [], "Malformed standing_check: declare at least one must_contain or forbid_patterns rule."
+
+    must_patterns: list[tuple[str, str]] = []
+    for raw_pat in raw_must:
+        norm = _normalize_ws(str(raw_pat or ""))
+        if not isinstance(raw_pat, str) or not norm:
+            return [], [], [], "Empty must_contain literal rejected in standing_check."
+        must_patterns.append((raw_pat, norm))
+
+    forbid_patterns: list[tuple[str, str]] = []
+    for raw_pat in raw_forbid:
+        norm = _normalize_ws(str(raw_pat or ""))
+        if not isinstance(raw_pat, str) or not norm:
+            return [], [], [], "Empty forbid_patterns literal rejected in standing_check."
+        forbid_patterns.append((raw_pat, norm))
+
+    return files, must_patterns, forbid_patterns, None
+
+
+def _read_safe_repo_file(repo_dir: pathlib.Path, rel_path: str) -> tuple[str | None, str | None]:
+    """Reads a repo-bounded regular UTF-8 file while rejecting traversal, symlinks, and FIFOs."""
+    path_err = _validate_standing_path(rel_path)
+    if path_err is not None:
+        return None, path_err
+    candidate_rel = pathlib.PurePosixPath(rel_path)
+
+    try:
+        root_real = repo_dir.resolve(strict=True)
+    except OSError as exc:
+        return None, f"Repository root unreadable for standing_check: {exc}"
+
+    # Check every component via lstat before open so symlinks, FIFOs, and directories never block or escape.
+    cur = root_real
+    last_idx = len(candidate_rel.parts) - 1
+    for idx, part in enumerate(candidate_rel.parts):
+        cur = cur / part
+        try:
+            st_comp = os.lstat(cur)
+        except FileNotFoundError:
+            return None, f"Standing check file missing: {rel_path}"
+        except OSError as exc:
+            return None, f"Standing check path unreadable ({rel_path}): {exc}"
+        if stat.S_ISLNK(st_comp.st_mode):
+            return None, f"Symlink rejected in standing_check path: {rel_path}"
+        if idx < last_idx and not stat.S_ISDIR(st_comp.st_mode):
+            return None, f"Non-directory path component in standing_check: {rel_path}"
+        if idx == last_idx and not stat.S_ISREG(st_comp.st_mode):
+            return None, f"Non-regular file rejected in standing_check: {rel_path}"
+    try:
+        resolved = cur.resolve(strict=True)
+        resolved.relative_to(root_real)
+    except FileNotFoundError:
+        return None, f"Standing check file missing: {rel_path}"
+    except (OSError, ValueError):
+        return None, f"Standing check path escapes repository root: {rel_path}"
+
+    open_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(str(cur), open_flags)
+    except OSError as exc:
+        return None, f"Cannot open standing_check file {rel_path}: {exc}"
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return None, f"Non-regular file rejected in standing_check: {rel_path}"
+        if st.st_size > MAX_STANDING_FILE_BYTES:
+            return None, f"Standing check file exceeds 2 MiB limit: {rel_path}"
+        with os.fdopen(fd, "r", encoding="utf-8") as handle:
+            fd = -1
+            return handle.read(), None
+    except (OSError, UnicodeDecodeError) as exc:
+        return None, f"Unreadable UTF-8 standing_check file {rel_path}: {exc}"
+    finally:
+        if fd >= 0:
+            os.close(fd)
+
+
+def _resolve_git_ref(repo_dir: pathlib.Path, standing_ref: str) -> tuple[str | None, str | None, bool]:
+    """Resolves a git ref safely, distinguishing flag rejection from git infrastructure errors (N3)."""
+    ref = standing_ref.strip()
+    if not ref or ref.startswith("-") or any(ch.isspace() or ch == "\x00" for ch in ref):
+        return None, f"Invalid standing_ref rejected: {standing_ref!r}", False
+    candidates = [ref]
+    if ref == "origin/HEAD":
+        candidates = ["refs/remotes/origin/HEAD", "refs/remotes/origin/main", "refs/remotes/origin/master"]
+    for cand in candidates:
+        try:
+            proc = subprocess.run(
+                ["git", "rev-parse", "--verify", "--quiet", f"{cand}^{{commit}}"],
+                cwd=str(repo_dir),
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return None, f"Git unavailable for standing_ref '{ref}': {exc}", True
+        if proc.returncode == 0 and proc.stdout.strip():
+            return proc.stdout.strip(), None, False
+    if ref == "origin/HEAD":
+        # Allow local repositories without an origin remote to fall back to the working tree.
+        try:
+            rem = subprocess.run(
+                ["git", "remote"],
+                cwd=str(repo_dir),
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            remotes = {line.strip() for line in rem.stdout.splitlines() if line.strip()}
+            if rem.returncode == 0 and "origin" not in remotes:
+                return None, None, False
+            if rem.returncode != 0:
+                return None, f"Git remote check failed for standing_ref '{ref}': {rem.stderr.strip()[:120]}", True
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return None, f"Git unavailable for standing_ref '{ref}': {exc}", True
+    return None, f"Standing check git ref not found: {ref}", True
+
+
+def _read_safe_git_ref_file(
+    repo_dir: pathlib.Path,
+    commit_sha: str,
+    rel_path: str,
+) -> tuple[str | None, str | None, bool]:
+    """Reads a regular UTF-8 blob from a git commit, separating infra errors from content/security failures (N3)."""
+    path_err = _validate_standing_path(rel_path)
+    if path_err is not None:
+        return None, path_err, False
+    try:
+        ls_proc = subprocess.run(
+            ["git", "ls-tree", "-z", commit_sha, "--", rel_path],
+            cwd=str(repo_dir),
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return None, f"Git ls-tree failed for standing_check {rel_path}: {exc}", True
+    if ls_proc.returncode != 0:
+        return None, f"Git ls-tree error for standing_check {rel_path}: {ls_proc.stderr.strip()[:120]}", True
+    entries = [entry for entry in ls_proc.stdout.split("\x00") if entry]
+    if not entries:
+        return None, f"Standing check file missing at ref {commit_sha[:12]}: {rel_path}", False
+    meta, _, tree_path = entries[0].partition("\t")
+    parts = meta.split()
+    if len(parts) != 3 or tree_path != rel_path:
+        return None, f"Unexpected git tree entry for standing_check: {rel_path}", True
+    mode, obj_type, blob_sha = parts
+    if mode not in ("100644", "100755") or obj_type != "blob":
+        return None, f"Non-regular git object ({mode} {obj_type}) rejected in standing_check: {rel_path}", False
+    try:
+        size_proc = subprocess.run(
+            ["git", "cat-file", "-s", blob_sha],
+            cwd=str(repo_dir),
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return None, f"Git size check failed for standing_check {rel_path}: {exc}", True
+    if size_proc.returncode != 0 or not size_proc.stdout.strip().isdigit():
+        return None, f"Cannot determine git blob size for standing_check: {rel_path}", True
+    if int(size_proc.stdout.strip()) > MAX_STANDING_FILE_BYTES:
+        return None, f"Standing check file exceeds 2 MiB limit: {rel_path}", False
+    try:
+        blob_proc = subprocess.run(
+            ["git", "cat-file", "blob", blob_sha],
+            cwd=str(repo_dir),
+            capture_output=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return None, f"Git blob read failed for standing_check {rel_path}: {exc}", True
+    if blob_proc.returncode != 0:
+        return None, f"Cannot read git blob for standing_check: {rel_path}", True
+    try:
+        return blob_proc.stdout.decode("utf-8"), None, False
+    except UnicodeDecodeError as exc:
+        return None, f"Unreadable UTF-8 standing_check file {rel_path}: {exc}", False
+
+
+def evaluate_standing_check(
+    standing_check: dict[str, Any],
+    repo_dir: pathlib.Path | None,
+    *,
+    standing_ref: str | None = None,
+) -> tuple[bool | None, str]:
+    """Re-verifies literal must_contain and forbid_patterns rules against repo files or a git ref."""
+    files, must_patterns, forbid_patterns, shape_err = _validate_standing_check_shape(standing_check)
+    if shape_err is not None:
+        return False, shape_err
+
+    if repo_dir is None:
+        return None, "Repository path unavailable. Standing check skipped."
+
+    resolved_commit: str | None = None
+    if standing_ref:
+        resolved_commit, ref_err, is_infra = _resolve_git_ref(repo_dir, standing_ref)
+        if ref_err is not None:
+            if is_infra:
+                return None, f"Standing check skipped (git ref unavailable): {ref_err}"
+            return False, ref_err
+
+    for rel_path in files:
+        if resolved_commit is not None:
+            content, err, is_infra = _read_safe_git_ref_file(repo_dir, resolved_commit, rel_path)
+            if is_infra and err is not None:
+                return None, f"Standing check skipped (git error): {err}"
+        else:
+            content, err = _read_safe_repo_file(repo_dir, rel_path)
+        if err is not None or content is None:
+            return False, err or f"Unreadable standing_check file: {rel_path}"
+        norm_content = _normalize_ws(content)
+        for raw_pat, norm_pat in must_patterns:
+            if norm_pat not in norm_content:
+                return False, f"Standing invariant missing in {rel_path}: '{raw_pat[:80]}'"
+        for raw_pat, norm_pat in forbid_patterns:
+            if norm_pat in norm_content:
+                return False, f"Forbidden pattern matched in {rel_path}: '{raw_pat[:80]}'"
+
+    return True, f"Standing check passed across {len(files)} file(s)."
+
+
+def _valid_sha40(value: Any) -> str | None:
+    """Returns a 40-char lowercase hex SHA string when valid, else None."""
+    if isinstance(value, str) and re.fullmatch(r"[0-9a-f]{40}", value):
+        return value
+    return None
+
+
+def _valid_utc_iso(value: Any) -> str | None:
+    """Returns an ISO-8601 UTC timestamp string ending in Z when parseable, else None."""
+    parsed = _parse_iso(value)
+    if parsed is None:
+        return None
+    return parsed.isoformat().replace("+00:00", "Z")
+
+
 def verify_proposals(
     proposals: list[dict[str, Any]],
     merged_prs: list[dict[str, Any]],
     verdicts_by_pr: dict[int, str],
     hub_metrics: dict[str, Any],
     prior_snapshot: dict[str, Any] | None = None,
+    repo_dir: pathlib.Path | None = None,
+    prior_state: dict[str, dict[str, Any]] | None = None,
+    standing_ref: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Evaluates Kaizen proposals across post-merge PR windows and detects regressions or rollbacks."""
+    """Evaluates Kaizen proposals across post-merge PR windows and re-verifies standing invariants."""
     results: list[dict[str, Any]] = []
     pr_by_num = {pr.get("number"): pr for pr in merged_prs if isinstance(pr, dict) and isinstance(pr.get("number"), int)}
 
@@ -263,26 +607,144 @@ def verify_proposals(
                 "window_required": window_req,
                 "measured_value": None,
                 "revert_command": None,
-                "reason": f"Unsupported rollback operator '{operator}'.",
+                "reason": _cap_reason(f"Unsupported rollback operator '{operator}'."),
             })
             continue
 
-        status = str(prop.get("status") or "proposed")
-        if status in ("verified_pass", "rollback_triggered", "invalidated_regression", "rejected"):
+        raw_status = str(prop.get("status") or "proposed")
+        standing_check = prop.get("standing_check")
+        # Reject malformed standing_check definitions directly so authoring typos never fake a git revert.
+        if standing_check is not None:
+            _, _, _, shape_err = _validate_standing_check_shape(standing_check)
+            if shape_err is not None:
+                results.append({
+                    "proposal_id": pid,
+                    "status": "rejected",
+                    "prs_observed": 0,
+                    "window_required": window_req,
+                    "measured_value": None,
+                    "revert_command": None,
+                    "reason": _cap_reason(shape_err),
+                })
+                continue
+
+        # Merge persisted lifecycle state safely (H3 + N1 anti-forgery guard):
+        # Never allow saved status to skip live window / anti-reward-hacking recomputation while the implementing PR is
+        # still observable inside the 25-PR window or when saved provenance facts are incomplete.
+        saved = (prior_state or {}).get(pid) if isinstance(prior_state, dict) else None
+        status = raw_status
+        impl_pr = prop.get("implemented_pr_number") if isinstance(prop.get("implemented_pr_number"), int) else None
+        merge_sha = _valid_sha40(prop.get("merge_commit_sha"))
+        merged_at_raw = prop.get("merged_at_utc")
+        saved_prs_observed = 0
+        if raw_status not in _HUMAN_TERMINAL_STATUSES and isinstance(saved, dict):
+            saved_status = str(saved.get("status") or "")
+            saved_impl_pr = saved.get("implemented_pr_number") if isinstance(saved.get("implemented_pr_number"), int) and saved["implemented_pr_number"] >= 1 else None
+            saved_merged_at = _valid_utc_iso(saved.get("merged_at_utc"))
+            saved_prs_observed = _safe_int(saved.get("prs_observed"))
+            if impl_pr is None and saved_impl_pr is not None:
+                impl_pr = saved_impl_pr
+            if merge_sha is None:
+                merge_sha = _valid_sha40(saved.get("merge_commit_sha"))
+            if not merged_at_raw and saved_merged_at:
+                merged_at_raw = saved_merged_at
+            aged_out_of_25_window = (
+                saved_impl_pr is not None
+                and saved_merged_at is not None
+                and saved_prs_observed >= window_req
+                and len(pr_by_num) >= 25
+                and saved_impl_pr not in pr_by_num
+                and saved_impl_pr < min(pr_by_num)
+            )
+            if raw_status in ("proposed", "implemented", "measuring") and aged_out_of_25_window and saved_status in (
+                "verified_pass",
+                "regressed_standing",
+                "rollback_triggered",
+                "invalidated_regression",
+            ):
+                status = saved_status
+            elif raw_status == "proposed" and saved_impl_pr is not None and saved_merged_at is not None and saved_status in ("implemented", "measuring"):
+                status = saved_status
+
+        revert_target = str(rb.get("revert_target") or "proposal")
+        standing_revert = f"git revert {merge_sha}" if merge_sha else None
+
+        if status in ("retired", "superseded"):
+            ret_reason = str(prop.get("retirement_reason") or "").strip()
+            if len(ret_reason) < 5:
+                results.append({
+                    "proposal_id": pid,
+                    "status": "rejected",
+                    "implemented_pr_number": impl_pr,
+                    "merge_commit_sha": merge_sha,
+                    "merged_at_utc": _valid_utc_iso(merged_at_raw),
+                    "prs_observed": 0,
+                    "window_required": window_req,
+                    "measured_value": None,
+                    "revert_command": None,
+                    "reason": _cap_reason(f"Status '{status}' requires a non-empty retirement_reason."),
+                })
+                continue
             results.append({
                 "proposal_id": pid,
                 "status": status,
+                "implemented_pr_number": impl_pr,
+                "merge_commit_sha": merge_sha,
+                "merged_at_utc": _valid_utc_iso(merged_at_raw),
                 "prs_observed": 0,
                 "window_required": window_req,
                 "measured_value": None,
                 "revert_command": None,
-                "reason": f"Terminal state '{status}' recorded.",
+                "reason": _cap_reason(f"Terminal state '{status}' recorded: {ret_reason}"),
             })
             continue
 
-        merged_at_raw = prop.get("merged_at_utc")
-        merge_sha = prop.get("merge_commit_sha")
-        impl_pr = prop.get("implemented_pr_number")
+        if status in ("verified_pass", "regressed_standing") and isinstance(standing_check, dict):
+            sc_passed, sc_detail = evaluate_standing_check(standing_check, repo_dir, standing_ref=standing_ref)
+            if sc_passed is False:
+                results.append({
+                    "proposal_id": pid,
+                    "status": "regressed_standing",
+                    "implemented_pr_number": impl_pr,
+                    "merge_commit_sha": merge_sha,
+                    "merged_at_utc": _valid_utc_iso(merged_at_raw),
+                    "prs_observed": saved_prs_observed,
+                    "window_required": window_req,
+                    "measured_value": None,
+                    "revert_command": standing_revert,
+                    "reason": _cap_reason(f"Standing regression detected: {sc_detail}"),
+                })
+                continue
+            resolved_status = "verified_pass" if sc_passed is True else status
+            results.append({
+                "proposal_id": pid,
+                "status": resolved_status,
+                "implemented_pr_number": impl_pr,
+                "merge_commit_sha": merge_sha,
+                "merged_at_utc": _valid_utc_iso(merged_at_raw),
+                "prs_observed": saved_prs_observed,
+                "window_required": window_req,
+                "measured_value": None,
+                "revert_command": standing_revert if resolved_status == "regressed_standing" else None,
+                "reason": _cap_reason(f"Terminal state '{resolved_status}' re-verified: {sc_detail}"),
+            })
+            continue
+
+        if status in ("verified_pass", "rollback_triggered", "invalidated_regression", "regressed_standing", "reverted", "rejected"):
+            results.append({
+                "proposal_id": pid,
+                "status": status,
+                "implemented_pr_number": impl_pr,
+                "merge_commit_sha": merge_sha,
+                "merged_at_utc": _valid_utc_iso(merged_at_raw),
+                "prs_observed": saved_prs_observed,
+                "window_required": window_req,
+                "measured_value": None,
+                "revert_command": standing_revert if status in ("rollback_triggered", "invalidated_regression", "regressed_standing") else None,
+                "reason": _cap_reason(f"Terminal state '{status}' recorded."),
+            })
+            continue
+
         if status == "proposed":
             hit = _find_implementing_pr(pid, merged_prs)
             if not hit:
@@ -297,19 +759,23 @@ def verify_proposals(
                 })
                 continue
             status = "implemented"
-            impl_pr = hit.get("number")
+            impl_pr = hit.get("number") if isinstance(hit.get("number"), int) else impl_pr
             merged_at_raw = hit.get("mergedAt")
             mc = hit.get("mergeCommit")
-            merge_sha = mc.get("oid") if isinstance(mc, dict) else merge_sha
+            if isinstance(mc, dict):
+                merge_sha = _valid_sha40(mc.get("oid")) or merge_sha
 
         merged_dt = _parse_iso(merged_at_raw)
         if merged_dt is None and isinstance(impl_pr, int) and impl_pr in pr_by_num:
             merged_dt = _parse_iso(pr_by_num[impl_pr].get("mergedAt"))
+        merged_iso = merged_dt.isoformat().replace("+00:00", "Z") if merged_dt is not None else None
         if merged_dt is None:
             results.append({
                 "proposal_id": pid,
                 "status": "measuring",
-                "implemented_pr_number": impl_pr if isinstance(impl_pr, int) else None,
+                "implemented_pr_number": impl_pr,
+                "merge_commit_sha": merge_sha,
+                "merged_at_utc": None,
                 "prs_observed": 0,
                 "window_required": window_req,
                 "measured_value": None,
@@ -330,7 +796,9 @@ def verify_proposals(
             results.append({
                 "proposal_id": pid,
                 "status": "measuring",
-                "implemented_pr_number": impl_pr if isinstance(impl_pr, int) else None,
+                "implemented_pr_number": impl_pr,
+                "merge_commit_sha": merge_sha,
+                "merged_at_utc": merged_iso,
                 "prs_observed": len(post_prs),
                 "window_required": window_req,
                 "measured_value": None,
@@ -343,7 +811,6 @@ def verify_proposals(
         metrics, verdict_total = _compute_window_metrics(window_slice, verdicts_by_pr, hub_metrics, prior_snapshot)
         metric_name = str(prop.get("target_metric") or "")
         measured = metrics.get(metric_name)
-        revert_target = str(rb.get("revert_target") or "proposal")
         revert_cmd = f"git revert {merge_sha}" if merge_sha else f"git revert <commit-for-{revert_target}>"
 
         base_live = _resolve_baseline_live_rate(prop, prior_snapshot)
@@ -357,12 +824,16 @@ def verify_proposals(
             results.append({
                 "proposal_id": pid,
                 "status": "invalidated_regression",
-                "implemented_pr_number": impl_pr if isinstance(impl_pr, int) else None,
+                "implemented_pr_number": impl_pr,
+                "merge_commit_sha": merge_sha,
+                "merged_at_utc": merged_iso,
                 "prs_observed": len(window_slice),
                 "window_required": window_req,
                 "measured_value": measured,
                 "revert_command": revert_cmd,
-                "reason": f"Anti-reward-hacking guard triggered: live_gcp_verified_rate dropped {base_live} -> {curr_live}.",
+                "reason": _cap_reason(
+                    f"Anti-reward-hacking guard triggered: live_gcp_verified_rate dropped {base_live} -> {curr_live}."
+                ),
             })
             continue
 
@@ -370,26 +841,47 @@ def verify_proposals(
             results.append({
                 "proposal_id": pid,
                 "status": "measuring",
-                "implemented_pr_number": impl_pr if isinstance(impl_pr, int) else None,
+                "implemented_pr_number": impl_pr,
+                "merge_commit_sha": merge_sha,
+                "merged_at_utc": merged_iso,
                 "prs_observed": len(window_slice),
                 "window_required": window_req,
                 "measured_value": None,
                 "revert_command": None,
-                "reason": f"Metric '{metric_name}' unavailable for observed PR window.",
+                "reason": _cap_reason(f"Metric '{metric_name}' unavailable for observed PR window."),
             })
             continue
 
         target_val = float(rb["target_value"])
         passed = _compare(measured, operator, target_val)
+        if passed and isinstance(standing_check, dict):
+            sc_passed, sc_detail = evaluate_standing_check(standing_check, repo_dir, standing_ref=standing_ref)
+            if sc_passed is False:
+                results.append({
+                    "proposal_id": pid,
+                    "status": "regressed_standing",
+                    "implemented_pr_number": impl_pr,
+                    "merge_commit_sha": merge_sha,
+                    "merged_at_utc": merged_iso,
+                    "prs_observed": len(window_slice),
+                    "window_required": window_req,
+                    "measured_value": measured,
+                    "revert_command": revert_cmd,
+                    "reason": _cap_reason(f"Metric passed but standing check failed: {sc_detail}"),
+                })
+                continue
+
         results.append({
             "proposal_id": pid,
             "status": "verified_pass" if passed else "rollback_triggered",
-            "implemented_pr_number": impl_pr if isinstance(impl_pr, int) else None,
+            "implemented_pr_number": impl_pr,
+            "merge_commit_sha": merge_sha,
+            "merged_at_utc": merged_iso,
             "prs_observed": len(window_slice),
             "window_required": window_req,
             "measured_value": measured,
             "revert_command": None if passed else revert_cmd,
-            "reason": (
+            "reason": _cap_reason(
                 f"{metric_name}={measured} satisfied {operator} {target_val}."
                 if passed
                 else f"{metric_name}={measured} failed {operator} {target_val}."

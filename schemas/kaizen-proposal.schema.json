@@ -29,9 +29,14 @@
         "verified_pass",
         "rollback_triggered",
         "invalidated_regression",
+        "regressed_standing",
+        "reverted",
+        "retired",
+        "superseded",
         "rejected"
       ]
     },
+    "retirement_reason": { "type": ["string", "null"], "minLength": 5, "maxLength": 240 },
     "implemented_pr_number": { "type": ["integer", "null"], "minimum": 1 },
     "merge_commit_sha": { "type": ["string", "null"], "pattern": "^[0-9a-f]{40}$" },
     "merged_at_utc": {
@@ -67,6 +72,51 @@
         "preserves_evals_coverage": { "type": "boolean", "const": true },
         "preserves_iam_boundaries": { "type": "boolean", "const": true }
       }
+    },
+    "standing_check": {
+      "oneOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "required": ["files"],
+          "additionalProperties": false,
+          "properties": {
+            "files": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 20,
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200,
+                "pattern": "^(?!/)(?!.*\\\\)(?!\\.git(?:/|$))(?!.*(?:^|/)\\.\\.(?:/|$))(?!.*(?:^|/)\\.(?:/|$))[^\\s](?:.*[^\\s])?$"
+              }
+            },
+            "must_contain": {
+              "type": "array",
+              "maxItems": 20,
+              "items": { "type": "string", "minLength": 1, "maxLength": 200, "pattern": ".*\\S.*" },
+              "default": []
+            },
+            "forbid_patterns": {
+              "type": "array",
+              "maxItems": 20,
+              "items": { "type": "string", "minLength": 1, "maxLength": 200, "pattern": ".*\\S.*" },
+              "default": []
+            }
+          },
+          "anyOf": [
+            {
+              "required": ["must_contain"],
+              "properties": { "must_contain": { "minItems": 1 } }
+            },
+            {
+              "required": ["forbid_patterns"],
+              "properties": { "forbid_patterns": { "minItems": 1 } }
+            }
+          ]
+        }
+      ]
     },
     "candidate_skill_sheet": {
       "oneOf": [
@@ -114,6 +164,15 @@
             "type": "string",
             "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$"
           }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "status": { "enum": ["retired", "superseded"] } } },
+      "then": {
+        "required": ["retirement_reason"],
+        "properties": {
+          "retirement_reason": { "type": "string", "minLength": 5, "maxLength": 240 }
         }
       }
     }

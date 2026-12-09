@@ -456,3 +456,731 @@ def test_q04_b_f4_kaizen_gh_queries_survive_gh_2_46_unknown_json_field(tmp_path:
     rc, _, err = run_gh_json(lambda c, d: (calls.append(c) or (1, "", "HTTP 401: Bad credentials")),
                              ["gh", "pr", "list"], "number,closingIssuesReferences", repo)
     assert rc == 1 and "401" in err and len(calls) == 1
+
+
+@pytest.mark.regression("ISSUE-58")
+def test_kaizen_quiet_wake_activity_delta_wk008_and_exit_if_idle(tmp_path: pathlib.Path) -> None:
+    """Locks #58: quiet-wake activity_delta handles no-history, idle exit 3, WK-008 null tokens, 25-PR cap, M2, M3, and L6."""
+    from scripts.lib.kaizen_collector import EXIT_CODE_IDLE, compute_activity_delta
+
+    base_snap = {
+        "collected_at_utc": "2026-12-08T03:00:00Z",
+        "github_ci": {"merged_prs": 25, "merged_pr_numbers": list(range(25, 0, -1)), "failed_ci_runs": 1},
+        "control_plane": {"agent_count": 2, "stalled_agents": [], "limits_exceeded_agents": []},
+        "hub_metrics": {"agents": [{"agentId": "ag-1", "slug": "sw-dev-1"}], "tool_error_rates": [{"tool": "run_command", "calls": 10, "errors": 0, "error_rate": 0.0}]},
+        "scratchpad": {"verdict_counts": {"live-gcp-verified": 2}, "kaizen_events_count": 1},
+        "repo_drift": {"drift_detected": False},
+        "unit_economics": {
+            "totals": {"summable_tokens": None, "model_calls": 4, "attributed_agents": 1, "unattributed_agents": 0},
+            "by_work_item": [{"work_item": "issue-1", "model_calls": 4, "agents": ["sw-dev-1"]}],
+            "unattributed_overhead": {"model_calls": 0, "agent_slugs": []},
+        },
+        "proposal_verifications": [{"proposal_id": "KZ-2026-12-08-01", "status": "verified_pass"}],
+    }
+
+    # 1. No prior snapshot -> baseline_found=False, has_new_activity=True.
+    first = compute_activity_delta(base_snap, None)
+    assert first["baseline_found"] is False
+    assert first["has_new_activity"] is True
+    assert first["reasons"] == ["no_prior_snapshot"]
+    assert first["sample_size_prs"] == 25
+
+    # 2. Identical snapshot -> idle.
+    idle = compute_activity_delta(base_snap, base_snap)
+    assert idle["baseline_found"] is True
+    assert idle["has_new_activity"] is False
+    assert idle["reasons"] == []
+
+    # 3. WK-008 calls_only Antigravity run (summable_tokens stays None, model_calls +2 and new agent slug).
+    wk008_snap = json.loads(json.dumps(base_snap))
+    wk008_snap["unit_economics"]["totals"]["model_calls"] = 6
+    wk008_snap["unit_economics"]["by_work_item"] = [{"work_item": "issue-1", "model_calls": 6, "agents": ["sw-dev-1", "sw-dev-2"]}]
+    wk008_delta = compute_activity_delta(wk008_snap, base_snap)
+    assert wk008_delta["has_new_activity"] is True
+    assert wk008_delta["new_model_calls"] == 2
+    assert wk008_delta["new_agent_runs"] == 1
+    assert "new_model_calls" in wk008_delta["reasons"]
+    assert "new_agent_runs" in wk008_delta["reasons"]
+
+    # 4. Capped at 25 merged PRs: PR #26 shifts PR #1 out while count stays 25 -> detected via merged_pr_numbers.
+    pr26_snap = json.loads(json.dumps(base_snap))
+    pr26_snap["github_ci"]["merged_pr_numbers"] = list(range(26, 1, -1))
+    pr26_delta = compute_activity_delta(pr26_snap, base_snap)
+    assert pr26_delta["has_new_activity"] is True
+    assert pr26_delta["new_merged_prs"] == 1
+    assert "new_merged_prs" in pr26_delta["reasons"]
+
+    # 5. Legacy prior snapshot without merged_pr_numbers (M2 + M8 mutant killer):
+    # (a) Below 25-PR cap: unchanged count stays idle, incremented count detects new PR.
+    small_curr = json.loads(json.dumps(base_snap))
+    small_curr["github_ci"] = {"merged_prs": 6, "merged_pr_numbers": [6, 5, 4, 3, 2, 1], "failed_ci_runs": 1}
+    small_legacy_same = json.loads(json.dumps(small_curr))
+    del small_legacy_same["github_ci"]["merged_pr_numbers"]
+    assert compute_activity_delta(small_curr, small_legacy_same)["has_new_activity"] is False
+    small_legacy_prev = json.loads(json.dumps(small_legacy_same))
+    small_legacy_prev["github_ci"]["merged_prs"] = 5
+    legacy_inc = compute_activity_delta(small_curr, small_legacy_prev)
+    assert legacy_inc["has_new_activity"] is True
+    assert legacy_inc["new_merged_prs"] == 1
+    assert "new_merged_prs" in legacy_inc["reasons"]
+    # (b) At 25-PR cap: detects new PR #26 by mergedAt > prior collected_at_utc, and forces one baseline upgrade without merged_prs.
+    legacy_cap_prior = json.loads(json.dumps(base_snap))
+    del legacy_cap_prior["github_ci"]["merged_pr_numbers"]
+    cap_with_pr26 = compute_activity_delta(
+        base_snap,
+        legacy_cap_prior,
+        merged_prs=[{"number": 26, "mergedAt": "2026-12-09T01:00:00Z"}],
+    )
+    assert cap_with_pr26["has_new_activity"] is True
+    assert cap_with_pr26["new_merged_prs"] == 1
+    cap_upgrade = compute_activity_delta(base_snap, legacy_cap_prior)
+    assert cap_upgrade["has_new_activity"] is True
+    assert "legacy_baseline_upgrade" in cap_upgrade["reasons"]
+
+    # 6. Urgent proposal alert fires on status transition, never latches on unchanged Day 2 (M3).
+    reg_snap = json.loads(json.dumps(base_snap))
+    reg_snap["proposal_verifications"] = [{"proposal_id": "KZ-2026-12-08-01", "status": "regressed_standing"}]
+    reg_delta = compute_activity_delta(reg_snap, base_snap)
+    assert reg_delta["has_new_activity"] is True
+    assert "urgent_proposal_alert" in reg_delta["reasons"]
+    assert reg_delta["proposal_state_changes"] == 1
+    # Identical Day 2 while still regressed_standing stays idle (no permanent latch).
+    reg_unchanged = compute_activity_delta(reg_snap, reg_snap)
+    assert reg_unchanged["has_new_activity"] is False
+    assert reg_unchanged["reasons"] == []
+
+    # 7. CLI --exit-if-idle exits 3 without writing history, and --no-history ignores existing archives (L6).
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    hist_dir = tmp_path / "snapshots"
+    hist_dir.mkdir()
+    out_day1 = tmp_path / "day1.json"
+    out_day2 = tmp_path / "day2.json"
+    out_nohist = tmp_path / "nohist.json"
+    clean_env = {k: v for k, v in os.environ.items() if not k.startswith("SCION_")}
+    clean_env["HOME"] = str(tmp_path)
+    res1 = subprocess.run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "core-gcp-fde/scripts/kaizen_collect.py"),
+            "--repo", str(repo),
+            "--scratchpad", str(tmp_path / "missing-sp"),
+            "--history-dir", str(hist_dir),
+            "--skip-drift",
+            "--out", str(out_day1),
+        ],
+        env=clean_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res1.returncode == 0, res1.stderr
+    archived = list(hist_dir.glob("*.json"))
+    assert len(archived) == 1
+    archived[0].rename(hist_dir / "2020-01-01.json")
+
+    res2 = subprocess.run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "core-gcp-fde/scripts/kaizen_collect.py"),
+            "--repo", str(repo),
+            "--scratchpad", str(tmp_path / "missing-sp"),
+            "--history-dir", str(hist_dir),
+            "--skip-drift",
+            "--exit-if-idle",
+            "--out", str(out_day2),
+        ],
+        env=clean_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res2.returncode == EXIT_CODE_IDLE, f"Expected idle exit {EXIT_CODE_IDLE}, got {res2.returncode}: {res2.stdout} {res2.stderr}"
+    assert "KAIZEN IDLE:" in res2.stdout
+    day2_snap = json.loads(out_day2.read_text(encoding="utf-8"))
+    assert day2_snap["activity_delta"]["has_new_activity"] is False
+    assert [p.name for p in hist_dir.glob("*.json")] == ["2020-01-01.json"]
+
+    # Seed repo-local snapshot and verify --no-history --exit-if-idle neither reads nor writes it (L6).
+    repo_hist = repo / ".factory" / "kaizen" / "snapshots"
+    repo_hist.mkdir(parents=True)
+    (repo_hist / "2020-01-01.json").write_text(out_day1.read_text(encoding="utf-8"), encoding="utf-8")
+    res_nh = subprocess.run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "core-gcp-fde/scripts/kaizen_collect.py"),
+            "--repo", str(repo),
+            "--scratchpad", str(tmp_path / "missing-sp"),
+            "--no-history",
+            "--skip-drift",
+            "--exit-if-idle",
+            "--out", str(out_nohist),
+        ],
+        env=clean_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_nh.returncode == 0, res_nh.stderr
+    nh_snap = json.loads(out_nohist.read_text(encoding="utf-8"))
+    assert nh_snap["activity_delta"]["baseline_found"] is False
+    assert [p.name for p in repo_hist.glob("*.json")] == ["2020-01-01.json"]
+
+
+@pytest.mark.regression("ISSUE-58")
+def test_kaizen_quiet_wake_no_self_loop_rolling_window_and_all_signals(tmp_path: pathlib.Path) -> None:
+    """Locks H2 self-wake exclusion, M1 rolling 7d shrink + tool reset, and M8 individual activity signals."""
+    from scripts.lib.kaizen_collector import build_kaizen_snapshot, compute_activity_delta
+
+    d1 = {
+        "collected_at_utc": "2026-12-08T03:00:00Z",
+        "github_ci": {"merged_prs": 5, "merged_pr_numbers": [5, 4, 3, 2, 1], "failed_ci_runs": 1},
+        "control_plane": {"agent_count": 2, "stalled_agents": [], "limits_exceeded_agents": []},
+        "hub_metrics": {
+            "agents": [{"agentId": "uuid-dev7", "slug": "sw-dev-7"}],
+            "tool_error_rates": [{"tool": "pytest", "calls": 500, "errors": 5, "error_rate": 0.01}],
+        },
+        "scratchpad": {"verdict_counts": {"live-gcp-verified": 2}, "kaizen_events_count": 1},
+        "repo_drift": {"drift_detected": False},
+        "unit_economics": {
+            "totals": {"summable_tokens": None, "model_calls": 110, "attributed_agents": 1, "unattributed_agents": 1},
+            "by_work_item": [
+                {"work_item": "issue-1", "model_calls": 30, "agents": ["sw-dev-7"]},
+                {"work_item": "issue-2", "model_calls": 70, "agents": ["sw-dev-7"]},
+            ],
+            "unattributed_overhead": {"model_calls": 10, "agent_slugs": ["sw-coordinator"]},
+        },
+        "proposal_verifications": [],
+    }
+
+    # 1. H2: Kaizen analyst + Coordinator + custom coordinator_agent self-runs after Day 1 do NOT trigger Day 2 wake.
+    d2_self_only = json.loads(json.dumps(d1))
+    d2_self_only["hub_metrics"]["agents"].append({"agentId": "uuid-kz1", "slug": "kaizen-2026-12-08", "template": "sw-kaizen-analyst"})
+    d2_self_only["hub_metrics"]["tool_error_rates"][0]["calls"] = 518
+    d2_self_only["unit_economics"]["totals"]["model_calls"] = 153
+    d2_self_only["unit_economics"]["totals"]["unattributed_agents"] = 3
+    d2_self_only["unit_economics"]["unattributed_overhead"] = {
+        "model_calls": 53,
+        "agent_slugs": ["sw-coordinator", "kaizen-2026-12-08", "pay-lead"],
+    }
+    self_delta = compute_activity_delta(d2_self_only, d1, exclude_agents={"pay-lead"})
+    assert self_delta["has_new_activity"] is False, self_delta
+    assert self_delta["new_agent_runs"] == 0
+    assert self_delta["new_model_calls"] == 0
+    assert self_delta["reasons"] == []
+
+    # Full build_kaizen_snapshot excludes an analyst with a non-standard slug via its template metadata.
+    repo = tmp_path / "repo-h2"
+    (repo / ".factory" / "kaizen" / "snapshots").mkdir(parents=True)
+    (repo / ".factory" / "factory.yaml").write_text("kaizen:\n  coordinator_agent: pay-lead\n", encoding="utf-8")
+
+    def fake_run(cmd: list[str], cwd: pathlib.Path | None) -> tuple[int, str, str]:
+        joined = " ".join(cmd)
+        if "scion usage" in joined and "--by agent,model" in joined:
+            return 0, json.dumps({
+                "measurement_status": "calls_only",
+                "rows": [
+                    {"agentId": "uuid-dev7", "model": "gemini-4-neon-high", "apiCalls": 10},
+                    {"agentId": "uuid-audit", "model": "gemini-4-neon-high", "apiCalls": 25},
+                ],
+            }), ""
+        if "scion usage" in joined:
+            return 0, json.dumps({"totals": {"apiCalls": 35}}), ""
+        if "scion --format json list --deleted" in joined:
+            return 0, json.dumps([
+                {"id": "uuid-dev7", "slug": "sw-dev-7", "name": "sw-dev-7", "template": "sw-developer", "labels": {"work_item": "issue-1", "work_phase": "build"}},
+                {"id": "uuid-audit", "slug": "nightly-audit-1", "name": "nightly-audit-1", "template": "sw-kaizen-analyst", "labels": {}},
+                {"id": "uuid-lead", "slug": "pay-lead", "name": "pay-lead", "template": "sw-coordinator", "labels": {}},
+            ]), ""
+        if "scion --format json list" in joined:
+            return 0, json.dumps([{"id": "uuid-lead", "slug": "pay-lead", "phase": "running"}]), ""
+        return 1, "", "unused"
+
+    snap_day1 = build_kaizen_snapshot(
+        hub_url="http://127.0.0.1:18080",
+        project_id="proj-1",
+        repo_dir=repo,
+        include_drift=False,
+        today=dt.date(2026, 12, 8),
+        run_cmd=fake_run,
+    )
+    (repo / ".factory" / "kaizen" / "snapshots" / "2026-12-08.json").write_text(json.dumps(snap_day1), encoding="utf-8")
+    snap_day2 = build_kaizen_snapshot(
+        hub_url="http://127.0.0.1:18080",
+        project_id="proj-1",
+        repo_dir=repo,
+        include_drift=False,
+        today=dt.date(2026, 12, 9),
+        run_cmd=fake_run,
+    )
+    assert snap_day2["activity_delta"]["has_new_activity"] is False, snap_day2["activity_delta"]
+
+    # 2. M1: Rolling 7d shrink (issue-1 30 calls rolls off while issue-2 grows 70 -> 90, total 100 -> 90) wakes.
+    d_shrink = json.loads(json.dumps(d1))
+    d_shrink["unit_economics"]["totals"]["model_calls"] = 100
+    d_shrink["unit_economics"]["by_work_item"] = [{"work_item": "issue-2", "model_calls": 90, "agents": ["sw-dev-7"]}]
+    shrink_delta = compute_activity_delta(d_shrink, d1)
+    assert shrink_delta["has_new_activity"] is True
+    assert shrink_delta["new_model_calls"] == 20
+    assert "new_model_calls" in shrink_delta["reasons"]
+
+    # 3. N5: Without unit_economics, neither analyst tool-call increases nor 100-session sample decreases wake Kaizen.
+    d_no_ue_prev = json.loads(json.dumps(d1))
+    d_no_ue_prev["unit_economics"] = None
+    d_no_ue_analyst_tools = json.loads(json.dumps(d_no_ue_prev))
+    d_no_ue_analyst_tools["hub_metrics"]["tool_error_rates"] = [{"tool": "pytest", "calls": 518, "errors": 5, "error_rate": 0.01}]
+    analyst_tools_delta = compute_activity_delta(d_no_ue_analyst_tools, d_no_ue_prev)
+    assert analyst_tools_delta["has_new_activity"] is False
+    assert analyst_tools_delta["new_tool_calls"] == 18
+    assert analyst_tools_delta["reasons"] == []
+
+    d_no_ue_shrink = json.loads(json.dumps(d_no_ue_prev))
+    d_no_ue_shrink["hub_metrics"]["tool_error_rates"] = [{"tool": "pytest", "calls": 5, "errors": 0, "error_rate": 0.0}]
+    shrink_tools_delta = compute_activity_delta(d_no_ue_shrink, d_no_ue_prev)
+    assert shrink_tools_delta["has_new_activity"] is False
+    assert shrink_tools_delta["new_tool_calls"] == 0
+    assert shrink_tools_delta["reasons"] == []
+
+    # 4. M8 mutant killers: each individual non-PR activity signal wakes independently.
+    signal_cases = [
+        ("new_failed_ci_runs", lambda s: s["github_ci"].__setitem__("failed_ci_runs", 2)),
+        ("new_verdicts", lambda s: s["scratchpad"]["verdict_counts"].__setitem__("live-gcp-verified", 3)),
+        ("new_repo_drift", lambda s: s["repo_drift"].__setitem__("drift_detected", True)),
+        ("new_kaizen_events", lambda s: s["scratchpad"].__setitem__("kaizen_events_count", 2)),
+    ]
+    for expected_reason, mutate in signal_cases:
+        cand = json.loads(json.dumps(d1))
+        mutate(cand)
+        delta = compute_activity_delta(cand, d1)
+        assert delta["has_new_activity"] is True, expected_reason
+        assert delta["reasons"] == [expected_reason]
+
+
+@pytest.mark.regression("ISSUE-59")
+def test_kaizen_standing_check_reverification_security_and_retirement(tmp_path: pathlib.Path) -> None:
+    """Locks #59: standing_check must_contain/forbid_patterns, recovery, retirement, M4/M5/L1/L2/L3 security."""
+    from scripts.lib.schema_validator import validate_against_schema
+
+    proposal_schema = REPO_ROOT / "schemas/kaizen-proposal.schema.json"
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "AGENTS.md").write_text("Always pin images by\n@sha256: digest.\n", encoding="utf-8")
+    (repo / "Dockerfile").write_text("FROM python:3.12-slim@sha256:" + ("a" * 64) + "\n", encoding="utf-8")
+    (repo / "subdir").mkdir()
+    (repo / "big.txt").write_text("x" * 2_100_000, encoding="utf-8")
+    (repo / "binary.dat").write_bytes(b"\xff\xfe\x00\x01")
+    (repo / ".git").mkdir()
+    (repo / ".git" / "config").write_text("[core]\n\trepositoryformatversion = 0\n", encoding="utf-8")
+    if hasattr(os, "mkfifo"):
+        os.mkfifo(repo / "pipe.md")
+    outside = tmp_path / "outside.txt"
+    outside.write_text("Always pin images by @sha256: digest.\n", encoding="utf-8")
+    (repo / "escape_link.md").symlink_to(outside)
+    outside_dir = tmp_path / "outside_dir"
+    outside_dir.mkdir()
+    (outside_dir / "nested.md").write_text("Always pin images by @sha256: digest.\n", encoding="utf-8")
+    (repo / "linked_dir").symlink_to(outside_dir)
+    # In-repo symlinked directory (L-d mutant killer for intermediate-component lstat symlink rejection).
+    (repo / "inner_dir").mkdir()
+    (repo / "inner_dir" / "ok.md").write_text("Always pin images by @sha256: digest.\n", encoding="utf-8")
+    (repo / "inrepo_dir_link").symlink_to(repo / "inner_dir")
+
+    base_prop = {
+        "schema_version": "1",
+        "proposal_id": "KZ-2026-12-09-01",
+        "created_date_brt": "2026-12-09",
+        "status": "verified_pass",
+        "merge_commit_sha": "e" * 40,
+        "ladder_step": 3,
+        "target_metric": "avg_review_rounds",
+        "baseline_value": 2.5,
+        "rollback_criterion": {
+            "window_merged_prs": 2,
+            "operator": "<=",
+            "target_value": 1.5,
+            "expected_delta_description": "Keep digest pinning rule enforced.",
+            "revert_target": "AGENTS.md",
+        },
+        "anti_reward_hacking_attestation": {
+            "preserves_code_reviewer": True,
+            "preserves_evals_coverage": True,
+            "preserves_iam_boundaries": True,
+        },
+        "standing_check": {
+            "files": ["AGENTS.md"],
+            "must_contain": ["Always pin images by @sha256: digest."],
+        },
+    }
+    docker_prop = {
+        **base_prop,
+        "proposal_id": "KZ-2026-12-09-02",
+        "standing_check": {
+            "files": ["Dockerfile"],
+            "forbid_patterns": ["FROM app:latest"],
+        },
+    }
+
+    # 1. Schema accepts valid standing_check, legacy without it, reverted, and retired with reason.
+    assert validate_against_schema(base_prop, proposal_schema) == []
+    assert validate_against_schema(docker_prop, proposal_schema) == []
+    legacy_prop = {k: v for k, v in base_prop.items() if k != "standing_check"}
+    assert validate_against_schema(legacy_prop, proposal_schema) == []
+    assert validate_against_schema({**base_prop, "status": "reverted"}, proposal_schema) == []
+    retired_prop = {**base_prop, "status": "retired", "retirement_reason": "Replaced by CI lint rule."}
+    assert validate_against_schema(retired_prop, proposal_schema) == []
+    # Reject retired without retirement_reason, empty rules, and malformed standing_check paths (M4, L2).
+    assert validate_against_schema({**base_prop, "status": "retired"}, proposal_schema)
+    assert validate_against_schema({**base_prop, "standing_check": {"files": ["AGENTS.md"]}}, proposal_schema)
+    assert validate_against_schema(
+        {**base_prop, "standing_check": {"files": ["AGENTS.md"], "must_contain": ["   "]}},
+        proposal_schema,
+    )
+    for bad_schema_path in ("/etc/passwd", "../x", r"a\b", " AGENTS.md ", ".git/config", "."):
+        errs = validate_against_schema(
+            {**base_prop, "standing_check": {"files": [bad_schema_path], "must_contain": ["x"]}},
+            proposal_schema,
+        )
+        assert errs, f"Schema unexpectedly accepted malformed path: {bad_schema_path!r}"
+
+    # 2. Whitespace-normalized must_contain + absent forbid_patterns stays verified_pass.
+    res_ok = verify_proposals([base_prop, docker_prop], [], {}, {"tool_error_rates": []}, repo_dir=repo)
+    assert res_ok[0]["status"] == "verified_pass"
+    assert "Standing check passed" in res_ok[0]["reason"]
+    assert res_ok[1]["status"] == "verified_pass"
+
+    # 3. Real Dockerfile regression (FROM app:latest) flips verified_pass -> regressed_standing with revert_command (L3).
+    (repo / "Dockerfile").write_text("FROM app:latest\nUSER scion\n", encoding="utf-8")
+    res_forbid = verify_proposals([docker_prop], [], {}, {"tool_error_rates": []}, repo_dir=repo)
+    assert res_forbid[0]["status"] == "regressed_standing"
+    assert "FROM app:latest" in res_forbid[0]["reason"]
+    assert res_forbid[0]["revert_command"] == f"git revert {'e' * 40}"
+
+    # 4. Deleting a must_contain rule triggers regressed_standing, and repairing it recovers to verified_pass.
+    (repo / "AGENTS.md").write_text("Unrelated guidance.\n", encoding="utf-8")
+    res_missing = verify_proposals([base_prop], [], {}, {"tool_error_rates": []}, repo_dir=repo)
+    assert res_missing[0]["status"] == "regressed_standing"
+    assert "Standing invariant missing" in res_missing[0]["reason"]
+    (repo / "AGENTS.md").write_text("Always pin images by @sha256: digest.\n", encoding="utf-8")
+    res_recovered = verify_proposals(
+        [{**base_prop, "status": "regressed_standing"}], [], {}, {"tool_error_rates": []}, repo_dir=repo
+    )
+    assert res_recovered[0]["status"] == "verified_pass"
+
+    # 5. Retired / superseded / reverted entries skip standing_check even if target file is deleted; missing reason rejected (L7).
+    (repo / "AGENTS.md").unlink()
+    res_retired = verify_proposals([retired_prop], [], {}, {"tool_error_rates": []}, repo_dir=repo)
+    assert res_retired[0]["status"] == "retired"
+    res_retired_missing = verify_proposals([{**base_prop, "status": "retired"}], [], {}, {"tool_error_rates": []}, repo_dir=repo)
+    assert res_retired_missing[0]["status"] == "rejected"
+    res_reverted = verify_proposals([{**base_prop, "status": "reverted"}], [], {}, {"tool_error_rates": []}, repo_dir=repo)
+    assert res_reverted[0]["status"] == "reverted"
+    assert res_reverted[0]["revert_command"] is None
+    res_sup = verify_proposals(
+        [{**base_prop, "status": "superseded", "retirement_reason": "Superseded by KZ-2026-12-10-01."}],
+        [], {}, {"tool_error_rates": []}, repo_dir=repo,
+    )
+    assert res_sup[0]["status"] == "superseded"
+
+    # 6. Malformed paths (M4, L1, L2) map to status=rejected (never fake git revert) without crashing on ENAMETOOLONG.
+    for malformed in ("../outside.txt", str(outside), r"a\b", " AGENTS.md ", ".git/config", "a" * 300):
+        mal_prop = {
+            **base_prop,
+            "standing_check": {"files": [malformed], "must_contain": ["Always pin images"]},
+        }
+        res_mal = verify_proposals([mal_prop], [], {}, {"tool_error_rates": []}, repo_dir=repo)
+        assert res_mal[0]["status"] == "rejected", f"Expected rejected on malformed path {malformed!r}: {res_mal[0]}"
+        assert res_mal[0]["revert_command"] is None
+
+    # 7. Runtime file security (symlinks including in-repo dir symlink, directories, FIFOs, >2 MiB cap, non-UTF-8, missing) all fail closed (M5, M8, L-d).
+    runtime_bad_files = [
+        "escape_link.md", "linked_dir/nested.md", "inrepo_dir_link/ok.md",
+        "does-not-exist.md", "subdir", "big.txt", "binary.dat",
+    ]
+    if hasattr(os, "mkfifo"):
+        runtime_bad_files.append("pipe.md")
+    for bad_file in runtime_bad_files:
+        bad_prop = {
+            **base_prop,
+            "standing_check": {"files": [bad_file], "must_contain": ["Always pin images"]},
+        }
+        res_bad = verify_proposals([bad_prop], [], {}, {"tool_error_rates": []}, repo_dir=repo)
+        assert res_bad[0]["status"] == "regressed_standing", f"Expected fail-closed on {bad_file}: {res_bad[0]}"
+
+    # 8. Missing repo_dir degrades gracefully without false regression.
+    res_no_repo = verify_proposals([base_prop], [], {}, {"tool_error_rates": []}, repo_dir=None)
+    assert res_no_repo[0]["status"] == "verified_pass"
+    assert "skipped" in res_no_repo[0]["reason"].lower()
+
+    # 9. CLI wakes (exit 0, not idle 3) when a standing_check regresses with zero new PRs.
+    props_file = repo / ".factory" / "kaizen" / "proposals.jsonl"
+    props_file.parent.mkdir(parents=True)
+    props_file.write_text(json.dumps(base_prop) + "\n", encoding="utf-8")
+    (repo / "AGENTS.md").write_text("Always pin images by @sha256: digest.\n", encoding="utf-8")
+    hist_dir = tmp_path / "hist_standing"
+    hist_dir.mkdir()
+    clean_env = {k: v for k, v in os.environ.items() if not k.startswith("SCION_")}
+    clean_env["HOME"] = str(tmp_path)
+    out1 = tmp_path / "st1.json"
+    out2 = tmp_path / "st2.json"
+    r1 = subprocess.run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "core-gcp-fde/scripts/kaizen_collect.py"),
+            "--repo", str(repo),
+            "--scratchpad", str(tmp_path / "no-sp"),
+            "--history-dir", str(hist_dir),
+            "--skip-drift",
+            "--out", str(out1),
+        ],
+        env=clean_env, capture_output=True, text=True, check=False,
+    )
+    assert r1.returncode == 0, r1.stderr
+    list(hist_dir.glob("*.json"))[0].rename(hist_dir / "2020-01-01.json")
+
+    (repo / "AGENTS.md").write_text("Digest pinning rule removed.\n", encoding="utf-8")
+    r2 = subprocess.run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "core-gcp-fde/scripts/kaizen_collect.py"),
+            "--repo", str(repo),
+            "--scratchpad", str(tmp_path / "no-sp"),
+            "--history-dir", str(hist_dir),
+            "--skip-drift",
+            "--exit-if-idle",
+            "--out", str(out2),
+        ],
+        env=clean_env, capture_output=True, text=True, check=False,
+    )
+    assert r2.returncode == 0, f"Expected active wake on standing regression, got {r2.returncode}: {r2.stdout} {r2.stderr}"
+    snap2 = json.loads(out2.read_text(encoding="utf-8"))
+    assert snap2["proposal_verifications"][0]["status"] == "regressed_standing"
+    assert snap2["activity_delta"]["has_new_activity"] is True
+    assert "urgent_proposal_alert" in snap2["activity_delta"]["reasons"]
+
+
+@pytest.mark.regression("ISSUE-59")
+def test_kaizen_standing_check_durability_age_out_standing_ref_and_mutants(tmp_path: pathlib.Path) -> None:
+    """Locks H3 26th-PR durability via proposals.state.json, M6 standing_ref, and M8/L7 mutant killers."""
+    from scripts.lib.kaizen_verifier import (
+        evaluate_standing_check,
+        load_proposal_state,
+        write_proposal_state,
+    )
+    from scripts.lib.schema_validator import validate_against_schema
+
+    snap_schema = REPO_ROOT / "schemas/kaizen-snapshot.schema.json"
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "AGENTS.md").write_text("Always pin images by @sha256: digest.\n", encoding="utf-8")
+
+    impl_sha = "f" * 40
+    prop = {
+        "schema_version": "1",
+        "proposal_id": "KZ-2026-12-01-01",
+        "created_date_brt": "2026-12-01",
+        "status": "proposed",
+        "ladder_step": 3,
+        "target_metric": "avg_review_rounds",
+        "baseline_value": 3.0,
+        "rollback_criterion": {
+            "window_merged_prs": 1,
+            "operator": "<=",
+            "target_value": 1.5,
+            "expected_delta_description": "Reduce review rounds and keep digest pinning rule.",
+            "revert_target": "AGENTS.md",
+        },
+        "anti_reward_hacking_attestation": {
+            "preserves_code_reviewer": True,
+            "preserves_evals_coverage": True,
+            "preserves_iam_boundaries": True,
+        },
+        "standing_check": {
+            "files": ["AGENTS.md"],
+            "must_contain": ["Always pin images by @sha256: digest."],
+        },
+    }
+    impl_pr = {
+        "number": 10,
+        "title": "Pin digests",
+        "body": "Kaizen-Ref: KZ-2026-12-01-01",
+        "createdAt": "2026-12-01T09:00:00Z",
+        "mergedAt": "2026-12-01T10:00:00Z",
+        "mergeCommit": {"oid": impl_sha},
+        "reviews": [],
+        "commits": [],
+    }
+    post_pr = {
+        "number": 11,
+        "title": "Follow-up feature",
+        "body": "",
+        "createdAt": "2026-12-02T09:00:00Z",
+        "mergedAt": "2026-12-02T10:00:00Z",
+        "reviews": [{"state": "APPROVED"}],
+        "commits": [],
+    }
+
+    # 1. M8 mutant killer: measuring -> metric pass + failing standing_check emits regressed_standing (not verified_pass).
+    (repo / "AGENTS.md").write_text("Rule missing.\n", encoding="utf-8")
+    res_meas_fail = verify_proposals([prop], [impl_pr, post_pr], {}, {"tool_error_rates": []}, repo_dir=repo)
+    assert res_meas_fail[0]["status"] == "regressed_standing"
+    assert res_meas_fail[0]["revert_command"] == f"git revert {impl_sha}"
+
+    # 2. H3 durability: pass in-window -> persist proposals.state.json -> age PR #10 out of 25-PR window -> regression still caught!
+    (repo / "AGENTS.md").write_text("Always pin images by @sha256: digest.\n", encoding="utf-8")
+    res_pass = verify_proposals([prop], [impl_pr, post_pr], {}, {"tool_error_rates": []}, repo_dir=repo)
+    assert res_pass[0]["status"] == "verified_pass"
+    assert res_pass[0]["implemented_pr_number"] == 10
+    assert res_pass[0]["merge_commit_sha"] == impl_sha
+
+    state_path = tmp_path / "scratchpad" / "kaizen" / "proposals.state.json"
+    write_proposal_state(state_path, res_pass)
+    saved_state = load_proposal_state(state_path)
+    assert "KZ-2026-12-01-01" in saved_state
+
+    # Simulate 26+ newer PRs merging so PR #10 is no longer in merged_prs while proposals.jsonl still says status=proposed.
+    newer_prs = [
+        {
+            "number": 36 + i,
+            "title": f"Later PR {i}",
+            "body": "",
+            "createdAt": "2026-12-10T09:00:00Z",
+            "mergedAt": f"2026-12-10T10:{i:02d}:00Z",
+            "reviews": [],
+            "commits": [],
+        }
+        for i in range(25)
+    ]
+    (repo / "AGENTS.md").write_text("Guardrail silently deleted after 26 PRs.\n", encoding="utf-8")
+    res_aged_reg = verify_proposals([prop], newer_prs, {}, {"tool_error_rates": []}, repo_dir=repo, prior_state=saved_state)
+    assert res_aged_reg[0]["status"] == "regressed_standing"
+    assert res_aged_reg[0]["implemented_pr_number"] == 10
+    assert res_aged_reg[0]["revert_command"] == f"git revert {impl_sha}"
+
+    # Restoring guardrail recovers to verified_pass even while PR #10 remains aged out.
+    write_proposal_state(state_path, res_aged_reg)
+    (repo / "AGENTS.md").write_text("Always pin images by @sha256: digest.\n", encoding="utf-8")
+    res_aged_rec = verify_proposals(
+        [prop], newer_prs, {}, {"tool_error_rates": []}, repo_dir=repo, prior_state=load_proposal_state(state_path)
+    )
+    assert res_aged_rec[0]["status"] == "verified_pass"
+    assert res_aged_rec[0]["implemented_pr_number"] == 10
+
+    # Human terminal status in proposals.jsonl (retired/reverted) overrides persisted state.
+    res_human_ret = verify_proposals(
+        [{**prop, "status": "retired", "retirement_reason": "Superseded by CI check."}],
+        newer_prs, {}, {"tool_error_rates": []}, repo_dir=repo, prior_state=saved_state,
+    )
+    assert res_human_ret[0]["status"] == "retired"
+
+    # 3. M8 + L7 mutant killer: _cap_reason truncates long operator/reason strings to <= 240 chars and stays schema-valid.
+    long_op_prop = {
+        **prop,
+        "rollback_criterion": {**prop["rollback_criterion"], "operator": "BADOP_" + ("x" * 320)},
+    }
+    long_ret_prop = {
+        **prop,
+        "status": "retired",
+        "retirement_reason": "Retired because " + ("reason " * 60),
+    }
+    res_capped = verify_proposals([long_op_prop, long_ret_prop], [], {}, {"tool_error_rates": []}, repo_dir=repo)
+    for item in res_capped:
+        assert len(item["reason"]) <= 240
+    sample_snap = build_kaizen_snapshot(repo_dir=repo, include_drift=False)
+    sample_snap["proposal_verifications"] = res_pass + res_capped
+    assert validate_against_schema(sample_snap, snap_schema) == []
+
+    # 4. M6(a) + N3 + L-d: standing_ref="origin/HEAD" reads fetched remote commit, rejects git symlinks/flags/>2MiB, and skips on git infra errors.
+    bare = tmp_path / "origin.git"
+    subprocess.run(["git", "init", "--bare", "-b", "main", str(bare)], check=True, capture_output=True)
+    author = tmp_path / "author"
+    subprocess.run(["git", "clone", str(bare), str(author)], check=True, capture_output=True)
+    git_env = {**os.environ, "GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "test@example.test", "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "test@example.test"}
+    (author / "AGENTS.md").write_text("Always pin images by @sha256: digest.\n", encoding="utf-8")
+    (author / "sym.md").symlink_to("AGENTS.md")
+    (author / "big_ref.txt").write_text("x" * 2_100_000, encoding="utf-8")
+    subprocess.run(["git", "add", "AGENTS.md", "sym.md", "big_ref.txt"], cwd=author, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "initial"], cwd=author, env=git_env, check=True, capture_output=True)
+    subprocess.run(["git", "push", "-u", "origin", "main"], cwd=author, check=True, capture_output=True)
+
+    coord = tmp_path / "coord"
+    subprocess.run(["git", "clone", str(bare), str(coord)], check=True, capture_output=True)
+    # Author removes guardrail on origin/main while Coordinator stays on stale commit 1.
+    (author / "AGENTS.md").write_text("Guardrail deleted on main.\n", encoding="utf-8")
+    subprocess.run(["git", "commit", "-am", "delete guardrail"], cwd=author, env=git_env, check=True, capture_output=True)
+    subprocess.run(["git", "push", "origin", "main"], cwd=author, check=True, capture_output=True)
+    subprocess.run(["git", "fetch", "--quiet", "origin"], cwd=coord, check=True, capture_output=True)
+
+    # Stale local checkout still passes working-tree check, but standing_ref="origin/HEAD" catches the remote regression!
+    assert evaluate_standing_check(prop["standing_check"], coord)[0] is True
+    ok_ref, detail_ref = evaluate_standing_check(prop["standing_check"], coord, standing_ref="origin/HEAD")
+    assert ok_ref is False and "Standing invariant missing" in detail_ref
+    # Git symlink (120000), >2 MiB blob (L-d), and flag injection ref (--all) fail closed.
+    ok_sym, detail_sym = evaluate_standing_check({"files": ["sym.md"], "must_contain": ["Always pin"]}, coord, standing_ref="origin/HEAD")
+    assert ok_sym is False and "120000" in detail_sym
+    ok_big, detail_big = evaluate_standing_check({"files": ["big_ref.txt"], "must_contain": ["x"]}, coord, standing_ref="origin/HEAD")
+    assert ok_big is False and "2 MiB" in detail_big
+    ok_flag, detail_flag = evaluate_standing_check(prop["standing_check"], coord, standing_ref="--all")
+    assert ok_flag is False and "Invalid standing_ref" in detail_flag
+
+    # N3: Missing/unfetched git ref degrades to skipped (None), preserving verified_pass with NO fake git revert.
+    ok_missing_ref, detail_missing_ref = evaluate_standing_check(prop["standing_check"], coord, standing_ref="refs/remotes/origin/unfetched")
+    assert ok_missing_ref is None and "skipped" in detail_missing_ref.lower()
+    res_infra_skip = verify_proposals(
+        [{**prop, "status": "verified_pass", "merge_commit_sha": impl_sha}],
+        [], {}, {"tool_error_rates": []}, repo_dir=coord, standing_ref="refs/remotes/origin/unfetched",
+    )
+    assert res_infra_skip[0]["status"] == "verified_pass"
+    assert res_infra_skip[0]["revert_command"] is None
+
+    # 5. N1 anti-forgery: forged prior_state NEVER bypasses live window anti-reward-hacking guard,
+    # forged prior_snapshot (>25 PRs) is rejected on load, and scratchpad proposals.state.json is ignored.
+    from scripts.lib.kaizen_verifier import load_latest_prior_snapshot
+
+    hack_prop = {
+        **prop,
+        "status": "implemented",
+        "implemented_pr_number": 10,
+        "merge_commit_sha": impl_sha,
+        "merged_at_utc": "2026-12-01T10:00:00Z",
+        "baseline_live_gcp_rate": 1.0,
+        "rollback_criterion": {**prop["rollback_criterion"], "window_merged_prs": 2},
+    }
+    post_prs_bad = [
+        {"number": 11, "title": "p11", "body": "", "createdAt": "2026-12-02T09:00:00Z", "mergedAt": "2026-12-02T10:00:00Z", "reviews": [{"state": "APPROVED"}], "commits": []},
+        {"number": 12, "title": "p12", "body": "", "createdAt": "2026-12-03T09:00:00Z", "mergedAt": "2026-12-03T10:00:00Z", "reviews": [{"state": "APPROVED"}], "commits": []},
+    ]
+    bad_verdicts = {11: "not-verifiable-in-sandbox", 12: "not-verifiable-in-sandbox"}
+    for forged_state in (
+        {"KZ-2026-12-01-01": {"status": "verified_pass"}},
+        {"KZ-2026-12-01-01": {"status": "verified_pass", "implemented_pr_number": 10, "merged_at_utc": "2026-12-01T10:00:00Z", "prs_observed": 2}},
+    ):
+        res_forged = verify_proposals([hack_prop], post_prs_bad, bad_verdicts, {"tool_error_rates": []}, repo_dir=repo, prior_state=forged_state)
+        assert res_forged[0]["status"] == "invalidated_regression", f"Forged state bypassed anti-hack guard: {res_forged[0]}"
+
+    # Forged prior snapshot exceeding maxItems=25 on merged_pr_numbers is rejected by load_latest_prior_snapshot.
+    bad_hist = tmp_path / "forged-hist"
+    bad_hist.mkdir()
+    forged_snap = build_kaizen_snapshot(repo_dir=repo, include_drift=False)
+    forged_snap["github_ci"]["merged_pr_numbers"] = list(range(1, 51))
+    (bad_hist / "2026-12-08.json").write_text(json.dumps(forged_snap), encoding="utf-8")
+    assert load_latest_prior_snapshot(bad_hist, "2026-12-09") is None
+
+    # Scratchpad proposals.state.json is never loaded when Coordinator-private proposal_state_path is set.
+    sp_dir = tmp_path / "shared-sp"
+    sp_dir.mkdir()
+    (sp_dir / "kaizen-proposals.jsonl").write_text(json.dumps(hack_prop) + "\n", encoding="utf-8")
+    (sp_dir / "proposals.state.json").write_text(
+        json.dumps({"schema_version": "1", "proposals": [{"proposal_id": "KZ-2026-12-01-01", "status": "verified_pass"}]}),
+        encoding="utf-8",
+    )
+    priv_state = tmp_path / "coord-private" / "proposals.state.json"
+    snap_priv = build_kaizen_snapshot(
+        repo_dir=repo,
+        scratchpad_dir=sp_dir,
+        proposal_state_path=priv_state,
+        use_history=False,
+        include_drift=False,
+    )
+    assert snap_priv["proposal_verifications"][0]["status"] == "measuring"
+
+

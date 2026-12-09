@@ -40,7 +40,7 @@ flowchart TB
 
 ## 2. Closed-Loop Kaizen State Machine (`kaizen_collect.py` + `kaizen_verifier.py`)
 
-`bootstrap-hub-project.sh apply` schedules `daily-kaizen` (`0 0 * * * America/Sao_Paulo`, daily 00:00 BRT) automatically on every project unless `kaizen.enabled: false` is set. Every cycle collects 0-token telemetry, archives a dated snapshot under `.factory/kaizen/snapshots/`, persists `proposals.state.json`, and evaluates previously merged proposals tagged with `Kaizen-Ref: KZ-YYYY-MM-DD-NN`.
+`bootstrap-hub-project.sh apply` schedules `daily-kaizen` (`0 0 * * * America/Sao_Paulo`, daily 00:00 BRT) automatically on every project unless `kaizen.enabled: false` is set, and reconciles message upgrades on Day-2 `apply`. Every cycle runs read-only `git fetch --quiet origin` followed by `kaizen_collect.py --standing-ref origin/HEAD --history-dir "$HOME/.local/state/gcp-fde/kaizen/<coordinator>/snapshots" --exit-if-idle` (0 tokens) to compute a `WK-008`-safe, self-wake-free `activity_delta` against the latest schema-validated prior snapshot (exiting `3` to skip spawning `kaizen-analyst` on idle days). Active runs persist dated snapshots and durable `proposals.state.json` inside Coordinator-private storage (isolated from workers, sibling monorepo factories, and Git worktrees), write `/scion-volumes/scratchpad/kaizen-snapshot.json` for `kaizen-analyst`, evaluate merged `Kaizen-Ref: KZ-YYYY-MM-DD-NN` proposals, and re-verify `verified_pass` proposals carrying `standing_check` (`must_contain` / `forbid_patterns`) even after the implementing PR ages out of the 25-PR window.
 
 ```mermaid
 stateDiagram-v2
@@ -51,9 +51,13 @@ stateDiagram-v2
     measuring --> invalidated_regression: live_gcp_verified_rate dropped > 0.05 (min 2 verdicts)
     measuring --> verified_pass: Metric satisfies rollback operator & target
     measuring --> rollback_triggered: Metric violates rollback threshold
-    rollback_triggered --> [*]: Emit exact git revert command
-    invalidated_regression --> [*]: Emit immediate git revert command
-    verified_pass --> [*]: Improvement confirmed in baseline
+    verified_pass --> regressed_standing: Standing check fails (missing rule or forbidden pattern)
+    regressed_standing --> verified_pass: Human restores standing invariant
+    verified_pass --> retired: Operator retires obsolete standing check with reason
+    rollback_triggered --> reverted: Operator runs git revert and records reverted
+    invalidated_regression --> reverted: Operator runs git revert and records reverted
+    reverted --> [*]: Rollback closed cleanly
+    retired --> [*]: Standing check archived cleanly
 ```
 
 ---

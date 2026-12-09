@@ -252,11 +252,29 @@ ensure_kaizen_schedule() {
   if [[ ( "$mono_enabled" == "true" || "$existing_hub" == "true" ) && -n "$kz_coord" && "$kz_coord" != "coordinator" && "$kz_coord" != "${pack_prefix}-coordinator" ]]; then
     sched_name="daily-kaizen-${kz_coord}"
   fi
+  # Shared type-safe jq helpers handling Scion v0.4.0 JSON-string payload, object payload, and legacy top-level fields (N2).
+  local jq_sched_helpers='
+    def sched_items:
+      if type == "array" then .
+      elif (.schedules | type) == "object" then (.schedules.schedules // [])
+      elif (.schedules | type) == "array" then .schedules
+      else (.items // [])
+      end;
+    def parsed_payload:
+      if (.payload | type) == "object" then .payload
+      elif (.payload | type) == "string" then (try (.payload | fromjson | if type == "object" then . else {} end) catch {})
+      else {}
+      end;
+    def sched_agent($fallback):
+      (.agent // .agentName // .targetAgent // (parsed_payload | .agentName // .agent // .targetAgent) // $fallback);
+    def sched_message:
+      (.message // (parsed_payload | .message) // "");
+  '
   if [[ "$kz_enabled" != "true" ]]; then
     # Remove any previously scheduled daily-kaizen cron on Day-2 opt-out so the Coordinator stops waking (M-4).
     local off_json="" off_stale_ids="" off_id=""
     off_json="$(scion --format json schedule list --show recurring "${PROJ_FLAGS[@]}" --hub "$HUB_URL" 2>/dev/null || echo '[]')"
-    off_stale_ids="$(jq -r --arg sn "$sched_name" --arg coord "$kz_coord" '((if type == "array" then . elif (.schedules | type) == "object" then (.schedules.schedules // []) elif (.schedules | type) == "array" then .schedules else (.items // []) end)[] | select((.name == $sn or ($sn == "daily-kaizen" and .name == "weekly-kaizen")) and ((.agent // .targetAgent // $coord) == $coord)) | .id) // empty' <<< "$off_json" 2>/dev/null || true)"
+    off_stale_ids="$(jq -r --arg sn "$sched_name" --arg coord "$kz_coord" "${jq_sched_helpers}"'(sched_items[] | select((.name == $sn or ($sn == "daily-kaizen" and .name == "weekly-kaizen")) and (sched_agent($coord) == $coord)) | .id) // empty' <<< "$off_json" 2>/dev/null || true)"
     while IFS= read -r off_id; do
       [[ -n "$off_id" ]] || continue
       if scion schedule delete "$off_id" "${PROJ_FLAGS[@]}" --hub "$HUB_URL" >/dev/null 2>&1; then
@@ -268,15 +286,17 @@ ensure_kaizen_schedule() {
     echo "KAIZEN SCHEDULE: explicitly disabled via factory config (kaizen.enabled=false)."
     return 0
   fi
-  local sched_json existing_match stale_ids kz_sa_hint="worker SA"
+  local sched_json existing_match stale_ids kz_sa_hint="worker SA" kz_msg=""
+  # Keep runtime history and durable state inside the Coordinator's private $HOME scoped by coordinator slug (N1, N4).
+  kz_msg="Run daily closed-loop Kaizen cycle: run git fetch --quiet origin (read-only) then python3 /opt/gcp-fde/kaizen_collect.py --repo . --standing-ref origin/HEAD --history-dir \"\$HOME/.local/state/gcp-fde/kaizen/${kz_coord}/snapshots\" --out /scion-volumes/scratchpad/kaizen-snapshot.json --exit-if-idle. If exit code is 3 (KAIZEN IDLE), log the quiet skip and stop without spawning ${pack_prefix}-kaizen-analyst. Otherwise spawn ${pack_prefix}-kaizen-analyst (--role baseline, ${kz_sa_hint}), publish report and Artifact, then retire it."
   sched_json="$(scion --format json schedule list --show recurring "${PROJ_FLAGS[@]}" --hub "$HUB_URL")"
-  # Reconcile idempotently matching schedule name, target coordinator agent, cron, tz, AND active status (H3, HC15-F4).
-  existing_match="$(jq -r --arg sn "$sched_name" --arg coord "$kz_coord" --arg c "$kz_cron" --arg tz "$kz_tz" '((if type == "array" then . elif (.schedules | type) == "object" then (.schedules.schedules // []) elif (.schedules | type) == "array" then .schedules else (.items // []) end)[] | select(.name == $sn and ((.agent // .targetAgent // $coord) == $coord) and ((.cronExpr // $c) == $c) and ((.timeZone // $tz) == $tz) and ((.status // "active") == "active")) | .id) // empty' <<< "$sched_json" | head -n 1)"
+  # Reconcile idempotently matching schedule name, target coordinator agent, cron, tz, message body, AND active status (H3, HC15-F4, ISSUE-58, N2).
+  existing_match="$(jq -r --arg sn "$sched_name" --arg coord "$kz_coord" --arg c "$kz_cron" --arg tz "$kz_tz" --arg msg "$kz_msg" "${jq_sched_helpers}"'(sched_items[] | select(.name == $sn and (sched_agent($coord) == $coord) and ((.cronExpr // $c) == $c) and ((.timeZone // $tz) == $tz) and (sched_message == $msg) and ((.status // "active") == "active")) | .id) // empty' <<< "$sched_json" 2>/dev/null | head -n 1 || true)"
   if [[ -n "$existing_match" ]]; then
     echo "SKIP schedule: ${sched_name} ($existing_match) already registered (${kz_cron} ${kz_tz} -> ${kz_coord})."
     return 0
   fi
-  stale_ids="$(jq -r --arg sn "$sched_name" --arg coord "$kz_coord" '((if type == "array" then . elif (.schedules | type) == "object" then (.schedules.schedules // []) elif (.schedules | type) == "array" then .schedules else (.items // []) end)[] | select((.name == $sn or ($sn == "daily-kaizen" and .name == "weekly-kaizen")) and ((.agent // .targetAgent // $coord) == $coord)) | .id) // empty' <<< "$sched_json" || true)"
+  stale_ids="$(jq -r --arg sn "$sched_name" --arg coord "$kz_coord" "${jq_sched_helpers}"'(sched_items[] | select((.name == $sn or ($sn == "daily-kaizen" and .name == "weekly-kaizen")) and (sched_agent($coord) == $coord)) | .id) // empty' <<< "$sched_json" 2>/dev/null || true)"
   while IFS= read -r stale_id; do
     [[ -n "$stale_id" ]] || continue
     scion schedule delete "$stale_id" "${PROJ_FLAGS[@]}" --hub "$HUB_URL" >/dev/null 2>&1 || true
@@ -289,7 +309,7 @@ ensure_kaizen_schedule() {
     --type message
     --agent "$kz_coord"
     --wake
-    --message "Run daily closed-loop Kaizen cycle: spawn ${pack_prefix}-kaizen-analyst (--role baseline, ${kz_sa_hint}), collect 0-token telemetry, publish report and Artifact, then retire it."
+    --message "$kz_msg"
     ${PROJ_FLAGS[@]+"${PROJ_FLAGS[@]}"}
     --hub "$HUB_URL"
   )

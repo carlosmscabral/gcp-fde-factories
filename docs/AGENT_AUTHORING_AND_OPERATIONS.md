@@ -456,16 +456,17 @@ Fábricas de software degradam se falhas repetidas de CI, retrabalho de revisão
 
 Abaixo está uma **noite completa de operação real** do `kaizen-analyst` no nosso exemplo fictício **`loja-pagamentos`**, cobrindo praticamente todos os mecanismos da engine:
 
-#### Passo 1 — `00:00 BRT`: Disparo, Escopo de Permissões e Coleta 0-Token (`kaizen_collect.py`)
-1. O schedule **`daily-kaizen`** (`0 0 * * * America/Sao_Paulo`, desabilitável via `kaizen.enabled: false`) acorda `@sw-coordinator` (`--wake`).
-2. `@sw-coordinator` cria o agente efêmero `kaizen-2026-12-01` com **`-t sw-kaizen-analyst --role baseline`** (usando SA `factory-worker`).
-3. Em **`--role baseline`**, o analista **não tem permissão para criar agentes, alterar templates/skills no Hub nem fazer merge** — qualquer tentativa retorna `HTTP 403`.
-4. Antes de gastar qualquer raciocínio de LLM, ele roda o coletor determinístico (0 tokens):
+#### Passo 1 — `00:00 BRT`: Disparo, Quiet-Wake (`--exit-if-idle`) e Coleta 0-Token (`kaizen_collect.py`)
+1. O schedule **`daily-kaizen`** (`0 0 * * * America/Sao_Paulo`, desabilitável via `kaizen.enabled: false` e reconciliado automaticamente em upgrades Dia 2) acorda `@sw-coordinator` (`--wake`).
+2. Antes de criar o agente analista, `@sw-coordinator` executa `git fetch --quiet origin` (somente leitura) e roda `/opt/gcp-fde/kaizen_collect.py --repo . --standing-ref origin/HEAD --history-dir "$HOME/.local/state/gcp-fde/kaizen/sw-coordinator/snapshots" --out /scion-volumes/scratchpad/kaizen-snapshot.json --exit-if-idle` (0 tokens). O coletor compara `activity_delta` contra o snapshot anterior validado por schema no diretório privado do Coordinator (isolado de outros workers, de fábricas irmãs de monorepo e do worktree Git, excluindo auto-chamadas do Coordinator/analista e sem depender de `summable_tokens > 0` sob `WK-008`): se não houver atividade nova nem transição para alerta urgente, sai com código **`3` (`KAIZEN IDLE`)** sem gravar histórico e `@sw-coordinator` encerra sem subir o `kaizen-analyst`.
+3. Havendo atividade nova (`exit 0`), `@sw-coordinator` cria o agente efêmero `kaizen-2026-12-01` com **`-t sw-kaizen-analyst --role baseline`** (usando SA `factory-worker`). Em **`--role baseline`**, o analista **não tem permissão para criar agentes, alterar templates/skills no Hub nem fazer merge** — qualquer tentativa retorna `HTTP 403`.
+4. O analista lê `/scion-volumes/scratchpad/kaizen-snapshot.json` gerado pelo Coordinator (ou, em execução avulsa, roda o coletor com `--no-history`) e registra o tamanho da amostra (`activity_delta.sample_size_prs`, janela recente de até 25 PRs do GitHub) no topo do relatório:
    ```bash
    python3 /opt/gcp-fde/kaizen_collect.py \
      --repo . \
+     --standing-ref origin/HEAD \
      --toolchain-manifest /opt/gcp-fde/generic-toolchain-manifest.json \
-     --history-dir .factory/kaizen/snapshots \
+     --no-history \
      --out /scion-volumes/scratchpad/kaizen-snapshot.json
    ```
 5. O script produz um snapshot compacto validado por `schemas/kaizen-snapshot.schema.json`, degradando graciosamente se alguma fonte opcional estiver desligada (`skipped` nunca bloqueia a coleta):
@@ -528,12 +529,12 @@ python3 /opt/gcp-fde/pr_unit_economics.py \
 - **Honestidade de Medição (`null` preservado):** se o harness operar em modo `calls_only` (como observado ao vivo em `agy 1.5.20` no `Q-02`, quando o tailer SQLite detecta drift de schema) ou usar um modelo fora da tabela pública GA (`core-gcp-fde/data/model-pricing.yaml`), o coletor **nunca inventa `0` tokens nem `$0.00`** — preserva `null` em tokens/USD enquanto continua reportando `model_calls`, `phase_calls` e `rework_call_ratio`.
 - **Aviso Obrigatório de Preço:** todo valor em USD calculado por `core-gcp-fde/data/model-pricing.yaml` carrega `pricing_basis: "public_list_estimate_not_invoice"` — trata-se exclusivamente de estimativa baseada em **preço público de lista do Vertex AI**, nunca da fatura real ou de acordos comerciais do cliente no Cloud Billing.
 - **Zero Loop de Eco (`INV-19`):** o comentário Markdown gerado por `pr_unit_economics.py` sempre abre com `<!-- scion-factory -->` para que o Delta Watcher ignore o próprio comentário.
-- **Git como System of Record:** todos os snapshots, propostas Kaizen e comentários de custo por PR permanecem versionados no Git (`.factory/kaizen/` e comentários do PR). Agregação longitudinal multi-fábrica em BigQuery permanece no roadmap futuro ([ADR-026 §Roadmap BigQuery](adr/ADR-026-native-scion-token-budgets-and-estimated-finops.md#deferred-roadmap-bigquery-analytical-plane-adr-024)).
+- **Git como System of Record (e estado runtime privado do Coordinator):** propostas aprovadas em PRs e comentários de custo por PR permanecem versionados no Git (`.factory/kaizen/` e comentários do PR), enquanto snapshots diários e `proposals.state.json` ficam no diretório privado `$HOME/.local/state/gcp-fde/kaizen/<coordinator>/` do container do Coordinator — evitando conflitos de `git pull`, colisões entre fábricas irmãs de monorepo e adulteração por workers no scratchpad compartilhado. Agregação longitudinal multi-fábrica em BigQuery permanece no roadmap futuro ([ADR-026 §Roadmap BigQuery](adr/ADR-026-native-scion-token-budgets-and-estimated-finops.md#deferred-roadmap-bigquery-analytical-plane-adr-024)).
 
-#### Passo 2 — Checagem Closed-Loop Primeiro (`kaizen_verifier.py` + Anti-Reward-Hacking)
-A **primeira obrigação** do `kaizen-analyst` é ler `proposal_verifications` antes de propor qualquer novidade:
-- **`KZ-2026-11-24-01` → `verified_pass`:** o PR #38 (marcado com `Kaizen-Ref: KZ-2026-11-24-01`) atingiu a janela de 5 PRs reduzindo rodadas de revisão de `3.4 → 1.6`. Melhoria confirmada!
-- **`KZ-2026-11-27-02` → `invalidated_regression`:** o PR #41 encurtou instruções para acelerar o `avg_lead_time_hours`, mas derrubou `live-gcp-verified` em `-12%` (acima da tolerância de `5%`). O guardião **anti-reward-hacking** invalida a melhoria e força o analista a colocar o `git revert 8c41e9a2...` **no topo do relatório** — nunca aceitamos "ganhar velocidade" enfraquecendo `code-reviewer`, reduzindo `evals/` ou relaxando IAM/Sandbox.
+#### Passo 2 — Checagem Closed-Loop Primeiro (`kaizen_verifier.py`, Anti-Reward-Hacking e Standing Invariants)
+A **primeira obrigação** do `kaizen-analyst` é ler `proposal_verifications` e declarar o tamanho da amostra (`activity_delta.sample_size_prs`, janela recente de até 25 PRs) antes de propor qualquer novidade (exigindo `>= 2` ocorrências recorrentes para Degrau 3 de prompt, salvo regressões P0 ou diretivas explícitas):
+- **`KZ-2026-11-24-01` → `verified_pass`:** o PR #38 (marcado com `Kaizen-Ref: KZ-2026-11-24-01`) atingiu a janela de 5 PRs reduzindo rodadas de revisão de `3.4 → 1.6`. O verificador persiste `implemented_pr_number`, `merge_commit_sha` e `verified_pass` em `proposals.state.json`: se a proposta tiver `standing_check` (`files`, `must_contain`, `forbid_patterns`), o verificador continua re-escaneando os arquivos em `origin/HEAD` em todo ciclo a 0 tokens — mesmo depois que o PR #38 sair da janela de 25 PRs — disparando **`regressed_standing`** se um refactor apagar a regra ou reintroduzir um padrão proibido (até ser corrigido ou marcado `retired`/`superseded` com `retirement_reason`).
+- **`KZ-2026-11-27-02` → `invalidated_regression`:** o PR #41 encurtou instruções para acelerar o `avg_lead_time_hours`, mas derrubou `live-gcp-verified` em `-12%` (acima da tolerância de `5%`). O guardião **anti-reward-hacking** invalida a melhoria e força o analista a colocar o `git revert 8c41e9a2...` **no topo do relatório** — nunca aceitamos "ganhar velocidade" enfraquecendo `code-reviewer`, reduzindo `evals/` ou relaxando IAM/Sandbox. Após o humano executar o revert, registrar `status: "reverted"` em `proposals.jsonl` encerra o alerta com limpeza.
 
 #### Passo 3 — Aplicando a Escada de 4 Degraus (Do Menor ao Maior Custo de Contexto)
 Com os dados medidos na mão, `kaizen-2026-12-01` também executa `factory_onboard.py validate --repo .` (para checar links quebrados do Knowledge Plane e `wave_0`) e classifica cada problema na **Escada de 4 Degraus** — sempre preferindo código determinístico a engordar prompts:

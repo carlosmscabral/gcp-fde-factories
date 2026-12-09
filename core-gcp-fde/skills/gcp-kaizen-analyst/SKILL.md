@@ -3,13 +3,15 @@ name: gcp-kaizen-analyst
 description: Closed-loop Kaizen diagnostics using 0-token telemetry, 4-step intervention ladder, surgical prompt/harness diffs with rollback criteria, and Option A Researcher delegation.
 ---
 
-# GCP Kaizen Analyst (`v0.9.0`)
+# GCP Kaizen Analyst
 
 ## 1. Run 0-Token Telemetry Collection and Verify Prior Proposals First
 - Verify `/opt/gcp-fde/kaizen_collect.py` exists. If it is absent, report `blocked` and stop immediately.
-- Run `python3 /opt/gcp-fde/kaizen_collect.py --repo . --history-dir .factory/kaizen/snapshots --out /scion-volumes/scratchpad/kaizen-snapshot.json` (automatically collects native `scion usage --since 7d --json` Track 1 token telemetry and per-PR `unit_economics.by_work_item` rollups when `tokenomics.usage_ledger` is active).
+- Read `/scion-volumes/scratchpad/kaizen-snapshot.json` written by the Coordinator's scheduled quiet-wake collector (whose durable history and `proposals.state.json` live in Coordinator-private `$HOME/.local/state/gcp-fde/kaizen/<coordinator>/`). If running standalone without a fresh snapshot, run `python3 /opt/gcp-fde/kaizen_collect.py --repo . --standing-ref origin/HEAD --no-history --out /scion-volumes/scratchpad/kaizen-snapshot.json`.
+- State the observed sample size (`activity_delta.sample_size_prs` merged PRs in the recent 25-PR GitHub window plus recent Hub runs) at the top of every report. Require `>= 2` recurring occurrences before proposing Step 3 prompt diffs, except for P0 security/regression findings (`rollback_triggered`, `invalidated_regression`, `regressed_standing`) or explicit operator directives.
 - Inspect `unit_economics.by_work_item` and `unit_economics.unattributed_overhead` alongside `hub_metrics` to spot high-rework PRs, unlabeled child spawns, and cost trends (always preserving `null` for unmeasured token buckets and labeling USD values as public list estimates).
-- Inspect `proposal_verifications` FIRST before proposing new changes. Surface every `rollback_triggered` or `invalidated_regression` item at the top of the report with its exact `revert_command`.
+- Inspect `proposal_verifications` FIRST before proposing new changes. Surface every `rollback_triggered`, `invalidated_regression`, and `regressed_standing` item at the top of the report with its exact `revert_command` or missing/forbidden pattern detail. Record completed rollbacks with `status: "reverted"` in `proposals.jsonl` so urgent states close cleanly.
+- Attach an optional `standing_check` (`files`, `must_contain`, `forbid_patterns`) on durable repository or prompt guardrail proposals so future cycles detect silent regressions at zero tokens even after the implementing PR ages out of the 25-PR window. Choose `forbid_patterns` literals that target concrete code or config syntax (for example `FROM app:latest`) rather than substrings that appear inside negative prose rules. Retire obsolete standing checks explicitly with `status: "retired"` (or `"superseded"`) and a non-empty `retirement_reason`.
 - Tag every PR implementing a Kaizen proposal with `Kaizen-Ref: <proposal_id>` in the PR body or commit trailer so the next cycle measures it automatically.
 - source: https://github.com/GoogleCloudPlatform/scion
 
