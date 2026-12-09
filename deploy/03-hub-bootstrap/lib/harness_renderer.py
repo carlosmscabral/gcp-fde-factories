@@ -172,9 +172,9 @@ def inject_template_overlay_skills(
 def _lint_dockerfile_cli(dockerfile_path: pathlib.Path, verify_binaries_json: str) -> int:
     """Runs the 4-rule deterministic customer Dockerfile linter (strict mode) for Stage 03."""
     for base in (SCRIPT_DIR.parent, REPO_ROOT, pathlib.Path("/opt/gcp-fde")):
-        if (base / "scripts" / "lib" / "dockerfile_recipes.py").is_file() and str(base) not in sys.path:
+        if (base / "scripts" / "lib" / "dockerfile_linter.py").is_file() and str(base) not in sys.path:
             sys.path.insert(0, str(base))
-    from scripts.lib.dockerfile_recipes import validate_customer_dockerfile
+    from scripts.lib.dockerfile_linter import validate_customer_dockerfile
 
     verify_bins = json.loads(verify_binaries_json) if verify_binaries_json else []
     report = validate_customer_dockerfile(dockerfile_path, strict=True, verify_binaries=verify_bins)

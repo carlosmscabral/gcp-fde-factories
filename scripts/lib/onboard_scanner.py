@@ -10,7 +10,7 @@ from __future__ import annotations
 import pathlib
 from typing import Any
 
-from scripts.lib.dockerfile_recipes import INSTALL_RECIPES
+from scripts.lib.dockerfile_linter import INSTALL_RECIPES
 from scripts.lib.io_utils import assert_read_path_inside_repo, load_json, load_yaml
 from scripts.lib.onboard_parsers import (
     detect_binaries_and_commands,

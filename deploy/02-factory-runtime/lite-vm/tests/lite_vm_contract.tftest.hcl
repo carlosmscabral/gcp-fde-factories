@@ -134,3 +134,19 @@ run "scion_sha256_validation_rejects_non_hex" {
   }
   expect_failures = [var.scion_binary_sha256]
 }
+
+run "delta_watcher_wires_portable_cloud_run_v2_job_and_scheduler" {
+  command = plan
+  variables {
+    enable_delta_watcher       = true
+    delta_watcher_image        = "us-central1-docker.pkg.dev/hub-proj-a/fac-images/delta-watcher@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    delta_watcher_sa_email     = "fac-dw@hub-proj-a.iam.gserviceaccount.com"
+    delta_watcher_state_bucket = "hub-proj-a-fac-dw-state"
+    delta_watcher_tracker_repo = "acme/payments-service"
+  }
+
+  assert {
+    condition     = length(module.delta_watcher) == 1 && output.delta_watcher_job_name == "gecx-factory-delta-watcher"
+    error_message = "Lite VM must instantiate the portable deploy/modules/delta-watcher Cloud Run v2 Job."
+  }
+}

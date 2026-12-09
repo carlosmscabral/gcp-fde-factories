@@ -11,8 +11,7 @@ import json
 import pathlib
 from typing import Any
 
-from scripts.lib.kaizen_gh_compat import run_gh_json
-from scripts.lib.kaizen_repo_sources import RunCmdFn, clean_token_str
+from scripts.lib.kaizen_repo_sources import RunCmdFn, clean_token_str, run_gh_json
 from scripts.lib.kaizen_sources import default_run_cmd
 
 _LEDGER_DISABLED_HINTS = (

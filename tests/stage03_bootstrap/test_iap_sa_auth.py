@@ -29,7 +29,7 @@ import pytest
 import yaml
 
 from scripts.lib.doctor import run_doctor
-from scripts.lib.doctor_hub_budgets import _default_hub_get, check_hub_token_budgets_readiness
+from scripts.lib.doctor import _default_hub_get, check_hub_token_budgets_readiness
 from scripts.lib.iap_sa_auth import (
     IAPLoopbackProxy,
     iap_jwt_audience,

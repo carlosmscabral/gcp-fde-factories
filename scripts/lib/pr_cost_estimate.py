@@ -7,7 +7,6 @@ It preserves null buckets without fabricating zero USD and matches effort-tier s
 """
 from __future__ import annotations
 
-import datetime as dt
 import json
 import pathlib
 import re
@@ -15,9 +14,12 @@ from typing import Any
 
 import yaml
 
+from scripts.lib.io_utils import parse_iso_utc, safe_nonneg_int
 from scripts.lib.kaizen_repo_sources import clean_token_str
 
 PRICING_BASIS = "public_list_estimate_not_invoice"
+PR_COST_COMMENT_MARKER = "<!-- scion-factory-cost -->"
+_GH_SLUG_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
 _ONE_MILLION = 1_000_000.0
 _VERTEX_PREFIX_MARKER = "/models/"
 # Allow effort-tier (-low/-medium/-high) and date/version suffixes while rejecting SKU siblings (-lite/-image).
@@ -196,25 +198,8 @@ def estimate_row_cost_usd(
     return round(cost, 6), True, partial, note
 
 
-def _safe_int(value: Any) -> int:
-    """Converts a call counter safely to a non-negative integer."""
-    if isinstance(value, bool):
-        return 0
-    try:
-        return max(0, int(value))
-    except (TypeError, ValueError):
-        return 0
-
-
-def _parse_iso_utc(raw: Any) -> dt.datetime | None:
-    """Parses an ISO-8601 timestamp to UTC for window-clipping comparisons."""
-    if not isinstance(raw, str) or not raw.strip():
-        return None
-    try:
-        parsed = dt.datetime.fromisoformat(raw.strip().replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    return parsed.replace(tzinfo=dt.timezone.utc) if parsed.tzinfo is None else parsed.astimezone(dt.timezone.utc)
+_safe_int = safe_nonneg_int
+_parse_iso_utc = parse_iso_utc
 
 
 def _extract_summable_tokens(tokens: dict[str, Any] | None) -> tuple[int | None, bool]:
@@ -601,6 +586,7 @@ def render_pr_unit_economics_markdown(item: dict[str, Any], *, pricing_effective
     card_note = f" (rate card `{safe_date}`)" if safe_date else ""
     return "\n".join([
         "<!-- scion-factory -->",
+        PR_COST_COMMENT_MARKER,
         f"### Estimated Cost — `{safe_wi}` (PR: {prs})",
         "",
         f"- **Measurement Status:** `{safe_status}` · **Review Rounds:** `{rounds_str}` · **Estimated Cost (Public List):** {_fmt_usd(item.get('estimated_cost_usd'))}",
@@ -615,3 +601,121 @@ def render_pr_unit_economics_markdown(item: dict[str, Any], *, pricing_effective
         "",
         f"> *Pricing basis: `{PRICING_BASIS}`{card_note}. Public Google Cloud Vertex AI list-price estimate only — not a Cloud Billing invoice.*",
     ]) + "\n"
+
+
+def post_pr_cost_comments(
+    unit_economics: dict[str, Any],
+    repo_dir: pathlib.Path,
+    *,
+    run_cmd: Any,
+    items: list[dict[str, Any]] | None = None,
+    max_prs: int = 20,
+) -> dict[str, Any]:
+    """Posts or updates idempotent PR cost comments via gh CLI, degrading safely when gh is unavailable.
+
+    Uses <!-- scion-factory --> (INV-19 anti-echo) and <!-- scion-factory-cost --> so repeated daily
+    Kaizen cycles edit the existing comment in place instead of spamming PR threads.
+    """
+    rows = items if items is not None else (unit_economics.get("by_work_item") or [])
+    by_pr: dict[int, dict[str, Any]] = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        calls = _safe_int(row.get("model_calls"))
+        total_tok = opt_nonneg_int(row.get("total_tokens"))
+        if calls <= 0 and total_tok is None:
+            continue
+        for raw_pr in row.get("pr_numbers") or []:
+            pr_num = opt_nonneg_int(raw_pr)
+            if pr_num is None or pr_num < 1:
+                continue
+            prev = by_pr.get(pr_num)
+            if prev is None or calls >= _safe_int(prev.get("model_calls")):
+                by_pr[pr_num] = row
+
+    summary: dict[str, Any] = {
+        "status": "ok",
+        "repo": "",
+        "created": 0,
+        "updated": 0,
+        "unchanged": 0,
+        "failed": 0,
+        "results": [],
+        "warnings": [],
+    }
+    if not by_pr:
+        summary["status"] = "skipped"
+        summary["warnings"].append("No attributed work items with PR numbers to comment on.")
+        return summary
+
+    rc_slug, out_slug, err_slug = run_cmd(
+        ["gh", "repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"],
+        repo_dir,
+    )
+    repo_slug = out_slug.strip().splitlines()[0].strip() if out_slug.strip() else ""
+    if rc_slug != 0 or not _GH_SLUG_RE.fullmatch(repo_slug):
+        summary["status"] = "skipped"
+        detail = (err_slug or out_slug or f"rc={rc_slug}").strip()[:160]
+        summary["warnings"].append(f"Skipping PR cost comments: gh repo resolution unavailable ({detail}).")
+        return summary
+    summary["repo"] = repo_slug
+
+    pricing_date = str(unit_economics.get("pricing_effective_date") or "")
+    for pr_num in sorted(by_pr)[:max(1, max_prs)]:
+        item = by_pr[pr_num]
+        wi = str(item.get("work_item") or "unknown")
+        body = render_pr_unit_economics_markdown(item, pricing_effective_date=pricing_date)
+        rc_list, out_list, err_list = run_cmd(
+            ["gh", "api", f"repos/{repo_slug}/issues/{pr_num}/comments?per_page=100"],
+            repo_dir,
+        )
+        existing_id: int | None = None
+        existing_body = ""
+        if rc_list == 0:
+            try:
+                parsed = json.loads(out_list or "[]")
+            except json.JSONDecodeError:
+                parsed = []
+            if isinstance(parsed, list):
+                for comment in parsed:
+                    if not isinstance(comment, dict):
+                        continue
+                    c_body = str(comment.get("body") or "")
+                    c_id = opt_nonneg_int(comment.get("id"))
+                    if PR_COST_COMMENT_MARKER in c_body and c_id and c_id >= 1:
+                        existing_id = c_id
+                        existing_body = c_body
+        else:
+            summary["warnings"].append(
+                f"PR #{pr_num}: could not inspect existing comments ({(err_list or f'rc={rc_list}').strip()[:120]})."
+            )
+
+        if existing_id is not None:
+            if existing_body.strip() == body.strip():
+                summary["unchanged"] += 1
+                summary["results"].append({"pr_number": pr_num, "work_item": wi, "action": "unchanged"})
+                continue
+            rc_upd, _, err_upd = run_cmd(
+                ["gh", "api", "-X", "PATCH", f"repos/{repo_slug}/issues/comments/{existing_id}", "-f", f"body={body}"],
+                repo_dir,
+            )
+            if rc_upd == 0:
+                summary["updated"] += 1
+                summary["results"].append({"pr_number": pr_num, "work_item": wi, "action": "updated", "comment_id": existing_id})
+            else:
+                summary["failed"] += 1
+                msg = (err_upd or f"rc={rc_upd}").strip()[:160]
+                summary["warnings"].append(f"PR #{pr_num}: comment update failed ({msg}).")
+                summary["results"].append({"pr_number": pr_num, "work_item": wi, "action": "failed", "error": msg})
+            continue
+
+        rc_add, _, err_add = run_cmd(["gh", "pr", "comment", str(pr_num), "--body", body], repo_dir)
+        if rc_add == 0:
+            summary["created"] += 1
+            summary["results"].append({"pr_number": pr_num, "work_item": wi, "action": "created"})
+        else:
+            summary["failed"] += 1
+            msg = (err_add or f"rc={rc_add}").strip()[:160]
+            summary["warnings"].append(f"PR #{pr_num}: comment create failed ({msg}).")
+            summary["results"].append({"pr_number": pr_num, "work_item": wi, "action": "failed", "error": msg})
+    return summary

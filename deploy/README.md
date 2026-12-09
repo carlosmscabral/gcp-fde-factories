@@ -64,7 +64,7 @@ Stage 03 distinguishes clearly between two container classes so CI stays fast an
 | `packs` | *(required, no default)* | Explicit list of target packs (`"gecx"`, `"adk"`, `"generic"`, or `[]` when `enable_sandbox_project = false`). Replaces legacy boolean pack toggles so non-GECX projects never inherit CES roles or APIs by omission (`B-8`) |
 | `enable_agent_engine_re_ar_reader` | `false` | Grants `roles/artifactregistry.reader` on `hub_project_id` to `service-<sandbox_num>@gcp-sa-aiplatform-re.iam.gserviceaccount.com` once materialized by the first ReasoningEngine API call (`HC-02 F11`) |
 | `enable_github_wif` | `false` | Provisions keyless GitHub Actions WIF pool/provider restricted strictly to `github_repository` / `github_repositories` (`owner/repo`) for `sandbox_evaluator` and `sandbox_janitor` |
-| `enable_delta_watcher` | `false` | Enables `cloudscheduler.googleapis.com`, provisions least-privilege `<prefix>-delta-watcher@` SA (serving both Cloud Run runtime and resource-scoped Cloud Scheduler OIDC invocation), IAM-conditioned GCS cursor bucket (`delta-watcher/`), and empty Secret Manager container (`delta_watcher_token_secret_id`, zero secret value in state). Stage 03 auto-binds the 2-permission `delta-watcher-messenger` Hub role (`agent.message`, `agent.read` only) |
+| `enable_delta_watcher` | `false` | Enables `cloudscheduler.googleapis.com`, provisions least-privilege `<prefix>-delta-watcher@` SA (serving both the portable Cloud Run v2 Job runtime and resource-scoped Cloud Scheduler OAuth2 `:run` invocation via `roles/iam.serviceAccountTokenCreator`), IAM-conditioned GCS cursor bucket (`delta-watcher/`), and empty Secret Manager container (`delta_watcher_token_secret_id`, zero secret value in state). Stage 03 auto-binds the 2-permission `delta-watcher-messenger` Hub role (`agent.message`, `agent.read` only) |
 | `enable_scheduled_janitor` | `false` | Enables `run.googleapis.com` + `cloudscheduler.googleapis.com` in `sandbox_project_id` and grants Sandbox Cloud Scheduler OAuth2 token creation directly on `<prefix>-janitor@` for the hourly out-of-band Cloud Run v2 Job Sandbox Janitor (`ADR-005`, `INV-04`) |
 | `staging_bucket_kms_key_name` / `delta_watcher_bucket_kms_key_name` | `""` | Optional Cloud KMS CryptoKey resource names for CMEK encryption when `constraints/gcp.restrictNonCmekServices` is enforced |
 | `enable_vpc_flow_logs` / `enable_nat_logging` | `false` | Enables VPC Flow Logs on the custom Hub subnet and Cloud NAT error logging |
@@ -97,3 +97,22 @@ For high-availability multi-replica GKE Hubs, deploy the official upstream `Goog
 - **Non-root GKE Hub image spec:** `https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0/image-build/cloudbuild-hub-gke.yaml`
 
 Apply the same security posture as `lite-vm`: `gcp_iam_check_mode=enforce`, `default_gcp_identity_mode=block`, `default_agent_role=baseline`, in-cluster TLS, ReadWriteMany StorageClass (`scion-filestore-rwx`), dedicated Workload Identity KSAs (`factory-coordinator`, `factory-worker`, `pack-deployer`, `pack-evaluator`; keep `sandbox-janitor` excluded from agent pods), and remember that Workload Identity bindings propagate in 1-5 min (retry for up to 5 min after binding).
+
+#### Portable External Delta Watcher on HA GKE (`deploy/modules/delta-watcher`)
+
+Both `lite-vm` and HA GKE share the same Cloud Run v2 Job module (`deploy/modules/delta-watcher`, zero exposed HTTP port). On HA GKE, point `hub_internal_url` at the GKE Scion Hub Internal Load Balancer inside the same VPC:
+
+```hcl
+module "delta_watcher" {
+  source                     = "./deploy/modules/delta-watcher"
+  hub_project_id             = var.hub_project_id
+  region                     = var.region
+  name_prefix                = var.name_prefix
+  subnet_self_link           = var.subnet_self_link
+  hub_internal_url           = "https://<gke-hub-ilb-ip-or-dns>:443"
+  delta_watcher_image        = var.delta_watcher_image        # @sha256: pinned
+  delta_watcher_sa_email     = var.delta_watcher_sa_email     # from Stage 01
+  delta_watcher_state_bucket = var.delta_watcher_state_bucket # from Stage 01
+  delta_watcher_tracker_repo = "org/repo"
+}
+```

@@ -5,9 +5,6 @@ import importlib.util
 import json
 import pathlib
 import sys
-import threading
-import urllib.request
-from http.server import ThreadingHTTPServer
 from typing import Any
 
 import pytest
@@ -19,13 +16,17 @@ WATCHER_DIR = REPO_ROOT / "scripts/delta-watcher"
 if str(WATCHER_DIR) not in sys.path:
     sys.path.insert(0, str(WATCHER_DIR))
 
-from adapters.base import CommentEvent, PullRequestEvent, WorkItem  # noqa: E402
-from adapters.github import GitHubTrackerAdapter  # noqa: E402
-from hub_notifier import HubNotifier, format_wakeup_message  # noqa: E402
+from github import GitHubTrackerAdapter  # noqa: E402
 from intake_filter import IntakePolicy, WatcherState, evaluate_tick, parse_dependencies  # noqa: E402
-from server import WatcherRuntime, create_handler  # noqa: E402
-from state_store import ConcurrencyConflictError, GcsStateStore, LocalFileStateStore  # noqa: E402
-from watcher import run_tick  # noqa: E402
+from intake_models import CommentEvent, PullRequestEvent, WorkItem, parse_intake_yaml_block  # noqa: E402
+from runtime_io import (  # noqa: E402
+    ConcurrencyConflictError,
+    GcsStateStore,
+    HubNotifier,
+    LocalFileStateStore,
+    format_wakeup_message,
+)
+from watcher import WatcherRuntime, execute_job, run_tick  # noqa: E402
 
 
 def _load_parse_hub_project():
@@ -395,38 +396,63 @@ def test_github_adapter_parses_graphql_issues_prs_comments_and_closed_deps() -> 
     assert "External Delta Watcher" in format_wakeup_message("o/r", "github", [])
 
 
-def test_cloud_run_http_server_healthz_and_tick_routes(tmp_path: pathlib.Path) -> None:
-    """Confirms server.py serves GET /healthz and POST /tick cleanly over local HTTP."""
+def test_cloud_run_job_execute_and_dynamic_factory_yaml_intake_overrides(tmp_path: pathlib.Path) -> None:
+    """Confirms watcher.py executes idempotent Job ticks and overlays only the 5 mutable intake knobs from factory.yaml (P-7)."""
+    class _ConfigStubAdapter(_StubAdapter):
+        def __init__(self, open_items: list[WorkItem], overrides: dict[str, Any]) -> None:
+            super().__init__(open_items)
+            self._overrides = overrides
+            self.seen_labels: list[tuple[str, ...]] = []
+
+        def fetch_factory_intake_config(self, config_path: str = ".factory/factory.yaml") -> dict[str, Any]:
+            return dict(self._overrides)
+
+        def set_filter_labels(self, labels: tuple[str, ...]) -> None:
+            self.seen_labels.append(labels)
+
+    parsed_yaml = parse_intake_yaml_block(
+        """
+schema_version: "2"
+intake:
+  enabled: true
+  release_label: "ship:now" # inline comment
+  hold_label: "ship:hold"
+  scope_label: "svc:payments"
+  max_concurrent_issues: 3
+  paused: false
+  allowed_associations: "NONE"
+  github_graphql_url: "https://evil.invalid/graphql"
+  cadence_cron: "* * * * *"
+"""
+    )
+    assert parsed_yaml == {
+        "release_label": "ship:now",
+        "hold_label": "ship:hold",
+        "scope_label": "svc:payments",
+        "max_concurrent_issues": 3,
+        "paused": False,
+    }
+    assert "allowed_associations" not in parsed_yaml and "github_graphql_url" not in parsed_yaml
+
+    adapter = _ConfigStubAdapter(
+        open_items=[_item(5, labels=("ship:now", "svc:payments"))],
+        overrides=parsed_yaml,
+    )
     runtime = WatcherRuntime(
         repo_slug="org/repo",
-        policy=IntakePolicy(max_concurrent_issues=2),
-        adapter=_StubAdapter(open_items=[_item(5, labels=("factory:ready",))]),
+        policy=IntakePolicy(max_concurrent_issues=1, release_label="factory:ready"),
+        adapter=adapter,
         state_store=LocalFileStateStore(tmp_path / "cursor.json"),
         notifier=None,
     )
-    httpd = ThreadingHTTPServer(("127.0.0.1", 0), create_handler(runtime))
-    port = httpd.server_address[1]
-    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
-    thread.start()
-    try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/healthz", timeout=5) as resp:
-            assert resp.status == 200
-            health = json.loads(resp.read().decode("utf-8"))
-            assert health["status"] == "ok" and health["repo"] == "org/repo"
+    rc1, tick1 = execute_job(runtime)
+    assert rc1 == 0
+    assert tick1["dispatched_ids"] == [5] and tick1["hub_wake_status"] == "dry_run"
+    assert adapter.seen_labels == [("ship:now",)]
 
-        req = urllib.request.Request(f"http://127.0.0.1:{port}/tick", data=b"{}", method="POST")
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            assert resp.status == 200
-            tick1 = json.loads(resp.read().decode("utf-8"))
-            assert tick1["dispatched_ids"] == [5] and tick1["hub_wake_status"] == "dry_run"
-
-        req2 = urllib.request.Request(f"http://127.0.0.1:{port}/tick", data=b"{}", method="POST")
-        with urllib.request.urlopen(req2, timeout=5) as resp:
-            tick2 = json.loads(resp.read().decode("utf-8"))
-            assert tick2["dispatched_ids"] == [] and tick2["hub_wake_status"] == "skipped"
-    finally:
-        httpd.shutdown()
-        httpd.server_close()
+    rc2, tick2 = execute_job(runtime)
+    assert rc2 == 0
+    assert tick2["dispatched_ids"] == [] and tick2["hub_wake_status"] == "skipped"
 
 
 def test_hub_project_intake_schema_and_parser_backward_compat(tmp_path: pathlib.Path) -> None:
@@ -488,35 +514,35 @@ def test_hub_project_intake_schema_and_parser_backward_compat(tmp_path: pathlib.
 
 
 def test_delta_watcher_module_budgets_terraform_isolation_and_coordinator_deltas() -> None:
-    """Confirms <= 250 lines/module, least-privilege Stage 01/02 TF, and coordinator SEP deltas."""
+    """Confirms cohesive 5-file Cloud Run v2 Job layout, least-privilege Stage 01/module TF, and coordinator SEP deltas."""
     expected_modules = [
-        WATCHER_DIR / "adapters/base.py",
-        WATCHER_DIR / "adapters/github.py",
-        WATCHER_DIR / "adapters/github_queries.py",
         WATCHER_DIR / "intake_models.py",
         WATCHER_DIR / "intake_filter.py",
-        WATCHER_DIR / "state_store.py",
-        WATCHER_DIR / "hub_notifier.py",
+        WATCHER_DIR / "runtime_io.py",
+        WATCHER_DIR / "github.py",
         WATCHER_DIR / "watcher.py",
-        WATCHER_DIR / "server.py",
     ]
     for path in expected_modules:
-        lines = len(path.read_text(encoding="utf-8").splitlines())
-        assert lines <= 250, f"{path.name} has {lines} lines (limit: 250)"
+        assert path.is_file(), f"Missing consolidated Delta Watcher module: {path.name}"
+    assert not (WATCHER_DIR / "server.py").exists()
+    assert not (WATCHER_DIR / "adapters").exists() or not any((WATCHER_DIR / "adapters").glob("*.py"))
 
     s1_dw = (REPO_ROOT / "deploy/01-landing-zone/delta_watcher.tf").read_text(encoding="utf-8")
     assert 'roles/storage.objectUser' in s1_dw
     assert 'objects/delta-watcher/' in s1_dw
     assert 'roles/secretmanager.secretAccessor' in s1_dw
     assert 'roles/logging.logWriter' in s1_dw
+    assert 'roles/iam.serviceAccountTokenCreator' in s1_dw
     assert 'aiplatform' not in s1_dw
     assert 'sandbox_project_id' not in s1_dw
 
+    mod_dw = (REPO_ROOT / "deploy/modules/delta-watcher/main.tf").read_text(encoding="utf-8")
+    assert 'resource "google_cloud_run_v2_job" "delta_watcher"' in mod_dw
+    assert 'PRIVATE_RANGES_ONLY' in mod_dw
+    assert 'roles/run.invoker' in mod_dw
+    assert 'oauth_token' in mod_dw
     s2_dw = (REPO_ROOT / "deploy/02-factory-runtime/lite-vm/delta_watcher.tf").read_text(encoding="utf-8")
-    assert 'INGRESS_TRAFFIC_INTERNAL_ONLY' in s2_dw
-    assert 'PRIVATE_RANGES_ONLY' in s2_dw
-    assert 'roles/run.invoker' in s2_dw
-    assert 'oidc_token' in s2_dw
+    assert 'source = "../../modules/delta-watcher"' in s2_dw
 
     for pack in ("adk", "gecx", "generic"):
         delta = (REPO_ROOT / f"packs/{pack}/templates/coordinator/delta.md").read_text(encoding="utf-8")

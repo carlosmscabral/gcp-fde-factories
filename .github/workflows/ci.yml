@@ -72,7 +72,7 @@ jobs:
       - name: Format-check, validate, and test Terraform stages
         run: |
           terraform fmt -check -recursive -diff deploy/
-          for dir in deploy/01-landing-zone deploy/02-factory-runtime/lite-vm; do
+          for dir in deploy/01-landing-zone deploy/02-factory-runtime/lite-vm deploy/modules/delta-watcher; do
             terraform -chdir="$dir" init -backend=false -input=false
             terraform -chdir="$dir" validate
             terraform -chdir="$dir" test

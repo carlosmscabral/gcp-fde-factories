@@ -1,4 +1,4 @@
-"""Low-level GCP CLI/REST read-only probes shared by `doctor_gcp` and `doctor_delta`.
+"""Low-level GCP CLI/REST read-only probes shared by `doctor_gcp` and `doctor`.
 
 Provides bounded REST calls with 429/5xx retry, JSON landing-zone null-safe extraction,
 and role-scoped Stage 01 IAM/API inspection helpers.

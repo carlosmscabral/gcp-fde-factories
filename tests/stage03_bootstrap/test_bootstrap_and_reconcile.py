@@ -1309,7 +1309,7 @@ exit 0
     assert 'tester_base_img="${HARNESS_IMAGE_ANTIGRAVITY:-$base_img}"' in ci_sh
     assert 'tester_verify_json="$CFG_TESTER_VERIFY_BINS_JSON"' in ci_sh
     rec_sh = (REPO_ROOT / "deploy" / "03-hub-bootstrap" / "lib" / "hub_reconcile.sh").read_text(encoding="utf-8")
-    assert "gcloud run services update" in rec_sh
+    assert "gcloud run jobs update" in rec_sh
 
 
 @pytest.mark.regression("QW-3")

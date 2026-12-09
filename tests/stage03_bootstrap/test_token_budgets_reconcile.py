@@ -378,7 +378,7 @@ def test_reconcile_token_budgets_fail_closed_idempotent_412_and_declarative_clea
 @pytest.mark.regression("WK-008")
 def test_post_hub_doctor_warns_on_wk008_antigravity_deny_policy() -> None:
     """Locks WK-008 doctor warning when Antigravity runs under unmeasured_harness_policy=deny on Scion v0.4.0."""
-    from scripts.lib.doctor_hub_budgets import check_hub_token_budgets_readiness
+    from scripts.lib.doctor import check_hub_token_budgets_readiness
 
     def _run_ok(_cmd: list[str]) -> tuple[int, str, str]:
         return 0, json.dumps([

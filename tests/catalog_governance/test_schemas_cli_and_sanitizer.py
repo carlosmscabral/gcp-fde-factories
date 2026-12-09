@@ -370,7 +370,7 @@ def test_b12_sibling_secret_readers_reject_crlf_without_leaking_token(monkeypatc
     """Locks B-12: io_utils.read_secret and sibling readers reject embedded CR/LF without leaking token bytes."""
     import importlib.util
     from scripts.lib.io_utils import read_secret, redact_secrets
-    from scripts.lib import kaizen_sources, upstream_fetch
+    from scripts.lib import kaizen_sources, upstream_bump
 
     bad_secret = "tok-alpha-secret\nX-Injected: 1"
     assert read_secret("DEMO", raw="  clean-tok-1\n") == "clean-tok-1"
@@ -387,13 +387,13 @@ def test_b12_sibling_secret_readers_reject_crlf_without_leaking_token(monkeypatc
 
     monkeypatch.setenv("GITHUB_TOKEN", bad_secret)
     with pytest.raises(ValueError) as exc_up:
-        upstream_fetch._github_headers("https://api.github.com/repos/example/repo")
+        upstream_bump._github_headers("https://api.github.com/repos/example/repo")
     assert "tok-alpha-secret" not in str(exc_up.value)
 
-    # Standalone Delta Watcher hub_notifier check.
+    # Standalone Delta Watcher runtime_io check.
     dw_dir = str(REPO_ROOT / "scripts" / "delta-watcher")
     monkeypatch.syspath_prepend(dw_dir)
-    spec = importlib.util.spec_from_file_location("dw_hub_notifier_b12", REPO_ROOT / "scripts" / "delta-watcher" / "hub_notifier.py")
+    spec = importlib.util.spec_from_file_location("dw_runtime_io_b12", REPO_ROOT / "scripts" / "delta-watcher" / "runtime_io.py")
     assert spec and spec.loader
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)

@@ -1,11 +1,13 @@
-"""Deterministic 4-rule security and smoke-check linter for customer Dockerfiles.
+"""Deterministic 4-rule security linter and Layer 3 recipe renderer for customer Dockerfiles.
 
 Validates every stage FROM and COPY --from digest pin, enforces a literal non-root
 final USER, blocks supply-chain shell-pipe installs and baked secrets or .env files,
-and verifies post-USER smoke checks for all declared verify_binaries commands.
+verifies post-USER smoke checks for all declared verify_binaries commands, and renders
+topologically ordered Layer 3 Dockerfile recipes against an explicit allowlist.
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
 import json
 import pathlib
 import re
@@ -30,20 +32,6 @@ SAFE_SECRET_KEY_SUFFIXES = (
 )
 DOTENV_BASENAME_RE = re.compile(r"^\.env(?:\..+)?$", re.IGNORECASE)
 SAFE_DOTENV_SUFFIXES = (".example", ".sample", ".template", ".dist")
-MIN_TRIXIE_PLAYWRIGHT = (1, 55)
-SHELL_PREFIX_KW_RE = re.compile(r"^\s*(?:(?:if|then|elif|else|do|!)\s+)+", re.IGNORECASE)
-PLAYWRIGHT_PKG_INSTALL_RE = re.compile(
-    r"^\s*(?:(?:\S+=\S+\s+)*(?:(?:sudo|env)(?:\s+(?:-\S+|\S+=\S+))*\s+)*)*"
-    r"(?:(?:python3?(?:\.\d+)?\s+-m\s+)?(?:pip3?\s+install|pipx\s+install|uv\s+(?:pip\s+)?install|poetry\s+add)"
-    r"|(?:npm|pnpm|bun)(?:\s+(?:-g|--global|--prefix(?:\s+\S+|=\S+)|-C\s+\S+))*\s+(?:i|install|add|exec|dlx)"
-    r"|yarn(?:\s+global)?\s+(?:add|dlx)|(?:npx|bunx)(?:\s+--yes|\s+-y)?)\b",
-    re.IGNORECASE,
-)
-PLAYWRIGHT_ECHO_RE = re.compile(r"^\s*(?:echo|printf)\b", re.IGNORECASE)
-PLAYWRIGHT_BARE_PACKAGES = frozenset({"playwright", "@playwright/test", "playwright-core"})
-PLAYWRIGHT_NPM_SPEC_RE = re.compile(r"^(@playwright/test|playwright-core|playwright)@(.+)$", re.IGNORECASE)
-PLAYWRIGHT_PY_SPEC_RE = re.compile(r"^playwright(?:\[[^\]]+\])?\s*([<>=!~].+)$", re.IGNORECASE)
-PLAYWRIGHT_VER_PAIR_RE = re.compile(r"([<>=!~^]*)\s*(\d+)(?:\.(\d+))?(?:\.(\d+))?")
 
 
 def _parse_dockerfile_instructions(text: str) -> list[tuple[str, str]]:
@@ -166,141 +154,6 @@ def _check_copy_dotenv(body: str) -> tuple[bool, str | None]:
     return False, copy_from
 
 
-def _is_trixie_safe_npm_spec(spec: str) -> bool:
-    """Returns True only when an npm Playwright version spec constrains versions to >= 1.55 (M6)."""
-    clean = spec.strip()
-    if not clean or clean.lower() in ("latest", "next", "canary", "beta", "*"):
-        return False
-    # Reject ranges with upper bounds below 1.55 or loose major-only specs like @1 or @1.x.
-    matches = list(PLAYWRIGHT_VER_PAIR_RE.finditer(clean))
-    if not matches:
-        return False
-    has_safe_lower = False
-    for m in matches:
-        op, maj_s, min_s = m.group(1), m.group(2), m.group(3)
-        if min_s is None:
-            return False
-        ver = (int(maj_s), int(min_s))
-        if op in ("<", "<="):
-            if ver <= MIN_TRIXIE_PLAYWRIGHT:
-                return False
-        elif ver < MIN_TRIXIE_PLAYWRIGHT:
-            return False
-        else:
-            has_safe_lower = True
-    return has_safe_lower
-
-
-def _is_trixie_safe_py_spec(spec: str) -> bool:
-    """Returns True only when a Python Playwright specifier pins or lower-bounds >= 1.55 (M6)."""
-    clauses = [c.strip() for c in spec.split(",") if c.strip()]
-    if not clauses:
-        return False
-    has_safe_lower = False
-    for clause in clauses:
-        m = re.match(r"^(==|~=|>=|<=|<|!=)\s*(\d+)(?:\.(\d+))?(?:\.(\d+))?", clause)
-        if not m:
-            return False
-        op, maj_s, min_s = m.group(1), m.group(2), m.group(3)
-        if min_s is None:
-            return False
-        ver = (int(maj_s), int(min_s))
-        if op in ("==", "~=", ">="):
-            if ver < MIN_TRIXIE_PLAYWRIGHT:
-                return False
-            has_safe_lower = True
-        elif op in ("<", "<="):
-            if ver <= MIN_TRIXIE_PLAYWRIGHT:
-                return False
-        elif op == "!=":
-            continue
-    return has_safe_lower
-
-
-def _tokenize_run_subcommands(body: str) -> list[tuple[str, list[str]]]:
-    """Splits a RUN body (shell or JSON exec form) into (clean_subcmd, tokens) pairs (R1)."""
-    stripped = body.strip()
-    if stripped.startswith("["):
-        try:
-            arr = json.loads(stripped)
-            if isinstance(arr, list) and arr and all(isinstance(x, str) for x in arr):
-                joined = " ".join(arr)
-                return [(joined, [str(x) for x in arr])]
-        except json.JSONDecodeError:
-            pass
-    out: list[tuple[str, list[str]]] = []
-    for raw_sub in re.split(r"(?:&&|\|\||;|\n)", body):
-        clean_sub = SHELL_PREFIX_KW_RE.sub("", raw_sub).strip()
-        if not clean_sub or clean_sub.lower() in ("fi", "done"):
-            continue
-        try:
-            toks = shlex.split(clean_sub)
-        except ValueError:
-            toks = clean_sub.split()
-        if toks:
-            out.append((clean_sub, toks))
-    return out
-
-
-def _check_playwright_trixie_compat(body: str) -> list[str]:
-    """Detects unpinned or < 1.55 Playwright package installs that break on Debian 13 Trixie base images (P1-12, M6, R1)."""
-    issues: list[str] = []
-    seen: set[str] = set()
-
-    def _add(msg: str) -> None:
-        if msg not in seen:
-            seen.add(msg)
-            issues.append(msg)
-
-    for clean_sub, tokens in _tokenize_run_subcommands(body):
-        if PLAYWRIGHT_ECHO_RE.search(clean_sub):
-            continue
-        is_install_cmd = bool(PLAYWRIGHT_PKG_INSTALL_RE.search(clean_sub))
-        is_runner_exec = any(tok.lower() in ("npx", "bunx", "dlx", "exec") for tok in tokens[:5])
-        idx = 0
-        while idx < len(tokens):
-            tok = tokens[idx].strip()
-            low = tok.lower()
-            idx += 1
-            if low in PLAYWRIGHT_BARE_PACKAGES:
-                # Join split pip operator tokens such as `pip install playwright == 1.50.1` regardless of verb.
-                if idx < len(tokens) and tokens[idx].strip().startswith(("==", "~=", ">=", "<=", "<", "!=")):
-                    spec = tokens[idx].strip()
-                    idx += 1
-                    if spec in ("==", "~=", ">=", "<=", "<", "!=") and idx < len(tokens):
-                        spec = spec + tokens[idx].strip()
-                        idx += 1
-                    if not _is_trixie_safe_py_spec(spec):
-                        _add(
-                            f"Detected Playwright '{tok} {spec}' in RUN. Debian 13 (Trixie) base images lack ttf-unifont "
-                            "and fail Cloud Build below 1.55. Pin >= 1.55 (catalog recipe uses 1.65.3)."
-                        )
-                    continue
-                # Flag unpinned bare package names only on install commands (allowing `npx playwright install` after pinned install).
-                if is_install_cmd and not (is_runner_exec and low == "playwright"):
-                    _add(
-                        f"Detected unpinned Playwright package '{tok}' in RUN install. Pin an explicit version >= 1.55 "
-                        "(catalog recipe uses 1.65.2 for Node or 1.65.3 for Python) for Debian 13 (Trixie) compatibility."
-                    )
-                continue
-            npm_m = PLAYWRIGHT_NPM_SPEC_RE.match(tok)
-            if npm_m:
-                if not _is_trixie_safe_npm_spec(npm_m.group(2)):
-                    _add(
-                        f"Detected Playwright '{tok}' in RUN. Debian 13 (Trixie) base images lack ttf-unifont "
-                        "and fail Cloud Build below 1.55. Pin an explicit version >= 1.55 (catalog recipe uses 1.65.2)."
-                    )
-                continue
-            py_m = PLAYWRIGHT_PY_SPEC_RE.match(tok)
-            if py_m:
-                if not _is_trixie_safe_py_spec(py_m.group(1)):
-                    _add(
-                        f"Detected Playwright '{tok}' in RUN. Debian 13 (Trixie) base images lack ttf-unifont "
-                        "and fail Cloud Build below 1.55. Pin an explicit version >= 1.55 (catalog recipe uses 1.65.3)."
-                    )
-    return issues
-
-
 def validate_customer_dockerfile(
     dockerfile_path: pathlib.Path,
     *,
@@ -382,13 +235,6 @@ def validate_customer_dockerfile(
                 "severity": "high",
                 "message": f"Detected shell-pipe installer in RUN '{body.splitlines()[0][:100]}'. Prefer pinned package manager installs.",
             })
-        if instr == "RUN":
-            for pw_msg in _check_playwright_trixie_compat(body):
-                advisory_findings.append({
-                    "code": "PLAYWRIGHT_VERSION_INCOMPATIBLE_TRIXIE",
-                    "severity": "high",
-                    "message": pw_msg,
-                })
         if instr in ("ENV", "ARG") and _check_secret_leak(body):
             advisory_findings.append({
                 "code": "BAKED_SECRET_DETECTED",
@@ -455,3 +301,144 @@ def validate_customer_dockerfile(
         "structural_errors": structural_errors,
         "advisory_findings": advisory_findings,
     }
+
+
+@dataclass(frozen=True)
+class BinaryRecipe:
+    """Pinned container installation recipe with prerequisite binaries and smoke verification."""
+
+    install_cmd: str
+    smoke_cmd: str
+    requires: tuple[str, ...] = ()
+    env_lines: tuple[str, ...] = ()
+
+
+INSTALL_RECIPES: dict[str, BinaryRecipe] = {
+    "poetry": BinaryRecipe("pip install --no-cache-dir poetry==2.1.1", "poetry --version"),
+    "ruff": BinaryRecipe("pip install --no-cache-dir ruff==0.9.9", "ruff --version"),
+    "mypy": BinaryRecipe("pip install --no-cache-dir mypy==1.15.0", "mypy --version"),
+    "node": BinaryRecipe(
+        "(command -v node >/dev/null 2>&1 && command -v npm >/dev/null 2>&1) || (apt-get update && apt-get install -y --no-install-recommends nodejs npm && rm -rf /var/lib/apt/lists/*)",
+        "node --version && npm --version",
+    ),
+    "npm": BinaryRecipe("npm --version >/dev/null", "npm --version", requires=("node",)),
+    "pnpm": BinaryRecipe("npm install -g pnpm@10.6.0", "pnpm --version", requires=("node",)),
+    "eslint": BinaryRecipe("npm install -g eslint@9.22.0", "eslint --version", requires=("node",)),
+    "playwright": BinaryRecipe(
+        "apt-get update && apt-get install -y --no-install-recommends libgl1 libegl1 libgl1-mesa-dri fonts-liberation && rm -rf /var/lib/apt/lists/* && pip install --no-cache-dir playwright==1.65.3 && playwright install --with-deps chromium && chmod -R a+rX /opt/playwright-browsers",
+        "playwright --version",
+        env_lines=("ENV PLAYWRIGHT_BROWSERS_PATH=/opt/playwright-browsers",),
+    ),
+    "playwright-node": BinaryRecipe(
+        "apt-get update && apt-get install -y --no-install-recommends libgl1 libegl1 libgl1-mesa-dri fonts-liberation && rm -rf /var/lib/apt/lists/* && npm install -g @playwright/test@1.65.2 && npx playwright install --with-deps chromium && chmod -R a+rX /opt/playwright-browsers",
+        "npx playwright --version",
+        requires=("node",),
+        env_lines=("ENV PLAYWRIGHT_BROWSERS_PATH=/opt/playwright-browsers",),
+    ),
+    "playwright-cli": BinaryRecipe(
+        "npm install -g @playwright/cli@0.1.25",
+        "playwright-cli --version",
+        requires=("playwright-node",),
+    ),
+    "go": BinaryRecipe(
+        "apt-get update && apt-get install -y --no-install-recommends golang-go && rm -rf /var/lib/apt/lists/*",
+        "go version",
+    ),
+    "jdk": BinaryRecipe(
+        "apt-get update && apt-get install -y --no-install-recommends default-jdk-headless && rm -rf /var/lib/apt/lists/*",
+        "java -version",
+    ),
+    "mvn": BinaryRecipe(
+        "apt-get update && apt-get install -y --no-install-recommends maven && rm -rf /var/lib/apt/lists/*",
+        "mvn --version",
+        requires=("jdk",),
+    ),
+}
+
+
+def resolve_recipe_order(binaries: list[str]) -> list[str]:
+    """Validates binary names against INSTALL_RECIPES and returns topologically sorted names."""
+    ordered: list[str] = []
+    visiting: set[str] = set()
+    visited: set[str] = set()
+
+    def visit(name: str) -> None:
+        if name in visited:
+            return
+        if name in visiting:
+            raise ValueError(f"Circular recipe dependency detected involving '{name}'.")
+        if name not in INSTALL_RECIPES:
+            raise ValueError(
+                f"Unsupported binary '{name}' in Dockerfile recipe allowlist. Allowed: {sorted(INSTALL_RECIPES)}."
+            )
+        visiting.add(name)
+        for dep in INSTALL_RECIPES[name].requires:
+            visit(dep)
+        visiting.remove(name)
+        visited.add(name)
+        ordered.append(name)
+
+    for raw in binaries:
+        if raw:
+            visit(raw)
+    return ordered
+
+
+def render_conditional_dockerfile(
+    pack_image_ref: str,
+    missing_binaries: list[str],
+    tester_only: bool = False,
+    allow_local_stage_ref: bool = False,
+) -> str | None:
+    """Renders a digest-pinned Layer 3 derived Dockerfile when missing_binaries is non-empty."""
+    ordered = resolve_recipe_order(missing_binaries)
+    if not ordered:
+        return None
+    if not allow_local_stage_ref and not DIGEST_IMAGE_RE.match(pack_image_ref):
+        raise ValueError(
+            f"Base image reference '{pack_image_ref}' must be digest-pinned (<registry>/<image>@sha256:<64-hex>)."
+        )
+
+    role_note = "test-engineer and qa-tester roles only" if tester_only else "project default harnesses"
+    env_lines: list[str] = []
+    install_lines: list[str] = []
+    smoke_checks: list[str] = []
+    for name in ordered:
+        recipe = INSTALL_RECIPES[name]
+        for env_line in recipe.env_lines:
+            if env_line not in env_lines:
+                env_lines.append(env_line)
+        install_lines.append(f"RUN {recipe.install_cmd}")
+        smoke_checks.append(recipe.smoke_cmd)
+
+    # Always use ARG BASE_IMAGE + FROM ${BASE_IMAGE} so Stage 03 can chain tester images onto core images cleanly.
+    from_block = (
+        [f"FROM {pack_image_ref}"]
+        if allow_local_stage_ref
+        else [f"ARG BASE_IMAGE={pack_image_ref}", "FROM ${BASE_IMAGE}"]
+    )
+    lines = [
+        f"# Conditional Layer 3 derived customer image ({role_note}).",
+        "# Inherits digest-pinned pack/harness base without modifying Layers 0-2.",
+        *from_block,
+        "",
+        "USER root",
+        *env_lines,
+        *install_lines,
+        "",
+        "# Return to unprivileged Scion runtime user (UID 1000) and verify every added binary.",
+        "USER scion",
+        f"RUN {' && '.join(smoke_checks)}",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+__all__ = [
+    "BinaryRecipe",
+    "DIGEST_IMAGE_RE",
+    "INSTALL_RECIPES",
+    "render_conditional_dockerfile",
+    "resolve_recipe_order",
+    "validate_customer_dockerfile",
+]

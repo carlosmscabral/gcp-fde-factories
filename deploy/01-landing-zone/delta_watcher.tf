@@ -91,7 +91,7 @@ resource "google_secret_manager_secret" "delta_watcher_tracker_token" {
   depends_on = [google_project_service.enabled]
 }
 
-# Materialize the Cloud Scheduler service agent and allow it to mint OIDC tokens directly for delta_watcher (Issue #41).
+# Materialize the Cloud Scheduler service agent and allow it to mint OAuth2 tokens directly for delta_watcher (Issue #41, P-7).
 # Prevents cold-start projects from stalling on Cloud Scheduler status.code = -1 after enabling cloudscheduler.googleapis.com.
 resource "google_project_service_identity" "delta_watcher_scheduler_agent" {
   provider = google-beta
@@ -107,8 +107,8 @@ resource "google_service_account_iam_member" "delta_watcher_scheduler_token_crea
   count = var.enable_delta_watcher ? 1 : 0
 
   service_account_id = google_service_account.delta_watcher[0].name
-  # Least privilege: Cloud Scheduler OIDC only needs getOpenIdToken (not signBlob or getAccessToken).
-  role   = "roles/iam.serviceAccountOpenIdTokenCreator"
+  # Cloud Run Jobs :run API authenticates via OAuth2 access tokens minted directly for delta_watcher by Cloud Scheduler (matches scheduled_janitor.tf).
+  role   = "roles/iam.serviceAccountTokenCreator"
   member = "serviceAccount:${google_project_service_identity.delta_watcher_scheduler_agent[0].email}"
 
   depends_on = [google_project_service_identity.delta_watcher_scheduler_agent]

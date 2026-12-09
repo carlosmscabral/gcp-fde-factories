@@ -240,7 +240,7 @@ Quando `dev-pix` chama a API do Vertex AI dentro do container:
 **Segregação completa das SAs no Stage 01 (`deploy/01-landing-zone`):**
 - **Inferência (`inference_project_id`):** `coordinator` (predict + `actAs` estrito nas SAs filhas) e `worker` (somente custom role `vertexInferencePredict` — recebe `403` até para criar ReasoningEngine!).
 - **Sandbox (`sandbox_project_id`, quando ativo):** `sandbox_builder` (única que constrói `Dockerfile.customer` no AR do Sandbox, isolando o Hub!), `sandbox_deployer` (escrita efêmera `[CI]`), `sandbox_evaluator` (execução read-only) e **`sandbox_janitor`** (**nunca registrada no Hub** — roda apenas via GitHub Actions WIF keyless em `if: always()` para varrer recursos `[CI]`).
-- **External Delta Watcher (`hub_project_id`, opcional):** Cloud Run + Cloud Scheduler (usando `roles/iam.serviceAccountOpenIdTokenCreator` mínimo) com a role customizada `delta-watcher-messenger` no Hub contendo apenas 2 permissões (`agent.message`, `agent.read`).
+- **External Delta Watcher (`hub_project_id`, opcional):** Cloud Run v2 Job portável (`deploy/modules/delta-watcher`, Lite VM + HA GKE) + Cloud Scheduler (usando `roles/iam.serviceAccountTokenCreator` sobre a SA `delta_watcher` para chamar `:run` via OAuth) com a role customizada `delta-watcher-messenger` no Hub contendo apenas 2 permissões (`agent.message`, `agent.read`).
 - **Acesso Web HTTPS & Automação Headless sob IAP (`enable_iap_proxy = true`, opcional):** expõe o Hub privado via Cloud Run Direct IAP (zero `allUsers`) e provisiona `<name_prefix>-hub-admin@` com **zero roles de projeto**, `roles/iap.httpsResourceAccessor` no proxy, `server.hub.admin_emails` no Hub e `roles/iam.serviceAccountUser` restrito às SAs atribuíveis (`hub_admin_act_as`), permitindo rodar Stage 03 e `fde-factory doctor` sem túnel SSH via `--auth-mode iap-sa` ([PLATFORM_HUB_SETUP.md](PLATFORM_HUB_SETUP.md), [CUSTOMER_LANDING_ZONE_REQUIREMENTS.md](CUSTOMER_LANDING_ZONE_REQUIREMENTS.md#52-acesso-privado-ao-hub-iap-ssh--cloud-run-iap-proxy-opcional)).
 - **Barreira absoluta (`INV-03`, `INV-04`):** ambientes **`DEV`, `HML` e `PRD` nunca entram no Hub**. Promoções acontecem somente no pipeline de CI/CD após PR aprovado por humano e **Verdict Gate** validando que o `.factory/verdicts/pr-N.json` corresponde ao `commit_sha` exato do PR.
 
@@ -444,13 +444,12 @@ Abaixo está uma **noite completa de operação real** do `kaizen-analyst` no no
 #### Passo 1 — `00:00 BRT`: Disparo, Quiet-Wake (`--exit-if-idle`) e Coleta 0-Token (`kaizen_collect.py`)
 1. O schedule **`daily-kaizen`** (`0 0 * * * America/Sao_Paulo`, desabilitável via `kaizen.enabled: false` e reconciliado automaticamente em upgrades Dia 2) acorda `@sw-coordinator` (`--wake`).
 2. Antes de criar o agente analista, `@sw-coordinator` executa `git fetch --quiet origin` (somente leitura) e roda `/opt/gcp-fde/kaizen_collect.py --repo . --standing-ref origin/HEAD --history-dir "$HOME/.local/state/gcp-fde/kaizen/sw-coordinator/snapshots" --out /scion-volumes/scratchpad/kaizen-snapshot.json --exit-if-idle` (0 tokens). O coletor compara `activity_delta` contra o snapshot anterior validado por schema no diretório privado do Coordinator (isolado de outros workers, de fábricas irmãs de monorepo e do worktree Git, excluindo auto-chamadas do Coordinator/analista e sem depender de `summable_tokens > 0` sob `WK-008`): se não houver atividade nova nem transição para alerta urgente, sai com código **`3` (`KAIZEN IDLE`)** sem gravar histórico e `@sw-coordinator` encerra sem subir o `kaizen-analyst`.
-3. Havendo atividade nova (`exit 0`), `@sw-coordinator` cria o agente efêmero `kaizen-2026-12-01` com **`-t sw-kaizen-analyst --role baseline`** (usando SA `factory-worker`). Em **`--role baseline`**, o analista **não tem permissão para criar agentes, alterar templates/skills no Hub nem fazer merge** — qualquer tentativa retorna `HTTP 403`.
-4. O analista lê `/scion-volumes/scratchpad/kaizen-snapshot.json` gerado pelo Coordinator (ou, em execução avulsa, roda o coletor com `--no-history`) e registra o tamanho da amostra (`activity_delta.sample_size_prs`, janela recente de até 25 PRs do GitHub) no topo do relatório:
+3. Havendo atividade nova (`exit 0`), `@sw-coordinator` atualiza de forma idempotente os comentários de custo estimado nos PRs atribuídos (`python3 /opt/gcp-fde/pr_unit_economics.py --snapshot /scion-volumes/scratchpad/kaizen-snapshot.json --repo . --post-pr-comments || true`, reutilizando o snapshot recém-coletado a 0 tokens) e cria o agente efêmero `kaizen-2026-12-01` com **`-t sw-kaizen-analyst --role baseline`** (usando SA `factory-worker`). Em **`--role baseline`**, o analista **não tem permissão para criar agentes, alterar templates/skills no Hub nem fazer merge** — qualquer tentativa retorna `HTTP 403`.
+4. O analista lê `/scion-volumes/scratchpad/kaizen-snapshot.json` gerado pelo Coordinator (ou, em execução avulsa, roda o coletor com `--no-history`; o manifesto `/opt/gcp-fde/*-toolchain-manifest.json` é detectado automaticamente) e registra o tamanho da amostra (`activity_delta.sample_size_prs`, janela recente de até 25 PRs do GitHub) no topo do relatório:
    ```bash
    python3 /opt/gcp-fde/kaizen_collect.py \
      --repo . \
      --standing-ref origin/HEAD \
-     --toolchain-manifest /opt/gcp-fde/generic-toolchain-manifest.json \
      --no-history \
      --out /scion-volumes/scratchpad/kaizen-snapshot.json
    ```
@@ -505,15 +504,15 @@ Tanto o `kaizen_collect.py` quanto o CLI enxuto `/opt/gcp-fde/pr_unit_economics.
 3. **GitHub PRs (abertos e mergeados)** via `closingIssuesReferences` (de `Closes #42`), contando `review_rounds = max(reviews_github, agentes_de_review)` para refletir corretamente revisões cegas via comentário PAT.
 
 ```bash
-# Gera resumo básico por PR em Markdown (<!-- scion-factory -->):
+# Publica ou atualiza de forma idempotente comentários de custo por PR a partir do snapshot diário:
 python3 /opt/gcp-fde/pr_unit_economics.py \
-  --repo . --since auto --pr-number 17 \
-  --out-md /tmp/pr-17-economics.md
+  --snapshot /scion-volumes/scratchpad/kaizen-snapshot.json \
+  --repo . --post-pr-comments
 ```
 
 - **Honestidade de Medição (`null` preservado):** se o harness operar em modo `calls_only` (como observado ao vivo em `agy 1.5.20` no `Q-02`, quando o tailer SQLite detecta drift de schema) ou usar um modelo fora da tabela pública GA (`core-gcp-fde/data/model-pricing.yaml`), o coletor **nunca inventa `0` tokens nem `$0.00`** — preserva `null` em tokens/USD enquanto continua reportando `model_calls`, `phase_calls` e `rework_call_ratio`.
 - **Aviso Obrigatório de Preço:** todo valor em USD calculado por `core-gcp-fde/data/model-pricing.yaml` carrega `pricing_basis: "public_list_estimate_not_invoice"` — trata-se exclusivamente de estimativa baseada em **preço público de lista do Vertex AI**, nunca da fatura real ou de acordos comerciais do cliente no Cloud Billing.
-- **Zero Loop de Eco (`INV-19`):** o comentário Markdown gerado por `pr_unit_economics.py` sempre abre com `<!-- scion-factory -->` para que o Delta Watcher ignore o próprio comentário.
+- **Zero Loop de Eco e Idempotência (`INV-19`):** o comentário Markdown gerado por `pr_unit_economics.py` abre com `<!-- scion-factory -->` e `<!-- scion-factory-cost -->`, permitindo ao Delta Watcher ignorar o próprio comentário e ao ciclo diário atualizar o comentário existente no PR sem duplicatas.
 - **Git como System of Record (e estado runtime privado do Coordinator):** propostas aprovadas em PRs e comentários de custo por PR permanecem versionados no Git (`.factory/kaizen/` e comentários do PR), enquanto snapshots diários e `proposals.state.json` ficam no diretório privado `$HOME/.local/state/gcp-fde/kaizen/<coordinator>/` do container do Coordinator — evitando conflitos de `git pull`, colisões entre fábricas irmãs de monorepo e adulteração por workers no scratchpad compartilhado. Agregação longitudinal multi-fábrica em BigQuery permanece no roadmap futuro ([ADR-026 §Roadmap BigQuery](adr/ADR-026-native-scion-token-budgets-and-estimated-finops.md#deferred-roadmap-bigquery-analytical-plane-adr-024)).
 
 #### Passo 2 — Checagem Closed-Loop Primeiro (`kaizen_verifier.py`, Anti-Reward-Hacking e Standing Invariants)

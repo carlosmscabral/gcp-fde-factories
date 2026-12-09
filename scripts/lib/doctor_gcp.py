@@ -7,7 +7,6 @@ from __future__ import annotations
 
 from typing import Any
 
-from scripts.lib.doctor_claude import probe_vertex_claude_readiness
 from scripts.lib.doctor_probes import (
     HttpGetFn,
     HttpPostFn,
@@ -28,7 +27,107 @@ from scripts.lib.gcp_org_policies import (
     evaluate_effective_org_policy,
     filter_applicable_org_policies,
 )
+from scripts.lib.model_family import claude_enablement_guidance, resolve_claude_review_model
 from scripts.lib.prereqs_tfvars import validate_project_id
+
+_ZERO_TOKEN_CLAUDE_PAYLOAD: dict[str, Any] = {
+    "anthropic_version": "vertex-2023-10-16",
+    "max_tokens": 0,
+    "messages": [],
+}
+
+
+def _vertex_anthropic_url(project_id: str, region: str, model_id: str) -> str:
+    """Returns the Vertex AI `rawPredict` URL for `global` or a regional endpoint."""
+    loc = (region or "global").strip() or "global"
+    host = "aiplatform.googleapis.com" if loc == "global" else f"{loc}-aiplatform.googleapis.com"
+    return f"https://{host}/v1/projects/{project_id}/locations/{loc}/publishers/anthropic/models/{model_id}:rawPredict"
+
+
+def _is_anthropic_validator_reply(body: dict[str, Any]) -> bool:
+    """Returns True when the response came from Anthropic's serving validator (model enabled)."""
+    if str(body.get("error_type") or "") == "invalid_request_error":
+        return True
+    if str(body.get("request_id") or "").startswith("req_vrtx_"):
+        return True
+    if body.get("type") != "error":
+        return False
+    inner = body.get("error")
+    return isinstance(inner, dict) and str(inner.get("type") or "") == "invalid_request_error"
+
+
+def _extract_error_message(body: dict[str, Any]) -> str:
+    """Extracts a compact error summary from GCP or Anthropic JSON error envelopes."""
+    err = body.get("error")
+    if isinstance(err, dict):
+        msg = str(err.get("message") or err.get("status") or "")
+        return msg[:220]
+    if isinstance(err, str):
+        return err[:220]
+    return str(body.get("status") or "")[:220]
+
+
+def probe_vertex_claude_readiness(
+    inference_project: str,
+    token: str,
+    *,
+    claude_region: str = "global",
+    required: bool = False,
+    check_name: str = "claude_model_garden",
+    model_id: str = "",
+    http_post_fn: HttpPostFn = default_http_post,
+) -> dict[str, Any]:
+    """Probes Claude availability on Vertex AI Model Garden at zero token cost ($0, ADR-025)."""
+    proj = inference_project.strip()
+    region = (claude_region or "global").strip() or "global"
+    target_model = model_id.strip() or resolve_claude_review_model()
+    guide = claude_enablement_guidance(proj, region=region)
+    fail_status = "fail" if required else "warn"
+
+    if not token:
+        return make_check(
+            check_name,
+            "warn",
+            f"Skipped live Vertex AI Claude probe on {proj} (no access token). Enable Claude at {guide['console_url']} for cross-vendor review, or use 1P Gemini cross-model.",
+        )
+
+    url = _vertex_anthropic_url(proj, region, target_model)
+    headers = {"Authorization": f"Bearer {token}", "x-goog-user-project": proj}
+    code, body = http_post_fn(url, headers, _ZERO_TOKEN_CLAUDE_PAYLOAD)
+
+    if code == 200 or (code == 400 and _is_anthropic_validator_reply(body)):
+        return make_check(
+            check_name,
+            "pass",
+            f"Anthropic Claude ({target_model}) is enabled and reachable on {proj} ({region}) at zero token cost (cross-vendor ready).",
+        )
+
+    reason = _extract_error_message(body)
+    if code == 404:
+        return make_check(
+            check_name,
+            fail_status,
+            f"Anthropic Claude ({target_model}) is not enabled on {proj} ({region}) (HTTP 404: {reason}). "
+            f"Enable it in Vertex AI Model Garden ({guide['console_url']}), verify Org Policies, and re-run doctor; "
+            f"{guide['gemini_only_fallback']}",
+        )
+
+    if code in (400, 403):
+        return make_check(
+            check_name,
+            fail_status,
+            f"Anthropic Claude ({target_model}) was blocked on {proj} ({region}) (HTTP {code}: {reason}). "
+            f"Check caller IAM (`aiplatform.endpoints.predict`) and Org Policies `constraints/vertexai.allowedModels` + "
+            f"`constraints/vertexai.allowedPartnerModelFeatures`, then enable Claude at {guide['console_url']}. "
+            f"{guide['gemini_only_fallback']}",
+        )
+
+    return make_check(
+        check_name,
+        "warn",
+        f"Could not verify Anthropic Claude ({target_model}) on {proj} ({region}) (HTTP {code}: {reason}). "
+        f"Enable Claude at {guide['console_url']} for cross-vendor review, or use 1P Gemini cross-model.",
+    )
 
 
 def _dedupe_projects(hub: str, inf: str, sbx: str) -> dict[str, list[str]]:
@@ -180,4 +279,16 @@ def check_post_hub_readiness(
     return checks
 
 
-__all__ = ["ENTERPRISE_ORG_POLICIES", "HttpGetFn", "HttpPostFn", "RunFn", "check_post_hub_readiness", "check_pre_hub_readiness", "lz_bool", "lz_obj", "lz_val", "make_check"]
+__all__ = [
+    "ENTERPRISE_ORG_POLICIES",
+    "HttpGetFn",
+    "HttpPostFn",
+    "RunFn",
+    "check_post_hub_readiness",
+    "check_pre_hub_readiness",
+    "lz_bool",
+    "lz_obj",
+    "lz_val",
+    "make_check",
+    "probe_vertex_claude_readiness",
+]

@@ -19,7 +19,7 @@ Enterprise organizations also enforce `constraints/iam.disableCrossProjectServic
    - Forbid `*`, `contactcenterinsights.*`, `ces.conversations.*`, and `discoveryengine.userStores.listUserLicenses` across every custom role and Hub RBAC role.
 2. **Isolate duties across dedicated Split Service Accounts (`12` max in Stage 01):**
    - Separate `scion_hub`, optional `iap_proxy`, zero-project-role `hub_admin` (for headless Cloud Run IAP `signJwt` Stage 03 and `doctor` automation under `--auth-mode iap-sa`, holding zero project IAM roles, zero self-signing bindings, resource-scoped `roles/iam.serviceAccountUser` strictly on `assignable_sa_map` so Scion Policy Troubleshooter authorizes headless `scion start`, and never granted to `scion_hub` or `coordinator`, tracked as an upstream CLI gap in `WORKAROUNDS.yaml` `WK-009`), `coordinator`, `worker`, `sandbox_deployer`, `sandbox_evaluator`, `sandbox_janitor`, `release_builder`, `sandbox_builder`, `adk_runtime`, and `delta_watcher`.
-   - Consolidate Cloud Scheduler invocation directly onto the owning runtime SA (`delta_watcher` via `roles/iam.serviceAccountOpenIdTokenCreator` and `sandbox_janitor` via Sandbox Cloud Scheduler `roles/iam.serviceAccountTokenCreator`) with resource-scoped `roles/run.invoker` on the single target Cloud Run Service or Job.
+   - Consolidate Cloud Scheduler invocation directly onto the owning runtime SA (`delta_watcher` and `sandbox_janitor` via Cloud Scheduler `roles/iam.serviceAccountTokenCreator` for OAuth Cloud Run v2 Job `:run`) with resource-scoped `roles/run.invoker` on the single target Cloud Run v2 Job.
    - Provision `adk_runtime` inside `sandbox_project_id` so Cloud Run and Agent Engine runtime attachment stays compliant with `constraints/iam.disableCrossProjectServiceAccountUsage`.
    - Route cross-project Vertex AI quota explicitly through `GOOGLE_CLOUD_QUOTA_PROJECT=<inference_project_id>` (`roles/serviceusage.serviceUsageConsumer`).
    - Never grant `scion_hub` `roles/iam.serviceAccountTokenCreator` or GKE `roles/iam.workloadIdentityUser` on `sandbox_janitor`, and never register `sandbox_janitor` or `DEV`/`HML`/`PRD` identities on the Hub.
@@ -29,7 +29,7 @@ Enterprise organizations also enforce `constraints/iam.disableCrossProjectServic
    - Materialize service agents (`ces`, `run`, `aiplatform`) via `google_project_service_identity` before binding IAM.
 4. **Bind official predefined observability roles and enforce Zero-Silent-403 audits (`INV-18`):**
    - Bind official predefined observability roles (`roles/cloudtrace.agent`, `roles/logging.logWriter`, `roles/monitoring.metricWriter`, and `roles/browser` on `adk_runtime`, plus `roles/logging.viewer` on `sandbox_deployer`).
-   - Run `scripts/audit-silent-403.py` (`scripts/lib/silent_403.py`) across Hub, Inference, and Sandbox Cloud Logging streams during live qualification. Count gRPC status code `7` denials even when text omits `PERMISSION_DENIED`, report intentional `--probe-principal` checks separately, and separate GKE bootstrap platform denials (`kubelet-nodepool-bootstrap`, `kube-system`, `gmp-system`) from workload namespace denials.
+   - Run `scripts/audit-silent-403.py` across Hub, Inference, and Sandbox Cloud Logging streams during live qualification. Count gRPC status code `7` denials even when text omits `PERMISSION_DENIED`, report intentional `--probe-principal` checks separately, and separate GKE bootstrap platform denials (`kubelet-nodepool-bootstrap`, `kube-system`, `gmp-system`) from workload namespace denials.
 
 ## Consequences
 
@@ -49,6 +49,5 @@ Enterprise organizations also enforce `constraints/iam.disableCrossProjectServic
 - `deploy/01-landing-zone/finops.tf`
 - `deploy/03-hub-bootstrap/bootstrap-hub-project.sh`
 - `scripts/audit-silent-403.py`
-- `scripts/lib/silent_403.py`
 - `tests/stage01_terraform/test_iam_and_boundaries.py`
 - `tests/pack_runtimes/test_verdict_and_janitors.py`

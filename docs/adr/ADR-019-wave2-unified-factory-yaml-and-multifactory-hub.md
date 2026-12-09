@@ -47,7 +47,6 @@ Hosting multiple repositories or monorepo subprojects on one shared Scion Hub al
 - `scripts/lib/onboard_validator.py`
 - `scripts/lib/onboard_emitter.py`
 - `scripts/lib/dockerfile_linter.py`
-- `scripts/lib/dockerfile_recipes.py`
 - `deploy/03-hub-bootstrap/bootstrap-hub-project.sh`
 - `deploy/03-hub-bootstrap/parse_hub_project.py`
 - `tests/onboarding/test_factory_yaml_and_grill.py`

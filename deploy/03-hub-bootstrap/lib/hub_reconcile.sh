@@ -33,7 +33,7 @@ print_delta_watcher_alignment() {
       dw_pfx="${LZ_NAME_PREFIX:-<NAME_PREFIX>}"
     fi
     echo "  # Quick Day-0 env sync (avoids waiting for a full Stage 02 terraform apply):"
-    echo "  # gcloud run services update ${dw_pfx}-delta-watcher --project=${dw_proj} --region=${dw_reg} --update-env-vars=SCION_HUB_PROJECT_ID=${proj_id},DELTA_WATCHER_COORDINATOR_AGENT=${CFG_KZ_COORD}"
+    echo "  # gcloud run jobs update ${dw_pfx}-delta-watcher --project=${dw_proj} --region=${dw_reg} --update-env-vars=SCION_HUB_PROJECT_ID=${proj_id},DELTA_WATCHER_COORDINATOR_AGENT=${CFG_KZ_COORD}"
   fi
 }
 
@@ -283,7 +283,7 @@ ensure_kaizen_schedule() {
   fi
   local sched_json existing_match stale_ids kz_sa_hint="worker SA" kz_msg=""
   # Keep runtime history and durable state inside the Coordinator's private $HOME scoped by coordinator slug (N1, N4).
-  kz_msg="Run daily closed-loop Kaizen cycle: run git fetch --quiet origin (read-only) then python3 /opt/gcp-fde/kaizen_collect.py --repo . --standing-ref origin/HEAD --history-dir \"\$HOME/.local/state/gcp-fde/kaizen/${kz_coord}/snapshots\" --out /scion-volumes/scratchpad/kaizen-snapshot.json --exit-if-idle. If exit code is 3 (KAIZEN IDLE), log the quiet skip and stop without spawning ${pack_prefix}-kaizen-analyst. Otherwise spawn ${pack_prefix}-kaizen-analyst (--role baseline, ${kz_sa_hint}), publish report and Artifact, then retire it."
+  kz_msg="Run daily closed-loop Kaizen cycle: run git fetch --quiet origin (read-only) then python3 /opt/gcp-fde/kaizen_collect.py --repo . --standing-ref origin/HEAD --history-dir \"\$HOME/.local/state/gcp-fde/kaizen/${kz_coord}/snapshots\" --out /scion-volumes/scratchpad/kaizen-snapshot.json --exit-if-idle. If exit code is 3 (KAIZEN IDLE), log the quiet skip and stop without spawning ${pack_prefix}-kaizen-analyst. Otherwise run python3 /opt/gcp-fde/pr_unit_economics.py --snapshot /scion-volumes/scratchpad/kaizen-snapshot.json --repo . --post-pr-comments || true, then spawn ${pack_prefix}-kaizen-analyst (--role baseline, ${kz_sa_hint}), publish report and Artifact, then retire it."
   sched_json="$(scion --format json schedule list --show recurring "${PROJ_FLAGS[@]}" --hub "$HUB_URL")"
   # Reconcile idempotently matching schedule name, target coordinator agent, cron, tz, message body, AND active status (H3, HC15-F4, ISSUE-58, N2).
   existing_match="$(jq -r --arg sn "$sched_name" --arg coord "$kz_coord" --arg c "$kz_cron" --arg tz "$kz_tz" --arg msg "$kz_msg" "${jq_sched_helpers}"'(sched_items[] | select(.name == $sn and (sched_agent($coord) == $coord) and ((.cronExpr // $c) == $c) and ((.timeZone // $tz) == $tz) and (sched_message == $msg) and ((.status // "active") == "active")) | .id) // empty' <<< "$sched_json" 2>/dev/null | head -n 1 || true)"

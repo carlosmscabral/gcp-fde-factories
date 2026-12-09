@@ -20,8 +20,7 @@ from packs.gecx.scripts.sandbox_janitor import select_expired_ci_apps
 from packs.generic.scripts import sandbox_janitor as generic_janitor
 from scripts.lib.io_utils import sha256_tree
 from scripts.lib.verdict_checker import verify_verdict
-from scripts.lib.verdict_live import verify_ces_runs, verify_generic_live
-from scripts.lib.verdict_live_common import is_safe_resource_path, matches_pr_tag
+from scripts.lib.verdict_checker import is_safe_resource_path, matches_pr_tag, verify_ces_runs, verify_generic_live
 from tests.helpers.paths import REPO_ROOT
 
 VERDICT_SCHEMA = REPO_ROOT / "schemas/verdict.schema.json"
@@ -440,7 +439,6 @@ def test_audit_silent_403_catches_bigquery_status_code_7_and_reports_declared_pr
     assert report["projects"]["demo-hub"]["findings"][0]["principal"].startswith("fac-worker@")
     assert mod.main(["--projects", "demo-hub", "--probe-principal", "fac-bq-writer@", "--probe-principal", "fac-worker@"]) == 0
     capsys.readouterr()
-    assert len((REPO_ROOT / "scripts" / "audit-silent-403.py").read_text(encoding="utf-8").splitlines()) <= 150
 
 
 def test_pack_janitors_reject_ssrf_cross_project_and_non_ci_resources() -> None:

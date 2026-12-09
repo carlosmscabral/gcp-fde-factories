@@ -26,7 +26,7 @@ REPO_ROOT = SCRIPT_ROOT.parent.parent if (SCRIPT_ROOT.parent.parent / "scripts" 
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from scripts.lib.dockerfile_recipes import validate_customer_dockerfile
+from scripts.lib.dockerfile_linter import validate_customer_dockerfile
 from scripts.lib.io_utils import assert_read_path_inside_repo, load_yaml
 from scripts.lib.model_routing import describe_spawn_routing
 from scripts.lib.onboard_emitter import emit_layer3_overlay

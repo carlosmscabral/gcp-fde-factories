@@ -477,3 +477,58 @@ def test_release_kit_grants_extended_limits_only_to_coordinator(tmp_path: pathli
     assert "max_duration" not in dev_yaml
     assert "max_turns" not in dev_yaml
     assert "max_model_calls" not in dev_yaml
+
+
+@pytest.mark.regression("W2-M")
+def test_release_kit_lib_allowlist_covers_transitive_imports_and_excludes_maintainer_tools(tmp_path: pathlib.Path) -> None:
+    """Locks W2-M: RELEASE_KIT_LIB_ALLOWLIST includes every transitive runtime import and zero maintainer tools."""
+    import ast
+    from scripts.lib.release_kit import RELEASE_KIT_LIB_ALLOWLIST
+
+    def _lib_imports(py_path: pathlib.Path) -> set[str]:
+        tree = ast.parse(py_path.read_text(encoding="utf-8"))
+        found: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module and node.module.startswith("scripts.lib."):
+                found.add(f"{node.module.split('.')[2]}.py")
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name.startswith("scripts.lib."):
+                        found.add(f"{alias.name.split('.')[2]}.py")
+        return found
+
+    roots = [
+        *sorted((REPO_ROOT / "core-gcp-fde" / "scripts").glob("*.py")),
+        *sorted((REPO_ROOT / "deploy" / "03-hub-bootstrap").rglob("*.py")),
+        REPO_ROOT / "scripts" / "verify-verdict.py",
+        *sorted((REPO_ROOT / "packs").glob("*/scripts/*.py")),
+    ]
+    closure: set[str] = {"__init__.py", "iap_sa_auth.py"}
+    queue: list[str] = []
+    for root in roots:
+        for mod in sorted(_lib_imports(root)):
+            if mod not in closure:
+                closure.add(mod)
+                queue.append(mod)
+    while queue:
+        cur = queue.pop(0)
+        mod_path = REPO_ROOT / "scripts" / "lib" / cur
+        assert mod_path.is_file(), f"Missing runtime module imported by Release Kit: {cur}"
+        for dep in sorted(_lib_imports(mod_path)):
+            if dep not in closure:
+                closure.add(dep)
+                queue.append(dep)
+
+    allowset = set(RELEASE_KIT_LIB_ALLOWLIST)
+    missing = sorted(closure - allowset)
+    extra = sorted(allowset - closure)
+    assert missing == [], f"RELEASE_KIT_LIB_ALLOWLIST missing runtime modules: {missing}"
+    assert extra == [], f"RELEASE_KIT_LIB_ALLOWLIST contains unused modules: {extra}"
+
+    kit_dir = tmp_path / "generic-kit"
+    build_release_kit(REPO_ROOT, REPO_ROOT / "packs/generic", kit_dir)
+    shipped = {p.name for p in (kit_dir / "scripts" / "lib").glob("*.py")}
+    assert shipped == allowset
+    for forbidden in ("cli.py", "doctor.py", "doctor_gcp.py", "release_kit.py", "sanitizer.py", "upstream_bump.py"):
+        assert forbidden not in shipped
+
