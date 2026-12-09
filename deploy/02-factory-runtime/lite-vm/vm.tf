@@ -1,6 +1,11 @@
 # Hardened Shielded GCE VM running the Lite Single-VM Scion Hub on a non-default subnet.
 # Assigns no public external IP so all outbound traffic flows through Stage 01 Cloud NAT.
 
+# Trigger clean VM replacement whenever enable_iap_proxy changes so cloud-init rewrites layer-1 server.auth settings (B-11).
+resource "terraform_data" "iap_mode" {
+  input = var.enable_iap_proxy
+}
+
 resource "google_compute_instance" "scion_hub_vm" {
   project             = var.hub_project_id
   name                = "${var.name_prefix}-hub-vm"
@@ -62,6 +67,8 @@ resource "google_compute_instance" "scion_hub_vm" {
   }
 
   lifecycle {
+    replace_triggered_by = [terraform_data.iap_mode]
+
     precondition {
       condition     = startswith(var.zone, "${var.region}-")
       error_message = "var.zone must belong to var.region."

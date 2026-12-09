@@ -15,6 +15,7 @@ import urllib.parse
 import urllib.request
 from typing import Any, Callable
 
+from scripts.lib.io_utils import read_secret, redact_secrets
 from scripts.lib.kaizen_repo_sources import (
     ALLOWED_VERDICTS,
     RunCmdFn,
@@ -49,35 +50,34 @@ class _NoCrossHostRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def resolve_hub_auth_header() -> dict[str, str]:
-    """Selects canonical agent token file, bootstrap agent token, or user Bearer token."""
+    """Selects canonical agent token file, bootstrap agent token, or user Bearer token with Q05-F2 validation (B-12)."""
     token_file = os.environ.get("SCION_TOKEN_FILE") or str(pathlib.Path.home() / ".scion" / "scion-token")
     tpath = pathlib.Path(token_file)
-    if tpath.is_file():
-        tok = tpath.read_text(encoding="utf-8", errors="ignore").strip()
-        if tok:
-            return {"X-Scion-Agent-Token": tok}
-    agent_tok = os.environ.get("SCION_AUTH_TOKEN", "").strip()
+    tok = read_secret("SCION_TOKEN_FILE", file_path=tpath)
+    if tok:
+        return {"X-Scion-Agent-Token": tok}
+    agent_tok = read_secret("SCION_AUTH_TOKEN", env_var="SCION_AUTH_TOKEN")
     if agent_tok:
         return {"X-Scion-Agent-Token": agent_tok}
-    user_tok = os.environ.get("SCION_HUB_TOKEN", "").strip()
+    user_tok = read_secret("SCION_HUB_TOKEN", env_var="SCION_HUB_TOKEN")
     if user_tok:
         return {"Authorization": f"Bearer {user_tok}"}
     return {}
 
 
 def default_http_get(url: str, headers: dict[str, str]) -> tuple[int, dict[str, Any]]:
-    """Sends an authenticated HTTP GET without cross-host redirect forwarding."""
+    """Sends an authenticated HTTP GET without cross-host redirect forwarding or secret leaks (B-12)."""
     if not _is_safe_hub_url(url):
-        return 0, {"error": f"Blocked insecure non-loopback HTTP URL: {url}"}
+        return 0, {"error": f"Blocked insecure non-loopback HTTP URL: {redact_secrets(url)}"}
     req = urllib.request.Request(url, headers=headers)
     opener = urllib.request.build_opener(_NoCrossHostRedirect)
     try:
         with opener.open(req, timeout=20) as resp:
             decoded = json.loads(resp.read().decode("utf-8"))
             return resp.status, decoded if isinstance(decoded, dict) else {"data": decoded}
-    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError) as exc:
+    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, json.JSONDecodeError, ValueError, OSError) as exc:
         code = exc.code if isinstance(exc, urllib.error.HTTPError) else 0
-        return code, {"error": clean_token_str(exc, 180)}
+        return code, {"error": redact_secrets(clean_token_str(exc, 180))}
 
 
 def default_run_cmd(cmd: list[str], cwd: pathlib.Path | None = None) -> tuple[int, str, str]:

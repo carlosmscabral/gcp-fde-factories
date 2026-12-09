@@ -331,3 +331,68 @@ def test_utility_cli_scripts_execute_cleanly(tmp_path: pathlib.Path) -> None:
     )
     assert r3.returncode == 0, r3.stderr
     assert out_md.is_file() and "Q-2026-12-" in out_md.read_text(encoding="utf-8")
+
+
+@pytest.mark.regression("T3")
+def test_t3_lock_verifier_checks_vendored_skill_content_sha256(tmp_path: pathlib.Path) -> None:
+    """Locks T3: verify_skills_lock(verify_content=True) detects tampered vendored SKILL.md without budget_engine."""
+    from scripts.lib.lock_verifier import verify_skills_lock
+
+    assert verify_skills_lock(
+        REPO_ROOT / "skills.lock",
+        compat_path=REPO_ROOT / "compat.yaml",
+        repo_root=REPO_ROOT,
+        verify_content=True,
+    ) == []
+
+    # Tamper one vendored skill in a temp copy and verify lock_verifier catches the SHA-256 mismatch directly.
+    (tmp_path / "skills.lock").write_bytes((REPO_ROOT / "skills.lock").read_bytes())
+    target = tmp_path / "vendor" / "agent-team" / "skills" / "agent-state-continuity" / "SKILL.md"
+    target.parent.mkdir(parents=True)
+    target.write_text("# tampered\n", encoding="utf-8")
+    errs = verify_skills_lock(tmp_path / "skills.lock", repo_root=tmp_path, verify_content=True)
+    assert any("agent-state-continuity" in e and "SHA-256 mismatch" in e for e in errs)
+
+
+@pytest.mark.regression("B-12")
+def test_b12_sibling_secret_readers_reject_crlf_without_leaking_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Locks B-12: io_utils.read_secret and sibling readers reject embedded CR/LF without leaking token bytes."""
+    import importlib.util
+    from scripts.lib.io_utils import read_secret, redact_secrets
+    from scripts.lib import kaizen_sources, upstream_fetch
+
+    bad_secret = "tok-alpha-secret\nX-Injected: 1"
+    assert read_secret("DEMO", raw="  clean-tok-1\n") == "clean-tok-1"
+    with pytest.raises(ValueError) as exc_io:
+        read_secret("DEMO", raw=bad_secret)
+    assert "tok-alpha-secret" not in str(exc_io.value)
+
+    monkeypatch.setenv("SCION_HUB_TOKEN", bad_secret)
+    monkeypatch.setenv("SCION_TOKEN_FILE", "/nonexistent/token")
+    monkeypatch.delenv("SCION_AUTH_TOKEN", raising=False)
+    with pytest.raises(ValueError) as exc_kz:
+        kaizen_sources.resolve_hub_auth_header()
+    assert "tok-alpha-secret" not in str(exc_kz.value)
+
+    monkeypatch.setenv("GITHUB_TOKEN", bad_secret)
+    with pytest.raises(ValueError) as exc_up:
+        upstream_fetch._github_headers("https://api.github.com/repos/example/repo")
+    assert "tok-alpha-secret" not in str(exc_up.value)
+
+    # Standalone Delta Watcher hub_notifier check.
+    dw_dir = str(REPO_ROOT / "scripts" / "delta-watcher")
+    monkeypatch.syspath_prepend(dw_dir)
+    spec = importlib.util.spec_from_file_location("dw_hub_notifier_b12", REPO_ROOT / "scripts" / "delta-watcher" / "hub_notifier.py")
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    with pytest.raises(ValueError) as exc_dw:
+        mod._default_identity_token("aud")
+    assert "tok-alpha-secret" not in str(exc_dw.value)
+
+    # Redaction strips Bearer, loopback session URLs, and GitHub tokens without embedding literal token prefixes.
+    fake_gh_tok = "gh" + "p_demo_token_abc123"
+    red = redact_secrets(f"Bearer supersecret123 http://127.0.0.1:43210/0123456789abcdef0123/api {fake_gh_tok}")
+    assert "supersecret123" not in red
+    assert "0123456789abcdef0123" not in red
+    assert fake_gh_tok not in red

@@ -73,10 +73,11 @@ SignFn = Callable[[str, dict[str, object], str], str]
 
 
 def redact_auth_secrets(text: str) -> str:
-    """Redacts bearer tokens, compact JWTs, and Google OAuth access tokens from diagnostic text."""
+    """Redacts bearer tokens, compact JWTs, OAuth tokens, and loopback session paths (Q05-F2, B-12)."""
     out = re.sub(r"(?i)(Bearer\s+)[^\s\"']+", r"\1[REDACTED]", text or "")
     out = re.sub(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b", "[REDACTED_JWT]", out)
     out = re.sub(r"\b[y]a29\.[A-Za-z0-9._-]+\b", "[REDACTED_TOKEN]", out)
+    out = re.sub(r"(http://(?:127\.0\.0\.1|localhost):\d+)/[0-9a-fA-F]{16,}", r"\1/[REDACTED]", out)
     return out
 
 
@@ -408,7 +409,11 @@ class IAPLoopbackProxy:
                 if not raw_path.startswith("/"):
                     return None
                 candidate = raw_path[: len(expected_prefix)]
-                if not hmac.compare_digest(candidate, expected_prefix):
+                # Compare UTF-8 bytes so non-ASCII request paths fail closed instead of raising TypeError (D-8).
+                if not hmac.compare_digest(
+                    candidate.encode("utf-8", errors="surrogateescape"),
+                    expected_prefix.encode("ascii"),
+                ):
                     return None
                 rest = raw_path[len(expected_prefix) :]
                 if rest == "":
@@ -517,7 +522,14 @@ class IAPLoopbackProxy:
 
                     resp = conn.getresponse()
                     no_body_status = (100 <= resp.status < 200) or resp.status in (204, 304)
-                    resp_body = b"" if (self.command == "HEAD" or no_body_status) else resp.read()
+                    if self.command == "HEAD" or no_body_status:
+                        resp_body = b""
+                    else:
+                        # Cap upstream response reads to MAX_BODY_BYTES so a runaway Hub cannot exhaust memory (D-8).
+                        resp_body = resp.read(MAX_BODY_BYTES + 1)
+                        if len(resp_body) > MAX_BODY_BYTES:
+                            self._send_plain(502, f"Upstream response exceeded {MAX_BODY_BYTES} byte limit.")
+                            return
                     upstream_cl = resp.getheader("Content-Length")
                     resp_ct = (resp.getheader("Content-Type") or "").lower()
                     if (

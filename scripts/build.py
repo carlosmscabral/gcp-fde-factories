@@ -98,7 +98,14 @@ def run_check(pack_rel: str) -> int:
     if ge_manifest_path.exists():
         errors.extend(validate_against_schema(load_json(ge_manifest_path), schemas_dir / "ge-export.schema.json"))
 
-    errors.extend(verify_skills_lock(REPO_ROOT / "skills.lock", compat_path=root_compat_path))
+    errors.extend(
+        verify_skills_lock(
+            REPO_ROOT / "skills.lock",
+            compat_path=root_compat_path,
+            repo_root=REPO_ROOT,
+            verify_content=True,
+        )
+    )
     for scan_dir in (pack_dir, REPO_ROOT / "core-gcp-fde", REPO_ROOT / "deploy", REPO_ROOT / "scripts"):
         if scan_dir.is_dir():
             errors.extend(scan_for_floating_uris(scan_dir))

@@ -15,7 +15,8 @@ import pathlib
 import re
 from typing import Any
 
-from scripts.lib.io_utils import load_yaml, sha256_file
+from scripts.lib.io_utils import load_yaml
+from scripts.lib.lock_verifier import verify_vendored_skill_file
 
 NUMBERED_RULE_RE = re.compile(r"^\s*\d+\.\s+")
 
@@ -93,15 +94,8 @@ def check_context_budget(
             attached_skill_lines += lines
 
         if local_rel.startswith("vendor/"):
-            expected_sha = lock_sha_by_name.get(name)
-            if not expected_sha:
-                errors.append(f"Vendored skill '{name}' is missing an entry in skills.lock.")
-            else:
-                actual_sha = sha256_file(skill_md)
-                if actual_sha != expected_sha:
-                    errors.append(
-                        f"Vendored skill '{name}' SHA-256 mismatch: got {actual_sha}, expected {expected_sha}."
-                    )
+            # Delegate vendored content SHA-256 verification to lock_verifier (single supply-chain owner, T3).
+            errors.extend(verify_vendored_skill_file(skill_md, name, lock_sha_by_name.get(name, "")))
         elif lines > max_skill_lines:
             errors.append(f"Skill '{name}' has {lines} lines, exceeding max_lines_per_pack_skill ({max_skill_lines}).")
 

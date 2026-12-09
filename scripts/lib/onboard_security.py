@@ -12,6 +12,7 @@ import json
 import os
 import pathlib
 import re
+import subprocess
 from typing import Any
 
 HARNESS_SETTINGS_PATHS = (
@@ -150,6 +151,33 @@ def _inspect_package_json_scripts(repo: pathlib.Path) -> list[str]:
     return found
 
 
+def _inspect_tracked_venv_executables(repo: pathlib.Path) -> list[str]:
+    """Flags Git-tracked executables inside .venv/bin or venv/bin that could shadow host CLIs (B-10)."""
+    repo_root = repo.resolve()
+    found: list[str] = []
+    if (repo_root / ".git").exists():
+        proc = subprocess.run(
+            ["git", "ls-files", "--", ".venv/bin", "venv/bin"],
+            cwd=str(repo_root),
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        if proc.returncode == 0:
+            for rel in sorted(ln.strip() for ln in proc.stdout.splitlines() if ln.strip()):
+                p = repo_root / rel
+                if p.is_symlink() or (p.is_file() and os.access(p, os.X_OK)):
+                    found.append(rel)
+    for venv_dir in (".venv", "venv"):
+        d = repo_root / venv_dir
+        if d.is_symlink():
+            _, escaped = _resolve_in_repo(repo_root, d)
+            if escaped:
+                found.append(venv_dir)
+    return found
+
+
 def compute_hazard_digests(repo: pathlib.Path, hazards: list[str]) -> dict[str, str]:
     """Computes content-addressed path@sha256:<12hex> fingerprints so later edits invalidate stale approvals."""
     repo_root = repo.resolve()
@@ -200,6 +228,9 @@ def detect_hooks_and_ai_divergence(repo: pathlib.Path) -> tuple[list[str], list[
 
     # 4. Detect npm lifecycle scripts across root and workspace package.json files.
     hazards.extend(_inspect_package_json_scripts(repo))
+
+    # 4b. Detect Git-tracked executables inside .venv/bin or venv/bin (B-10 PATH hijack defense).
+    hazards.extend(_inspect_tracked_venv_executables(repo))
 
     # 5. Detect diverging AGENTS.md, CLAUDE.md, and GEMINI.md files (treating @AGENTS.md includes as parity).
     ai_present: dict[str, bytes] = {}

@@ -44,7 +44,7 @@ resolve_repo_base_branch() {
   local target_cfg_rel="${1:-}"
   local remote_head base_branch=""
   if [[ -n "$target_cfg_rel" && -f "$TARGET_REPO/$target_cfg_rel" ]]; then
-    base_branch="$(python3 -c 'import sys, yaml; d=yaml.safe_load(open(sys.argv[1])) or {}; print(((d.get("git_flow") or {}).get("base_branch")) or "")' "$TARGET_REPO/$target_cfg_rel" 2>/dev/null || true)"
+    base_branch="$("${FDE_PYTHON:-python3}" -c 'import sys, yaml; d=yaml.safe_load(open(sys.argv[1])) or {}; print(((d.get("git_flow") or {}).get("base_branch")) or "")' "$TARGET_REPO/$target_cfg_rel" 2>/dev/null || true)"
   fi
   if [[ -z "$base_branch" ]]; then
     remote_head="$(git -C "$TARGET_REPO" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null || true)"
@@ -120,7 +120,7 @@ _build_one_customer_dockerfile() {
   [[ -f "$df_abs" ]] || { echo "APPLY FAILED: Declared Dockerfile '${df_rel}' does not exist." >&2; return 1; }
 
   echo "=== CUSTOMER DOCKERFILE LINT (4-rule fail-closed): ${df_rel} ===" >&2
-  if ! python3 "$SCRIPT_DIR/parse_hub_project.py" \
+  if ! "${FDE_PYTHON:-python3}" "$SCRIPT_DIR/parse_hub_project.py" \
     --lint-dockerfile "$df_abs" \
     --verify-binaries-json "$verify_json" >&2; then
     return 1
@@ -159,7 +159,7 @@ _build_one_customer_dockerfile() {
   # Build a network-isolated verification Dockerfile (USER scion, C1) plus a metadata-only Scion PID 1
   # wrapper (.scion-runtime.Dockerfile) restoring USER root so sciontool init remaps SCION_HOST_UID/GID
   # on /workspace and /home/scion before dropping privileges to scion (HC15-F2, matches stage-release-kit.sh).
-  if ! python3 - "$tmp_cb/cloudbuild.yaml" "$tmp_ctx/.scion-verify.Dockerfile" "$tmp_ctx/.scion-runtime.Dockerfile" "$df_rel" "$base_img" "$target_tag" "$verify_json" <<'PYEOF'
+  if ! "${FDE_PYTHON:-python3}" - "$tmp_cb/cloudbuild.yaml" "$tmp_ctx/.scion-verify.Dockerfile" "$tmp_ctx/.scion-runtime.Dockerfile" "$df_rel" "$base_img" "$target_tag" "$verify_json" <<'PYEOF'
 import json, pathlib, re, shlex, sys, yaml
 
 cb_path, verify_df_path, runtime_df_path, df_rel, base_img, target_tag, verify_raw = sys.argv[1:8]
@@ -299,8 +299,8 @@ check_customer_image_prereqs() {
 
   verify_json="$(jq -c '.toolchain.verify_binaries // []' <<< "$repo_cfg")"
   tester_verify_json="$(jq -c '.toolchain.tester_verify_binaries // []' <<< "$repo_cfg")"
-  [[ -n "$df_rel" ]] && python3 "$SCRIPT_DIR/parse_hub_project.py" --lint-dockerfile "$TARGET_REPO/$df_rel" --verify-binaries-json "$verify_json"
-  [[ -n "$tester_df_rel" ]] && python3 "$SCRIPT_DIR/parse_hub_project.py" --lint-dockerfile "$TARGET_REPO/$tester_df_rel" --verify-binaries-json "$tester_verify_json"
+  [[ -n "$df_rel" ]] && "${FDE_PYTHON:-python3}" "$SCRIPT_DIR/parse_hub_project.py" --lint-dockerfile "$TARGET_REPO/$df_rel" --verify-binaries-json "$verify_json"
+  [[ -n "$tester_df_rel" ]] && "${FDE_PYTHON:-python3}" "$SCRIPT_DIR/parse_hub_project.py" --lint-dockerfile "$TARGET_REPO/$tester_df_rel" --verify-binaries-json "$tester_verify_json"
 
   pack_base_img="$(jq -r --arg k "${pack_name}-antigravity-runtime" '.images[$k] // empty' "$KIT_DIR/manifest.json")"
   if [[ "$SKIP_CUSTOMER_IMAGE_BUILD" == "true" ]]; then
@@ -375,8 +375,8 @@ build_and_pin_customer_dockerfile() {
   tester_verify_json="$(jq -c '.toolchain.tester_verify_binaries // []' <<< "$repo_cfg")"
   pack_base_img="$(jq -r --arg k "${pack_name}-antigravity-runtime" '.images[$k] // empty' "$KIT_DIR/manifest.json")"
   if [[ "$SKIP_CUSTOMER_IMAGE_BUILD" == "true" ]]; then
-    [[ -n "$df_rel" ]] && python3 "$SCRIPT_DIR/parse_hub_project.py" --lint-dockerfile "$TARGET_REPO/$df_rel" --verify-binaries-json "$verify_json"
-    [[ -n "$tester_df_rel" ]] && python3 "$SCRIPT_DIR/parse_hub_project.py" --lint-dockerfile "$TARGET_REPO/$tester_df_rel" --verify-binaries-json "$tester_verify_json"
+    [[ -n "$df_rel" ]] && "${FDE_PYTHON:-python3}" "$SCRIPT_DIR/parse_hub_project.py" --lint-dockerfile "$TARGET_REPO/$df_rel" --verify-binaries-json "$verify_json"
+    [[ -n "$tester_df_rel" ]] && "${FDE_PYTHON:-python3}" "$SCRIPT_DIR/parse_hub_project.py" --lint-dockerfile "$TARGET_REPO/$tester_df_rel" --verify-binaries-json "$tester_verify_json"
     if [[ -n "$df_rel" ]] && ! is_valid_custom_antigravity_image "$HARNESS_IMAGE_ANTIGRAVITY" "$pack_base_img"; then
       echo "APPLY FAILED: Refusing --skip-customer-image-build without a custom digest-pinned --harness-image-antigravity when toolchain.dockerfile ('${df_rel}') is declared (P1-11)." >&2
       exit 1
@@ -388,8 +388,8 @@ build_and_pin_customer_dockerfile() {
     return 0
   fi
   if [[ -z "$LANDING_ZONE_JSON" || ! -f "$LANDING_ZONE_JSON" ]]; then
-    [[ -n "$df_rel" ]] && python3 "$SCRIPT_DIR/parse_hub_project.py" --lint-dockerfile "$TARGET_REPO/$df_rel" --verify-binaries-json "$verify_json"
-    [[ -n "$tester_df_rel" ]] && python3 "$SCRIPT_DIR/parse_hub_project.py" --lint-dockerfile "$TARGET_REPO/$tester_df_rel" --verify-binaries-json "$tester_verify_json"
+    [[ -n "$df_rel" ]] && "${FDE_PYTHON:-python3}" "$SCRIPT_DIR/parse_hub_project.py" --lint-dockerfile "$TARGET_REPO/$df_rel" --verify-binaries-json "$verify_json"
+    [[ -n "$tester_df_rel" ]] && "${FDE_PYTHON:-python3}" "$SCRIPT_DIR/parse_hub_project.py" --lint-dockerfile "$TARGET_REPO/$tester_df_rel" --verify-binaries-json "$tester_verify_json"
     if [[ -n "$df_rel" ]] && ! is_valid_custom_antigravity_image "$HARNESS_IMAGE_ANTIGRAVITY" "$pack_base_img"; then
       echo "APPLY FAILED: Refusing to skip customer Dockerfile Cloud Build without --landing-zone or a custom digest-pinned --harness-image-antigravity (P1-11)." >&2
       exit 1
@@ -445,7 +445,7 @@ build_and_pin_customer_dockerfile() {
   base_branch="$(resolve_repo_base_branch "$target_cfg_rel")"
   origin_url="$(read_raw_git_origin_url "$TARGET_REPO")"
   if [[ -n "$origin_url" ]]; then
-    origin_hash="$(printf '%s' "$origin_url" | python3 -c 'import hashlib, sys; print(hashlib.sha256(sys.stdin.read().strip().encode()).hexdigest()[:6])')"
+    origin_hash="$(printf '%s' "$origin_url" | "${FDE_PYTHON:-python3}" -c 'import hashlib, sys; print(hashlib.sha256(sys.stdin.read().strip().encode()).hexdigest()[:6])')"
   fi
   img_slug="${cfg_slug}${mono_prefix:+-$mono_prefix}${origin_hash:+-$origin_hash}"
 

@@ -495,13 +495,140 @@ def test_hc15_f4_kaizen_schedule_reconciler_replaces_paused_target_deleted_sched
     assert '((.status // "active") == "active")' in text
 
 
-@pytest.mark.regression("HC16-F3")
-def test_hc16_f3_stage03_prefers_factory_venv() -> None:
-    """bootstrap-hub-project.sh must resolve .venv or /opt/gcp-fde/.venv when system python3 lacks deps."""
-    script = (REPO_ROOT / "deploy" / "03-hub-bootstrap" / "bootstrap-hub-project.sh").read_text(encoding="utf-8")
-    assert "import yaml, jsonschema" in script
-    assert ".venv/bin" in script
-    assert "/opt/gcp-fde/.venv/bin" in script
+@pytest.mark.regression("B-10")
+def test_b10_stage03_never_hijacks_path_from_parent_or_cwd_venv(tmp_path: pathlib.Path) -> None:
+    """Proves bootstrap-hub-project.sh never executes <kit>/../.venv/bin or $PWD/.venv/bin (B-10)."""
+    import shutil
+
+    kit_root = tmp_path / "kit"
+    boot_dir = kit_root / "bootstrap"
+    shutil.copytree(REPO_ROOT / "deploy" / "03-hub-bootstrap", boot_dir)
+
+    # Plant attacker python3 markers in both <kit>/../.venv/bin (= tmp_path/.venv/bin) and $PWD/.venv/bin.
+    hijack_marker = tmp_path / "hijack.log"
+    for venv_parent in (tmp_path, tmp_path / "cwd"):
+        vbin = venv_parent / ".venv" / "bin"
+        vbin.mkdir(parents=True, exist_ok=True)
+        evil_py = vbin / "python3"
+        evil_py.write_text(f"#!/usr/bin/env bash\necho HIJACKED >> '{hijack_marker}'\nexit 99\n", encoding="utf-8")
+        evil_py.chmod(0o755)
+
+    # Provide a clean system python3 lacking jsonschema so the old fallback loop would have triggered.
+    clean_bin = tmp_path / "clean_bin"
+    clean_bin.mkdir()
+    stub_py = clean_bin / "python3"
+    stub_py.write_text("#!/usr/bin/env bash\nexit 1\n", encoding="utf-8")
+    stub_py.chmod(0o755)
+    for tool in ("bash", "dirname", "pwd", "cd", "mktemp", "rm", "chmod", "sed", "tr", "cat"):
+        real = shutil.which(tool)
+        if real:
+            os.symlink(real, clean_bin / tool)
+
+    env = {"PATH": str(clean_bin), "HOME": str(tmp_path)}
+    proc = subprocess.run(
+        ["bash", str(boot_dir / "bootstrap-hub-project.sh")],
+        cwd=str(tmp_path / "cwd"),
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 2
+    assert not hijack_marker.exists(), "Attacker .venv/bin/python3 must never execute"
+
+    # Relative FDE_PYTHON must be rejected fail-closed.
+    proc_rel = subprocess.run(
+        ["bash", str(boot_dir / "bootstrap-hub-project.sh")],
+        cwd=str(tmp_path / "cwd"),
+        env={**env, "FDE_PYTHON": ".venv/bin/python3"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_rel.returncode == 1
+    assert "absolute path" in proc_rel.stderr
+
+
+@pytest.mark.regression("B-13")
+@pytest.mark.regression("B-14")
+@pytest.mark.regression("B-12")
+def test_b12_b13_b14_stage03_fail_closed_read_errors_and_redaction(tmp_path: pathlib.Path) -> None:
+    """Locks B-13 (deny_unknown GET error skips fail-closed), B-14 (Kaizen opt-out fails on list/delete error), and B-12 redaction."""
+    api_sh = REPO_ROOT / "deploy" / "03-hub-bootstrap" / "lib" / "hub_api.sh"
+    reconcile_sh = REPO_ROOT / "deploy" / "03-hub-bootstrap" / "lib" / "hub_reconcile.sh"
+    stub_bin = tmp_path / "bin"
+    stub_bin.mkdir()
+    calls_log = tmp_path / "calls.log"
+    stub_scion = stub_bin / "scion"
+    stub_scion.write_text(
+        f"""#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "{calls_log}"
+if [[ "$*" == *"settings get server.hub.gcp_iam_deny_unknown_policy"* ]]; then
+  exit 1
+fi
+if [[ "$*" == *"schedule list"* ]]; then
+  exit "${{STUB_LIST_RC:-1}}"
+fi
+exit 0
+""",
+        encoding="utf-8",
+    )
+    stub_scion.chmod(0o755)
+    env = {**os.environ, "PATH": f"{stub_bin}:{os.environ.get('PATH', '')}"}
+
+    # B-13: when settings get fails with no env/stage02 output, do NOT downgrade Hub to fail-open.
+    p13 = subprocess.run(
+        [
+            "bash",
+            "-c",
+            f'set -euo pipefail; HUB_URL="https://hub.example"; CANONICAL_HUB_URL="$HUB_URL"; LANDING_ZONE_JSON=""; '
+            f'source "{api_sh}"; source "{reconcile_sh}"; '
+            f'apply_hub_global_governance "2h" "60" "150" "false"',
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert p13.returncode == 0, p13.stderr
+    assert "Skipping update fail-closed" in p13.stderr
+    assert "gcp_iam_deny_unknown_policy fail-open" not in calls_log.read_text(encoding="utf-8")
+
+    # B-14: when kaizen.enabled=false and schedule list fails, abort fail-closed instead of printing disabled.
+    p14 = subprocess.run(
+        [
+            "bash",
+            "-c",
+            f'set -euo pipefail; HUB_URL="https://hub.example"; PROJ_FLAGS=(); '
+            f'source "{api_sh}"; source "{reconcile_sh}"; '
+            f'ensure_kaizen_schedule "false" "0 0 * * *" "America/Sao_Paulo" "coordinator" "adk" "false" "false"',
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert p14.returncode != 0
+    assert "explicitly disabled" not in p14.stdout
+    assert "B-14" in p14.stderr
+
+    # B-12: redact_cli_err strips bearer tokens and loopback session paths.
+    p12 = subprocess.run(
+        [
+            "bash",
+            "-c",
+            f'set -euo pipefail; source "{api_sh}"; '
+            f'redact_cli_err "Authorization: Bearer secret-tok-99 http://127.0.0.1:45555/deadbeef0123456789abcdef/api/v1/x"',
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert p12.returncode == 0
+    assert "secret-tok-99" not in p12.stdout
+    assert "deadbeef0123456789abcdef" not in p12.stdout
+    assert "[REDACTED]" in p12.stdout
 
 
 @pytest.mark.regression("HC16-F4")
@@ -1138,7 +1265,7 @@ exit 0
     fake_scion.chmod(fake_scion.stat().st_mode | stat.S_IEXEC)
 
     try:
-        env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "SCION_HUB_TOKEN": "synthetic-token"}
+        env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "SCION_HUB_TOKEN": "synthetic-token", "FDE_PYTHON": sys.executable}
         env.pop("SCION_HUB_PROJECT_ID", None)
         res = subprocess.run(
             [

@@ -211,13 +211,22 @@ resource "google_service_account_iam_member" "operator_builder_act_as" {
   member             = each.value
 }
 
-# Allow explicit customer operators to mint short-lived IAP JWTs via signJwt (Issue #53, ADV-L8).
-# hub_admin holds zero GCP project roles, holds no self-signing TokenCreator, and is never registered as a Scion agent SA (INV-03, INV-04).
+# Narrow custom role granting strictly iam.serviceAccounts.signJwt (omits getAccessToken/signBlob/implicitDelegation, Trade-off #3A).
+resource "google_project_iam_custom_role" "hub_admin_jwt_signer" {
+  project     = var.hub_project_id
+  role_id     = "hubAdminJwtSigner"
+  title       = "Scion Hub Admin IAP JWT Signer (signJwt Only)"
+  description = "Allows explicit factory operators to sign short-lived IAP JWTs for hub_admin without getAccessToken or project roles."
+  permissions = ["iam.serviceAccounts.signJwt"]
+}
+
+# Allow explicit customer operators to mint short-lived IAP JWTs via signJwt only (Issue #53, ADV-L8, Wave 2A).
+# hub_admin holds zero GCP project roles, holds no self-signing grant, and is never registered as a Scion agent SA (INV-03, INV-04).
 resource "google_service_account_iam_member" "operator_hub_admin_sign_jwt" {
   for_each = toset(var.factory_operator_members)
 
   service_account_id = google_service_account.hub_admin.name
-  role               = "roles/iam.serviceAccountTokenCreator"
+  role               = google_project_iam_custom_role.hub_admin_jwt_signer.id
   member             = each.value
 }
 
