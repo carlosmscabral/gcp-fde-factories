@@ -121,18 +121,14 @@ terraform -chdir=deploy/01-landing-zone output -json > /tmp/landing-zone-outputs
 *(Nota: para HA GKE multi-réplica, implante diretamente o Helm chart / Terraform upstream do `GoogleCloudPlatform/scion` documentado em [deploy/README.md](../deploy/README.md). Um único Hub `lite-vm` suporta várias fábricas em paralelo — validado no `HC-09`.)*
 
 ```bash
-jq '{
-  hub_project_id: .hub_project_id.value,
-  region: .region.value,
-  zone: .zone.value,
-  name_prefix: .name_prefix.value,
-  subnet_self_link: .subnet_self_link.value,
-  hub_sa_email: .hub_sa_email.value,
-  artifact_registry_url: .artifact_registry_url.value
-}' /tmp/landing-zone-outputs.json > /tmp/stage02.tfvars.json
+# Gera stage02.suggested.tfvars ja preenchido com outputs do Stage 01 e pin do Scion em compat.yaml (sem jq manual)
+fde-factory prereqs \
+  --profile /tmp/factory-draft.yaml \
+  --landing-zone /tmp/landing-zone-outputs.json \
+  --out-dir /tmp/prereqs
 
 terraform -chdir=deploy/02-factory-runtime/lite-vm init
-terraform -chdir=deploy/02-factory-runtime/lite-vm apply -var-file=/tmp/stage02.tfvars.json
+terraform -chdir=deploy/02-factory-runtime/lite-vm apply -var-file=/tmp/prereqs/stage02.suggested.tfvars
 terraform -chdir=deploy/02-factory-runtime/lite-vm output -json > /tmp/stage02-outputs.json
 ```
 

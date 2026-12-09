@@ -277,8 +277,9 @@ def run_doctor(
             else:
                 try:
                     eff_rt = runtime or "lite-vm"
-                    eff_jan = True if (lz_bool(landing_zone, "scheduled_janitor_enabled") or lz_val(landing_zone, "sandbox_janitor_invoker_sa_email")) else None
-                    eff_iap = enable_iap_proxy if enable_iap_proxy is not None else (True if lz_val(landing_zone, "iap_proxy_sa_email") else None)
+                    # D-1 / D-2: rely on scheduled_janitor_enabled (retired invoker SA removed) and never infer IAP from unconditional iap_proxy_sa_email.
+                    eff_jan = True if lz_bool(landing_zone, "scheduled_janitor_enabled") else None
+                    eff_iap = enable_iap_proxy if enable_iap_proxy is not None else False
                     plan = generate_prereqs_plan(repo_root, profile, runtime=eff_rt, hub_project_id=lz_val(landing_zone, "hub_project_id"), inference_project_id=lz_val(landing_zone, "inference_project_id"), sandbox_project_id=lz_val(landing_zone, "sandbox_project_id"), enable_scheduled_janitor=eff_jan, enable_github_wif=enable_github_wif, enable_iap_proxy=eff_iap, github_repo=github_repo, strict_project_ids=False)
                     http_kw: dict[str, Any] = {}
                     if http_get_fn is not None:

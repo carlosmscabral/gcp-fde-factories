@@ -1,14 +1,17 @@
-"""Dynamic GCP prerequisite and tfvars generator derived from Terraform HCL and factory profiles.
+"""Declarative GCP prerequisite and tfvars generator backed by deploy/01-landing-zone/prereqs.yaml.
 
 Computes least-privilege Stage 01/02 toggles, project APIs, Service Accounts, Custom Roles,
-and applicable Org Policies directly from `deploy/01-landing-zone/*.tf` with zero manual drift.
+and applicable Org Policies from the CI-tested `prereqs.yaml` manifest (W2-1) and fills
+Stage 01 -> Stage 02 handoff outputs automatically when `--landing-zone` is provided (W2-3).
 """
 from __future__ import annotations
 
 import pathlib
+import re
 from typing import Any
 
 from scripts.lib.gcp_org_policies import filter_applicable_org_policies
+from scripts.lib.io_utils import load_yaml
 from scripts.lib.onboard_roles import PACK_PREFIXES
 from scripts.lib.prereqs_tfvars import (
     default_prefix,
@@ -22,9 +25,58 @@ from scripts.lib.prereqs_tfvars import (
     validate_region_and_zone,
     validate_slug,
 )
-from scripts.lib.tf_prereqs_parser import parse_terraform_catalog, safe_evaluate_tf_condition
 
 _PACK_VAR_PREFIX = {"adk": "ADK", "gecx": "GECX", "generic": "GENERIC"}
+_SCION_TAG_RE = re.compile(r"/releases/download/([^/]+)/")
+
+
+def load_prereqs_catalog(repo_root: pathlib.Path) -> dict[str, Any]:
+    """Loads the declarative Stage 01/02 prerequisite manifest verified by terraform test (W2-1)."""
+    manifest = repo_root / "deploy" / "01-landing-zone" / "prereqs.yaml"
+    if not manifest.is_file():
+        raise FileNotFoundError(f"Missing declarative prerequisite manifest: {manifest}")
+    data = load_yaml(manifest)
+    if not isinstance(data, dict):
+        raise ValueError(f"Invalid prerequisite manifest (expected mapping): {manifest}")
+    return data
+
+
+def matches_prereq_when(when: dict[str, Any] | None, flags: dict[str, Any]) -> bool:
+    """Evaluates declarative `when` rules from prereqs.yaml against computed Stage 01 flags."""
+    if not isinstance(when, dict) or when.get("always"):
+        return True
+    for key in when.get("all_flags") or ():
+        if not bool(flags.get(key, False)):
+            return False
+    any_flags = when.get("any_flags") or ()
+    if any_flags and not any(bool(flags.get(key, False)) for key in any_flags):
+        return False
+    neg_nonempty = when.get("not_nonempty_flag")
+    if neg_nonempty and bool(str(flags.get(str(neg_nonempty), "") or "").strip()):
+        return False
+    return True
+
+
+def _lz_str(landing_zone: dict[str, Any] | None, key: str) -> str:
+    """Unwraps a Terraform output JSON scalar (`{"value": ...}` or direct string) cleanly."""
+    if not isinstance(landing_zone, dict) or key not in landing_zone:
+        return ""
+    entry = landing_zone[key]
+    val = entry.get("value") if isinstance(entry, dict) and "value" in entry else entry
+    return "" if val is None else str(val).strip()
+
+
+def _read_scion_pin(repo_root: pathlib.Path) -> dict[str, str]:
+    """Reads pinned scion_version and scion_binary_sha256 from root compat.yaml (2D-2)."""
+    compat_path = repo_root / "compat.yaml"
+    if not compat_path.is_file():
+        return {"scion_version": "", "scion_binary_sha256": ""}
+    compat = load_yaml(compat_path) or {}
+    sc = compat.get("scion") if isinstance(compat.get("scion"), dict) else {}
+    url_match = _SCION_TAG_RE.search(str(sc.get("binary_url") or ""))
+    tag = url_match.group(1) if url_match else str((sc.get("tested") or [""])[0])
+    sha = str(sc.get("binary_sha256") or "").strip().lower()
+    return {"scion_version": tag, "scion_binary_sha256": sha}
 
 
 def _detect_live_probe_overrides(live_probe: dict[str, Any] | None) -> dict[str, bool]:
@@ -108,12 +160,19 @@ def _resolve_projects_and_topology(
 def generate_prereqs_plan(
     repo_root: pathlib.Path, profile: dict[str, Any], *, topology: str = "auto", runtime: str | None = None,
     hub_project_id: str = "", inference_project_id: str = "", sandbox_project_id: str = "",
-    region: str = "us-central1", zone: str = "", name_prefix: str = "", create_custom_vpc: bool = True,
+    region: str = "", zone: str = "", name_prefix: str = "", create_custom_vpc: bool = True,
     enable_delta_watcher: bool | None = None, enable_scheduled_janitor: bool | None = None,
     enable_github_wif: bool | None = None, enable_iap_proxy: bool | None = None,
-    github_repo: str = "", live_probe: dict[str, Any] | None = None, strict_project_ids: bool = True,
+    github_repo: str = "", live_probe: dict[str, Any] | None = None,
+    landing_zone: dict[str, Any] | None = None, strict_project_ids: bool = True,
 ) -> dict[str, Any]:
-    """Builds a complete least-privilege GCP prerequisite plan from Terraform and a factory profile."""
+    """Builds a complete least-privilege GCP prerequisite plan from prereqs.yaml and a factory profile."""
+    hub_project_id = hub_project_id or _lz_str(landing_zone, "hub_project_id")
+    inference_project_id = inference_project_id or _lz_str(landing_zone, "inference_project_id")
+    sandbox_project_id = sandbox_project_id or _lz_str(landing_zone, "sandbox_project_id")
+    region = region or _lz_str(landing_zone, "region") or "us-central1"
+    zone = zone or _lz_str(landing_zone, "zone")
+    name_prefix = name_prefix or _lz_str(landing_zone, "name_prefix")
     pack = str(profile.get("pack") or "generic")
     slug = validate_slug(str(profile.get("slug") or f"{pack}-factory"))
     mode = str(profile.get("mode") or "sandbox-direct")
@@ -179,21 +238,10 @@ def generate_prereqs_plan(
         "github_repository": clean_gh_repo, "github_repositories": [],
     }
 
-    catalog = parse_terraform_catalog(repo_root)
+    catalog = load_prereqs_catalog(repo_root)
     warnings = list(ignored_flags)
-    sas, roles = [], []
-    for item in catalog["service_accounts"]:
-        inc, ok = safe_evaluate_tf_condition(item["count_expr"], flags)
-        if not ok:
-            warnings.append(f"Kept SA {item['resource_name']} with unsupported count expression: {item['count_expr']}")
-        if inc:
-            sas.append(item)
-    for role in catalog["custom_roles"]:
-        inc, ok = safe_evaluate_tf_condition(role["count_expr"], flags)
-        if not ok:
-            warnings.append(f"Kept Custom Role {role['role_id']} with unsupported count expression: {role['count_expr']}")
-        if inc:
-            roles.append(role)
+    sas = [item for item in (catalog.get("service_accounts") or []) if matches_prereq_when(item.get("when"), flags)]
+    roles = [role for role in (catalog.get("custom_roles") or []) if matches_prereq_when(role.get("when"), flags)]
 
     triggers = {eff_runtime.replace("-", "_")}
     if cross_project:
@@ -216,7 +264,17 @@ def generate_prereqs_plan(
         "optional_variables": opt_vars,
         "labels": ["eval-change-approved", "no-verdict-approved"], "protected_paths": [".github/**", ".factory/**"],
     }
-    stage02_vars = (catalog.get("stage02_variables") or {}).get(eff_runtime) or {}
+    stage02_req = list(((catalog.get("stage02_required_variables") or {}).get(eff_runtime)) or [])
+    lz_outputs = {
+        key: _lz_str(landing_zone, key)
+        for key in (
+            "subnet_self_link", "hub_sa_email", "artifact_registry_url",
+            "delta_watcher_sa_email", "delta_watcher_state_bucket",
+            "sandbox_project_id", "sandbox_janitor_sa_email",
+            "iap_proxy_sa_email", "hub_admin_sa_email",
+        )
+        if _lz_str(landing_zone, key)
+    }
     return {
         "schema_version": "1",
         "identity": {
@@ -229,6 +287,8 @@ def generate_prereqs_plan(
         "stage01_toggles": flags, "apis_by_project": _resolve_apis(catalog["apis"], flags),
         "service_accounts": sas, "custom_roles": roles, "org_policies": filter_applicable_org_policies(triggers),
         "probe_overrides": probe,
+        "landing_zone_outputs": lz_outputs,
+        "scion_pin": _read_scion_pin(repo_root),
         "finops_and_licensing": {"model_garden_partner_opt_in": claude_enabled, "gemini_enterprise_license": enable_sandbox and pack == "adk", "native_token_budgets_guidance": True, "tpm_quota_guidance": True},
         "github_ci": github_ci if flags["enable_github_wif"] else None,
         "delta_watcher": {
@@ -241,9 +301,17 @@ def generate_prereqs_plan(
             "enabled": eff_iap_proxy,
         },
         "ignored_flags": ignored_flags, "warnings": warnings,
-        "all_stage01_variables": sorted(catalog["stage01_variables"].keys()),
-        "stage02_required_variables": sorted(k for k, v in stage02_vars.items() if v.get("required")),
+        "all_stage01_variables": sorted(catalog.get("stage01_variables") or []),
+        "stage02_required_variables": sorted(stage02_req),
     }
 
 
-__all__ = ["generate_prereqs_plan", "parse_github_slug", "render_stage01_delta_tfvars", "render_stage01_tfvars", "render_stage02_tfvars"]
+__all__ = [
+    "generate_prereqs_plan",
+    "load_prereqs_catalog",
+    "matches_prereq_when",
+    "parse_github_slug",
+    "render_stage01_delta_tfvars",
+    "render_stage01_tfvars",
+    "render_stage02_tfvars",
+]

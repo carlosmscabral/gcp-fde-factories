@@ -83,6 +83,14 @@ def test_release_kit_is_offline_prefix_isolated_and_composes_core_deltas(tmp_pat
     assert (out_dir / "fde-skills" / "factory-onboard" / "SKILL.md").is_file()
     assert (out_dir / "repo-scaffold" / ".factory" / "factory.yaml").is_file()
 
+    # 2D-2: Release Kits materialize Stage 02 pinned Scion variables from compat.yaml (no hardcoded TF defaults).
+    scion_auto = json.loads(
+        (out_dir / "deploy" / "02-factory-runtime" / "lite-vm" / "scion.auto.tfvars.json").read_text(encoding="utf-8")
+    )
+    compat_disk = yaml.safe_load((out_dir / "compat.yaml").read_text(encoding="utf-8"))
+    assert scion_auto["scion_version"] == compat_disk["scion"]["tested"][0]
+    assert scion_auto["scion_binary_sha256"] == compat_disk["scion"]["binary_sha256"]
+
     # Catalog-only scripts/lib modules must not be shipped inside customer Release Kits (C-19).
     assert not (out_dir / "scripts" / "lib" / "sanitizer.py").exists()
     assert not (out_dir / "scripts" / "lib" / "release_kit.py").exists()

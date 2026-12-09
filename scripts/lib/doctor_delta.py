@@ -121,7 +121,7 @@ def compute_shared_hub_delta(
     gen_en = lz_bool(landing_zone, "generic_sandbox_roles_enabled")
     has_wif = bool(lz_val(landing_zone, "github_wif_provider_name"))
     has_dw = bool(lz_val(landing_zone, "delta_watcher_sa_email"))
-    has_janitor = bool(lz_bool(landing_zone, "scheduled_janitor_enabled") or lz_val(landing_zone, "sandbox_janitor_invoker_sa_email"))
+    has_janitor = bool(lz_bool(landing_zone, "scheduled_janitor_enabled"))
 
     checks: list[dict[str, Any]] = []
     missing_caps: list[str] = []

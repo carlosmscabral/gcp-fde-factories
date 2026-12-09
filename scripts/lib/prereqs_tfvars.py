@@ -181,23 +181,36 @@ def render_stage01_tfvars(plan: dict[str, Any]) -> str:
 
 
 def render_stage02_tfvars(plan: dict[str, Any]) -> str:
-    """Renders complete Stage 02 `lite-vm` starter variables matching Stage 01."""
+    """Renders complete Stage 02 `lite-vm` starter variables matching Stage 01 and compat.yaml (W2-3, 2D-2)."""
     ident, flags, probe, proj = plan["identity"], plan["stage01_toggles"], plan["probe_overrides"], plan["identity"]["projects"]
     req_set = set(plan.get("stage02_required_variables") or [])
+    lz = plan.get("landing_zone_outputs") if isinstance(plan.get("landing_zone_outputs"), dict) else {}
+    scion_pin = plan.get("scion_pin") if isinstance(plan.get("scion_pin"), dict) else {}
+
+    def _from_s1(key: str) -> str:
+        val = sanitize_comment(str(lz.get(key) or ""))
+        return val if val else f"<FROM_STAGE01:{key}>"
+
     lines = [
         f'# Suggested Stage 02 ({ident["runtime"]}) runtime variables for {sanitize_comment(ident["slug"])}',
         f'hub_project_id        = "{proj["hub"]}"',
         f'region                = "{ident["region"]}"',
         f'zone                  = "{ident["zone"]}"',
         f'name_prefix           = "{ident["name_prefix"]}"',
-        'subnet_self_link      = "<FROM_STAGE01:subnet_self_link>"',
-        'hub_sa_email          = "<FROM_STAGE01:hub_sa_email>"',
-        'artifact_registry_url = "<FROM_STAGE01:artifact_registry_url>"',
+        f'subnet_self_link      = "{_from_s1("subnet_self_link")}"',
+        f'hub_sa_email          = "{_from_s1("hub_sa_email")}"',
+        f'artifact_registry_url = "{_from_s1("artifact_registry_url")}"',
+    ]
+    if scion_pin.get("scion_version"):
+        lines.append(f'scion_version         = "{sanitize_comment(str(scion_pin["scion_version"]))}"')
+    if scion_pin.get("scion_binary_sha256"):
+        lines.append(f'scion_binary_sha256   = "{sanitize_comment(str(scion_pin["scion_binary_sha256"]))}"')
+    lines.extend([
         "# Optional OIDC / IAP headless auth allowlists (uncomment and replace placeholders before apply, F4, M3)",
         '# admin_emails          = ["<OPERATOR_EMAIL>@<CUSTOMER_DOMAIN>"]',
         '# oidc_allowed_domains  = ["<CUSTOMER_DOMAIN>"]',
         f'enable_delta_watcher  = {_hcl_bool(flags["enable_delta_watcher"])}',
-    ]
+    ])
     if flags["enable_delta_watcher"]:
         dw_cfg = plan.get("delta_watcher") if isinstance(plan.get("delta_watcher"), dict) else {}
         coord_agent = sanitize_comment(str(dw_cfg.get("coordinator_agent") or ""))
@@ -205,8 +218,8 @@ def render_stage02_tfvars(plan: dict[str, Any]) -> str:
         scope_label = sanitize_comment(str(dw_cfg.get("scope_label") or ""))
         lines.extend([
             'delta_watcher_image            = "<DIGEST_PINNED_DELTA_WATCHER_IMAGE>"',
-            'delta_watcher_sa_email         = "<FROM_STAGE01:delta_watcher_sa_email>"',
-            'delta_watcher_state_bucket     = "<FROM_STAGE01:delta_watcher_state_bucket>"',
+            f'delta_watcher_sa_email         = "{_from_s1("delta_watcher_sa_email")}"',
+            f'delta_watcher_state_bucket     = "{_from_s1("delta_watcher_state_bucket")}"',
             f'delta_watcher_tracker_repo     = "{flags["github_repository"]}"',
             f'delta_watcher_token_secret_id  = "{flags["delta_watcher_token_secret_id"]}"',
             *([f'delta_watcher_coordinator_agent = "{coord_agent}"'] if coord_agent else []),
@@ -216,8 +229,8 @@ def render_stage02_tfvars(plan: dict[str, Any]) -> str:
     lines.append(f'enable_scheduled_janitor = {_hcl_bool(flags["enable_scheduled_janitor"])}')
     if flags["enable_scheduled_janitor"]:
         lines.extend([
-            f'sandbox_project_id               = "{proj["sandbox"] or "<FROM_STAGE01:sandbox_project_id>"}"',
-            'sandbox_janitor_sa_email         = "<FROM_STAGE01:sandbox_janitor_sa_email>"',
+            f'sandbox_project_id               = "{proj["sandbox"] or _from_s1("sandbox_project_id")}"',
+            f'sandbox_janitor_sa_email         = "{_from_s1("sandbox_janitor_sa_email")}"',
             f'scheduled_janitor_pack           = "{ident["pack"]}"',
             'scheduled_janitor_image          = "<DIGEST_PINNED_PACK_RUNTIME_IMAGE>"',
         ])
@@ -226,8 +239,8 @@ def render_stage02_tfvars(plan: dict[str, Any]) -> str:
     if iap_enabled:
         lines.extend([
             'iap_proxy_image          = "<DIGEST_PINNED_CLOUDRUN_IAP_PROXY_IMAGE>"',
-            'iap_proxy_sa_email       = "<FROM_STAGE01:iap_proxy_sa_email>"',
-            'hub_admin_sa_email       = "<FROM_STAGE01:hub_admin_sa_email>"',
+            f'iap_proxy_sa_email       = "{_from_s1("iap_proxy_sa_email")}"',
+            f'hub_admin_sa_email       = "{_from_s1("hub_admin_sa_email")}"',
             'iap_proxy_members        = ["group:<CUSTOMER_OPERATORS_GROUP>@<CUSTOMER_DOMAIN>"]',
             'iap_authorized_domains   = ["<CUSTOMER_DOMAIN>"]',
         ])

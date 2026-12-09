@@ -40,7 +40,7 @@ from scripts.lib.model_routing import (
 )
 from scripts.lib.onboard_tui import run_onboarding_wizard
 from scripts.lib.silent_403 import split_scoped_principals
-from scripts.lib.tf_prereqs_parser import evaluate_tf_condition
+from scripts.lib.prereqs_generator import matches_prereq_when
 from tests.helpers.paths import REPO_ROOT
 
 PACKS = ("adk", "gecx", "generic")
@@ -237,10 +237,10 @@ def test_legacy_upgrade_parser_spawn_resolver_and_shared_inference_tf(tmp_path) 
     bad = subprocess.run([*cli, "--role", "code-reviewer"], capture_output=True, text=True, check=False)
     assert bad.returncode == 1 and "ADR-025" in bad.stdout + bad.stderr
 
-    # Shared persistent inference project support: TF count condition + INV-18 --principal-filter.
-    expr = "!(length(trimspace(var.existing_inference_predict_role_id)) > 0) ? 1 : 0"
-    assert evaluate_tf_condition(expr, {"existing_inference_predict_role_id": ""}) is True
-    assert evaluate_tf_condition(expr, {"existing_inference_predict_role_id": "vertexInferencePredict"}) is False
+    # Shared persistent inference project support: declarative prereqs.yaml rule + INV-18 --principal-filter.
+    when = {"not_nonempty_flag": "existing_inference_predict_role_id"}
+    assert matches_prereq_when(when, {"existing_inference_predict_role_id": ""}) is True
+    assert matches_prereq_when(when, {"existing_inference_predict_role_id": "vertexInferencePredict"}) is False
     assert "existing_inference_predict_role_id" in (REPO_ROOT / "deploy/01-landing-zone/iam_inference.tf").read_text(encoding="utf-8")
     scoped, other = split_scoped_principals(
         [{"principal": "q05-worker@inf.iam.gserviceaccount.com"}, {"principal": "sibling-worker@inf.iam.gserviceaccount.com"}, {"principal": None}],

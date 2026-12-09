@@ -27,7 +27,6 @@ def resolve_core_version(repo_root: pathlib.Path | None = None) -> str:
 
 CORE_VERSION = resolve_core_version()
 _SCION_URL_TAG_RE = re.compile(r"/releases/download/([^/]+)/")
-_TF_VAR_DEFAULT_RE = r'variable\s+"{name}"\s*\{{[^}}]*?default\s*=\s*"([^"]+)"'
 
 
 def resolve_pack_compat(
@@ -146,13 +145,18 @@ def check_upstream_pin_consistency(repo_root: pathlib.Path) -> list[str]:
     team_commit = str((root_compat.get("agent_team") or {}).get("commit") or "")
     packs_map = root_compat.get("packs") if isinstance(root_compat.get("packs"), dict) else {}
 
-    # Verify Stage 02 Terraform defaults and Scion CLI contract match compat.yaml.
+    # Verify Stage 02 Terraform variables keep scion_version/sha256 unhardcoded (driven from compat.yaml, 2D-2).
     lite_tf = repo_root / "deploy/02-factory-runtime/lite-vm/variables.tf"
     if lite_tf.is_file():
-        if _extract_regex(lite_tf, _TF_VAR_DEFAULT_RE.format(name="scion_version")) != scion_tag:
-            errors.append(f"Pin drift: lite-vm/variables.tf scion_version != compat.yaml '{scion_tag}'.")
-        if _extract_regex(lite_tf, _TF_VAR_DEFAULT_RE.format(name="scion_binary_sha256")) != scion_sha:
-            errors.append("Pin drift: lite-vm/variables.tf scion_binary_sha256 != compat.yaml.")
+        lite_txt = lite_tf.read_text(encoding="utf-8")
+        for var_name in ("scion_version", "scion_binary_sha256"):
+            m_var = re.search(rf'variable\s+"{var_name}"\s*\{{([^}}]*)\}}', lite_txt, re.DOTALL)
+            if not m_var:
+                errors.append(f"Pin drift: lite-vm/variables.tf missing variable '{var_name}'.")
+            elif re.search(r"^\s*default\s*=", m_var.group(1), re.MULTILINE):
+                errors.append(
+                    f"Pin drift: lite-vm/variables.tf variable '{var_name}' must not hardcode a default (driven from compat.yaml, 2D-2)."
+                )
 
     scion_contract = repo_root / "canaries/scion/cli_contract.json"
     if scion_contract.is_file() and load_json(scion_contract).get("scion_version") != scion_tag:
