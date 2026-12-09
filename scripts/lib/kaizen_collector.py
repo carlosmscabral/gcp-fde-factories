@@ -218,15 +218,8 @@ def _verdict_total(snapshot: dict[str, Any]) -> int:
 
 
 def _compute_tool_calls_delta(curr_tools: dict[str, int], prev_tools: dict[str, int]) -> int:
-    """Computes per-tool call delta while detecting Hub counter resets (0 < curr < prev)."""
-    delta = 0
-    for tool, curr_calls in curr_tools.items():
-        prev_calls = prev_tools.get(tool, 0)
-        if curr_calls > prev_calls:
-            delta += curr_calls - prev_calls
-        elif 0 < curr_calls < prev_calls:
-            delta += curr_calls
-    return delta
+    """Computes non-negative per-tool call increases without treating sample decreases as resets (N5)."""
+    return sum(max(0, curr_calls - prev_tools.get(tool, 0)) for tool, curr_calls in curr_tools.items())
 
 
 def compute_activity_delta(
@@ -335,11 +328,9 @@ def compute_activity_delta(
         reasons.append("new_model_calls")
 
     prev_tool_map = _extract_tool_call_map(prior_snapshot)
+    # Hub tool_error_rates samples top-10 tools across the newest 100 sessions (including Kaizen self-runs)
+    # and shrinks on session rolloff, so keep new_tool_calls informational and never wake on it (N5).
     new_tool_calls = _compute_tool_calls_delta(curr_tool_map, prev_tool_map)
-    # When unit_economics already tracks delivery work, Hub project tool_error_rates includes Kaizen analyst tool calls
-    # and must not self-wake on idle days. Trigger on new_tool_calls only when unit_economics is absent.
-    if new_tool_calls > 0 and not has_ue_both:
-        reasons.append("new_tool_calls")
 
     prev_prop_map = {
         str(p.get("proposal_id")): str(p.get("status") or "")
@@ -516,13 +507,15 @@ def build_kaizen_snapshot(
     proposals, prop_errs = load_proposals(prop_file)
     all_errors.extend(prop_errs)
 
-    # Read persisted proposal state (falling back to prior snapshot) so verified standing checks survive past 25 PRs.
-    state_candidates = [
-        proposal_state_path,
-        (prop_file.parent / "proposals.state.json") if prop_file else None,
-        (resolved_history.parent / "proposals.state.json") if resolved_history else None,
-        (repo_dir / ".factory" / "kaizen" / "proposals.state.json") if repo_dir else None,
-    ]
+    # Read durable proposal state strictly from trusted Coordinator-private or repo-local paths,
+    # never falling back to the shared writable scratchpad volume (N1).
+    if proposal_state_path is not None:
+        state_candidates: list[pathlib.Path | None] = [proposal_state_path]
+    else:
+        state_candidates = [
+            (resolved_history.parent / "proposals.state.json") if resolved_history else None,
+            (repo_dir / ".factory" / "kaizen" / "proposals.state.json") if repo_dir else None,
+        ]
     prior_state: dict[str, dict[str, Any]] = {}
     if isinstance(prior_snap, dict):
         for entry in prior_snap.get("proposal_verifications") or []:

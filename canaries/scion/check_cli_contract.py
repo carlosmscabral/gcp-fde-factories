@@ -171,6 +171,98 @@ def check_live_cli(scion_bin: str) -> list[str]:
     return errors
 
 
+def check_live_schedule_list_json(scion_bin: str) -> list[str]:
+    """Verifies live `scion --format json schedule list --show recurring` emits schedules.schedules[].payload JSON (N2)."""
+    import http.server
+    import tempfile
+    import threading
+
+    proj_uuid = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d"
+    expected_msg = "kaizen-contract-probe"
+    expected_agent = "sw-coordinator"
+
+    class _ScheduleStub(http.server.BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+            return
+
+        def do_GET(self) -> None:  # noqa: N802
+            if "/schedules" in self.path:
+                body = {
+                    "schedules": [{
+                        "id": "sch-contract-1",
+                        "projectId": proj_uuid,
+                        "name": "daily-kaizen",
+                        "cronExpr": "0 0 * * *",
+                        "timeZone": "America/Sao_Paulo",
+                        "eventType": "message",
+                        "payload": json.dumps({"agentName": expected_agent, "message": expected_msg, "wake": True}),
+                        "status": "active",
+                    }],
+                    "totalCount": 1,
+                }
+            elif "/projects/" in self.path:
+                body = {"id": proj_uuid, "slug": "contract-probe", "name": "contract-probe"}
+            else:
+                body = {"projects": [{"id": proj_uuid, "slug": "contract-probe", "name": "contract-probe"}]}
+            payload = json.dumps(body).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(payload)
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _ScheduleStub)
+    port = srv.server_address[1]
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    try:
+        with tempfile.TemporaryDirectory(prefix="scion-sched-contract-") as tmp:
+            work = pathlib.Path(tmp) / "work"
+            (work / ".scion").mkdir(parents=True)
+            (work / ".scion" / "settings.yaml").write_text(
+                f'schema_version: "1"\nhub:\n  endpoint: http://127.0.0.1:{port}\n  project_id: {proj_uuid}\n',
+                encoding="utf-8",
+            )
+            proc = subprocess.run(
+                [
+                    scion_bin, "--format", "json", "schedule", "list", "--show", "recurring",
+                    "--project", proj_uuid, "--hub", f"http://127.0.0.1:{port}",
+                ],
+                cwd=work,
+                env={**os.environ, "HOME": tmp, "SCION_HUB_TOKEN": "contract-probe-token"},
+                stdin=subprocess.DEVNULL,
+                text=True,
+                capture_output=True,
+                timeout=20,
+                check=False,
+            )
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+    if proc.returncode != 0:
+        return [f"Live '{scion_bin} --format json schedule list --show recurring' failed (rc={proc.returncode}): {proc.stderr.strip()[:120]}"]
+    try:
+        parsed = json.loads(proc.stdout)
+    except json.JSONDecodeError as exc:
+        return [f"Live schedule list emitted invalid JSON: {exc}"]
+    scheds = ((parsed.get("schedules") or {}).get("schedules") if isinstance(parsed, dict) else None)
+    if not isinstance(scheds, list) or not scheds:
+        return ["Live schedule list JSON missing schedules.schedules array."]
+    raw_payload = scheds[0].get("payload")
+    if isinstance(raw_payload, str):
+        try:
+            inner = json.loads(raw_payload)
+        except json.JSONDecodeError as exc:
+            return [f"Live schedule payload string is not valid JSON: {exc}"]
+    elif isinstance(raw_payload, dict):
+        inner = raw_payload
+    else:
+        return [f"Live schedule payload has unexpected type {type(raw_payload).__name__}."]
+    if inner.get("agentName") != expected_agent or inner.get("message") != expected_msg:
+        return [f"Live schedule payload lost agentName/message fields: {inner!r}"]
+    return []
+
+
 def main(argv: list[str] | None = None) -> int:
     """Runs snapshot validation and optional live scion binary contract validation."""
     base_dir = pathlib.Path(__file__).resolve().parent
@@ -192,6 +284,7 @@ def main(argv: list[str] | None = None) -> int:
     errors = check_contract_snapshot(args.snapshot, args.contract, compat_path=compat_path)
     if args.live_scion:
         errors.extend(check_live_cli(args.live_scion))
+        errors.extend(check_live_schedule_list_json(args.live_scion))
         live_aliases, alias_errors = read_live_model_aliases(args.live_scion)
         errors.extend(alias_errors)
         if not alias_errors:

@@ -106,7 +106,7 @@
         "merged_pr_numbers": {
           "type": "array",
           "items": { "type": "integer", "minimum": 1 },
-          "maxItems": 50
+          "maxItems": 25
         }
       }
     },

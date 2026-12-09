@@ -78,9 +78,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     resolved_history = None if args.no_history else (args.history_dir or (args.repo / ".factory" / "kaizen" / "snapshots"))
     if args.state_file is not None:
-        state_path = args.state_file
+        state_path: pathlib.Path | None = args.state_file
     elif args.proposals is not None:
         state_path = args.proposals.parent / "proposals.state.json"
+    elif args.no_history:
+        state_path = None
     elif args.history_dir is not None:
         state_path = args.history_dir.parent / "proposals.state.json"
     else:

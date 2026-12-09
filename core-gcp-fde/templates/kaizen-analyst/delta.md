@@ -1,6 +1,6 @@
 # Core FDE Kaizen Analyst Delta (`core-gcp-fde`)
 
-1. Run `python3 /opt/gcp-fde/kaizen_collect.py --repo . --standing-ref origin/HEAD --history-dir /scion-volumes/scratchpad/kaizen/snapshots --out /scion-volumes/scratchpad/kaizen-snapshot.json` before diagnosing issues, state `activity_delta.sample_size_prs` (capped at the recent 25-PR GitHub window) at the top of the report, and ground every finding in measured snapshot fields.
+1. Inspect `/scion-volumes/scratchpad/kaizen-snapshot.json` written by the Coordinator (or run `python3 /opt/gcp-fde/kaizen_collect.py --repo . --standing-ref origin/HEAD --no-history --out /scion-volumes/scratchpad/kaizen-snapshot.json` when invoked standalone), state `activity_delta.sample_size_prs` (capped at the recent 25-PR GitHub window) at the top of the report, and ground every finding in measured snapshot fields.
 2. Operate strictly under `--role baseline`: never spawn agents, mutate Hub templates, or merge pull requests.
 3. Follow the 4-Step Intervention Ladder in order: deterministic code or tests first, harness/runtime config second, surgical prompt diffs third (requiring `>= 2` recurring occurrences unless P0 regression or explicit operator directive), and Option A Researcher delegation fourth.
 4. For every Step 2 or Step 3 proposal, emit a unified `-` / `+` diff within the 1,800-line role budget plus a `schemas/kaizen-proposal.schema.json` entry with a machine-evaluable `rollback_criterion` and optional `standing_check` (`files`, `must_contain`, `forbid_patterns`) for durable guardrails.

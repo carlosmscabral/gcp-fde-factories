@@ -1965,7 +1965,7 @@ exit 0
 
 @pytest.mark.regression("ISSUE-58")
 def test_ensure_kaizen_schedule_day2_message_upgrade_skip_and_opt_out(tmp_path: pathlib.Path) -> None:
-    """Locks H1: Day-2 apply upgrades stale v0.10.0 daily-kaizen messages, skips matching v2 messages, and deletes on opt-out."""
+    """Locks H1, N1, N2, N4: handles real Scion v0.4.0 JSON-string payload, object/top-level/malformed shapes, and per-coordinator private state."""
     reconcile_sh = REPO_ROOT / "deploy" / "03-hub-bootstrap" / "lib" / "hub_reconcile.sh"
     fake_bin = tmp_path / "bin"
     sched_file = tmp_path / "schedules.json"
@@ -1984,17 +1984,35 @@ exit 0
     )
     env = dict(os.environ, PATH=f"{fake_bin}:{os.environ['PATH']}")
 
-    # 1. Existing active v0.10.0 schedule with legacy message MUST be deleted and recreated with quiet-wake v2 message.
+    expected_v2_msg = (
+        "Run daily closed-loop Kaizen cycle: run git fetch --quiet origin (read-only) then "
+        'python3 /opt/gcp-fde/kaizen_collect.py --repo . --standing-ref origin/HEAD '
+        '--history-dir "$HOME/.local/state/gcp-fde/kaizen/sw-coordinator/snapshots" '
+        "--out /scion-volumes/scratchpad/kaizen-snapshot.json --exit-if-idle. "
+        "If exit code is 3 (KAIZEN IDLE), log the quiet skip and stop without spawning sw-kaizen-analyst. "
+        "Otherwise spawn sw-kaizen-analyst (--role baseline, worker SA), publish report and Artifact, then retire it."
+    )
+
+    # 1. Real Scion v0.4.0 wire shape (schedules.schedules[] with JSON-string payload) carrying stale v0.10.0 message MUST upgrade.
     sched_file.write_text(
-        json.dumps([{
-            "id": "sch-old",
-            "name": "daily-kaizen",
-            "agent": "sw-coordinator",
-            "cronExpr": "0 0 * * *",
-            "timeZone": "America/Sao_Paulo",
-            "status": "active",
-            "message": "Run daily closed-loop Kaizen cycle: spawn sw-kaizen-analyst (--role baseline, worker SA), collect 0-token telemetry, publish report and Artifact, then retire it.",
-        }]),
+        json.dumps({
+            "schedules": {
+                "schedules": [{
+                    "id": "sch-old-wire",
+                    "name": "daily-kaizen",
+                    "cronExpr": "0 0 * * *",
+                    "timeZone": "America/Sao_Paulo",
+                    "eventType": "message",
+                    "payload": json.dumps({
+                        "agentName": "sw-coordinator",
+                        "message": "Run daily closed-loop Kaizen cycle: spawn sw-kaizen-analyst (--role baseline, worker SA), collect 0-token telemetry, publish report and Artifact, then retire it.",
+                        "wake": True,
+                    }),
+                    "status": "active",
+                }],
+                "truncated": False,
+            }
+        }),
         encoding="utf-8",
     )
     res_up = _run_bash(
@@ -2006,48 +2024,103 @@ exit 0
     assert res_up.returncode == 0, res_up.stdout + res_up.stderr
     assert "SCHEDULED KAIZEN: daily-kaizen" in res_up.stdout
     up_calls = calls_log.read_text(encoding="utf-8")
-    assert "schedule delete sch-old" in up_calls
+    assert "schedule delete sch-old-wire" in up_calls
     assert "schedule create-recurring" in up_calls
     assert "git fetch --quiet origin" in up_calls
     assert "--standing-ref origin/HEAD" in up_calls
-    assert "--history-dir /scion-volumes/scratchpad/kaizen/snapshots" in up_calls
+    assert '$HOME/.local/state/gcp-fde/kaizen/sw-coordinator/snapshots' in up_calls
     assert "--exit-if-idle" in up_calls
 
-    # 2. Existing active schedule already carrying the exact v2 message prints SKIP with zero mutating calls.
-    expected_v2_msg = (
-        "Run daily closed-loop Kaizen cycle: run git fetch --quiet origin (read-only) then "
-        "python3 /opt/gcp-fde/kaizen_collect.py --repo . --standing-ref origin/HEAD "
-        "--history-dir /scion-volumes/scratchpad/kaizen/snapshots "
-        "--out /scion-volumes/scratchpad/kaizen-snapshot.json --exit-if-idle. "
-        "If exit code is 3 (KAIZEN IDLE), log the quiet skip and stop without spawning sw-kaizen-analyst. "
-        "Otherwise spawn sw-kaizen-analyst (--role baseline, worker SA), publish report and Artifact, then retire it."
-    )
-    sched_file.write_text(
-        json.dumps([{
-            "id": "sch-v2",
+    # 2. All three valid Hub JSON shapes matching v2 message MUST SKIP without delete or create (N2).
+    matching_shapes = [
+        ("wire_string_payload", {
+            "schedules": {
+                "schedules": [{
+                    "id": "sch-v2-wire",
+                    "name": "daily-kaizen",
+                    "cronExpr": "0 0 * * *",
+                    "timeZone": "America/Sao_Paulo",
+                    "eventType": "message",
+                    "payload": json.dumps({"agentName": "sw-coordinator", "message": expected_v2_msg, "wake": True}),
+                    "status": "active",
+                }],
+            },
+        }, "sch-v2-wire"),
+        ("object_payload", [{
+            "id": "sch-v2-obj",
+            "name": "daily-kaizen",
+            "cronExpr": "0 0 * * *",
+            "timeZone": "America/Sao_Paulo",
+            "payload": {"agentName": "sw-coordinator", "message": expected_v2_msg},
+            "status": "active",
+        }], "sch-v2-obj"),
+        ("toplevel_legacy", [{
+            "id": "sch-v2-top",
             "name": "daily-kaizen",
             "agent": "sw-coordinator",
             "cronExpr": "0 0 * * *",
             "timeZone": "America/Sao_Paulo",
-            "status": "active",
             "message": expected_v2_msg,
-        }]),
+            "status": "active",
+        }], "sch-v2-top"),
+    ]
+    for label, fixture, sched_id in matching_shapes:
+        sched_file.write_text(json.dumps(fixture), encoding="utf-8")
+        calls_log.write_text("", encoding="utf-8")
+        res_skip = _run_bash(
+            f'source "{reconcile_sh}"\n'
+            f'PROJ_FLAGS=(--project demo-proj)\nHUB_URL="https://hub.example.test"\n'
+            f'ensure_kaizen_schedule sw true "0 0 * * *" "America/Sao_Paulo" sw-coordinator false false\n',
+            env=env,
+        )
+        assert res_skip.returncode == 0, f"{label}: {res_skip.stdout} {res_skip.stderr}"
+        assert f"SKIP schedule: daily-kaizen ({sched_id}) already registered" in res_skip.stdout, label
+        skip_calls = calls_log.read_text(encoding="utf-8")
+        assert "schedule delete" not in skip_calls, label
+        assert "schedule create-recurring" not in skip_calls, label
+
+    # 3. Malformed non-JSON string payload MUST NOT abort apply under set -e; reconciles cleanly (N2).
+    sched_file.write_text(
+        json.dumps({"schedules": {"schedules": [{
+            "id": "sch-corrupt",
+            "name": "daily-kaizen",
+            "cronExpr": "0 0 * * *",
+            "timeZone": "America/Sao_Paulo",
+            "payload": "{not-valid-json",
+            "status": "active",
+        }]}}),
         encoding="utf-8",
     )
     calls_log.write_text("", encoding="utf-8")
-    res_skip = _run_bash(
+    res_corrupt = _run_bash(
         f'source "{reconcile_sh}"\n'
         f'PROJ_FLAGS=(--project demo-proj)\nHUB_URL="https://hub.example.test"\n'
         f'ensure_kaizen_schedule sw true "0 0 * * *" "America/Sao_Paulo" sw-coordinator false false\n',
         env=env,
     )
-    assert res_skip.returncode == 0, res_skip.stdout + res_skip.stderr
-    assert "SKIP schedule: daily-kaizen (sch-v2) already registered" in res_skip.stdout
-    skip_calls = calls_log.read_text(encoding="utf-8")
-    assert "schedule delete" not in skip_calls
-    assert "schedule create-recurring" not in skip_calls
+    assert res_corrupt.returncode == 0, res_corrupt.stdout + res_corrupt.stderr
+    assert "schedule delete sch-corrupt" in calls_log.read_text(encoding="utf-8")
+    assert "schedule create-recurring" in calls_log.read_text(encoding="utf-8")
 
-    # 3. Day-2 opt-out (kaizen.enabled=false) deletes the active v2 schedule cleanly.
+    # 4. Monorepo sibling coordinators get distinct private state dirs and schedule names (N4).
+    sched_file.write_text("[]", encoding="utf-8")
+    calls_log.write_text("", encoding="utf-8")
+    res_mono = _run_bash(
+        f'source "{reconcile_sh}"\n'
+        f'PROJ_FLAGS=(--project demo-proj)\nHUB_URL="https://hub.example.test"\n'
+        f'ensure_kaizen_schedule sw true "0 0 * * *" "America/Sao_Paulo" pay-coordinator false true\n'
+        f'ensure_kaizen_schedule sw true "0 0 * * *" "America/Sao_Paulo" web-coordinator false true\n',
+        env=env,
+    )
+    assert res_mono.returncode == 0, res_mono.stdout + res_mono.stderr
+    mono_calls = calls_log.read_text(encoding="utf-8")
+    assert "daily-kaizen-pay-coordinator" in mono_calls
+    assert "daily-kaizen-web-coordinator" in mono_calls
+    assert "$HOME/.local/state/gcp-fde/kaizen/pay-coordinator/snapshots" in mono_calls
+    assert "$HOME/.local/state/gcp-fde/kaizen/web-coordinator/snapshots" in mono_calls
+
+    # 5. Day-2 opt-out (kaizen.enabled=false) deletes active real-wire schedule matching payload.agentName cleanly.
+    sched_file.write_text(json.dumps(matching_shapes[0][1]), encoding="utf-8")
     calls_log.write_text("", encoding="utf-8")
     res_off = _run_bash(
         f'source "{reconcile_sh}"\n'
@@ -2056,8 +2129,8 @@ exit 0
         env=env,
     )
     assert res_off.returncode == 0, res_off.stdout + res_off.stderr
-    assert "DELETED STALE KAIZEN SCHEDULE: daily-kaizen (sch-v2)" in res_off.stdout
-    assert "schedule delete sch-v2" in calls_log.read_text(encoding="utf-8")
+    assert "DELETED STALE KAIZEN SCHEDULE: daily-kaizen (sch-v2-wire)" in res_off.stdout
+    assert "schedule delete sch-v2-wire" in calls_log.read_text(encoding="utf-8")
 
 
 

@@ -724,15 +724,22 @@ def test_kaizen_quiet_wake_no_self_loop_rolling_window_and_all_signals(tmp_path:
     assert shrink_delta["new_model_calls"] == 20
     assert "new_model_calls" in shrink_delta["reasons"]
 
-    # 3. M1 + M8: Hub tool counter reset (500 -> 5) without unit_economics detects new_tool_calls.
+    # 3. N5: Without unit_economics, neither analyst tool-call increases nor 100-session sample decreases wake Kaizen.
     d_no_ue_prev = json.loads(json.dumps(d1))
     d_no_ue_prev["unit_economics"] = None
-    d_no_ue_reset = json.loads(json.dumps(d_no_ue_prev))
-    d_no_ue_reset["hub_metrics"]["tool_error_rates"] = [{"tool": "pytest", "calls": 5, "errors": 0, "error_rate": 0.0}]
-    reset_delta = compute_activity_delta(d_no_ue_reset, d_no_ue_prev)
-    assert reset_delta["has_new_activity"] is True
-    assert reset_delta["new_tool_calls"] == 5
-    assert reset_delta["reasons"] == ["new_tool_calls"]
+    d_no_ue_analyst_tools = json.loads(json.dumps(d_no_ue_prev))
+    d_no_ue_analyst_tools["hub_metrics"]["tool_error_rates"] = [{"tool": "pytest", "calls": 518, "errors": 5, "error_rate": 0.01}]
+    analyst_tools_delta = compute_activity_delta(d_no_ue_analyst_tools, d_no_ue_prev)
+    assert analyst_tools_delta["has_new_activity"] is False
+    assert analyst_tools_delta["new_tool_calls"] == 18
+    assert analyst_tools_delta["reasons"] == []
+
+    d_no_ue_shrink = json.loads(json.dumps(d_no_ue_prev))
+    d_no_ue_shrink["hub_metrics"]["tool_error_rates"] = [{"tool": "pytest", "calls": 5, "errors": 0, "error_rate": 0.0}]
+    shrink_tools_delta = compute_activity_delta(d_no_ue_shrink, d_no_ue_prev)
+    assert shrink_tools_delta["has_new_activity"] is False
+    assert shrink_tools_delta["new_tool_calls"] == 0
+    assert shrink_tools_delta["reasons"] == []
 
     # 4. M8 mutant killers: each individual non-PR activity signal wakes independently.
     signal_cases = [
@@ -773,6 +780,10 @@ def test_kaizen_standing_check_reverification_security_and_retirement(tmp_path: 
     outside_dir.mkdir()
     (outside_dir / "nested.md").write_text("Always pin images by @sha256: digest.\n", encoding="utf-8")
     (repo / "linked_dir").symlink_to(outside_dir)
+    # In-repo symlinked directory (L-d mutant killer for intermediate-component lstat symlink rejection).
+    (repo / "inner_dir").mkdir()
+    (repo / "inner_dir" / "ok.md").write_text("Always pin images by @sha256: digest.\n", encoding="utf-8")
+    (repo / "inrepo_dir_link").symlink_to(repo / "inner_dir")
 
     base_prop = {
         "schema_version": "1",
@@ -880,8 +891,11 @@ def test_kaizen_standing_check_reverification_security_and_retirement(tmp_path: 
         assert res_mal[0]["status"] == "rejected", f"Expected rejected on malformed path {malformed!r}: {res_mal[0]}"
         assert res_mal[0]["revert_command"] is None
 
-    # 7. Runtime file security (symlinks, directories, FIFOs, >2 MiB cap, non-UTF-8, missing file) all fail closed (M5, M8).
-    runtime_bad_files = ["escape_link.md", "linked_dir/nested.md", "does-not-exist.md", "subdir", "big.txt", "binary.dat"]
+    # 7. Runtime file security (symlinks including in-repo dir symlink, directories, FIFOs, >2 MiB cap, non-UTF-8, missing) all fail closed (M5, M8, L-d).
+    runtime_bad_files = [
+        "escape_link.md", "linked_dir/nested.md", "inrepo_dir_link/ok.md",
+        "does-not-exist.md", "subdir", "big.txt", "binary.dat",
+    ]
     if hasattr(os, "mkfifo"):
         runtime_bad_files.append("pipe.md")
     for bad_file in runtime_bad_files:
@@ -1075,7 +1089,7 @@ def test_kaizen_standing_check_durability_age_out_standing_ref_and_mutants(tmp_p
     sample_snap["proposal_verifications"] = res_pass + res_capped
     assert validate_against_schema(sample_snap, snap_schema) == []
 
-    # 4. M6(a): standing_ref="origin/HEAD" reads fetched remote commit even when Coordinator checkout is stale, and rejects git symlinks/flags.
+    # 4. M6(a) + N3 + L-d: standing_ref="origin/HEAD" reads fetched remote commit, rejects git symlinks/flags/>2MiB, and skips on git infra errors.
     bare = tmp_path / "origin.git"
     subprocess.run(["git", "init", "--bare", "-b", "main", str(bare)], check=True, capture_output=True)
     author = tmp_path / "author"
@@ -1083,7 +1097,8 @@ def test_kaizen_standing_check_durability_age_out_standing_ref_and_mutants(tmp_p
     git_env = {**os.environ, "GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "test@example.test", "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "test@example.test"}
     (author / "AGENTS.md").write_text("Always pin images by @sha256: digest.\n", encoding="utf-8")
     (author / "sym.md").symlink_to("AGENTS.md")
-    subprocess.run(["git", "add", "AGENTS.md", "sym.md"], cwd=author, check=True, capture_output=True)
+    (author / "big_ref.txt").write_text("x" * 2_100_000, encoding="utf-8")
+    subprocess.run(["git", "add", "AGENTS.md", "sym.md", "big_ref.txt"], cwd=author, check=True, capture_output=True)
     subprocess.run(["git", "commit", "-m", "initial"], cwd=author, env=git_env, check=True, capture_output=True)
     subprocess.run(["git", "push", "-u", "origin", "main"], cwd=author, check=True, capture_output=True)
 
@@ -1099,10 +1114,73 @@ def test_kaizen_standing_check_durability_age_out_standing_ref_and_mutants(tmp_p
     assert evaluate_standing_check(prop["standing_check"], coord)[0] is True
     ok_ref, detail_ref = evaluate_standing_check(prop["standing_check"], coord, standing_ref="origin/HEAD")
     assert ok_ref is False and "Standing invariant missing" in detail_ref
-    # Git symlink (120000) and flag injection ref (--all) fail closed.
+    # Git symlink (120000), >2 MiB blob (L-d), and flag injection ref (--all) fail closed.
     ok_sym, detail_sym = evaluate_standing_check({"files": ["sym.md"], "must_contain": ["Always pin"]}, coord, standing_ref="origin/HEAD")
     assert ok_sym is False and "120000" in detail_sym
+    ok_big, detail_big = evaluate_standing_check({"files": ["big_ref.txt"], "must_contain": ["x"]}, coord, standing_ref="origin/HEAD")
+    assert ok_big is False and "2 MiB" in detail_big
     ok_flag, detail_flag = evaluate_standing_check(prop["standing_check"], coord, standing_ref="--all")
     assert ok_flag is False and "Invalid standing_ref" in detail_flag
+
+    # N3: Missing/unfetched git ref degrades to skipped (None), preserving verified_pass with NO fake git revert.
+    ok_missing_ref, detail_missing_ref = evaluate_standing_check(prop["standing_check"], coord, standing_ref="refs/remotes/origin/unfetched")
+    assert ok_missing_ref is None and "skipped" in detail_missing_ref.lower()
+    res_infra_skip = verify_proposals(
+        [{**prop, "status": "verified_pass", "merge_commit_sha": impl_sha}],
+        [], {}, {"tool_error_rates": []}, repo_dir=coord, standing_ref="refs/remotes/origin/unfetched",
+    )
+    assert res_infra_skip[0]["status"] == "verified_pass"
+    assert res_infra_skip[0]["revert_command"] is None
+
+    # 5. N1 anti-forgery: forged prior_state NEVER bypasses live window anti-reward-hacking guard,
+    # forged prior_snapshot (>25 PRs) is rejected on load, and scratchpad proposals.state.json is ignored.
+    from scripts.lib.kaizen_verifier import load_latest_prior_snapshot
+
+    hack_prop = {
+        **prop,
+        "status": "implemented",
+        "implemented_pr_number": 10,
+        "merge_commit_sha": impl_sha,
+        "merged_at_utc": "2026-12-01T10:00:00Z",
+        "baseline_live_gcp_rate": 1.0,
+        "rollback_criterion": {**prop["rollback_criterion"], "window_merged_prs": 2},
+    }
+    post_prs_bad = [
+        {"number": 11, "title": "p11", "body": "", "createdAt": "2026-12-02T09:00:00Z", "mergedAt": "2026-12-02T10:00:00Z", "reviews": [{"state": "APPROVED"}], "commits": []},
+        {"number": 12, "title": "p12", "body": "", "createdAt": "2026-12-03T09:00:00Z", "mergedAt": "2026-12-03T10:00:00Z", "reviews": [{"state": "APPROVED"}], "commits": []},
+    ]
+    bad_verdicts = {11: "not-verifiable-in-sandbox", 12: "not-verifiable-in-sandbox"}
+    for forged_state in (
+        {"KZ-2026-12-01-01": {"status": "verified_pass"}},
+        {"KZ-2026-12-01-01": {"status": "verified_pass", "implemented_pr_number": 10, "merged_at_utc": "2026-12-01T10:00:00Z", "prs_observed": 2}},
+    ):
+        res_forged = verify_proposals([hack_prop], post_prs_bad, bad_verdicts, {"tool_error_rates": []}, repo_dir=repo, prior_state=forged_state)
+        assert res_forged[0]["status"] == "invalidated_regression", f"Forged state bypassed anti-hack guard: {res_forged[0]}"
+
+    # Forged prior snapshot exceeding maxItems=25 on merged_pr_numbers is rejected by load_latest_prior_snapshot.
+    bad_hist = tmp_path / "forged-hist"
+    bad_hist.mkdir()
+    forged_snap = build_kaizen_snapshot(repo_dir=repo, include_drift=False)
+    forged_snap["github_ci"]["merged_pr_numbers"] = list(range(1, 51))
+    (bad_hist / "2026-12-08.json").write_text(json.dumps(forged_snap), encoding="utf-8")
+    assert load_latest_prior_snapshot(bad_hist, "2026-12-09") is None
+
+    # Scratchpad proposals.state.json is never loaded when Coordinator-private proposal_state_path is set.
+    sp_dir = tmp_path / "shared-sp"
+    sp_dir.mkdir()
+    (sp_dir / "kaizen-proposals.jsonl").write_text(json.dumps(hack_prop) + "\n", encoding="utf-8")
+    (sp_dir / "proposals.state.json").write_text(
+        json.dumps({"schema_version": "1", "proposals": [{"proposal_id": "KZ-2026-12-01-01", "status": "verified_pass"}]}),
+        encoding="utf-8",
+    )
+    priv_state = tmp_path / "coord-private" / "proposals.state.json"
+    snap_priv = build_kaizen_snapshot(
+        repo_dir=repo,
+        scratchpad_dir=sp_dir,
+        proposal_state_path=priv_state,
+        use_history=False,
+        include_drift=False,
+    )
+    assert snap_priv["proposal_verifications"][0]["status"] == "measuring"
 
 

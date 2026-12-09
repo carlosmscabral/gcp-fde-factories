@@ -154,6 +154,10 @@ def test_ci_l1_smoke_script_live_scion_and_containers_contract(tmp_path: pathlib
         body = yaml.safe_dump({"model_aliases": table}, sort_keys=False).replace("'", "")
         seed_cmds.append(f"mkdir -p {cfg_dir} && printf '%s' '{body}' > {cfg_dir}/config.yaml")
     cases.append('  "init --machine") ' + " && ".join(seed_cmds) + " ;;")
+    cases.append(
+        '  "--format json schedule list --show recurring"*) '
+        'printf \'%s\\n\' \'{"schedules":{"schedules":[{"id":"sch-1","payload":"{\\"agentName\\":\\"sw-coordinator\\",\\"message\\":\\"kaizen-contract-probe\\"}"}]}}\' ;;'
+    )
     cases.append('  *) ;;')
     cases.append("esac")
     bad_scion = bin_dir / "scion-bad"
