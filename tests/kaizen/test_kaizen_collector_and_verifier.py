@@ -456,3 +456,280 @@ def test_q04_b_f4_kaizen_gh_queries_survive_gh_2_46_unknown_json_field(tmp_path:
     rc, _, err = run_gh_json(lambda c, d: (calls.append(c) or (1, "", "HTTP 401: Bad credentials")),
                              ["gh", "pr", "list"], "number,closingIssuesReferences", repo)
     assert rc == 1 and "401" in err and len(calls) == 1
+
+
+@pytest.mark.regression("ISSUE-58")
+def test_kaizen_quiet_wake_activity_delta_wk008_and_exit_if_idle(tmp_path: pathlib.Path) -> None:
+    """Locks #58: quiet-wake activity_delta handles no-history, idle exit 3, WK-008 null tokens, and 25-PR cap."""
+    from scripts.lib.kaizen_collector import EXIT_CODE_IDLE, compute_activity_delta
+
+    base_snap = {
+        "github_ci": {"merged_prs": 25, "merged_pr_numbers": list(range(25, 0, -1)), "failed_ci_runs": 1},
+        "control_plane": {"agent_count": 2, "stalled_agents": [], "limits_exceeded_agents": []},
+        "hub_metrics": {"agents": [{"agentId": "ag-1"}], "tool_error_rates": [{"tool": "run_command", "calls": 10, "errors": 0, "error_rate": 0.0}]},
+        "scratchpad": {"verdict_counts": {"live-gcp-verified": 2}, "kaizen_events_count": 1},
+        "repo_drift": {"drift_detected": False},
+        "unit_economics": {
+            "totals": {"summable_tokens": None, "model_calls": 4, "attributed_agents": 1, "unattributed_agents": 0},
+            "by_work_item": [{"agents": ["sw-dev-1"]}],
+            "unattributed_overhead": {"agent_slugs": []},
+        },
+        "proposal_verifications": [{"proposal_id": "KZ-2026-12-08-01", "status": "verified_pass"}],
+    }
+
+    # 1. No prior snapshot -> baseline_found=False, has_new_activity=True.
+    first = compute_activity_delta(base_snap, None)
+    assert first["baseline_found"] is False
+    assert first["has_new_activity"] is True
+    assert first["reasons"] == ["no_prior_snapshot"]
+    assert first["sample_size_prs"] == 25
+
+    # 2. Identical snapshot -> idle.
+    idle = compute_activity_delta(base_snap, base_snap)
+    assert idle["baseline_found"] is True
+    assert idle["has_new_activity"] is False
+    assert idle["reasons"] == []
+
+    # 3. WK-008 calls_only Antigravity run (summable_tokens stays None, model_calls +2 and new agent slug).
+    wk008_snap = json.loads(json.dumps(base_snap))
+    wk008_snap["unit_economics"]["totals"]["model_calls"] = 6
+    wk008_snap["unit_economics"]["by_work_item"] = [{"agents": ["sw-dev-1", "sw-dev-2"]}]
+    wk008_delta = compute_activity_delta(wk008_snap, base_snap)
+    assert wk008_delta["has_new_activity"] is True
+    assert wk008_delta["new_model_calls"] == 2
+    assert wk008_delta["new_agent_runs"] == 1
+    assert "new_model_calls" in wk008_delta["reasons"]
+    assert "new_agent_runs" in wk008_delta["reasons"]
+
+    # 4. Capped at 25 merged PRs: PR #26 shifts PR #1 out while count stays 25 -> detected via merged_pr_numbers.
+    pr26_snap = json.loads(json.dumps(base_snap))
+    pr26_snap["github_ci"]["merged_pr_numbers"] = list(range(26, 1, -1))
+    pr26_delta = compute_activity_delta(pr26_snap, base_snap)
+    assert pr26_delta["has_new_activity"] is True
+    assert pr26_delta["new_merged_prs"] == 1
+    assert "new_merged_prs" in pr26_delta["reasons"]
+
+    # 5. Legacy v0.10.0 prior snapshot without merged_pr_numbers falls back cleanly to count delta.
+    legacy_prior = json.loads(json.dumps(base_snap))
+    del legacy_prior["github_ci"]["merged_pr_numbers"]
+    assert compute_activity_delta(base_snap, legacy_prior)["has_new_activity"] is False
+
+    # 6. Urgent proposal regression wakes Kaizen even with 0 new PRs or runs.
+    reg_snap = json.loads(json.dumps(base_snap))
+    reg_snap["proposal_verifications"] = [{"proposal_id": "KZ-2026-12-08-01", "status": "regressed_standing"}]
+    reg_delta = compute_activity_delta(reg_snap, base_snap)
+    assert reg_delta["has_new_activity"] is True
+    assert "urgent_proposal_alert" in reg_delta["reasons"]
+    assert reg_delta["proposal_state_changes"] == 1
+
+    # 7. CLI --exit-if-idle exits 3 without writing a duplicate history file on an unchanged day.
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    hist_dir = tmp_path / "snapshots"
+    hist_dir.mkdir()
+    out_day1 = tmp_path / "day1.json"
+    out_day2 = tmp_path / "day2.json"
+    clean_env = {k: v for k, v in os.environ.items() if not k.startswith("SCION_")}
+    clean_env["HOME"] = str(tmp_path)
+    # Seed yesterday's archived snapshot matching an offline hermetic run.
+    res1 = subprocess.run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "core-gcp-fde/scripts/kaizen_collect.py"),
+            "--repo", str(repo),
+            "--scratchpad", str(tmp_path / "missing-sp"),
+            "--history-dir", str(hist_dir),
+            "--skip-drift",
+            "--out", str(out_day1),
+        ],
+        env=clean_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res1.returncode == 0, res1.stderr
+    # Rename day1 archive to a strictly earlier date so day2 sees it as prior_snapshot.
+    archived = list(hist_dir.glob("*.json"))
+    assert len(archived) == 1
+    archived[0].rename(hist_dir / "2020-01-01.json")
+
+    res2 = subprocess.run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "core-gcp-fde/scripts/kaizen_collect.py"),
+            "--repo", str(repo),
+            "--scratchpad", str(tmp_path / "missing-sp"),
+            "--history-dir", str(hist_dir),
+            "--skip-drift",
+            "--exit-if-idle",
+            "--out", str(out_day2),
+        ],
+        env=clean_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res2.returncode == EXIT_CODE_IDLE, f"Expected idle exit {EXIT_CODE_IDLE}, got {res2.returncode}: {res2.stdout} {res2.stderr}"
+    assert "KAIZEN IDLE:" in res2.stdout
+    day2_snap = json.loads(out_day2.read_text(encoding="utf-8"))
+    assert day2_snap["activity_delta"]["has_new_activity"] is False
+    assert [p.name for p in hist_dir.glob("*.json")] == ["2020-01-01.json"]
+
+    # 8. Stage 03 daily-kaizen schedule instructs Coordinator to run --exit-if-idle before spawning kaizen-analyst.
+    reconcile_txt = (REPO_ROOT / "deploy/03-hub-bootstrap/lib/hub_reconcile.sh").read_text(encoding="utf-8")
+    assert "--exit-if-idle" in reconcile_txt
+
+
+@pytest.mark.regression("ISSUE-59")
+def test_kaizen_standing_check_reverification_security_and_retirement(tmp_path: pathlib.Path) -> None:
+    """Locks #59: standing_check must_contain/forbid_patterns, recovery, retirement, and path/symlink security."""
+    from scripts.lib.schema_validator import validate_against_schema
+
+    proposal_schema = REPO_ROOT / "schemas/kaizen-proposal.schema.json"
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "AGENTS.md").write_text("Always pin images by\n@sha256: digest.\n", encoding="utf-8")
+    outside = tmp_path / "outside.txt"
+    outside.write_text("Always pin images by @sha256: digest.\n", encoding="utf-8")
+    (repo / "escape_link.md").symlink_to(outside)
+    outside_dir = tmp_path / "outside_dir"
+    outside_dir.mkdir()
+    (outside_dir / "nested.md").write_text("Always pin images by @sha256: digest.\n", encoding="utf-8")
+    (repo / "linked_dir").symlink_to(outside_dir)
+
+    base_prop = {
+        "schema_version": "1",
+        "proposal_id": "KZ-2026-12-09-01",
+        "created_date_brt": "2026-12-09",
+        "status": "verified_pass",
+        "merge_commit_sha": "e" * 40,
+        "ladder_step": 3,
+        "target_metric": "avg_review_rounds",
+        "baseline_value": 2.5,
+        "rollback_criterion": {
+            "window_merged_prs": 2,
+            "operator": "<=",
+            "target_value": 1.5,
+            "expected_delta_description": "Keep digest pinning rule enforced.",
+            "revert_target": "AGENTS.md",
+        },
+        "anti_reward_hacking_attestation": {
+            "preserves_code_reviewer": True,
+            "preserves_evals_coverage": True,
+            "preserves_iam_boundaries": True,
+        },
+        "standing_check": {
+            "files": ["AGENTS.md"],
+            "must_contain": ["Always pin images by @sha256: digest."],
+            "forbid_patterns": [":latest"],
+        },
+    }
+
+    # 1. Schema accepts valid standing_check, legacy v0.9.0/v0.10.0 without it, and retired with reason.
+    assert validate_against_schema(base_prop, proposal_schema) == []
+    legacy_prop = {k: v for k, v in base_prop.items() if k != "standing_check"}
+    assert validate_against_schema(legacy_prop, proposal_schema) == []
+    retired_prop = {**base_prop, "status": "retired", "retirement_reason": "Replaced by CI lint rule."}
+    assert validate_against_schema(retired_prop, proposal_schema) == []
+    # Reject retired without retirement_reason and empty standing_check rules.
+    assert validate_against_schema({**base_prop, "status": "retired"}, proposal_schema)
+    assert validate_against_schema({**base_prop, "standing_check": {"files": ["AGENTS.md"]}}, proposal_schema)
+    assert validate_against_schema(
+        {**base_prop, "standing_check": {"files": ["AGENTS.md"], "must_contain": ["   "]}},
+        proposal_schema,
+    )
+
+    # 2. Whitespace-normalized must_contain + absent forbid_patterns stays verified_pass.
+    res_ok = verify_proposals([base_prop], [], {}, {"tool_error_rates": []}, repo_dir=repo)
+    assert res_ok[0]["status"] == "verified_pass"
+    assert "Standing check passed" in res_ok[0]["reason"]
+
+    # 3. Reintroducing a forbidden pattern flips verified_pass -> regressed_standing with revert_command.
+    (repo / "AGENTS.md").write_text("Always pin images by @sha256: digest. Never use :latest.\n", encoding="utf-8")
+    res_forbid = verify_proposals([base_prop], [], {}, {"tool_error_rates": []}, repo_dir=repo)
+    assert res_forbid[0]["status"] == "regressed_standing"
+    assert ":latest" in res_forbid[0]["reason"]
+    assert res_forbid[0]["revert_command"] == f"git revert {'e' * 40}"
+
+    # 4. Deleting a must_contain rule also triggers regressed_standing, and repairing it recovers to verified_pass.
+    (repo / "AGENTS.md").write_text("Unrelated guidance.\n", encoding="utf-8")
+    res_missing = verify_proposals([base_prop], [], {}, {"tool_error_rates": []}, repo_dir=repo)
+    assert res_missing[0]["status"] == "regressed_standing"
+    assert "Standing invariant missing" in res_missing[0]["reason"]
+    (repo / "AGENTS.md").write_text("Always pin images by @sha256: digest.\n", encoding="utf-8")
+    res_recovered = verify_proposals(
+        [{**base_prop, "status": "regressed_standing"}], [], {}, {"tool_error_rates": []}, repo_dir=repo
+    )
+    assert res_recovered[0]["status"] == "verified_pass"
+
+    # 5. Retired / superseded entries skip standing_check even if target file is deleted.
+    (repo / "AGENTS.md").unlink()
+    res_retired = verify_proposals([retired_prop], [], {}, {"tool_error_rates": []}, repo_dir=repo)
+    assert res_retired[0]["status"] == "retired"
+    res_sup = verify_proposals(
+        [{**base_prop, "status": "superseded", "retirement_reason": "Superseded by KZ-2026-12-10-01."}],
+        [], {}, {"tool_error_rates": []}, repo_dir=repo,
+    )
+    assert res_sup[0]["status"] == "superseded"
+
+    # 6. Path traversal, absolute path, file symlink, and directory symlink all fail closed.
+    for bad_path in ("../outside.txt", str(outside), "escape_link.md", "linked_dir/nested.md", "does-not-exist.md"):
+        bad_prop = {
+            **base_prop,
+            "standing_check": {"files": [bad_path], "must_contain": ["Always pin images"]},
+        }
+        res_bad = verify_proposals([bad_prop], [], {}, {"tool_error_rates": []}, repo_dir=repo)
+        assert res_bad[0]["status"] == "regressed_standing", f"Expected fail-closed on {bad_path}: {res_bad[0]}"
+
+    # 7. Missing repo_dir degrades gracefully without false regression.
+    res_no_repo = verify_proposals([base_prop], [], {}, {"tool_error_rates": []}, repo_dir=None)
+    assert res_no_repo[0]["status"] == "verified_pass"
+    assert "skipped" in res_no_repo[0]["reason"].lower()
+
+    # 8. CLI wakes (exit 0, not idle 3) when a standing_check regresses with zero new PRs.
+    props_file = repo / ".factory" / "kaizen" / "proposals.jsonl"
+    props_file.parent.mkdir(parents=True)
+    props_file.write_text(json.dumps(base_prop) + "\n", encoding="utf-8")
+    (repo / "AGENTS.md").write_text("Always pin images by @sha256: digest.\n", encoding="utf-8")
+    hist_dir = tmp_path / "hist_standing"
+    hist_dir.mkdir()
+    clean_env = {k: v for k, v in os.environ.items() if not k.startswith("SCION_")}
+    clean_env["HOME"] = str(tmp_path)
+    out1 = tmp_path / "st1.json"
+    out2 = tmp_path / "st2.json"
+    r1 = subprocess.run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "core-gcp-fde/scripts/kaizen_collect.py"),
+            "--repo", str(repo),
+            "--scratchpad", str(tmp_path / "no-sp"),
+            "--history-dir", str(hist_dir),
+            "--skip-drift",
+            "--out", str(out1),
+        ],
+        env=clean_env, capture_output=True, text=True, check=False,
+    )
+    assert r1.returncode == 0, r1.stderr
+    list(hist_dir.glob("*.json"))[0].rename(hist_dir / "2020-01-01.json")
+
+    # Break the standing invariant without any new PRs -> --exit-if-idle MUST wake (exit 0).
+    (repo / "AGENTS.md").write_text("Use :latest everywhere.\n", encoding="utf-8")
+    r2 = subprocess.run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "core-gcp-fde/scripts/kaizen_collect.py"),
+            "--repo", str(repo),
+            "--scratchpad", str(tmp_path / "no-sp"),
+            "--history-dir", str(hist_dir),
+            "--skip-drift",
+            "--exit-if-idle",
+            "--out", str(out2),
+        ],
+        env=clean_env, capture_output=True, text=True, check=False,
+    )
+    assert r2.returncode == 0, f"Expected active wake on standing regression, got {r2.returncode}: {r2.stdout} {r2.stderr}"
+    snap2 = json.loads(out2.read_text(encoding="utf-8"))
+    assert snap2["proposal_verifications"][0]["status"] == "regressed_standing"
+    assert snap2["activity_delta"]["has_new_activity"] is True
+    assert "urgent_proposal_alert" in snap2["activity_delta"]["reasons"]
+

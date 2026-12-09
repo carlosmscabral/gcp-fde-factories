@@ -1,8 +1,9 @@
-"""Deterministic 0-token closed-loop Kaizen proposal verifier (v0.4.0).
+"""Deterministic 0-token closed-loop Kaizen proposal verifier (v0.10.0).
 
 Tracks proposals from `proposed` through `implemented` (auto-detected via `Kaizen-Ref: <id>`
 in merged PR titles, bodies, or commit messages) and `measuring` into `verified_pass`,
-`rollback_triggered`, or `invalidated_regression` (anti-reward-hacking quality guard).
+`rollback_triggered`, `invalidated_regression` (anti-reward-hacking quality guard),
+`regressed_standing` (continuous standing invariant checks), `retired`, or `superseded`.
 """
 from __future__ import annotations
 
@@ -11,6 +12,7 @@ import json
 import os
 import pathlib
 import re
+import stat
 import tempfile
 from typing import Any
 
@@ -20,6 +22,8 @@ KAIZEN_REF_RE = re.compile(r"Kaizen-Ref:\s*(KZ-[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{
 VALID_OPERATORS = frozenset({"<=", ">=", "<", ">"})
 ANTI_HACK_MIN_VERDICTS = 2
 ANTI_HACK_TOLERANCE = 0.05
+MAX_STANDING_FILE_BYTES = 2 * 1024 * 1024
+MAX_REASON_LEN = 240
 
 
 def _safe_int(value: Any, default: int = 0) -> int:
@@ -228,14 +232,131 @@ def _resolve_baseline_live_rate(prop: dict[str, Any], prior_snapshot: dict[str, 
     return None
 
 
+def _normalize_ws(text: str) -> str:
+    """Collapses all whitespace runs into single spaces for literal standing checks."""
+    return " ".join(text.split())
+
+
+def _cap_reason(text: str) -> str:
+    """Truncates a verification reason string to the snapshot schema maximum length."""
+    cleaned = _normalize_ws(text)
+    if len(cleaned) <= MAX_REASON_LEN:
+        return cleaned
+    return cleaned[: MAX_REASON_LEN - 3] + "..."
+
+
+def _read_safe_repo_file(repo_dir: pathlib.Path, rel_path: str) -> tuple[str | None, str | None]:
+    """Reads a repo-bounded regular UTF-8 file while rejecting traversal and symlink escapes."""
+    if not isinstance(rel_path, str) or not rel_path.strip() or "\x00" in rel_path:
+        return None, f"Invalid standing_check path rejected: {rel_path!r}"
+    candidate_rel = pathlib.PurePosixPath(rel_path) if "/" in rel_path else pathlib.Path(rel_path)
+    if (
+        pathlib.Path(rel_path).is_absolute()
+        or candidate_rel.is_absolute()
+        or "\\" in rel_path
+        or not candidate_rel.parts
+        or any(part in ("", ".", "..") for part in candidate_rel.parts)
+    ):
+        return None, f"Path traversal or absolute path rejected in standing_check: {rel_path}"
+
+    try:
+        root_real = repo_dir.resolve(strict=True)
+    except OSError as exc:
+        return None, f"Repository root unreadable for standing_check: {exc}"
+
+    # Check each path component before opening so directory or leaf symlinks fail closed.
+    cur = root_real
+    for part in candidate_rel.parts:
+        cur = cur / part
+        if cur.is_symlink():
+            return None, f"Symlink rejected in standing_check path: {rel_path}"
+    try:
+        resolved = cur.resolve(strict=True)
+        resolved.relative_to(root_real)
+    except FileNotFoundError:
+        return None, f"Standing check file missing: {rel_path}"
+    except (OSError, ValueError):
+        return None, f"Standing check path escapes repository root: {rel_path}"
+
+    open_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(str(cur), open_flags)
+    except OSError as exc:
+        return None, f"Cannot open standing_check file {rel_path}: {exc}"
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return None, f"Non-regular file rejected in standing_check: {rel_path}"
+        if st.st_size > MAX_STANDING_FILE_BYTES:
+            return None, f"Standing check file exceeds 2 MiB limit: {rel_path}"
+        with os.fdopen(fd, "r", encoding="utf-8") as handle:
+            fd = -1
+            return handle.read(), None
+    except (OSError, UnicodeDecodeError) as exc:
+        return None, f"Unreadable UTF-8 standing_check file {rel_path}: {exc}"
+    finally:
+        if fd >= 0:
+            os.close(fd)
+
+
+def evaluate_standing_check(
+    standing_check: dict[str, Any],
+    repo_dir: pathlib.Path | None,
+) -> tuple[bool | None, str]:
+    """Re-verifies literal must_contain and forbid_patterns rules against repo files."""
+    if not isinstance(standing_check, dict):
+        return False, "Malformed standing_check object."
+    raw_files = standing_check.get("files")
+    if not isinstance(raw_files, list) or not raw_files:
+        return False, "Malformed standing_check: files must be a non-empty list."
+    raw_must = standing_check.get("must_contain") or []
+    raw_forbid = standing_check.get("forbid_patterns") or []
+    if not isinstance(raw_must, list) or not isinstance(raw_forbid, list):
+        return False, "Malformed standing_check: must_contain and forbid_patterns must be lists."
+    if not raw_must and not raw_forbid:
+        return False, "Malformed standing_check: declare at least one must_contain or forbid_patterns rule."
+
+    must_patterns: list[tuple[str, str]] = []
+    for raw_pat in raw_must:
+        norm = _normalize_ws(str(raw_pat or ""))
+        if not isinstance(raw_pat, str) or not norm:
+            return False, "Empty must_contain literal rejected in standing_check."
+        must_patterns.append((raw_pat, norm))
+
+    forbid_patterns: list[tuple[str, str]] = []
+    for raw_pat in raw_forbid:
+        norm = _normalize_ws(str(raw_pat or ""))
+        if not isinstance(raw_pat, str) or not norm:
+            return False, "Empty forbid_patterns literal rejected in standing_check."
+        forbid_patterns.append((raw_pat, norm))
+
+    if repo_dir is None:
+        return None, "Repository path unavailable. Standing check skipped."
+
+    for rel_path in raw_files:
+        content, err = _read_safe_repo_file(repo_dir, rel_path)
+        if err is not None or content is None:
+            return False, err or f"Unreadable standing_check file: {rel_path}"
+        norm_content = _normalize_ws(content)
+        for raw_pat, norm_pat in must_patterns:
+            if norm_pat not in norm_content:
+                return False, f"Standing invariant missing in {rel_path}: '{raw_pat[:80]}'"
+        for raw_pat, norm_pat in forbid_patterns:
+            if norm_pat in norm_content:
+                return False, f"Forbidden pattern matched in {rel_path}: '{raw_pat[:80]}'"
+
+    return True, f"Standing check passed across {len(raw_files)} file(s)."
+
+
 def verify_proposals(
     proposals: list[dict[str, Any]],
     merged_prs: list[dict[str, Any]],
     verdicts_by_pr: dict[int, str],
     hub_metrics: dict[str, Any],
     prior_snapshot: dict[str, Any] | None = None,
+    repo_dir: pathlib.Path | None = None,
 ) -> list[dict[str, Any]]:
-    """Evaluates Kaizen proposals across post-merge PR windows and detects regressions or rollbacks."""
+    """Evaluates Kaizen proposals across post-merge PR windows and re-verifies standing invariants."""
     results: list[dict[str, Any]] = []
     pr_by_num = {pr.get("number"): pr for pr in merged_prs if isinstance(pr, dict) and isinstance(pr.get("number"), int)}
 
@@ -268,10 +389,59 @@ def verify_proposals(
             continue
 
         status = str(prop.get("status") or "proposed")
-        if status in ("verified_pass", "rollback_triggered", "invalidated_regression", "rejected"):
+        standing_check = prop.get("standing_check")
+        merge_sha = prop.get("merge_commit_sha")
+        impl_pr = prop.get("implemented_pr_number")
+        revert_target = str(rb.get("revert_target") or "proposal")
+        standing_revert = f"git revert {merge_sha}" if merge_sha else None
+
+        if status in ("retired", "superseded"):
+            ret_reason = str(prop.get("retirement_reason") or "").strip()
+            msg = f"Terminal state '{status}' recorded: {ret_reason}" if ret_reason else f"Terminal state '{status}' recorded."
             results.append({
                 "proposal_id": pid,
                 "status": status,
+                "implemented_pr_number": impl_pr if isinstance(impl_pr, int) else None,
+                "prs_observed": 0,
+                "window_required": window_req,
+                "measured_value": None,
+                "revert_command": None,
+                "reason": _cap_reason(msg),
+            })
+            continue
+
+        if status in ("verified_pass", "regressed_standing") and isinstance(standing_check, dict):
+            sc_passed, sc_detail = evaluate_standing_check(standing_check, repo_dir)
+            if sc_passed is False:
+                results.append({
+                    "proposal_id": pid,
+                    "status": "regressed_standing",
+                    "implemented_pr_number": impl_pr if isinstance(impl_pr, int) else None,
+                    "prs_observed": 0,
+                    "window_required": window_req,
+                    "measured_value": None,
+                    "revert_command": standing_revert,
+                    "reason": _cap_reason(f"Standing regression detected: {sc_detail}"),
+                })
+                continue
+            resolved_status = "verified_pass" if sc_passed is True else status
+            results.append({
+                "proposal_id": pid,
+                "status": resolved_status,
+                "implemented_pr_number": impl_pr if isinstance(impl_pr, int) else None,
+                "prs_observed": 0,
+                "window_required": window_req,
+                "measured_value": None,
+                "revert_command": None,
+                "reason": _cap_reason(f"Terminal state '{resolved_status}' re-verified: {sc_detail}"),
+            })
+            continue
+
+        if status in ("verified_pass", "rollback_triggered", "invalidated_regression", "regressed_standing", "rejected"):
+            results.append({
+                "proposal_id": pid,
+                "status": status,
+                "implemented_pr_number": impl_pr if isinstance(impl_pr, int) else None,
                 "prs_observed": 0,
                 "window_required": window_req,
                 "measured_value": None,
@@ -281,8 +451,6 @@ def verify_proposals(
             continue
 
         merged_at_raw = prop.get("merged_at_utc")
-        merge_sha = prop.get("merge_commit_sha")
-        impl_pr = prop.get("implemented_pr_number")
         if status == "proposed":
             hit = _find_implementing_pr(pid, merged_prs)
             if not hit:
@@ -343,7 +511,6 @@ def verify_proposals(
         metrics, verdict_total = _compute_window_metrics(window_slice, verdicts_by_pr, hub_metrics, prior_snapshot)
         metric_name = str(prop.get("target_metric") or "")
         measured = metrics.get(metric_name)
-        revert_target = str(rb.get("revert_target") or "proposal")
         revert_cmd = f"git revert {merge_sha}" if merge_sha else f"git revert <commit-for-{revert_target}>"
 
         base_live = _resolve_baseline_live_rate(prop, prior_snapshot)
@@ -362,7 +529,9 @@ def verify_proposals(
                 "window_required": window_req,
                 "measured_value": measured,
                 "revert_command": revert_cmd,
-                "reason": f"Anti-reward-hacking guard triggered: live_gcp_verified_rate dropped {base_live} -> {curr_live}.",
+                "reason": _cap_reason(
+                    f"Anti-reward-hacking guard triggered: live_gcp_verified_rate dropped {base_live} -> {curr_live}."
+                ),
             })
             continue
 
@@ -375,12 +544,27 @@ def verify_proposals(
                 "window_required": window_req,
                 "measured_value": None,
                 "revert_command": None,
-                "reason": f"Metric '{metric_name}' unavailable for observed PR window.",
+                "reason": _cap_reason(f"Metric '{metric_name}' unavailable for observed PR window."),
             })
             continue
 
         target_val = float(rb["target_value"])
         passed = _compare(measured, operator, target_val)
+        if passed and isinstance(standing_check, dict):
+            sc_passed, sc_detail = evaluate_standing_check(standing_check, repo_dir)
+            if sc_passed is False:
+                results.append({
+                    "proposal_id": pid,
+                    "status": "regressed_standing",
+                    "implemented_pr_number": impl_pr if isinstance(impl_pr, int) else None,
+                    "prs_observed": len(window_slice),
+                    "window_required": window_req,
+                    "measured_value": measured,
+                    "revert_command": revert_cmd,
+                    "reason": _cap_reason(f"Metric passed but standing check failed: {sc_detail}"),
+                })
+                continue
+
         results.append({
             "proposal_id": pid,
             "status": "verified_pass" if passed else "rollback_triggered",
@@ -389,7 +573,7 @@ def verify_proposals(
             "window_required": window_req,
             "measured_value": measured,
             "revert_command": None if passed else revert_cmd,
-            "reason": (
+            "reason": _cap_reason(
                 f"{metric_name}={measured} satisfied {operator} {target_val}."
                 if passed
                 else f"{metric_name}={measured} failed {operator} {target_val}."

@@ -40,7 +40,7 @@ flowchart TB
 
 ## 2. Closed-Loop Kaizen State Machine (`kaizen_collect.py` + `kaizen_verifier.py`)
 
-`bootstrap-hub-project.sh apply` schedules `daily-kaizen` (`0 0 * * * America/Sao_Paulo`, daily 00:00 BRT) automatically on every project unless `kaizen.enabled: false` is set. Every cycle collects 0-token telemetry, archives a dated snapshot under `.factory/kaizen/snapshots/`, persists `proposals.state.json`, and evaluates previously merged proposals tagged with `Kaizen-Ref: KZ-YYYY-MM-DD-NN`.
+`bootstrap-hub-project.sh apply` schedules `daily-kaizen` (`0 0 * * * America/Sao_Paulo`, daily 00:00 BRT) automatically on every project unless `kaizen.enabled: false` is set. Every cycle runs `kaizen_collect.py --exit-if-idle` (0 tokens) first to compute a `WK-008`-safe `activity_delta` against the latest archived snapshot (exiting `3` to skip spawning `kaizen-analyst` on idle days), archives active snapshots under `.factory/kaizen/snapshots/`, persists `proposals.state.json`, evaluates merged `Kaizen-Ref: KZ-YYYY-MM-DD-NN` proposals, and re-verifies `verified_pass` proposals carrying `standing_check` (`must_contain` / `forbid_patterns`).
 
 ```mermaid
 stateDiagram-v2
@@ -51,9 +51,12 @@ stateDiagram-v2
     measuring --> invalidated_regression: live_gcp_verified_rate dropped > 0.05 (min 2 verdicts)
     measuring --> verified_pass: Metric satisfies rollback operator & target
     measuring --> rollback_triggered: Metric violates rollback threshold
+    verified_pass --> regressed_standing: Standing check fails (missing rule or forbidden pattern)
+    regressed_standing --> verified_pass: Human restores standing invariant
+    verified_pass --> retired: Operator retires obsolete standing check with reason
     rollback_triggered --> [*]: Emit exact git revert command
     invalidated_regression --> [*]: Emit immediate git revert command
-    verified_pass --> [*]: Improvement confirmed in baseline
+    retired --> [*]: Standing check archived cleanly
 ```
 
 ---

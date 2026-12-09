@@ -289,7 +289,7 @@ ensure_kaizen_schedule() {
     --type message
     --agent "$kz_coord"
     --wake
-    --message "Run daily closed-loop Kaizen cycle: spawn ${pack_prefix}-kaizen-analyst (--role baseline, ${kz_sa_hint}), collect 0-token telemetry, publish report and Artifact, then retire it."
+    --message "Run daily closed-loop Kaizen cycle: first run python3 /opt/gcp-fde/kaizen_collect.py --repo . --history-dir .factory/kaizen/snapshots --out /scion-volumes/scratchpad/kaizen-snapshot.json --exit-if-idle. If exit code is 3 (KAIZEN IDLE), log the quiet skip and stop without spawning ${pack_prefix}-kaizen-analyst. Otherwise spawn ${pack_prefix}-kaizen-analyst (--role baseline, ${kz_sa_hint}), publish report and Artifact, then retire it."
     ${PROJ_FLAGS[@]+"${PROJ_FLAGS[@]}"}
     --hub "$HUB_URL"
   )

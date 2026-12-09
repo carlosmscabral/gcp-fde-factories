@@ -56,6 +56,7 @@ def collect_github_ci(
         "avg_lead_time_hours": None,
         "failed_ci_runs": 0,
         "hygiene_issues_open": 0,
+        "merged_pr_numbers": [],
     }
     if not (repo_dir and repo_dir.exists()):
         return "skipped", empty, [], []
@@ -116,12 +117,21 @@ def collect_github_ci(
         except json.JSONDecodeError:
             pass
 
+    merged_pr_numbers = sorted(
+        {
+            pr["number"]
+            for pr in valid_prs
+            if isinstance(pr.get("number"), int) and not isinstance(pr.get("number"), bool) and pr["number"] >= 1
+        },
+        reverse=True,
+    )[:50]
     return "ok", {
         "merged_prs": len(valid_prs),
         "avg_review_rounds": round(sum(review_rounds) / len(review_rounds), 2) if review_rounds else None,
         "avg_lead_time_hours": round(sum(lead_hours) / len(lead_hours), 2) if lead_hours else None,
         "failed_ci_runs": failed_runs,
         "hygiene_issues_open": hygiene_open,
+        "merged_pr_numbers": merged_pr_numbers,
     }, valid_prs, []
 
 

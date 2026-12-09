@@ -456,11 +456,11 @@ Fábricas de software degradam se falhas repetidas de CI, retrabalho de revisão
 
 Abaixo está uma **noite completa de operação real** do `kaizen-analyst` no nosso exemplo fictício **`loja-pagamentos`**, cobrindo praticamente todos os mecanismos da engine:
 
-#### Passo 1 — `00:00 BRT`: Disparo, Escopo de Permissões e Coleta 0-Token (`kaizen_collect.py`)
+#### Passo 1 — `00:00 BRT`: Disparo, Quiet-Wake (`--exit-if-idle`) e Coleta 0-Token (`kaizen_collect.py`)
 1. O schedule **`daily-kaizen`** (`0 0 * * * America/Sao_Paulo`, desabilitável via `kaizen.enabled: false`) acorda `@sw-coordinator` (`--wake`).
-2. `@sw-coordinator` cria o agente efêmero `kaizen-2026-12-01` com **`-t sw-kaizen-analyst --role baseline`** (usando SA `factory-worker`).
-3. Em **`--role baseline`**, o analista **não tem permissão para criar agentes, alterar templates/skills no Hub nem fazer merge** — qualquer tentativa retorna `HTTP 403`.
-4. Antes de gastar qualquer raciocínio de LLM, ele roda o coletor determinístico (0 tokens):
+2. Antes de criar o agente analista, `@sw-coordinator` roda `/opt/gcp-fde/kaizen_collect.py --repo . --history-dir .factory/kaizen/snapshots --out /scion-volumes/scratchpad/kaizen-snapshot.json --exit-if-idle` (0 tokens). O coletor calcula `activity_delta` contra o snapshot anterior sem depender de `summable_tokens > 0` (`WK-008`): se não houver atividade nova nem alertas urgentes, sai com código **`3` (`KAIZEN IDLE`)** sem sujar o histórico do repo e `@sw-coordinator` encerra sem subir o `kaizen-analyst`.
+3. Havendo atividade nova (`exit 0`), `@sw-coordinator` cria o agente efêmero `kaizen-2026-12-01` com **`-t sw-kaizen-analyst --role baseline`** (usando SA `factory-worker`). Em **`--role baseline`**, o analista **não tem permissão para criar agentes, alterar templates/skills no Hub nem fazer merge** — qualquer tentativa retorna `HTTP 403`.
+4. O analista valida/atualiza o snapshot determinístico (0 tokens) e registra o tamanho da amostra (`activity_delta.sample_size_prs`) no topo do relatório:
    ```bash
    python3 /opt/gcp-fde/kaizen_collect.py \
      --repo . \
@@ -530,9 +530,9 @@ python3 /opt/gcp-fde/pr_unit_economics.py \
 - **Zero Loop de Eco (`INV-19`):** o comentário Markdown gerado por `pr_unit_economics.py` sempre abre com `<!-- scion-factory -->` para que o Delta Watcher ignore o próprio comentário.
 - **Git como System of Record:** todos os snapshots, propostas Kaizen e comentários de custo por PR permanecem versionados no Git (`.factory/kaizen/` e comentários do PR). Agregação longitudinal multi-fábrica em BigQuery permanece no roadmap futuro ([ADR-026 §Roadmap BigQuery](adr/ADR-026-native-scion-token-budgets-and-estimated-finops.md#deferred-roadmap-bigquery-analytical-plane-adr-024)).
 
-#### Passo 2 — Checagem Closed-Loop Primeiro (`kaizen_verifier.py` + Anti-Reward-Hacking)
-A **primeira obrigação** do `kaizen-analyst` é ler `proposal_verifications` antes de propor qualquer novidade:
-- **`KZ-2026-11-24-01` → `verified_pass`:** o PR #38 (marcado com `Kaizen-Ref: KZ-2026-11-24-01`) atingiu a janela de 5 PRs reduzindo rodadas de revisão de `3.4 → 1.6`. Melhoria confirmada!
+#### Passo 2 — Checagem Closed-Loop Primeiro (`kaizen_verifier.py`, Anti-Reward-Hacking e Standing Invariants)
+A **primeira obrigação** do `kaizen-analyst` é ler `proposal_verifications` e declarar o tamanho da amostra (`activity_delta.sample_size_prs`) antes de propor qualquer novidade (exigindo `>= 2` ocorrências recorrentes para Degrau 3 de prompt, salvo regressões P0 ou diretivas explícitas):
+- **`KZ-2026-11-24-01` → `verified_pass`:** o PR #38 (marcado com `Kaizen-Ref: KZ-2026-11-24-01`) atingiu a janela de 5 PRs reduzindo rodadas de revisão de `3.4 → 1.6`. Se a proposta tiver `standing_check` (`files`, `must_contain`, `forbid_patterns`), o verificador continua re-escaneando os arquivos em todo ciclo a 0 tokens — disparando **`regressed_standing`** se um refactor futuro apagar a regra ou reintroduzir um padrão proibido (até ser corrigido ou marcado `retired`/`superseded` com `retirement_reason`).
 - **`KZ-2026-11-27-02` → `invalidated_regression`:** o PR #41 encurtou instruções para acelerar o `avg_lead_time_hours`, mas derrubou `live-gcp-verified` em `-12%` (acima da tolerância de `5%`). O guardião **anti-reward-hacking** invalida a melhoria e força o analista a colocar o `git revert 8c41e9a2...` **no topo do relatório** — nunca aceitamos "ganhar velocidade" enfraquecendo `code-reviewer`, reduzindo `evals/` ou relaxando IAM/Sandbox.
 
 #### Passo 3 — Aplicando a Escada de 4 Degraus (Do Menor ao Maior Custo de Contexto)

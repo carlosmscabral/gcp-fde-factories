@@ -18,7 +18,7 @@ REPO_ROOT = _CANDIDATE_ROOT if (_CANDIDATE_ROOT / "scripts" / "lib").exists() el
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from scripts.lib.kaizen_collector import build_kaizen_snapshot, write_validated_snapshot  # noqa: E402
+from scripts.lib.kaizen_collector import EXIT_CODE_IDLE, build_kaizen_snapshot, write_validated_snapshot  # noqa: E402
 from scripts.lib.kaizen_sources import resolve_hub_auth_header  # noqa: E402
 
 
@@ -57,6 +57,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--pricing-file", type=pathlib.Path, default=None, help="Optional YAML public list-price rate card.")
     p.add_argument("--time-zone", default="America/Sao_Paulo")
     p.add_argument("--skip-drift", action="store_true")
+    p.add_argument(
+        "--exit-if-idle",
+        action="store_true",
+        help="Exit with code 3 when activity_delta.has_new_activity is false so coordinators skip idle kaizen-analyst spawns.",
+    )
     p.add_argument("--out", type=pathlib.Path, required=True)
     p.add_argument("--schema", type=pathlib.Path, default=REPO_ROOT / "schemas" / "kaizen-snapshot.schema.json")
     return p.parse_args(argv)
@@ -74,15 +79,24 @@ def main(argv: list[str] | None = None) -> int:
         include_drift=not args.skip_drift, time_zone=args.time_zone,
         usage_since=args.usage_since, pricing_path=args.pricing_file,
     )
+    delta = snapshot.get("activity_delta") if isinstance(snapshot.get("activity_delta"), dict) else {}
+    idle_skip = bool(args.exit_if_idle and delta.get("has_new_activity") is False)
     state_path = (args.proposals.parent / "proposals.state.json") if args.proposals else (args.repo / ".factory" / "kaizen" / "proposals.state.json")
+    # Avoid dirtying repo-local history or proposal state files when skipping an idle scheduled wake.
     errors = write_validated_snapshot(
-        snapshot, args.out, args.schema, history_dir=resolved_history,
-        proposal_state_path=state_path if snapshot.get("proposal_verifications") else None,
+        snapshot,
+        args.out,
+        args.schema,
+        history_dir=None if idle_skip else resolved_history,
+        proposal_state_path=(None if idle_skip else (state_path if snapshot.get("proposal_verifications") else None)),
     )
     if errors:
         for err in errors:
             print(f"SNAPSHOT SCHEMA ERROR: {err}", file=sys.stderr)
         return 1
+    if idle_skip:
+        print(f"KAIZEN IDLE: no new activity since prior snapshot ({args.out})")
+        return EXIT_CODE_IDLE
     print(f"KAIZEN SNAPSHOT READY: {args.out}")
     return 0
 
