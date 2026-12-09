@@ -139,7 +139,7 @@ verify_containers() {
   docker run --rm --entrypoint /bin/sh gcp-fde-generic-root:ci-smoke -ec '[ "$(id -u)" -eq 0 ]'
 
   docker build -t delta-watcher:ci-smoke "${REPO_ROOT}/scripts/delta-watcher"
-  docker run --rm --entrypoint /bin/sh delta-watcher:ci-smoke -ec '[ "$(id -u)" -ne 0 ] && python3 -c "import watcher, server, intake_filter"'
+  docker run --rm --entrypoint /bin/sh delta-watcher:ci-smoke -ec '[ "$(id -u)" -ne 0 ] && python3 -c "import intake_models, intake_filter, runtime_io, github, watcher" && python3 /app/watcher.py --help >/dev/null'
   echo "L1 CONTAINERS PASS: all images verified."
 }
 
