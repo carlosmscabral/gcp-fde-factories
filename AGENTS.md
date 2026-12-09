@@ -12,7 +12,7 @@
 
 1. Before implementing any runtime, FinOps, policy, or telemetry feature, inspect the pinned upstream `scion` binary (`--help` and `scion hub experiments list`), `vendor/agent-team/`, and `vendor/agents-cli/`.
 2. Reuse native upstream primitives first, check open upstream Scion PRs before designing workarounds for pinned-binary gaps, and document any unavoidable gap in the relevant ADR before adding custom code.
-3. When bumping the pinned `scion` version in root `compat.yaml`, verify CLI contracts (`canaries/scion/check_cli_contract.py` offline and `./scripts/ci-l1-smoke.sh --live-scion` for live binary checks) and Hub startup/API guards (`cloud-init.tftpl`, cold-project schedules), and regenerate `docs/QUALIFICATION_STATUS.md` via `scripts/render-hillclimbing-report.py`.
+3. When bumping the pinned `scion` version in root `compat.yaml`, verify published GHCR harness base image digests (`scion.harness_base_images`, never assuming a `:vX.Y.Z` tag exists — `Q07-F2`), CLI contracts (`canaries/scion/check_cli_contract.py` offline and `./scripts/ci-l1-smoke.sh --live-scion` for live binary checks), Hub startup/API guards (`cloud-init.tftpl`, cold-project schedules), and active `WORKAROUNDS.yaml` entries, then regenerate `docs/QUALIFICATION_STATUS.md` via `scripts/render-hillclimbing-report.py`.
 
 ## Security and Clean-Room Boundaries
 
