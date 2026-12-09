@@ -71,16 +71,12 @@ check_remote_factory_landed() {
   git -C "$TARGET_REPO" rev-parse --is-inside-work-tree >/dev/null 2>&1 || return 0
   git -C "$TARGET_REPO" remote get-url origin >/dev/null 2>&1 || return 0
 
-  local target_cfg_rel="" schema_ver="2" df_rel="" tester_df_rel=""
+  local CFG_CONFIG_REL_PATH="" CFG_SCHEMA_VERSION="2" CFG_DF_REL="" CFG_TESTER_DF_REL=""
   if [[ -n "$repo_cfg" ]]; then
-    target_cfg_rel="$(jq -r '.config_rel_path // ""' <<< "$repo_cfg")"
-    schema_ver="$(jq -r '.schema_version // "2"' <<< "$repo_cfg")"
-    df_rel="$(jq -r '.toolchain.dockerfile // ""' <<< "$repo_cfg")"
-    tester_df_rel="$(jq -r '.toolchain.tester_dockerfile // ""' <<< "$repo_cfg")"
+    eval "$(load_cfg_env "$repo_cfg" "" "CFG_CONFIG_REL_PATH,CFG_SCHEMA_VERSION,CFG_DF_REL,CFG_TESTER_DF_REL")"
   fi
-  if [[ -z "$target_cfg_rel" ]]; then
-    target_cfg_rel="${CONFIG_PATH:-.factory/factory.yaml}"
-  fi
+  local target_cfg_rel="${CFG_CONFIG_REL_PATH:-${CONFIG_PATH:-.factory/factory.yaml}}"
+  local schema_ver="$CFG_SCHEMA_VERSION" df_rel="$CFG_DF_REL" tester_df_rel="$CFG_TESTER_DF_REL"
 
   local base_branch
   base_branch="$(resolve_repo_base_branch "$target_cfg_rel")"
@@ -290,19 +286,18 @@ is_valid_custom_antigravity_image() {
 check_customer_image_prereqs() {
   # Verifies gcloud auth, Landing Zone build outputs, Dockerfile lint, and non-base override before Hub mutation (P1-9, P1-11, M2).
   local repo_cfg="$1" pack_name="$2"
-  local schema_ver df_rel tester_df_rel verify_json tester_verify_json pack_base_img
-  schema_ver="$(jq -r '.schema_version // "2"' <<< "$repo_cfg")"
-  [[ "$schema_ver" == "2" ]] || return 0
-  df_rel="$(jq -r '.toolchain.dockerfile // ""' <<< "$repo_cfg")"
-  tester_df_rel="$(jq -r '.toolchain.tester_dockerfile // ""' <<< "$repo_cfg")"
+  local CFG_SCHEMA_VERSION="2" CFG_DF_REL="" CFG_TESTER_DF_REL="" CFG_VERIFY_BINS_JSON="[]" CFG_TESTER_VERIFY_BINS_JSON="[]" KIT_PACK_AGY_IMAGE=""
+  eval "$(load_cfg_env "$repo_cfg" "" "CFG_SCHEMA_VERSION,CFG_DF_REL,CFG_TESTER_DF_REL,CFG_VERIFY_BINS_JSON,CFG_TESTER_VERIFY_BINS_JSON")"
+  [[ "$CFG_SCHEMA_VERSION" == "2" ]] || return 0
+  local df_rel="$CFG_DF_REL" tester_df_rel="$CFG_TESTER_DF_REL"
   [[ ( -n "$df_rel" || -n "$tester_df_rel" ) && -n "$TARGET_REPO" ]] || return 0
 
-  verify_json="$(jq -c '.toolchain.verify_binaries // []' <<< "$repo_cfg")"
-  tester_verify_json="$(jq -c '.toolchain.tester_verify_binaries // []' <<< "$repo_cfg")"
+  local verify_json="$CFG_VERIFY_BINS_JSON" tester_verify_json="$CFG_TESTER_VERIFY_BINS_JSON"
   [[ -n "$df_rel" ]] && "${FDE_PYTHON:-python3}" "$SCRIPT_DIR/parse_hub_project.py" --lint-dockerfile "$TARGET_REPO/$df_rel" --verify-binaries-json "$verify_json"
   [[ -n "$tester_df_rel" ]] && "${FDE_PYTHON:-python3}" "$SCRIPT_DIR/parse_hub_project.py" --lint-dockerfile "$TARGET_REPO/$tester_df_rel" --verify-binaries-json "$tester_verify_json"
 
-  pack_base_img="$(jq -r --arg k "${pack_name}-antigravity-runtime" '.images[$k] // empty' "$KIT_DIR/manifest.json")"
+  eval "$(load_manifest_env "$KIT_DIR/manifest.json" "KIT_PACK_AGY_IMAGE")"
+  local pack_base_img="$KIT_PACK_AGY_IMAGE"
   if [[ "$SKIP_CUSTOMER_IMAGE_BUILD" == "true" ]]; then
     if [[ -n "$df_rel" ]] && ! is_valid_custom_antigravity_image "$HARNESS_IMAGE_ANTIGRAVITY" "$pack_base_img"; then
       echo "PREFLIGHT FAILED: toolchain.dockerfile ('${df_rel}') is declared, but --skip-customer-image-build was passed without a pre-built custom --harness-image-antigravity @sha256 digest (P1-11)." >&2
@@ -334,14 +329,9 @@ check_customer_image_prereqs() {
     exit 1
   fi
 
-  local hub_p hub_ar hub_sa sbx_p sbx_ar sbx_sa staging_bkt base_img
-  hub_p="$(jq -r '.hub_project_id.value // empty' "$LANDING_ZONE_JSON")"
-  hub_ar="$(jq -r '.artifact_registry_url.value // empty' "$LANDING_ZONE_JSON")"
-  hub_sa="$(jq -r '.release_builder_sa_email.value // empty' "$LANDING_ZONE_JSON")"
-  sbx_p="$(jq -r '.sandbox_project_id.value // empty' "$LANDING_ZONE_JSON")"
-  sbx_ar="$(jq -r '.sandbox_artifact_registry_url.value // empty' "$LANDING_ZONE_JSON")"
-  sbx_sa="$(jq -r '.sandbox_builder_sa_email.value // empty' "$LANDING_ZONE_JSON")"
-  staging_bkt="$(jq -r '.sandbox_staging_bucket.value // empty' "$LANDING_ZONE_JSON")"
+  local LZ_HUB_PROJECT_ID="" LZ_ARTIFACT_REGISTRY_URL="" LZ_RELEASE_BUILDER_SA_EMAIL="" LZ_SANDBOX_PROJECT_ID="" LZ_SANDBOX_ARTIFACT_REGISTRY_URL="" LZ_SANDBOX_BUILDER_SA_EMAIL="" LZ_SANDBOX_STAGING_BUCKET="" base_img
+  eval "$(load_lz_env "$LANDING_ZONE_JSON" "LZ_HUB_PROJECT_ID,LZ_ARTIFACT_REGISTRY_URL,LZ_RELEASE_BUILDER_SA_EMAIL,LZ_SANDBOX_PROJECT_ID,LZ_SANDBOX_ARTIFACT_REGISTRY_URL,LZ_SANDBOX_BUILDER_SA_EMAIL,LZ_SANDBOX_STAGING_BUCKET")"
+  local hub_p="$LZ_HUB_PROJECT_ID" hub_ar="$LZ_ARTIFACT_REGISTRY_URL" hub_sa="$LZ_RELEASE_BUILDER_SA_EMAIL" sbx_p="$LZ_SANDBOX_PROJECT_ID" sbx_ar="$LZ_SANDBOX_ARTIFACT_REGISTRY_URL" sbx_sa="$LZ_SANDBOX_BUILDER_SA_EMAIL" staging_bkt="$LZ_SANDBOX_STAGING_BUCKET"
   base_img="${HARNESS_IMAGE_ANTIGRAVITY:-$pack_base_img}"
   if [[ ! "$base_img" =~ @sha256:[0-9a-f]{64}$ || "$base_img" == *"REPLACE_HUB_PROJECT"* ]]; then
     echo "PREFLIGHT FAILED: Base antigravity image '${base_img:-missing}' is not pinned to a real @sha256 digest." >&2
@@ -364,16 +354,15 @@ build_and_pin_customer_dockerfile() {
   # using the isolated Sandbox Cloud Build SA when available, or fails closed on 2-project Hubs unless
   # --allow-hub-customer-image-build is explicitly passed (C1, costela H3).
   local repo_cfg="$1" pack_name="$2" pack_prefix="$3"
-  local schema_ver df_rel tester_df_rel verify_json tester_verify_json pack_base_img
-  schema_ver="$(jq -r '.schema_version // "2"' <<< "$repo_cfg")"
-  [[ "$schema_ver" == "2" ]] || return 0
-  df_rel="$(jq -r '.toolchain.dockerfile // ""' <<< "$repo_cfg")"
-  tester_df_rel="$(jq -r '.toolchain.tester_dockerfile // ""' <<< "$repo_cfg")"
+  local CFG_SCHEMA_VERSION="2" CFG_DF_REL="" CFG_TESTER_DF_REL="" CFG_VERIFY_BINS_JSON="[]" CFG_TESTER_VERIFY_BINS_JSON="[]" CFG_SLUG="" CFG_MONO_PREFIX="" CFG_CONFIG_REL_PATH="" KIT_PACK_AGY_IMAGE=""
+  eval "$(load_cfg_env "$repo_cfg" "$pack_prefix" "CFG_SCHEMA_VERSION,CFG_DF_REL,CFG_TESTER_DF_REL,CFG_VERIFY_BINS_JSON,CFG_TESTER_VERIFY_BINS_JSON,CFG_SLUG,CFG_MONO_PREFIX,CFG_CONFIG_REL_PATH")"
+  [[ "$CFG_SCHEMA_VERSION" == "2" ]] || return 0
+  local df_rel="$CFG_DF_REL" tester_df_rel="$CFG_TESTER_DF_REL"
   [[ ( -n "$df_rel" || -n "$tester_df_rel" ) && -n "$TARGET_REPO" ]] || return 0
 
-  verify_json="$(jq -c '.toolchain.verify_binaries // []' <<< "$repo_cfg")"
-  tester_verify_json="$(jq -c '.toolchain.tester_verify_binaries // []' <<< "$repo_cfg")"
-  pack_base_img="$(jq -r --arg k "${pack_name}-antigravity-runtime" '.images[$k] // empty' "$KIT_DIR/manifest.json")"
+  local verify_json="$CFG_VERIFY_BINS_JSON" tester_verify_json="$CFG_TESTER_VERIFY_BINS_JSON"
+  eval "$(load_manifest_env "$KIT_DIR/manifest.json" "KIT_PACK_AGY_IMAGE")"
+  local pack_base_img="$KIT_PACK_AGY_IMAGE"
   if [[ "$SKIP_CUSTOMER_IMAGE_BUILD" == "true" ]]; then
     [[ -n "$df_rel" ]] && "${FDE_PYTHON:-python3}" "$SCRIPT_DIR/parse_hub_project.py" --lint-dockerfile "$TARGET_REPO/$df_rel" --verify-binaries-json "$verify_json"
     [[ -n "$tester_df_rel" ]] && "${FDE_PYTHON:-python3}" "$SCRIPT_DIR/parse_hub_project.py" --lint-dockerfile "$TARGET_REPO/$tester_df_rel" --verify-binaries-json "$tester_verify_json"
@@ -402,17 +391,11 @@ build_and_pin_customer_dockerfile() {
     return 0
   fi
 
-  local hub_p region hub_ar hub_sa sbx_p sbx_ar sbx_sa staging_bkt base_img
+  local LZ_HUB_PROJECT_ID="" LZ_REGION="" LZ_ARTIFACT_REGISTRY_URL="" LZ_RELEASE_BUILDER_SA_EMAIL="" LZ_SANDBOX_PROJECT_ID="" LZ_SANDBOX_ARTIFACT_REGISTRY_URL="" LZ_SANDBOX_BUILDER_SA_EMAIL="" LZ_SANDBOX_STAGING_BUCKET=""
+  eval "$(load_lz_env "$LANDING_ZONE_JSON" "LZ_HUB_PROJECT_ID,LZ_REGION,LZ_ARTIFACT_REGISTRY_URL,LZ_RELEASE_BUILDER_SA_EMAIL,LZ_SANDBOX_PROJECT_ID,LZ_SANDBOX_ARTIFACT_REGISTRY_URL,LZ_SANDBOX_BUILDER_SA_EMAIL,LZ_SANDBOX_STAGING_BUCKET")"
+  local hub_p="$LZ_HUB_PROJECT_ID" region="${LZ_REGION:-us-central1}" hub_ar="$LZ_ARTIFACT_REGISTRY_URL" hub_sa="$LZ_RELEASE_BUILDER_SA_EMAIL" sbx_p="$LZ_SANDBOX_PROJECT_ID" sbx_ar="$LZ_SANDBOX_ARTIFACT_REGISTRY_URL" sbx_sa="$LZ_SANDBOX_BUILDER_SA_EMAIL" staging_bkt="$LZ_SANDBOX_STAGING_BUCKET" base_img
   local build_project build_ar build_sa sa_project
-  hub_p="$(jq -r '.hub_project_id.value // empty' "$LANDING_ZONE_JSON")"
-  region="$(jq -r '.region.value // "us-central1"' "$LANDING_ZONE_JSON")"
-  hub_ar="$(jq -r '.artifact_registry_url.value // empty' "$LANDING_ZONE_JSON")"
-  hub_sa="$(jq -r '.release_builder_sa_email.value // empty' "$LANDING_ZONE_JSON")"
-  sbx_p="$(jq -r '.sandbox_project_id.value // empty' "$LANDING_ZONE_JSON")"
-  sbx_ar="$(jq -r '.sandbox_artifact_registry_url.value // empty' "$LANDING_ZONE_JSON")"
-  sbx_sa="$(jq -r '.sandbox_builder_sa_email.value // empty' "$LANDING_ZONE_JSON")"
-  staging_bkt="$(jq -r '.sandbox_staging_bucket.value // empty' "$LANDING_ZONE_JSON")"
-  base_img="${HARNESS_IMAGE_ANTIGRAVITY:-$(jq -r --arg k "${pack_name}-antigravity-runtime" '.images[$k] // empty' "$KIT_DIR/manifest.json")}"
+  base_img="${HARNESS_IMAGE_ANTIGRAVITY:-$pack_base_img}"
 
   if [[ ! "$base_img" =~ @sha256:[0-9a-f]{64}$ ]]; then
     echo "APPLY FAILED: Base antigravity image '${base_img:-missing}' is not pinned to an immutable @sha256 digest (H1-j)." >&2
@@ -438,10 +421,7 @@ build_and_pin_customer_dockerfile() {
     exit 1
   fi
 
-  local cfg_slug mono_prefix origin_url="" origin_hash="" img_slug base_branch target_cfg_rel
-  cfg_slug="$(jq -r '(.slug // "") | if . == "" then "customer" else . end' <<< "$repo_cfg")"
-  mono_prefix="$(jq -r 'if .monorepo.enabled then (.monorepo.agent_prefix // "") else "" end' <<< "$repo_cfg")"
-  target_cfg_rel="$(jq -r '.config_rel_path // ""' <<< "$repo_cfg")"
+  local cfg_slug="${CFG_SLUG:-customer}" mono_prefix="$CFG_MONO_PREFIX" origin_url="" origin_hash="" img_slug base_branch target_cfg_rel="$CFG_CONFIG_REL_PATH"
   base_branch="$(resolve_repo_base_branch "$target_cfg_rel")"
   origin_url="$(read_raw_git_origin_url "$TARGET_REPO")"
   if [[ -n "$origin_url" ]]; then

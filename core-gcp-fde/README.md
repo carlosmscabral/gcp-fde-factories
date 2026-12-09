@@ -22,7 +22,7 @@ flowchart TB
         S2["gcp-sandbox-contract<br/>(6-level Verdict, Anti-Forgery, Zero-PII)"]
         S3["gcp-kaizen-light<br/>(2nd-occurrence Poka-Yoke)"]
         S4["gcp-kaizen-analyst<br/>(4-Step Ladder, Option A, [CATALOG-CANDIDATE])"]
-        S5["factory-onboard<br/>(2-Block / 8-Q /grill-me, TUI wizard, preview)"]
+        S5["factory-onboard<br/>(2-Block / 8-Q /grill-me, Blueprint Summary, --expect-sha)"]
     end
 
     subgraph TPL["Core Template Deltas (templates/)"]
@@ -65,7 +65,7 @@ stateDiagram-v2
 ## 3. Zero-Overwrite Brownfield Onboarding (`factory_onboard.py`)
 
 1. **`scan` (0 tokens):** inspects manifests, linters, tests, Git Flow, CI workflows, existing AI coding files (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.cursorrules`, Copilot), and diffs detected binaries against `packs/<pack>/toolchain-manifest.json` (separating installable recipes from unsupported binaries).
-2. **`wizard` & `emit` (Atomic Layer 3 + Diff Preview):** run `factory_onboard.py wizard --repo <dir>` for an interactive terminal TUI (recommends `cross-vendor` Gemini + Claude with an explicit Model Garden enablement pause or 1P `cross-model` fallback; supports `--yes --diversity-profile ... --claude-enabled` for CI/non-TTY) or `emit --dry-run --preview` / `--interactive` to inspect unified diffs before writing `.factory/[<prefix>/]factory.yaml` (validated against `schemas/factory.schema.json` with `wave_0` folded in and zero empty Day-0 Knowledge Plane placeholders), surgical `<= 6 KB` `AGENTS.md` + `CLAUDE.md` `@AGENTS.md` bridge, `skills/<slug>-repo-conventions/SKILL.md`, and conditional `.factory/Dockerfile.customer` (`--dry-run` / `--pr`).
+2. **`summary` & `emit` (PO Sign-Off + Atomic Layer 3):** run `factory_onboard.py summary --profile "$DRAFT" --repo <dir>` to render the Factory Blueprint Summary and `Draft SHA-256`, preview unified diffs with `emit --dry-run` (human colored diff on TTY; pass `--json` for machine output), and enforce checksum integrity on write with `emit --expect-sha "$SIGNED_SHA" --pr` to materialize `.factory/[<prefix>/]factory.yaml` (validated against `schemas/factory.schema.json`), surgical `<= 2 KB` `AGENTS.md` factory block + `CLAUDE.md` `@AGENTS.md` bridge, `skills/<slug>-repo-conventions/SKILL.md`, and conditional `.factory/Dockerfile.customer`.
 3. **`validate` (Unified Fail-Closed Gate):** single `factory_onboard.py validate --repo <dir> [--config .factory/<prefix>/factory.yaml]` checking schema, human `confirmed_by`, `AGENTS.md <= 6 KB`, links, skill collisions, strict 4-rule Dockerfile lint, and the cross-model model-family gate (`ADR-025`).
 4. **`routing` (Gated Spawn Resolver):** `factory_onboard.py routing --repo <dir> --role <role>` (or `--config <path>` alone) prints the exact `harness`, `model`, `thinking_level`, resolved model ID, and model family for enabled roster roles (failing closed with exit `1` if an explicitly queried role is disabled in the roster). Coordinators and eng-managers call it before every `scion start`. If a reviewer shares the author model family, the command exits `1` and the coordinator spawns nothing (`INV-24`).
 5. **Catalog Distillation (`[CATALOG-CANDIDATE]`):** `gcp-kaizen-analyst` flags repo-agnostic improvements with `[CATALOG-CANDIDATE]` so maintainers can promote proven patterns back into `core-gcp-fde/` or `packs/<pack>/` ([docs/UPGRADE_AND_MAINTENANCE.md](../docs/UPGRADE_AND_MAINTENANCE.md)).
@@ -92,8 +92,9 @@ python3 core-gcp-fde/scripts/factory_onboard.py scan \
   --repo /path/to/repo \
   --pack generic --roster-preset lean --emit-draft /tmp/factory-draft.yaml --json
 
-# Interactive TUI wizard with unified diff preview before writing files
-python3 core-gcp-fde/scripts/factory_onboard.py wizard --repo /path/to/repo --pack generic
+# Render PO Blueprint Summary (prints Draft SHA-256 for --expect-sha) and preview diffs before opening PR
+python3 core-gcp-fde/scripts/factory_onboard.py summary --profile /tmp/factory-draft.yaml --repo /path/to/repo
+python3 core-gcp-fde/scripts/factory_onboard.py emit --repo /path/to/repo --profile /tmp/factory-draft.yaml --dry-run
 ```
 
 ---

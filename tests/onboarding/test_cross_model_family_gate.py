@@ -38,7 +38,6 @@ from scripts.lib.model_routing import (
     upgrade_legacy_reviewer_specs,
     validate_factory_routing,
 )
-from scripts.lib.onboard_tui import run_onboarding_wizard
 from scripts.lib.silent_403 import split_scoped_principals
 from scripts.lib.prereqs_generator import matches_prereq_when
 from tests.helpers.paths import REPO_ROOT
@@ -136,27 +135,58 @@ def test_cross_vendor_gate_and_single_family_opt_out() -> None:
 
 
 @pytest.mark.regression("Q04-B-F3")
-def test_wizard_guides_claude_enablement_and_clean_1p_fallback(tmp_path) -> None:
-    """Locks interactive wizard bias to cross-vendor, explicit Claude pause, and 1P Gemini fallback."""
+@pytest.mark.regression("W2-7")
+def test_onboard_summary_sha_and_expect_sha_fail_closed_with_cross_vendor(tmp_path) -> None:
+    """Locks W2-7 --expect-sha PO sign-off gate and zero-hardcode cross-vendor emit via CLI."""
+    import hashlib
+
     repo = tmp_path / "repo"
     repo.mkdir()
     (repo / "pyproject.toml").write_text("[project]\nname='demo'\nversion='0.1.0'\n", encoding="utf-8")
 
-    # 1. Choosing recommended cross-vendor when Claude is NOT enabled yet pauses cleanly with instructions.
-    ans_pause = iter(["generic", "lean", "", "n"])
-    out_pause: list[str] = []
-    paused = run_onboarding_wizard(repo, color=False, input_fn=lambda _p: next(ans_pause), output_fn=out_pause.append)
-    assert paused["status"] == "awaiting_claude_enablement"
-    assert "model-garden" in paused["claude_guidance"]["console_url"]
-    assert any("vertexai.allowedModels" in line for line in out_pause)
+    onboard_cli = REPO_ROOT / "core-gcp-fde" / "scripts" / "factory_onboard.py"
+    draft_path = tmp_path / "draft.yaml"
+    r_scan = subprocess.run(
+        [sys.executable, str(onboard_cli), "scan", "--repo", str(repo), "--pack", "generic", "--roster-preset", "lean", "--emit-draft", str(draft_path)],
+        capture_output=True, text=True, check=False,
+    )
+    assert r_scan.returncode == 0, r_scan.stderr
 
-    # 2. Choosing cross-vendor after confirming Claude is enabled writes claude-vertex reviewer with zero hardcoded IDs.
-    ans_cv = iter([
-        "generic", "lean", "cross-vendor", "y", "demo-cv", "standard", "none",
-        "ruff check .", "pytest -q", "", "", "", "", "Ship verified APIs.", "Ana Silva <ana@example.com>", "y",
-    ])
-    res_cv = run_onboarding_wizard(repo, color=False, input_fn=lambda _p: next(ans_cv), output_fn=lambda _m: None)
-    assert res_cv["status"] == "applied"
+    draft = yaml.safe_load(draft_path.read_text(encoding="utf-8"))
+    draft.update({
+        "slug": "demo-cv",
+        "mission": "Ship verified APIs.",
+        "non_goals": ["No production writes."],
+        "confirmed_by": "Ana Silva <ana@example.com>",
+        "diversity_profile": "cross-vendor",
+        "harnesses": {**(draft.get("harnesses") or {}), "claude_model_garden_enabled": True},
+        "commands": {"build": "", "lint": "ruff check .", "test": "pytest -q", "e2e": ""},
+    })
+    draft_path.write_text(yaml.safe_dump(draft, sort_keys=False), encoding="utf-8")
+
+    r_sum = subprocess.run(
+        [sys.executable, str(onboard_cli), "summary", "--profile", str(draft_path), "--repo", str(repo), "--json"],
+        capture_output=True, text=True, check=False,
+    )
+    assert r_sum.returncode == 0, r_sum.stderr
+    signed_sha = json.loads(r_sum.stdout)["profile_sha256"]
+    assert signed_sha == hashlib.sha256(draft_path.read_bytes()).hexdigest()
+
+    # Mismatched --expect-sha fails closed before writing any files (W2-7).
+    r_bad = subprocess.run(
+        [sys.executable, str(onboard_cli), "emit", "--repo", str(repo), "--profile", str(draft_path), "--expect-sha", "0" * 64],
+        capture_output=True, text=True, check=False,
+    )
+    assert r_bad.returncode == 1
+    assert "checksum mismatch" in r_bad.stdout
+    assert not (repo / ".factory" / "factory.yaml").exists()
+
+    # Matching --expect-sha emits cross-vendor claude-vertex reviewer with zero hardcoded model IDs.
+    r_ok = subprocess.run(
+        [sys.executable, str(onboard_cli), "emit", "--repo", str(repo), "--profile", str(draft_path), "--expect-sha", signed_sha],
+        capture_output=True, text=True, check=False,
+    )
+    assert r_ok.returncode == 0, r_ok.stdout + r_ok.stderr
     cfg = yaml.safe_load((repo / ".factory/factory.yaml").read_text(encoding="utf-8"))
     assert cfg["diversity_profile"] == "cross-vendor"
     assert cfg["harnesses"]["claude_model_garden_enabled"] is True

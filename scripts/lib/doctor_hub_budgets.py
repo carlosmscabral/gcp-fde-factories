@@ -90,7 +90,6 @@ def check_hub_token_budgets_readiness(
     gcloud_config: str = "",
     sign_fn: SignFn | None = None,
     cli_hub_url: str = "",
-    prefetched_iap_jwt: str = "",
 ) -> list[dict[str, Any]]:
     """Checks Hub tokenomics experiments and system-seeded token budget limits when --hub is set."""
     if not hub_url:
@@ -110,24 +109,29 @@ def check_hub_token_budgets_readiness(
         )
 
     caps_active = _has_active_caps(profile)
-    iap_jwt = prefetched_iap_jwt
+    iap_jwt = ""
     effective_cli_hub = cli_hub_url or hub_url
+    use_loopback_rest = bool(
+        auth_mode == "iap-sa"
+        and http_get_fn is None
+        and cli_hub_url.startswith("http://127.0.0.1:")
+    )
     proxy: IAPLoopbackProxy | None = None
 
-    if auth_mode == "iap-sa":
-        if not iap_jwt:
-            try:
-                clean_hub = validate_https_hub_url(hub_url)
-                clean_sa = validate_service_account_email(hub_admin_sa)
-                iap_jwt, _ = mint_iap_sa_jwt(clean_hub, clean_sa, gcloud_config=gcloud_config, sign_fn=sign_fn)
-            except (ValueError, RuntimeError) as exc:
-                checks.append(make_check("post_hub_iap_sa_auth", "fail", redact_auth_secrets(str(exc))))
-                return checks
-            checks.append(make_check("post_hub_iap_sa_auth", "pass", f"Minted short-lived IAP JWT for {clean_sa} targeting {clean_hub}."))
-            # Start a loopback forwarder only when invoking real scion CLI without an already-bound cli_hub_url.
-            if scion_bin and not cli_hub_url and sign_fn is None and http_get_fn is None:
-                proxy = IAPLoopbackProxy(clean_hub, clean_sa, gcloud_config=gcloud_config)
-                effective_cli_hub = proxy.start()
+    if auth_mode == "iap-sa" and not use_loopback_rest:
+        try:
+            clean_hub = validate_https_hub_url(hub_url)
+            clean_sa = validate_service_account_email(hub_admin_sa)
+            iap_jwt, _ = mint_iap_sa_jwt(clean_hub, clean_sa, gcloud_config=gcloud_config, sign_fn=sign_fn)
+        except (ValueError, RuntimeError) as exc:
+            checks.append(make_check("post_hub_iap_sa_auth", "fail", redact_auth_secrets(str(exc))))
+            return checks
+        checks.append(make_check("post_hub_iap_sa_auth", "pass", f"Minted short-lived IAP JWT for {clean_sa} targeting {clean_hub}."))
+        # Start a loopback forwarder only when invoking real scion CLI without an already-bound cli_hub_url.
+        if scion_bin and not cli_hub_url and sign_fn is None and http_get_fn is None:
+            proxy = IAPLoopbackProxy(clean_hub, clean_sa, gcloud_config=gcloud_config)
+            effective_cli_hub = proxy.start()
+            use_loopback_rest = True
 
     try:
         if scion_bin:
@@ -151,12 +155,13 @@ def check_hub_token_budgets_readiness(
             else:
                 checks.append(make_check("post_hub_token_budget_experiments", "warn", f"Could not inspect Hub experiments (rc={rc}): {redact_auth_secrets((err or out).strip())[:140]}"))
 
-        limits_url = f"{hub_url.rstrip('/')}/api/v1/admin/limits"
+        rest_base = effective_cli_hub.rstrip("/") if use_loopback_rest else hub_url.rstrip("/")
+        limits_url = f"{rest_base}/api/v1/admin/limits"
         getter = http_get_fn or _default_hub_get
         if auth_mode == "iap-sa":
-            iap_headers = {"Proxy-Authorization": f"Bearer {iap_jwt}", "Accept": "application/json"}
+            iap_headers = {"Accept": "application/json"} if use_loopback_rest else {"Proxy-Authorization": f"Bearer {iap_jwt}", "Accept": "application/json"}
             # Verify hub_admin_sa holds Hub admin role (catches Day-2 upgraded VMs missing admin_emails, ADV-M2 / Q07-F3).
-            me_url = f"{hub_url.rstrip('/')}/api/v1/auth/me"
+            me_url = f"{rest_base}/api/v1/auth/me"
             me_code, me_body = getter(me_url, iap_headers)
             if me_code == 200:
                 user_obj = me_body.get("user") if isinstance(me_body.get("user"), dict) else me_body

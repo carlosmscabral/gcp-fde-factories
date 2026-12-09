@@ -16,6 +16,7 @@ Generic software engineering Factory Pack built on `scion-frontiers/agent-team` 
 ./build.sh --check packs/generic
 ./build.sh --release-kit packs/generic --out /tmp/generic-kit
 python3 core-gcp-fde/scripts/factory_onboard.py scan --repo /path/to/repo --pack generic --roster-preset lean --emit-draft /tmp/factory-draft.yaml
-python3 core-gcp-fde/scripts/factory_onboard.py wizard --repo /path/to/repo --pack generic
+python3 core-gcp-fde/scripts/factory_onboard.py summary --profile /tmp/factory-draft.yaml --repo /path/to/repo
+python3 core-gcp-fde/scripts/factory_onboard.py emit --repo /path/to/repo --profile /tmp/factory-draft.yaml --dry-run
 python3 core-gcp-fde/scripts/factory_onboard.py validate --repo /path/to/repo
 ```

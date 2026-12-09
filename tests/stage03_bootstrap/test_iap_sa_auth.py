@@ -391,23 +391,31 @@ exit 0
     )
     assert r_http.returncode != 0 and "requires an https:// Hub URL" in r_http.stderr and not gcloud_log.exists()
 
-    # 2. ADV-L10: ensure_iap_sa_jwt_file fails closed when IAP_JWT_CACHE_FILE is unset (zero leaked temp dirs).
+    # 2. P-2: hub_api_request in iap-sa mode fails closed when HUB_URL is not a bound loopback forwarder (zero on-disk JWTs).
     hub_api = REPO_ROOT / "deploy" / "03-hub-bootstrap" / "lib" / "hub_api.sh"
     script_dir = REPO_ROOT / "deploy" / "03-hub-bootstrap"
-    r_uncached = subprocess.run(
+    r_unbound = subprocess.run(
         [
             "bash",
             "-c",
             f'set -euo pipefail; SCRIPT_DIR="{script_dir}"; AUTH_MODE="iap-sa"; CANONICAL_HUB_URL="{SAMPLE_HUB}"; '
-            f'HUB_ADMIN_SA="{SAMPLE_SA}"; IAP_JWT_CACHE_FILE=""; source "{hub_api}"; ensure_iap_sa_jwt_file',
+            f'HUB_URL="{SAMPLE_HUB}"; TMP_CLEANUP_FILES=(); source "{hub_api}"; hub_api_request GET /api/v1/projects',
         ],
         env=env, capture_output=True, text=True, timeout=15,
     )
-    assert r_uncached.returncode != 0 and "IAP_JWT_CACHE_FILE is unset" in r_uncached.stderr
+    assert r_unbound.returncode != 0 and "loopback forwarder URL is unbound" in r_unbound.stderr
 
-    # 3. Direct library check: 0600 curl -K header, canonical URL in .scion/settings.yaml, ADV-L7 print helper, and ADV-M2 Day-2 add/remove.
+    # 3. Direct library check (P-2): curl -K url routes REST through loopback forwarder with zero session token or JWT in argv,
+    # canonical URL in .scion/settings.yaml, ADV-L7 print helper, and ADV-M2 Day-2 add/remove.
     stage02_json = tmp_path / "stage02-outputs.json"
-    stage02_json.write_text(json.dumps({"hub_admin_sa_email": {"value": SAMPLE_SA}, "gcp_iam_deny_unknown_policy": {"value": "fail-open"}}), encoding="utf-8")
+    stage02_json.write_text(
+        json.dumps({
+            "hub_admin_sa_email": {"value": SAMPLE_SA},
+            "iap_proxy_service_uri": {"value": SAMPLE_HUB},
+            "gcp_iam_deny_unknown_policy": {"value": "fail-open"},
+        }),
+        encoding="utf-8",
+    )
     lz_json = tmp_path / "lz-outputs.json"
     lz_json.write_text(json.dumps({"hub_admin_sa_email": {"value": SAMPLE_SA}, "hub_project_id": {"value": "ephem-hub-01"}}), encoding="utf-8")
 
@@ -430,6 +438,9 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 cat "$cfg" >> "{curl_cfg_log}"
+if [[ -z "$url" ]]; then
+  url="$(sed -n 's/^url = "\\(.*\\)"$/\\1/p' "$cfg" | head -n 1)"
+fi
 if [[ "$url" == */api/v1/projects ]]; then
   if [[ "$method" == "POST" ]]; then
     printf '%s' '{{"id":"11111111-aaaa-4bbb-8ccc-555555555555","slug":"demo-iap"}}' > "$out"
@@ -474,7 +485,6 @@ exit 0
 
     repo = tmp_path / "repo"
     repo.mkdir()
-    cache_file = tmp_path / "iap.jwt"
     hub_reconcile = REPO_ROOT / "deploy" / "03-hub-bootstrap" / "lib" / "hub_reconcile.sh"
     snippet = f"""
 set -euo pipefail
@@ -490,7 +500,7 @@ PROJECT_SLUG=""
 TARGET_REPO="{repo}"
 BROKER_ID_OVERRIDE=""
 TMP_CLEANUP_DIRS=()
-IAP_JWT_CACHE_FILE="{cache_file}"
+TMP_CLEANUP_FILES=()
 source "{hub_api}"
 source "{hub_reconcile}"
 ensure_remote_hub_project '{{"slug":"demo-iap","monorepo":{{"enabled":false}}}}'
@@ -499,8 +509,9 @@ apply_hub_global_governance "2h" "60" "150" "true"
 """
     r_link = subprocess.run(["bash", "-c", snippet], env=env, capture_output=True, text=True, timeout=20)
     assert r_link.returncode == 0, r_link.stderr
+    assert "secret-session-tok" not in curl_argv_log.read_text(encoding="utf-8")
     assert SYNTH_JWT_1 not in curl_argv_log.read_text(encoding="utf-8")
-    assert f'header = "Proxy-Authorization: Bearer {SYNTH_JWT_1}"' in curl_cfg_log.read_text(encoding="utf-8")
+    assert 'url = "http://127.0.0.1:49999/secret-session-tok/api/v1/projects"' in curl_cfg_log.read_text(encoding="utf-8")
     settings_data = yaml.safe_load((repo / ".scion" / "settings.yaml").read_text(encoding="utf-8"))
     assert settings_data["hub"]["endpoint"] == SAMPLE_HUB
     # ADV-L7: printed scion hint uses canonical https:// URL, never loopback or session token.
@@ -569,6 +580,8 @@ def test_doctor_iap_sa_admin_role_no_redirect_skip_msg_and_terraform_invariants(
     fake_scion = create_fake_scion(tmp_path / "bin", version="v0.4.0")
 
     def _run_ok(cmd: list[str]) -> tuple[int, str, str]:
+        if "auth" in cmd and "list" in cmd:
+            return 0, "admin@example.com\n", ""
         if cmd[-1] == "version":
             return 0, "scion v0.4.0", ""
         if "experiments" in cmd:
@@ -679,7 +692,7 @@ def test_doctor_iap_sa_admin_role_no_redirect_skip_msg_and_terraform_invariants(
     # ADV-L6: doctor reports iap-sa preflight skip reason accurately instead of "--hub was not provided".
     rep_bad = run_doctor(
         REPO_ROOT,
-        mode="catalog",
+        mode="auto",
         hub_url="http://127.0.0.1:8080",
         auth_mode="iap-sa",
         hub_admin_sa=SAMPLE_SA,
@@ -691,6 +704,54 @@ def test_doctor_iap_sa_admin_role_no_redirect_skip_msg_and_terraform_invariants(
     bad_by = {c["name"]: c for c in rep_bad["checks"]}
     assert bad_by["post_hub_iap_sa_auth"]["status"] == "fail"
     assert "--auth-mode iap-sa preflight failed" in bad_by["scion_native_doctor"]["detail"]
+
+    # H3 / M-04: doctor --stage02-outputs derives enable_iap_proxy, hub_url, and hub_admin_sa automatically.
+    s02_file = tmp_path / "s02-iap.json"
+    s02_file.write_text(
+        json.dumps({
+            "iap_proxy_service_uri": {"value": SAMPLE_HUB},
+            "hub_admin_sa_email": {"value": SAMPLE_SA},
+        }),
+        encoding="utf-8",
+    )
+    lz_file = tmp_path / "lz-iap.json"
+    lz_file.write_text(
+        json.dumps({
+            "hub_project_id": {"value": "ephem-hub-01"},
+            "inference_project_id": {"value": "ephem-hub-01"},
+            "sandbox_project_id": {"value": "ephem-hub-01"},
+            "name_prefix": {"value": "fac-01"},
+            "iap_proxy_sa_email": {"value": "fac-01-iap@ephem-hub-01.iam.gserviceaccount.com"},
+            "hub_admin_sa_email": {"value": SAMPLE_SA},
+        }),
+        encoding="utf-8",
+    )
+    prof_file = tmp_path / "factory.yaml"
+    prof_file.write_text("schema_version: '2'\nslug: demo-s02\npack: generic\nmode: ci-only\ndeploy_target: none\n", encoding="utf-8")
+    seen_s02_urls: list[str] = []
+
+    def _s02_get(url: str, _hdrs: dict[str, str]) -> tuple[int, dict[str, Any]]:
+        seen_s02_urls.append(url)
+        if url.endswith("/api/v1/auth/me"):
+            return 200, {"role": "admin"}
+        return 200, {"items": [{"name": "llm_tokens_per_project_day"}, {"name": "llm_tokens_per_project_month"}]}
+
+    rep_s02 = run_doctor(
+        REPO_ROOT,
+        mode="post-hub",
+        landing_zone_path=lz_file,
+        stage02_outputs_path=s02_file,
+        profile_path=prof_file,
+        auth_mode="iap-sa",
+        scion_bin=str(fake_scion),
+        run_fn=_run_ok,
+        http_get_fn=_s02_get,
+        sign_fn=lambda *_a: SYNTH_JWT_1,
+    )
+    s02_by = {c["name"]: c for c in rep_s02["checks"]}
+    assert s02_by["post_hub_iap_proxy_sa"]["status"] == "pass"
+    assert s02_by["post_hub_iap_admin_role"]["status"] == "pass"
+    assert seen_s02_urls == [f"{SAMPLE_HUB}/api/v1/auth/me", f"{SAMPLE_HUB}/api/v1/admin/limits"]
 
     # Stage 01 & Stage 02 Terraform structural invariants (including ADV-L8, Wave 2A signJwt-only Custom Role, and B-11 VM replacement).
     lz_tf = strip_hcl_comments(load_tf_tree(REPO_ROOT / "deploy" / "01-landing-zone", "*.tf"))

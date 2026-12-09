@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import os
 import pathlib
 import re
 import subprocess
@@ -332,7 +333,11 @@ def test_error_paths_cli_h1_m1_m8_m10_m11_m12_l2_l4_l6(tmp_path: pathlib.Path) -
     # L4: --fail-on-delta returns exit code 3.
     lz_delta = tmp_path / "lz-delta.json"
     lz_delta.write_text(json.dumps({"hub_project_id": {"value": "hub-proj-01"}, "inference_project_id": {"value": "inf-proj-01"}, "sandbox_project_id": {"value": ""}}), encoding="utf-8")
-    p_delta = subprocess.run([sys.executable, "-m", "scripts.lib.cli", "doctor", "--mode", "delta", "--landing-zone", str(lz_delta), "--profile", str(good_prof), "--scion-bin", str(fake_scion), "--fail-on-delta"], capture_output=True, text=True, cwd=str(REPO_ROOT), check=False)
+    p_delta = subprocess.run(
+        [sys.executable, "-m", "scripts.lib.cli", "doctor", "--mode", "delta", "--landing-zone", str(lz_delta), "--profile", str(good_prof), "--fail-on-delta"],
+        env={**os.environ, "SCION_BIN": str(fake_scion)},
+        capture_output=True, text=True, cwd=str(REPO_ROOT), check=False,
+    )
     assert p_delta.returncode == 3
 
     # W2-1 / W2-3 / D-1 / D-2: declarative prereqs.yaml rules, --landing-zone Stage 01->02 auto-fill, and doctor IAP default.

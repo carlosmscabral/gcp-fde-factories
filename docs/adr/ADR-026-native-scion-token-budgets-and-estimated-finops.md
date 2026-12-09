@@ -50,6 +50,6 @@ If future multi-factory scale justifies reintroducing a BigQuery analytical plan
 - `deploy/03-hub-bootstrap/lib/hub_reconcile.sh`
 - `deploy/01-landing-zone/finops.tf`
 - `tests/kaizen/test_kaizen_unit_economics.py`
-- `tests/onboarding/test_onboarding_tui_and_previews.py`
+- `tests/onboarding/test_factory_yaml_and_grill.py`
 - `tests/stage03_bootstrap/test_token_budgets_reconcile.py`
 - `tests/stage01_terraform/test_finops_and_scheduled_janitor.py`

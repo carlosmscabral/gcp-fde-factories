@@ -814,23 +814,19 @@ def test_p0_1_day2_scan_emit_draft_seeds_existing_and_guards_slug_and_intent(tmp
     emit_layer3_overlay(repo, seeded_re_kz, PINNED_IMG, PROFILE_SCHEMA)
     assert yaml.safe_load((repo / ".factory" / "factory.yaml").read_text(encoding="utf-8"))["kaizen"]["enabled"] is True
 
-    # Restore full roster for the wizard Day-2 test below.
+    # Day-2 scan --emit-draft + emit preserves full roster and custom mission instead of downgrading to lean (H-1).
     emit_layer3_overlay(repo, draft0_ops, PINNED_IMG, PROFILE_SCHEMA, replace_existing=True)
-
-    # Day-2 wizard with auto_yes=True preserves full roster and custom mission instead of downgrading to lean (H-1).
-    from scripts.lib.onboard_tui import run_onboarding_wizard
-
-    wiz_out = run_onboarding_wizard(
-        repo,
-        auto_yes=True,
-        confirmed_by="Ana Silva <ana@example.com>",
-        schema_path=PROFILE_SCHEMA,
-        output_fn=lambda _m: None,
+    day2_preserve_draft = tmp_path / "day2-preserve.yaml"
+    subprocess.run(
+        [sys.executable, str(ONBOARD_CLI), "scan", "--repo", str(repo), "--emit-draft", str(day2_preserve_draft)],
+        capture_output=True, text=True, check=True,
     )
-    assert wiz_out["status"] == "applied"
-    after_wiz = yaml.safe_load((repo / ".factory" / "factory.yaml").read_text(encoding="utf-8"))
-    assert after_wiz["roster"]["preset"] == "full"
-    assert after_wiz["mission"] == draft0["mission"]
+    day2_data = yaml.safe_load(day2_preserve_draft.read_text(encoding="utf-8"))
+    day2_data["confirmed_by"] = "Ana Silva <ana@example.com>"
+    emit_layer3_overlay(repo, day2_data, PINNED_IMG, PROFILE_SCHEMA)
+    after_day2 = yaml.safe_load((repo / ".factory" / "factory.yaml").read_text(encoding="utf-8"))
+    assert after_day2["roster"]["preset"] == "full"
+    assert after_day2["mission"] == draft0["mission"]
 
     # Explicit non-v2 --config on scan --emit-draft fails closed instead of silently ignoring (M-5).
     bad_v1 = repo / ".factory" / "legacy.yaml"
@@ -1571,17 +1567,12 @@ def test_p2_bundle2_and_bundle3_cli_scanner_gitops_routing_and_skill(tmp_path: p
     pnpm_facts = scan_repository_facts(node_repo, pack="generic")
     assert pnpm_facts["commands"] == {"build": "pnpm run build", "lint": "pnpm run lint", "test": "pnpm test", "e2e": "pnpm run e2e"}
 
-    # P2-8: scan --drift combined with --emit-draft or --summary exits 2 cleanly.
-    r_drift_draft = subprocess.run(
-        [sys.executable, str(ONBOARD_CLI), "scan", "--repo", str(node_repo), "--drift", "--emit-draft", str(tmp_path / "d.yaml")],
+    # M-02: scan --drift CLI flag is removed while internal detect_repo_drift() remains intact below.
+    r_drift_cli = subprocess.run(
+        [sys.executable, str(ONBOARD_CLI), "scan", "--repo", str(node_repo), "--drift"],
         capture_output=True, text=True, check=False,
     )
-    assert r_drift_draft.returncode == 2 and "--drift" in r_drift_draft.stderr
-    r_drift_sum = subprocess.run(
-        [sys.executable, str(ONBOARD_CLI), "scan", "--repo", str(node_repo), "--drift", "--summary"],
-        capture_output=True, text=True, check=False,
-    )
-    assert r_drift_sum.returncode == 2 and "--drift" in r_drift_sum.stderr
+    assert r_drift_cli.returncode == 2 and "unrecognized arguments" in r_drift_cli.stderr
 
     # P2-10: factory-owned AGENTS.md and @AGENTS.md CLAUDE.md do not trigger Day-2 ai_files drift noise.
     gf_repo = tmp_path / "clean-gf"

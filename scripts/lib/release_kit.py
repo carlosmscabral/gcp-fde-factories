@@ -365,6 +365,7 @@ def build_release_kit(repo_root: pathlib.Path, pack_dir: pathlib.Path, out_dir: 
         "pack_version": pack_cfg["pack"]["version"],
         "scion_tested": compat_cfg["scion"]["tested"],
         "scion_binary_sha256": compat_cfg["scion"]["binary_sha256"],
+        "scion_experiments_required": list(compat_cfg["scion"].get("experiments_required") or []),
         "agent_team_commit": agent_team_commit,
         "images": compat_cfg["images"],
         "harness_configs": harness_configs_meta,

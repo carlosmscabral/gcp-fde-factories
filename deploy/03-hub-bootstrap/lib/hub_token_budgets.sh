@@ -235,11 +235,9 @@ reconcile_project_token_budgets() {
   TB_OVERRIDDEN="false"
   TB_CLEARED_STALE="false"
 
-  configured="$(jq -r '(.limits.token_budgets.configured // false) | tostring' <<< "$repo_cfg")"
-  daily="$(jq -r '(.limits.token_budgets.project_daily_tokens // 0) | tostring' <<< "$repo_cfg")"
-  monthly="$(jq -r '(.limits.token_budgets.project_monthly_tokens // 0) | tostring' <<< "$repo_cfg")"
-  action="$(jq -r '.limits.token_budgets.action // "pause_new"' <<< "$repo_cfg")"
-  unmeasured="$(jq -r '.limits.token_budgets.unmeasured_harness_policy // "allow"' <<< "$repo_cfg")"
+  local CFG_TB_CONFIGURED="false" CFG_TB_DAILY="0" CFG_TB_MONTHLY="0" CFG_TB_ACTION="pause_new" CFG_TB_UNMEASURED="allow"
+  eval "$(load_cfg_env "$repo_cfg" "" "CFG_TB_CONFIGURED,CFG_TB_DAILY,CFG_TB_MONTHLY,CFG_TB_ACTION,CFG_TB_UNMEASURED")"
+  local configured="$CFG_TB_CONFIGURED" daily="$CFG_TB_DAILY" monthly="$CFG_TB_MONTHLY" action="$CFG_TB_ACTION" unmeasured="$CFG_TB_UNMEASURED"
 
   # When token_budgets is omitted or null, declaratively clear any stale positive project entitlements if SCION_HUB_TOKEN is set (M1).
   if [[ "$configured" != "true" ]]; then

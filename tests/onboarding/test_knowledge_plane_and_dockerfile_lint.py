@@ -94,7 +94,7 @@ def test_adr015_validate_dockerfile_advisory_default_vs_strict_and_nx_custom_cli
         encoding="utf-8",
     )
     adv_proc = subprocess.run(
-        [sys.executable, str(ONBOARD_CLI), "validate-dockerfile", "--dockerfile", str(risky_df), "--json"],
+        [sys.executable, str(ONBOARD_CLI), "validate-dockerfile", "--dockerfile", str(risky_df)],
         capture_output=True, text=True, check=False,
     )
     assert adv_proc.returncode == 0, adv_proc.stderr
@@ -104,7 +104,7 @@ def test_adr015_validate_dockerfile_advisory_default_vs_strict_and_nx_custom_cli
     assert {"BASE_IMAGE_NOT_DIGEST_PINNED", "SHELL_PIPE_INSTALL_DETECTED", "FINAL_STAGE_NON_ROOT_USER_MISSING"} <= codes
 
     strict_proc = subprocess.run(
-        [sys.executable, str(ONBOARD_CLI), "validate-dockerfile", "--dockerfile", str(risky_df), "--strict", "--json"],
+        [sys.executable, str(ONBOARD_CLI), "validate-dockerfile", "--dockerfile", str(risky_df), "--strict"],
         capture_output=True, text=True, check=False,
     )
     assert strict_proc.returncode == 1

@@ -5,42 +5,35 @@
 print_delta_watcher_alignment() {
   # Prints copy-ready Stage 02 Delta Watcher variables synchronized with .factory/factory.yaml intake and coordinator_agent (UX-C2).
   local repo_cfg="$1" pack_prefix="$2" proj_id="${3:-}"
-  local dw_enabled dw_provider dw_cap dw_rel dw_hold dw_scope dw_cron dw_tz dw_paused coord_name
-  dw_enabled="$(jq -r '(.intake.enabled // false) | tostring' <<< "$repo_cfg")"
-  [[ "$dw_enabled" == "true" ]] || return 0
-  dw_provider="$(jq -r '.intake.provider // "github"' <<< "$repo_cfg")"
-  dw_cap="$(jq -r '.intake.max_concurrent_issues // 2' <<< "$repo_cfg")"
-  dw_rel="$(jq -r '.intake.release_label // "factory:ready"' <<< "$repo_cfg")"
-  dw_hold="$(jq -r '.intake.hold_label // "factory:hold"' <<< "$repo_cfg")"
-  dw_scope="$(jq -r '.intake.scope_label // ""' <<< "$repo_cfg")"
-  dw_cron="$(jq -r '.intake.cadence_cron // "*/5 * * * *"' <<< "$repo_cfg")"
-  dw_tz="$(jq -r '.intake.time_zone // "America/Sao_Paulo"' <<< "$repo_cfg")"
-  dw_paused="$(jq -r '(.intake.paused // false) | tostring' <<< "$repo_cfg")"
-  coord_name="$(jq -r --arg p "$pack_prefix" '.kaizen.coordinator_agent // ($p + "-coordinator")' <<< "$repo_cfg")"
-  echo "=== NEXT STEP: Stage 02 External Delta Watcher Alignment (provider=${dw_provider}) ==="
-  if [[ "$dw_provider" != "github" ]]; then
-    echo "  NOTE: External Delta Watcher natively polls GitHub. For '${dw_provider}', keep enable_delta_watcher = false and trigger runs manually via Hub UI/CLI."
+  local CFG_INTAKE_ENABLED="false" CFG_INTAKE_PROVIDER="github" CFG_INTAKE_CAP="2" CFG_INTAKE_REL="factory:ready" CFG_INTAKE_HOLD="factory:hold" CFG_INTAKE_SCOPE="" CFG_INTAKE_CRON="*/5 * * * *" CFG_INTAKE_TZ="America/Sao_Paulo" CFG_INTAKE_PAUSED="false" CFG_KZ_COORD="${pack_prefix}-coordinator"
+  eval "$(load_cfg_env "$repo_cfg" "$pack_prefix" "CFG_INTAKE_ENABLED,CFG_INTAKE_PROVIDER,CFG_INTAKE_CAP,CFG_INTAKE_REL,CFG_INTAKE_HOLD,CFG_INTAKE_SCOPE,CFG_INTAKE_CRON,CFG_INTAKE_TZ,CFG_INTAKE_PAUSED,CFG_KZ_COORD")"
+  [[ "$CFG_INTAKE_ENABLED" == "true" ]] || return 0
+  echo "=== NEXT STEP: Stage 02 External Delta Watcher Alignment (provider=${CFG_INTAKE_PROVIDER}) ==="
+  if [[ "$CFG_INTAKE_PROVIDER" != "github" ]]; then
+    echo "  NOTE: External Delta Watcher natively polls GitHub. For '${CFG_INTAKE_PROVIDER}', keep enable_delta_watcher = false and trigger runs manually via Hub UI/CLI."
     return 0
   fi
   echo "  enable_delta_watcher                = true"
-  echo "  delta_watcher_coordinator_agent     = \"${coord_name}\""
+  echo "  delta_watcher_coordinator_agent     = \"${CFG_KZ_COORD}\""
   if [[ -n "$proj_id" ]]; then echo "  delta_watcher_scion_project_id      = \"${proj_id}\""; fi
-  echo "  delta_watcher_max_concurrent_issues = ${dw_cap}"
-  echo "  delta_watcher_release_label         = \"${dw_rel}\""
-  echo "  delta_watcher_hold_label            = \"${dw_hold}\""
-  if [[ -n "$dw_scope" ]]; then echo "  delta_watcher_scope_label           = \"${dw_scope}\""; fi
-  echo "  delta_watcher_cadence_cron          = \"${dw_cron}\""
-  echo "  delta_watcher_time_zone             = \"${dw_tz}\""
-  echo "  delta_watcher_paused                = ${dw_paused}"
+  echo "  delta_watcher_max_concurrent_issues = ${CFG_INTAKE_CAP}"
+  echo "  delta_watcher_release_label         = \"${CFG_INTAKE_REL}\""
+  echo "  delta_watcher_hold_label            = \"${CFG_INTAKE_HOLD}\""
+  if [[ -n "$CFG_INTAKE_SCOPE" ]]; then echo "  delta_watcher_scope_label           = \"${CFG_INTAKE_SCOPE}\""; fi
+  echo "  delta_watcher_cadence_cron          = \"${CFG_INTAKE_CRON}\""
+  echo "  delta_watcher_time_zone             = \"${CFG_INTAKE_TZ}\""
+  echo "  delta_watcher_paused                = ${CFG_INTAKE_PAUSED}"
   if [[ -n "$proj_id" ]]; then
     local dw_proj="<HUB_PROJECT_ID>" dw_reg="<REGION>" dw_pfx="<NAME_PREFIX>"
     if [[ -n "${LANDING_ZONE_JSON:-}" && -f "$LANDING_ZONE_JSON" ]]; then
-      dw_proj="$(jq -r '.hub_project_id.value // "<HUB_PROJECT_ID>"' "$LANDING_ZONE_JSON")"
-      dw_reg="$(jq -r '.region.value // "<REGION>"' "$LANDING_ZONE_JSON")"
-      dw_pfx="$(jq -r '.name_prefix.value // "<NAME_PREFIX>"' "$LANDING_ZONE_JSON")"
+      local LZ_HUB_PROJECT_ID="" LZ_REGION="" LZ_NAME_PREFIX=""
+      eval "$(load_lz_env "$LANDING_ZONE_JSON" "LZ_HUB_PROJECT_ID,LZ_REGION,LZ_NAME_PREFIX")"
+      dw_proj="${LZ_HUB_PROJECT_ID:-<HUB_PROJECT_ID>}"
+      dw_reg="${LZ_REGION:-<REGION>}"
+      dw_pfx="${LZ_NAME_PREFIX:-<NAME_PREFIX>}"
     fi
     echo "  # Quick Day-0 env sync (avoids waiting for a full Stage 02 terraform apply):"
-    echo "  # gcloud run services update ${dw_pfx}-delta-watcher --project=${dw_proj} --region=${dw_reg} --update-env-vars=SCION_HUB_PROJECT_ID=${proj_id},DELTA_WATCHER_COORDINATOR_AGENT=${coord_name}"
+    echo "  # gcloud run services update ${dw_pfx}-delta-watcher --project=${dw_proj} --region=${dw_reg} --update-env-vars=SCION_HUB_PROJECT_ID=${proj_id},DELTA_WATCHER_COORDINATOR_AGENT=${CFG_KZ_COORD}"
   fi
 }
 
@@ -55,8 +48,9 @@ ensure_delta_watcher_hub_rbac() {
     return 0
   fi
   validate_uuid_or_fail "$proj_id" "ensure_delta_watcher_hub_rbac" || return 0
-  local dw_sa
-  dw_sa="$(jq -r '.delta_watcher_sa_email.value // empty' "$LANDING_ZONE_JSON")"
+  local LZ_DELTA_WATCHER_SA_EMAIL=""
+  eval "$(load_lz_env "$LANDING_ZONE_JSON" "LZ_DELTA_WATCHER_SA_EMAIL")"
+  local dw_sa="$LZ_DELTA_WATCHER_SA_EMAIL"
   [[ -n "$dw_sa" ]] || return 0
 
   # Lookup existing user and role records without creating new Hub entries when intake is disabled (P1-7, M5).
@@ -176,9 +170,9 @@ warn_adk_ge_license_preflight() {
   [[ "$pack_name" == "adk" && -n "$LANDING_ZONE_JSON" && -f "$LANDING_ZONE_JSON" ]] || return 0
   command -v gcloud >/dev/null 2>&1 || return 0
   command -v curl >/dev/null 2>&1 || return 0
-  local sbx_p sbx_num token lc_json active_cnt auth_cfg
-  sbx_p="$(jq -r '.sandbox_project_id.value // empty' "$LANDING_ZONE_JSON")"
-  sbx_num="$(jq -r '.sandbox_project_number.value // empty' "$LANDING_ZONE_JSON")"
+  local LZ_SANDBOX_PROJECT_ID="" LZ_SANDBOX_PROJECT_NUMBER="" token lc_json active_cnt auth_cfg
+  eval "$(load_lz_env "$LANDING_ZONE_JSON" "LZ_SANDBOX_PROJECT_ID,LZ_SANDBOX_PROJECT_NUMBER")"
+  local sbx_p="$LZ_SANDBOX_PROJECT_ID" sbx_num="$LZ_SANDBOX_PROJECT_NUMBER"
   [[ -n "$sbx_p" ]] || return 0
   token="$(gcloud auth print-access-token 2>/dev/null || true)"
   [[ -n "$token" ]] || return 0
@@ -202,13 +196,9 @@ print_github_ci_variables() {
   # Prints copy-ready GitHub Actions variable commands matching the pack's Verdict Gate workflow (HC-10 F5, L5).
   local pack_name="$1"
   [[ -n "$LANDING_ZONE_JSON" && -f "$LANDING_ZONE_JSON" ]] || return 0
-  local wif_prov sbx_p sbx_num eval_sa jan_sa rt_img var_prefix
-  wif_prov="$(jq -r '.github_wif_provider_name.value // empty' "$LANDING_ZONE_JSON")"
-  sbx_p="$(jq -r '.sandbox_project_id.value // empty' "$LANDING_ZONE_JSON")"
-  sbx_num="$(jq -r '.sandbox_project_number.value // empty' "$LANDING_ZONE_JSON")"
-  eval_sa="$(jq -r '.sandbox_evaluator_sa_email.value // empty' "$LANDING_ZONE_JSON")"
-  jan_sa="$(jq -r '.sandbox_janitor_sa_email.value // empty' "$LANDING_ZONE_JSON")"
-  rt_img="$(jq -r --arg k "${pack_name}-runtime" '.images[$k] // empty' "$KIT_DIR/manifest.json")"
+  local LZ_GITHUB_WIF_PROVIDER_NAME="" LZ_SANDBOX_PROJECT_ID="" LZ_SANDBOX_PROJECT_NUMBER="" LZ_SANDBOX_EVALUATOR_SA_EMAIL="" LZ_SANDBOX_JANITOR_SA_EMAIL="" KIT_PACK_RUNTIME_IMAGE="" var_prefix=""
+  eval "$(load_lz_env "$LANDING_ZONE_JSON" "LZ_GITHUB_WIF_PROVIDER_NAME,LZ_SANDBOX_PROJECT_ID,LZ_SANDBOX_PROJECT_NUMBER,LZ_SANDBOX_EVALUATOR_SA_EMAIL,LZ_SANDBOX_JANITOR_SA_EMAIL")"
+  eval "$(load_manifest_env "$KIT_DIR/manifest.json" "KIT_PACK_RUNTIME_IMAGE")"
   case "$pack_name" in
     adk) var_prefix="ADK" ;;
     gecx) var_prefix="GECX" ;;
@@ -216,12 +206,12 @@ print_github_ci_variables() {
     *) return 0 ;;
   esac
   echo "=== NEXT STEP: GitHub Actions Verdict Gate Repository Variables (${pack_name}) ==="
-  if [[ -n "$sbx_p" ]]; then echo "  gh variable set ${var_prefix}_SANDBOX_PROJECT_ID --body \"${sbx_p}\""; fi
-  if [[ -n "$sbx_num" ]]; then echo "  gh variable set ${var_prefix}_SANDBOX_PROJECT_NUMBER --body \"${sbx_num}\""; fi
-  if [[ -n "$eval_sa" ]]; then echo "  gh variable set ${var_prefix}_EVALUATOR_SA_EMAIL --body \"${eval_sa}\""; fi
-  if [[ -n "$jan_sa" ]]; then echo "  gh variable set ${var_prefix}_JANITOR_SA_EMAIL --body \"${jan_sa}\""; fi
-  if [[ -n "$rt_img" ]]; then echo "  gh variable set ${var_prefix}_RUNTIME_IMAGE_DIGEST --body \"${rt_img}\""; fi
-  if [[ -n "$wif_prov" ]]; then echo "  gh variable set GCP_WIF_PROVIDER --body \"${wif_prov}\""; fi
+  if [[ -n "$LZ_SANDBOX_PROJECT_ID" ]]; then echo "  gh variable set ${var_prefix}_SANDBOX_PROJECT_ID --body \"${LZ_SANDBOX_PROJECT_ID}\""; fi
+  if [[ -n "$LZ_SANDBOX_PROJECT_NUMBER" ]]; then echo "  gh variable set ${var_prefix}_SANDBOX_PROJECT_NUMBER --body \"${LZ_SANDBOX_PROJECT_NUMBER}\""; fi
+  if [[ -n "$LZ_SANDBOX_EVALUATOR_SA_EMAIL" ]]; then echo "  gh variable set ${var_prefix}_EVALUATOR_SA_EMAIL --body \"${LZ_SANDBOX_EVALUATOR_SA_EMAIL}\""; fi
+  if [[ -n "$LZ_SANDBOX_JANITOR_SA_EMAIL" ]]; then echo "  gh variable set ${var_prefix}_JANITOR_SA_EMAIL --body \"${LZ_SANDBOX_JANITOR_SA_EMAIL}\""; fi
+  if [[ -n "$KIT_PACK_RUNTIME_IMAGE" ]]; then echo "  gh variable set ${var_prefix}_RUNTIME_IMAGE_DIGEST --body \"${KIT_PACK_RUNTIME_IMAGE}\""; fi
+  if [[ -n "$LZ_GITHUB_WIF_PROVIDER_NAME" ]]; then echo "  gh variable set GCP_WIF_PROVIDER --body \"${LZ_GITHUB_WIF_PROVIDER_NAME}\""; fi
   return 0
 }
 
@@ -354,17 +344,16 @@ print_canonical_scion_cmd() {
 ensure_coordinator_started() {
   COORDINATOR_START_SKIPPED="false"
   local pack_prefix="$1" default_harness="$2" repo_cfg="$3" worker_sa="$4" hc_prefix="${5:-$1}"
-  local coord_name coord_tpl coord_harness coord_model coord_thinking disabled_json coord_disabled brief_rel cfg_rel
-  coord_name="$(jq -re --arg p "$pack_prefix" '.kaizen.coordinator_agent // ($p + "-coordinator")' <<< "$repo_cfg")"
-  coord_tpl="${pack_prefix}-coordinator"
-  coord_harness="$(jq -r --arg d "$default_harness" '.model_routing.coordinator.harness // $d' <<< "$repo_cfg")"
-  coord_harness="${hc_prefix}-${coord_harness}"
-  coord_model="$(jq -r '.model_routing.coordinator.model // empty' <<< "$repo_cfg")"
-  coord_thinking="$(jq -r '.model_routing.coordinator.thinking_level // empty' <<< "$repo_cfg")"
-  disabled_json="$(jq -c '.roster.disabled_roles // []' <<< "$repo_cfg")"
-  coord_disabled="$(jq -r --arg full "$coord_tpl" 'index("coordinator") != null or index($full) != null' <<< "$disabled_json")"
-  brief_rel="$(jq -r '.coordinator_brief_rel // ".factory/coordinator-bootstrap-brief.md"' <<< "$repo_cfg")"
-  cfg_rel="$(jq -r '.config_rel_path // ".factory/factory.yaml"' <<< "$repo_cfg")"
+  local CFG_KZ_COORD="" CFG_COORD_HARNESS="" CFG_COORD_MODEL="" CFG_COORD_THINKING="" CFG_DISABLED_ROLES_JSON="[]" CFG_BRIEF_REL=".factory/coordinator-bootstrap-brief.md" CFG_CONFIG_REL_PATH=".factory/factory.yaml" CFG_DF_REL=""
+  eval "$(load_cfg_env "$repo_cfg" "$pack_prefix" "CFG_KZ_COORD,CFG_COORD_HARNESS,CFG_COORD_MODEL,CFG_COORD_THINKING,CFG_DISABLED_ROLES_JSON,CFG_BRIEF_REL,CFG_CONFIG_REL_PATH,CFG_DF_REL")"
+  local coord_name="$CFG_KZ_COORD"
+  local coord_tpl="${pack_prefix}-coordinator"
+  local coord_harness="${hc_prefix}-${CFG_COORD_HARNESS:-$default_harness}"
+  local coord_model="$CFG_COORD_MODEL"
+  local coord_thinking="$CFG_COORD_THINKING"
+  local coord_disabled
+  coord_disabled="$(jq -r --arg full "$coord_tpl" 'index("coordinator") != null or index($full) != null' <<< "$CFG_DISABLED_ROLES_JSON")"
+  local brief_rel="$CFG_BRIEF_REL" cfg_rel="$CFG_CONFIG_REL_PATH"
 
   if [[ "$coord_disabled" == "true" ]]; then
     echo "SKIP coordinator start: coordinator role is disabled in roster.disabled_roles."
@@ -372,13 +361,11 @@ ensure_coordinator_started() {
   fi
 
   # Defense in depth (P1-11): refuse starting the Coordinator on the pack base image when toolchain.dockerfile is declared.
-  local df_declared_coord pack_name_coord pack_base_coord
-  df_declared_coord="$(jq -r '.toolchain.dockerfile // ""' <<< "$repo_cfg")"
-  pack_name_coord="$(jq -re '.pack' "$KIT_DIR/manifest.json")"
-  pack_base_coord="$(jq -r --arg k "${pack_name_coord}-antigravity-runtime" '.images[$k] // empty' "$KIT_DIR/manifest.json")"
-  if [[ -n "$df_declared_coord" && "$coord_harness" == *"-antigravity-vertex" ]]; then
-    if ! is_valid_custom_antigravity_image "$HARNESS_IMAGE_ANTIGRAVITY" "$pack_base_coord"; then
-      echo "APPLY FAILED: Refusing to start coordinator '${coord_name}' on pack base image when toolchain.dockerfile ('${df_declared_coord}') is declared (P1-11)." >&2
+  local KIT_PACK_AGY_IMAGE=""
+  eval "$(load_manifest_env "$KIT_DIR/manifest.json" "KIT_PACK_AGY_IMAGE")"
+  if [[ -n "$CFG_DF_REL" && "$coord_harness" == *"-antigravity-vertex" ]]; then
+    if ! is_valid_custom_antigravity_image "$HARNESS_IMAGE_ANTIGRAVITY" "$KIT_PACK_AGY_IMAGE"; then
+      echo "APPLY FAILED: Refusing to start coordinator '${coord_name}' on pack base image when toolchain.dockerfile ('${CFG_DF_REL}') is declared (P1-11)." >&2
       exit 1
     fi
   fi
@@ -478,13 +465,16 @@ apply_hub_global_governance() {
   # (dbUnwrittenLayer1Paths) and is enforced per template and via Stage 02 settings.yaml.
   # Resolve gcp_iam_deny_unknown_policy from Stage 02 output or explicit env without silently
   # downgrading an active fail-closed Hub posture to fail-open (B-1, HC-01 F17b).
-  local s02_deny_policy="" env_deny_policy="${GCP_IAM_DENY_UNKNOWN_POLICY:-}" resolved_deny_policy="" current_hub_policy=""
+  local s02_deny_policy="" s02_hub_admin="" env_deny_policy="${GCP_IAM_DENY_UNKNOWN_POLICY:-}" resolved_deny_policy="" current_hub_policy=""
   if [[ -n "${STAGE02_OUTPUTS_JSON:-}" ]]; then
     if [[ ! -f "$STAGE02_OUTPUTS_JSON" ]]; then
       echo "ERROR: --stage02-outputs file not found: ${STAGE02_OUTPUTS_JSON}" >&2
       return 1
     fi
-    s02_deny_policy="$(jq -r '.gcp_iam_deny_unknown_policy.value // .gcp_iam_deny_unknown_policy // empty' "$STAGE02_OUTPUTS_JSON")"
+    local S02_GCP_IAM_DENY_UNKNOWN_POLICY="" S02_HUB_ADMIN_SA_EMAIL=""
+    eval "$(load_s02_env "$STAGE02_OUTPUTS_JSON" "S02_GCP_IAM_DENY_UNKNOWN_POLICY,S02_HUB_ADMIN_SA_EMAIL")"
+    s02_deny_policy="$S02_GCP_IAM_DENY_UNKNOWN_POLICY"
+    s02_hub_admin="$S02_HUB_ADMIN_SA_EMAIL"
   fi
   if [[ -n "$s02_deny_policy" && -n "$env_deny_policy" && "$s02_deny_policy" != "$env_deny_policy" ]]; then
     echo "ERROR: Conflicting gcp_iam_deny_unknown_policy: Stage 02 outputs declare '${s02_deny_policy}' while GCP_IAM_DENY_UNKNOWN_POLICY='${env_deny_policy}' (B-1 fail-closed)." >&2
@@ -550,12 +540,12 @@ apply_hub_global_governance() {
     scion hub settings set broker_policy.admin_managed_only true --hub "$HUB_URL"
   fi
   # Reconcile server.hub.admin_emails for Day-2 IAP upgrades and enable_iap_proxy true -> false downgrades (ADV-M2, ADV-R1).
+  local LZ_HUB_ADMIN_SA_EMAIL="" LZ_HUB_PROJECT_ID=""
+  if [[ -n "${LANDING_ZONE_JSON:-}" && -f "$LANDING_ZONE_JSON" ]]; then
+    eval "$(load_lz_env "$LANDING_ZONE_JSON" "LZ_HUB_ADMIN_SA_EMAIL,LZ_HUB_PROJECT_ID")"
+  fi
   if [[ -n "${STAGE02_OUTPUTS_JSON:-}" && -f "$STAGE02_OUTPUTS_JSON" ]]; then
-    local s02_hub_admin="" lz_hub_admin="" cur_admins_raw="" get_rc=0 py_rc=0 desired_admins_json=""
-    s02_hub_admin="$(jq -r '.hub_admin_sa_email.value // empty' "$STAGE02_OUTPUTS_JSON")"
-    if [[ -n "${LANDING_ZONE_JSON:-}" && -f "$LANDING_ZONE_JSON" ]]; then
-      lz_hub_admin="$(jq -r '.hub_admin_sa_email.value // empty' "$LANDING_ZONE_JSON")"
-    fi
+    local lz_hub_admin="$LZ_HUB_ADMIN_SA_EMAIL" cur_admins_raw="" get_rc=0 py_rc=0 desired_admins_json=""
     if [[ -n "$s02_hub_admin" || -n "$lz_hub_admin" ]]; then
       cur_admins_raw="$(scion hub settings get server.hub.admin_emails --format json --hub "$HUB_URL" 2>/dev/null)" || get_rc=$?
       if [[ "$get_rc" -ne 0 || -z "${cur_admins_raw//[[:space:]]/}" ]]; then
@@ -606,15 +596,11 @@ PYEOF
       fi
     fi
   fi
-  if [[ -n "$LANDING_ZONE_JSON" && -f "$LANDING_ZONE_JSON" ]]; then
-    local hub_p
-    hub_p="$(jq -r '.hub_project_id.value // empty' "$LANDING_ZONE_JSON")"
-    if [[ -n "$hub_p" ]]; then
-      scion hub settings set telemetry.enabled true --hub "$HUB_URL"
-      scion hub settings set telemetry.cloud.enabled true --hub "$HUB_URL"
-      scion hub settings set telemetry.cloud.provider gcp --hub "$HUB_URL"
-      scion hub settings set telemetry.cloud.gcp_project_id "$hub_p" --hub "$HUB_URL"
-    fi
+  if [[ -n "$LZ_HUB_PROJECT_ID" ]]; then
+    scion hub settings set telemetry.enabled true --hub "$HUB_URL"
+    scion hub settings set telemetry.cloud.enabled true --hub "$HUB_URL"
+    scion hub settings set telemetry.cloud.provider gcp --hub "$HUB_URL"
+    scion hub settings set telemetry.cloud.gcp_project_id "$LZ_HUB_PROJECT_ID" --hub "$HUB_URL"
   fi
 }
 
