@@ -30,6 +30,7 @@
         "rollback_triggered",
         "invalidated_regression",
         "regressed_standing",
+        "reverted",
         "retired",
         "superseded",
         "rejected"
@@ -84,7 +85,12 @@
               "type": "array",
               "minItems": 1,
               "maxItems": 20,
-              "items": { "type": "string", "minLength": 1, "maxLength": 200, "pattern": ".*\\S.*" }
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200,
+                "pattern": "^(?!/)(?!.*\\\\)(?!\\.git(?:/|$))(?!.*(?:^|/)\\.\\.(?:/|$))(?!.*(?:^|/)\\.(?:/|$))[^\\s](?:.*[^\\s])?$"
+              }
             },
             "must_contain": {
               "type": "array",

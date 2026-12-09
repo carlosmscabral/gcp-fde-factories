@@ -268,10 +268,11 @@ ensure_kaizen_schedule() {
     echo "KAIZEN SCHEDULE: explicitly disabled via factory config (kaizen.enabled=false)."
     return 0
   fi
-  local sched_json existing_match stale_ids kz_sa_hint="worker SA"
+  local sched_json existing_match stale_ids kz_sa_hint="worker SA" kz_msg=""
+  kz_msg="Run daily closed-loop Kaizen cycle: run git fetch --quiet origin (read-only) then python3 /opt/gcp-fde/kaizen_collect.py --repo . --standing-ref origin/HEAD --history-dir /scion-volumes/scratchpad/kaizen/snapshots --out /scion-volumes/scratchpad/kaizen-snapshot.json --exit-if-idle. If exit code is 3 (KAIZEN IDLE), log the quiet skip and stop without spawning ${pack_prefix}-kaizen-analyst. Otherwise spawn ${pack_prefix}-kaizen-analyst (--role baseline, ${kz_sa_hint}), publish report and Artifact, then retire it."
   sched_json="$(scion --format json schedule list --show recurring "${PROJ_FLAGS[@]}" --hub "$HUB_URL")"
-  # Reconcile idempotently matching schedule name, target coordinator agent, cron, tz, AND active status (H3, HC15-F4).
-  existing_match="$(jq -r --arg sn "$sched_name" --arg coord "$kz_coord" --arg c "$kz_cron" --arg tz "$kz_tz" '((if type == "array" then . elif (.schedules | type) == "object" then (.schedules.schedules // []) elif (.schedules | type) == "array" then .schedules else (.items // []) end)[] | select(.name == $sn and ((.agent // .targetAgent // $coord) == $coord) and ((.cronExpr // $c) == $c) and ((.timeZone // $tz) == $tz) and ((.status // "active") == "active")) | .id) // empty' <<< "$sched_json" | head -n 1)"
+  # Reconcile idempotently matching schedule name, target coordinator agent, cron, tz, message body, AND active status (H3, HC15-F4, ISSUE-58).
+  existing_match="$(jq -r --arg sn "$sched_name" --arg coord "$kz_coord" --arg c "$kz_cron" --arg tz "$kz_tz" --arg msg "$kz_msg" '((if type == "array" then . elif (.schedules | type) == "object" then (.schedules.schedules // []) elif (.schedules | type) == "array" then .schedules else (.items // []) end)[] | select(.name == $sn and ((.agent // .targetAgent // $coord) == $coord) and ((.cronExpr // $c) == $c) and ((.timeZone // $tz) == $tz) and ((.message // .payload.message // "") == $msg) and ((.status // "active") == "active")) | .id) // empty' <<< "$sched_json" | head -n 1)"
   if [[ -n "$existing_match" ]]; then
     echo "SKIP schedule: ${sched_name} ($existing_match) already registered (${kz_cron} ${kz_tz} -> ${kz_coord})."
     return 0
@@ -289,7 +290,7 @@ ensure_kaizen_schedule() {
     --type message
     --agent "$kz_coord"
     --wake
-    --message "Run daily closed-loop Kaizen cycle: first run python3 /opt/gcp-fde/kaizen_collect.py --repo . --history-dir .factory/kaizen/snapshots --out /scion-volumes/scratchpad/kaizen-snapshot.json --exit-if-idle. If exit code is 3 (KAIZEN IDLE), log the quiet skip and stop without spawning ${pack_prefix}-kaizen-analyst. Otherwise spawn ${pack_prefix}-kaizen-analyst (--role baseline, ${kz_sa_hint}), publish report and Artifact, then retire it."
+    --message "$kz_msg"
     ${PROJ_FLAGS[@]+"${PROJ_FLAGS[@]}"}
     --hub "$HUB_URL"
   )

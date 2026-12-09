@@ -1963,4 +1963,102 @@ exit 0
     assert not pwn_marker.exists()
 
 
+@pytest.mark.regression("ISSUE-58")
+def test_ensure_kaizen_schedule_day2_message_upgrade_skip_and_opt_out(tmp_path: pathlib.Path) -> None:
+    """Locks H1: Day-2 apply upgrades stale v0.10.0 daily-kaizen messages, skips matching v2 messages, and deletes on opt-out."""
+    reconcile_sh = REPO_ROOT / "deploy" / "03-hub-bootstrap" / "lib" / "hub_reconcile.sh"
+    fake_bin = tmp_path / "bin"
+    sched_file = tmp_path / "schedules.json"
+    calls_log = tmp_path / "scion_calls.log"
+    write_executable(
+        fake_bin / "scion",
+        f"""#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\\n' "$*" >> "{calls_log}"
+if [[ "$*" == *"schedule list"* ]]; then
+  cat "{sched_file}"
+  exit 0
+fi
+exit 0
+""",
+    )
+    env = dict(os.environ, PATH=f"{fake_bin}:{os.environ['PATH']}")
+
+    # 1. Existing active v0.10.0 schedule with legacy message MUST be deleted and recreated with quiet-wake v2 message.
+    sched_file.write_text(
+        json.dumps([{
+            "id": "sch-old",
+            "name": "daily-kaizen",
+            "agent": "sw-coordinator",
+            "cronExpr": "0 0 * * *",
+            "timeZone": "America/Sao_Paulo",
+            "status": "active",
+            "message": "Run daily closed-loop Kaizen cycle: spawn sw-kaizen-analyst (--role baseline, worker SA), collect 0-token telemetry, publish report and Artifact, then retire it.",
+        }]),
+        encoding="utf-8",
+    )
+    res_up = _run_bash(
+        f'source "{reconcile_sh}"\n'
+        f'PROJ_FLAGS=(--project demo-proj)\nHUB_URL="https://hub.example.test"\n'
+        f'ensure_kaizen_schedule sw true "0 0 * * *" "America/Sao_Paulo" sw-coordinator false false\n',
+        env=env,
+    )
+    assert res_up.returncode == 0, res_up.stdout + res_up.stderr
+    assert "SCHEDULED KAIZEN: daily-kaizen" in res_up.stdout
+    up_calls = calls_log.read_text(encoding="utf-8")
+    assert "schedule delete sch-old" in up_calls
+    assert "schedule create-recurring" in up_calls
+    assert "git fetch --quiet origin" in up_calls
+    assert "--standing-ref origin/HEAD" in up_calls
+    assert "--history-dir /scion-volumes/scratchpad/kaizen/snapshots" in up_calls
+    assert "--exit-if-idle" in up_calls
+
+    # 2. Existing active schedule already carrying the exact v2 message prints SKIP with zero mutating calls.
+    expected_v2_msg = (
+        "Run daily closed-loop Kaizen cycle: run git fetch --quiet origin (read-only) then "
+        "python3 /opt/gcp-fde/kaizen_collect.py --repo . --standing-ref origin/HEAD "
+        "--history-dir /scion-volumes/scratchpad/kaizen/snapshots "
+        "--out /scion-volumes/scratchpad/kaizen-snapshot.json --exit-if-idle. "
+        "If exit code is 3 (KAIZEN IDLE), log the quiet skip and stop without spawning sw-kaizen-analyst. "
+        "Otherwise spawn sw-kaizen-analyst (--role baseline, worker SA), publish report and Artifact, then retire it."
+    )
+    sched_file.write_text(
+        json.dumps([{
+            "id": "sch-v2",
+            "name": "daily-kaizen",
+            "agent": "sw-coordinator",
+            "cronExpr": "0 0 * * *",
+            "timeZone": "America/Sao_Paulo",
+            "status": "active",
+            "message": expected_v2_msg,
+        }]),
+        encoding="utf-8",
+    )
+    calls_log.write_text("", encoding="utf-8")
+    res_skip = _run_bash(
+        f'source "{reconcile_sh}"\n'
+        f'PROJ_FLAGS=(--project demo-proj)\nHUB_URL="https://hub.example.test"\n'
+        f'ensure_kaizen_schedule sw true "0 0 * * *" "America/Sao_Paulo" sw-coordinator false false\n',
+        env=env,
+    )
+    assert res_skip.returncode == 0, res_skip.stdout + res_skip.stderr
+    assert "SKIP schedule: daily-kaizen (sch-v2) already registered" in res_skip.stdout
+    skip_calls = calls_log.read_text(encoding="utf-8")
+    assert "schedule delete" not in skip_calls
+    assert "schedule create-recurring" not in skip_calls
+
+    # 3. Day-2 opt-out (kaizen.enabled=false) deletes the active v2 schedule cleanly.
+    calls_log.write_text("", encoding="utf-8")
+    res_off = _run_bash(
+        f'source "{reconcile_sh}"\n'
+        f'PROJ_FLAGS=(--project demo-proj)\nHUB_URL="https://hub.example.test"\n'
+        f'ensure_kaizen_schedule sw false "0 0 * * *" "America/Sao_Paulo" sw-coordinator false false\n',
+        env=env,
+    )
+    assert res_off.returncode == 0, res_off.stdout + res_off.stderr
+    assert "DELETED STALE KAIZEN SCHEDULE: daily-kaizen (sch-v2)" in res_off.stdout
+    assert "schedule delete sch-v2" in calls_log.read_text(encoding="utf-8")
+
+
+
 
