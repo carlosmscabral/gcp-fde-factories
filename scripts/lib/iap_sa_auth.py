@@ -632,16 +632,9 @@ def _write_0600(path: pathlib.Path, content: str) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """CLI entrypoint for `sign-jwt` and `proxy` subcommands invoked by Stage 03 scripts."""
-    parser = argparse.ArgumentParser(prog="iap_sa_auth.py", description="Headless Cloud Run IAP SA auth helper.")
+    """CLI entrypoint for the ephemeral `proxy` loopback forwarder invoked by Stage 03 (P-2)."""
+    parser = argparse.ArgumentParser(prog="iap_sa_auth.py", description="Headless Cloud Run IAP SA auth forwarder.")
     sub = parser.add_subparsers(dest="cmd", required=True)
-
-    p_sign = sub.add_parser("sign-jwt", help="Mint one short-lived IAP signed JWT for hub_admin_sa.")
-    p_sign.add_argument("--hub", required=True)
-    p_sign.add_argument("--sa", required=True)
-    p_sign.add_argument("--ttl", type=int, default=300)
-    p_sign.add_argument("--gcloud-config", default="")
-    p_sign.add_argument("--out", required=True, type=pathlib.Path)
 
     p_proxy = sub.add_parser("proxy", help="Run an ephemeral 127.0.0.1:0 loopback forwarder injecting IAP JWTs.")
     p_proxy.add_argument("--hub", required=True)
@@ -654,17 +647,6 @@ def main(argv: list[str] | None = None) -> int:
 
     args = parser.parse_args(argv)
     try:
-        if args.cmd == "sign-jwt":
-            token, exp = mint_iap_sa_jwt(
-                args.hub,
-                args.sa,
-                ttl_seconds=args.ttl,
-                gcloud_config=args.gcloud_config,
-            )
-            _write_0600(args.out, token + "\n")
-            print(exp)
-            return 0
-
         if args.cmd == "proxy":
             stop_evt = threading.Event()
             parent_pid = int(args.parent_pid) if int(args.parent_pid) > 0 else None

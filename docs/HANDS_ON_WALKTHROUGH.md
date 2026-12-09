@@ -150,19 +150,29 @@ Constrói **a imagem lean de CI (`<pack>-runtime`)** e **a imagem de agente Scio
 
 ### Etapa E2 — Emitir & Mergear PR `.factory/[<prefix>/]factory.yaml` e Abrir Túnel IAP
 
+> [!TIP]
+> **Fluxo manual sem agente (CLI puro):** `scan --emit-draft "$DRAFT"` -> edite `"$DRAFT"` (`confirmed_by`, `mission`, `commands`, `waves`) -> `summary --profile "$DRAFT"` -> copie `SIGNED_SHA` -> `emit --dry-run` -> `emit --expect-sha "$SIGNED_SHA" --pr`.
+
 Materialize o Layer 3 (`.factory/[<prefix>/]factory.yaml` + bloco cirúrgico `<= 2 KB` em `AGENTS.md`, com aviso se o total exceder `6 KB`), valide, abra o PR e **faça merge na `main` antes do Stage 03 `apply`** (o Stage 03 falha fechado se `.factory/` não estiver commitado em `origin/<base_branch>`). Passe `--pack-image "$PACK_IMAGE_DIGEST"` apenas quando `missing_binaries` ou `heavy_test_binaries` exigir um `Dockerfile.customer` gerado automaticamente:
 
 ```bash
-# 1. Visualize o diff (--dry-run), valide e abra o PR de onboarding (--pr)
+# 1. Gere o Blueprint Summary (imprime o Draft SHA-256), visualize o diff (--dry-run) e abra o PR (--pr)
 #    Se houver missing_binaries/heavy_test_binaries, adicione: --pack-image "$(jq -r ".images[\"${PACK}-antigravity-runtime\"]" "/tmp/${PACK}-kit/manifest.json")"
+python3 core-gcp-fde/scripts/factory_onboard.py summary \
+  --profile /tmp/factory-draft.yaml \
+  --repo /caminho/do/repo-cliente
+SIGNED_SHA="$(sha256sum /tmp/factory-draft.yaml | awk '{print $1}')"
+
 python3 core-gcp-fde/scripts/factory_onboard.py emit \
   --repo /caminho/do/repo-cliente \
   --profile /tmp/factory-draft.yaml \
+  --expect-sha "$SIGNED_SHA" \
   --dry-run
 
 python3 core-gcp-fde/scripts/factory_onboard.py emit \
   --repo /caminho/do/repo-cliente \
   --profile /tmp/factory-draft.yaml \
+  --expect-sha "$SIGNED_SHA" \
   --pr
 
 python3 core-gcp-fde/scripts/factory_onboard.py validate \

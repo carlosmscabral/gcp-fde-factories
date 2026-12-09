@@ -47,12 +47,12 @@ description: Wave 2 lean 80/20 onboarding skill (1 Hub -> N Factories) with pre-
 - Present the full Markdown Blueprint Summary (Sections 1–7: Sanity/Greenfield Check, Identity & Cloud Boundary, Team & Models, Cost Controls & Schedules, Effective Skills including role-scoped overlays, Commands/Toolchain/Outputs, and Scion Platform Defaults + GCP Access Delta). Copy `"Files To Emit"` verbatim from `factory_onboard.py summary` without adding or omitting paths.
 - **Allow Arbitrary Post-Summary Adjustments (Iterative Loop):**
   - Invite the PO to edit **anything** in Sections 1–6; on edits, update `"$DRAFT"` and re-run `factory_onboard.py summary`.
-  - Record `SIGNED_SHA="$(sha256sum "$DRAFT" | awk '{print $1}')"` upon explicit PO approval (`confirmed_by` set) and verify checksum match before `emit`.
+  - Record `SIGNED_SHA="$(sha256sum "$DRAFT" | awk '{print $1}')"` (matching the `Draft SHA-256` printed by `summary`) upon explicit PO approval (`confirmed_by` set) and pass `--expect-sha "$SIGNED_SHA"` to `emit` (W2-7 fail-closed gate).
 - source: https://cloud.google.com/architecture/framework/operational-excellence
 
 ## 4. Preview (`--dry-run`), Emit (`--pr`), and Run Unified `validate`
-- Preview diffs without writes: `python3 core-gcp-fde/scripts/factory_onboard.py emit --repo <TARGET_REPO> --profile "$DRAFT" --dry-run` (pass `--pack-image <PACK_IMAGE_DIGEST>` when `missing_binaries` or `heavy_test_binaries` generates a Layer-3 Dockerfile).
-- Emit `.factory/[<prefix>/]factory.yaml`, `<= 2 KB` per-factory `AGENTS.md` block (warning only when total `AGENTS.md` exceeds `6 KB`), `CLAUDE.md` (`@AGENTS.md`), `skills/<slug>-repo-conventions/SKILL.md`, standby brief, and (on greenfield `native_github` repos with no existing `.github/workflows/*.yml`) `.github/workflows/<pack>-verdict-gate.yml`, then open PR with `--pr` (which also stages custom `overlay_skills` and declared Dockerfiles).
+- Preview diffs without writes: `python3 core-gcp-fde/scripts/factory_onboard.py emit --repo <TARGET_REPO> --profile "$DRAFT" --expect-sha "$SIGNED_SHA" --dry-run` (pass `--pack-image <PACK_IMAGE_DIGEST>` when `missing_binaries` or `heavy_test_binaries` generates a Layer-3 Dockerfile).
+- Emit `.factory/[<prefix>/]factory.yaml`, `<= 2 KB` per-factory `AGENTS.md` block (warning only when total `AGENTS.md` exceeds `6 KB`), `CLAUDE.md` (`@AGENTS.md`), `skills/<slug>-repo-conventions/SKILL.md`, standby brief, and (on greenfield `native_github` repos with no existing `.github/workflows/*.yml`) `.github/workflows/<pack>-verdict-gate.yml`, then open PR with `--expect-sha "$SIGNED_SHA" --pr` (which also stages custom `overlay_skills` and declared Dockerfiles).
 - Run unified fail-closed validator: `python3 core-gcp-fde/scripts/factory_onboard.py validate --repo <TARGET_REPO> [--config .factory/<prefix>/factory.yaml]` and confirm `"ok": true` (checks schema, `confirmed_by`, `AGENTS.md` `<= 2 KB` per factory block with balanced markers, `overlay_skills` frontmatter/roles/collisions, and strict Dockerfile lint).
 - source: https://cloud.google.com/architecture/framework/operational-excellence
 

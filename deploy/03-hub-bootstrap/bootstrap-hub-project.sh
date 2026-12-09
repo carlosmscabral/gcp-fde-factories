@@ -60,7 +60,7 @@ CANONICAL_HUB_URL=""
 AUTH_MODE="token"
 HUB_ADMIN_SA=""
 IAP_PROXY_PID=""
-IAP_JWT_CACHE_FILE=""
+DRY_RUN="false"
 PROJECT_SLUG=""
 TARGET_REPO=""
 CONFIG_PATH=""
@@ -105,7 +105,7 @@ trap 'cleanup_tmp; exit 143' TERM
 usage() {
   cat <<'EOF'
 Usage: bootstrap-hub-project.sh <platform-init|preflight|plan|backup|apply|rollback|overlay-sync> \
-  --kit <release-kit-dir> --hub <https-or-loopback-url> \
+  [--kit <release-kit-dir>] [--hub <https-or-loopback-url>] [--dry-run] \
   [--auth-mode <token|iap-sa>] [--hub-admin-sa <sa-email>] \
   [--landing-zone <landing-zone-outputs.json>] [--stage02-outputs <stage02-outputs.json>] [--repo <target-repo-dir>] [--config <.factory/[<prefix>/]factory.yaml>] \
   [--project <slug>] [--broker <broker-id>] [--backup-dir <dir>] [--gcloud-config <name>] \
@@ -137,6 +137,7 @@ while [[ $# -gt 0 ]]; do
     --backup-dir) require_flag_val "$@"; BACKUP_DIR="$2"; shift 2 ;;
     --harness-image-antigravity) require_flag_val "$@"; HARNESS_IMAGE_ANTIGRAVITY="$2"; shift 2 ;;
     --harness-image-claude) require_flag_val "$@"; HARNESS_IMAGE_CLAUDE="$2"; shift 2 ;;
+    --dry-run) DRY_RUN="true"; shift ;;
     --skip-customer-image-build) SKIP_CUSTOMER_IMAGE_BUILD="true"; shift ;;
     --allow-hub-customer-image-build) ALLOW_HUB_CUSTOMER_IMAGE_BUILD="true"; shift ;;
     --allow-hub-experiment-enable) ALLOW_HUB_EXPERIMENT_ENABLE="true"; shift ;;
@@ -148,6 +149,21 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+# Auto-detect enclosing Release Kit when invoked from <kit>/bootstrap/bootstrap-hub-project.sh (QW-3).
+if [[ -z "$KIT_DIR" && -f "${SCRIPT_DIR}/../manifest.json" ]]; then
+  KIT_DIR="${SCRIPT_DIR}/.."
+fi
+if [[ -n "$STAGE02_OUTPUTS_JSON" && -f "$STAGE02_OUTPUTS_JSON" ]]; then
+  STAGE02_OUTPUTS_JSON="$(cd "$(dirname "$STAGE02_OUTPUTS_JSON")" && pwd)/$(basename "$STAGE02_OUTPUTS_JSON")"
+  if [[ -z "$HUB_URL" ]]; then
+    eval "$(load_s02_env "$STAGE02_OUTPUTS_JSON" "S02_IAP_PROXY_SERVICE_URI,S02_HUB_URL,S02_HUB_ENDPOINT")"
+    if [[ "$AUTH_MODE" == "iap-sa" ]]; then
+      HUB_URL="${S02_IAP_PROXY_SERVICE_URI:-}"
+    else
+      HUB_URL="${S02_HUB_URL:-${S02_HUB_ENDPOINT:-${S02_IAP_PROXY_SERVICE_URI:-}}}"
+    fi
+  fi
+fi
 [[ -n "$KIT_DIR" && -n "$HUB_URL" ]] || usage
 case "$ACTION" in
   platform-init|preflight|plan|backup|apply|overlay-sync|rollback) ;;
@@ -156,9 +172,6 @@ esac
 KIT_DIR="$(cd "$KIT_DIR" && pwd)"
 if [[ -n "$LANDING_ZONE_JSON" && -f "$LANDING_ZONE_JSON" ]]; then
   LANDING_ZONE_JSON="$(cd "$(dirname "$LANDING_ZONE_JSON")" && pwd)/$(basename "$LANDING_ZONE_JSON")"
-fi
-if [[ -n "$STAGE02_OUTPUTS_JSON" && -f "$STAGE02_OUTPUTS_JSON" ]]; then
-  STAGE02_OUTPUTS_JSON="$(cd "$(dirname "$STAGE02_OUTPUTS_JSON")" && pwd)/$(basename "$STAGE02_OUTPUTS_JSON")"
 fi
 if [[ -n "$BACKUP_DIR" ]]; then mkdir -p "$BACKUP_DIR"; BACKUP_DIR="$(cd "$BACKUP_DIR" && pwd)"; fi
 if [[ -n "$CONFIG_PATH" && -z "$TARGET_REPO" ]]; then echo "ERROR: --config requires --repo <target-repo-dir>." >&2; exit 2; fi
@@ -219,7 +232,14 @@ case "$ACTION" in
   preflight) do_preflight ;;
   plan) do_plan ;;
   backup) do_backup ;;
-  apply) do_apply ;;
+  apply)
+    if [[ "$DRY_RUN" == "true" ]]; then
+      ACTION="plan"
+      do_plan
+    else
+      do_apply
+    fi
+    ;;
   overlay-sync) do_overlay_sync ;;
   rollback) do_rollback ;;
   *) usage ;;

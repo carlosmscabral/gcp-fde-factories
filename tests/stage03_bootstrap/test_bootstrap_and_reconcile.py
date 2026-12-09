@@ -270,12 +270,12 @@ def test_stage03_bootstrap_resolves_dot_scion_project_id_and_hardening_helpers()
     assert res.returncode == 0, res.stderr
 
     assert ".scion/project-id" in text
-    assert ".coordinator_sa_email.value" in text
+    assert "LZ_COORDINATOR_SA_EMAIL" in text
     assert 'register_and_verify_sa "$coord_sa" "$inf_p" "factory-coordinator"' in text
     assert 'ensure_coordinator_started "$pack_prefix" "$default_harness" "$repo_cfg" "${coord_sa:-$worker_sa}"' in text
     assert "AGY_ADC_AUTH=true" in text
     assert 'scion hub experiments enable lifecycle.idle_suspend --hub "$HUB_URL"' in text
-    assert 'scion hub settings set telemetry.cloud.gcp_project_id "$hub_p" --hub "$HUB_URL"' in text
+    assert 'scion hub settings set telemetry.cloud.gcp_project_id "$LZ_HUB_PROJECT_ID" --hub "$HUB_URL"' in text
     assert "warn_github_token_injection_mode" in text
     assert "print_github_ci_variables" in text
     assert "RUNTIME_IMAGE_DIGEST" in text
@@ -472,18 +472,20 @@ def test_hc15_f2_customer_dockerfile_cloudbuild_wraps_scion_pid1_after_nonroot_v
 
 @pytest.mark.regression("HC15-F3")
 def test_hc15_f3_auto_suspend_idle_false_does_not_fail_jq_exit_status() -> None:
-    """Locks HC15-F3: jq extraction handles auto_suspend_idle=false cleanly with exit code 0."""
+    """Locks HC15-F3: Stage 03 --cfg-env handles auto_suspend_idle=false/true/omitted cleanly with exit code 0."""
     text = _read_stage03_shell()
     assert "jq -re '.limits.auto_suspend_idle'" not in text
-    expr = "(if .limits.auto_suspend_idle == null then true else .limits.auto_suspend_idle end) | tostring"
-    assert expr in text
+    parser_py = REPO_ROOT / "deploy" / "03-hub-bootstrap" / "parse_hub_project.py"
 
     for payload, expected in (
-        ('{"limits":{"auto_suspend_idle":false}}', "false"),
-        ('{"limits":{"auto_suspend_idle":true}}', "true"),
-        ('{"limits":{}}', "true"),
+        ('{"limits":{"auto_suspend_idle":false}}', "CFG_AUTO_SUSPEND=false"),
+        ('{"limits":{"auto_suspend_idle":true}}', "CFG_AUTO_SUSPEND=true"),
+        ('{"limits":{}}', "CFG_AUTO_SUSPEND=true"),
     ):
-        proc = subprocess.run(["jq", "-re", expr], input=payload, capture_output=True, text=True, check=False)
+        proc = subprocess.run(
+            [sys.executable, str(parser_py), "--cfg-env", "--keys", "CFG_AUTO_SUSPEND"],
+            input=payload, capture_output=True, text=True, check=False,
+        )
         assert proc.returncode == 0, proc.stderr
         assert proc.stdout.strip() == expected
 
@@ -1305,6 +1307,50 @@ exit 0
     # Tester chaining + tester_verify_binaries + gcloud update hint stay wired in Stage 03 libs.
     ci_sh = (REPO_ROOT / "deploy" / "03-hub-bootstrap" / "lib" / "customer_image.sh").read_text(encoding="utf-8")
     assert 'tester_base_img="${HARNESS_IMAGE_ANTIGRAVITY:-$base_img}"' in ci_sh
-    assert 'tester_verify_json="$(jq -c' in ci_sh
+    assert 'tester_verify_json="$CFG_TESTER_VERIFY_BINS_JSON"' in ci_sh
     rec_sh = (REPO_ROOT / "deploy" / "03-hub-bootstrap" / "lib" / "hub_reconcile.sh").read_text(encoding="utf-8")
     assert "gcloud run services update" in rec_sh
+
+
+@pytest.mark.regression("QW-3")
+def test_qw3_stage03_auto_kit_auto_hub_apply_dry_run_and_experiments_ssot(tmp_path: pathlib.Path) -> None:
+    """Locks QW-3 smart defaults (auto --kit, --hub from --stage02-outputs, apply --dry-run) and compat.yaml experiments_required."""
+    from tests.helpers.fake_cli import create_fake_scion
+
+    kit_dir = tmp_path / "release-kit"
+    manifest = build_release_kit(REPO_ROOT, REPO_ROOT / "packs" / "generic", kit_dir)
+    assert manifest["scion_experiments_required"] == ["lifecycle.never_suspend"]
+
+    # Stamp placeholder image so preflight passes inside the Release Kit.
+    digest = "us-central1-docker.pkg.dev/demo/repo/generic-antigravity-runtime@sha256:" + ("a" * 64)
+    hc_cfg = kit_dir / "harness-configs" / "sw-antigravity-vertex" / "config.yaml"
+    hc_cfg.write_text(hc_cfg.read_text(encoding="utf-8").replace("us-central1-docker.pkg.dev/REPLACE_HUB_PROJECT/REPLACE_AR_REPO/REPLACE_PACK_RUNTIME", digest), encoding="utf-8")
+
+    s02_json = tmp_path / "stage02-outputs.json"
+    s02_json.write_text(json.dumps({"hub_url": {"value": "https://hub.example.test"}}), encoding="utf-8")
+
+    log_file = tmp_path / "scion.log"
+    fake_bin = tmp_path / "bin"
+    create_fake_scion(fake_bin, version="v0.4.0", log_file=log_file)
+
+    env = {**os.environ, "PATH": _test_path(fake_bin), "FDE_PYTHON": sys.executable}
+    proc = subprocess.run(
+        [
+            "bash",
+            str(kit_dir / "bootstrap" / "bootstrap-hub-project.sh"),
+            "apply",
+            "--dry-run",
+            "--stage02-outputs",
+            str(s02_json),
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "=== PLAN: Pack Templates" in proc.stdout
+    assert "APPLY COMPLETE." not in proc.stdout
+    calls = log_file.read_text(encoding="utf-8")
+    assert "templates sync" not in calls
+    assert "--hub https://hub.example.test" in calls

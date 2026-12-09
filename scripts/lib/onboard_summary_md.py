@@ -299,4 +299,7 @@ def render_blueprint_markdown(summary: dict[str, Any]) -> str:
         "- You can adjust ANY field in Sections 1-6 (inferred commands/binaries, mission, roles, harnesses, per-role models or thinking levels, cost limits, skills, intake, or autonomy) before anything is written or deployed.",
         "- Reply with adjustments to regenerate this summary, or reply **approve** to proceed to `emit --dry-run` / `emit --pr`.",
     ])
+    profile_sha = str(summary.get("profile_sha256") or "").strip()
+    if profile_sha:
+        lines.extend(["", f"> Draft SHA-256 (`--expect-sha`): `{_strip_unsafe_chars(profile_sha)}`"])
     return "\n".join(lines) + "\n"

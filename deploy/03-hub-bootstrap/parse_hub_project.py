@@ -9,7 +9,9 @@ from __future__ import annotations
 import argparse
 import json
 import pathlib
+import shlex
 import sys
+from typing import Any
 
 SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
@@ -41,10 +43,184 @@ try:
 except ImportError:  # pragma: no cover - bare python3 invoked only with --defaults
     pass
 
+def _sh_bool(val: Any, default: bool = False) -> str:
+    """Formats a JSON boolean as lowercase 'true' or 'false' for Stage 03 Bash guards."""
+    if val is None:
+        return "true" if default else "false"
+    return "true" if bool(val) else "false"
+
+
+def _parse_keys_arg(raw_keys: str) -> list[str] | None:
+    """Splits a comma-separated --keys filter into an ordered key list or None when empty."""
+    keys = [k.strip() for k in raw_keys.split(",") if k.strip()]
+    return keys or None
+
+
+def _emit_sh_vars(mapping: dict[str, str], keys: list[str] | None = None) -> str:
+    """Serializes shell variable assignments safely using shlex.quote (zero injection)."""
+    if keys is not None:
+        unknown = [k for k in keys if k not in mapping]
+        if unknown:
+            raise ValueError(f"Unknown shell env key(s): {', '.join(unknown)}")
+        items = [(k, mapping[k]) for k in keys]
+    else:
+        items = list(mapping.items())
+    return "\n".join(f"{k}={shlex.quote(str(v))}" for k, v in items)
+
+
+def render_cfg_shell_env(cfg: dict[str, Any], pack_prefix: str = "", keys: list[str] | None = None) -> str:
+    """Flattens parsed Stage 03 factory config JSON into shlex-quoted CFG_* Bash variables."""
+    limits = cfg.get("limits") if isinstance(cfg.get("limits"), dict) else {}
+    tb = limits.get("token_budgets") if isinstance(limits.get("token_budgets"), dict) else {}
+    harnesses = cfg.get("harnesses") if isinstance(cfg.get("harnesses"), dict) else {}
+    routing = cfg.get("model_routing") if isinstance(cfg.get("model_routing"), dict) else {}
+    coord_rt = routing.get("coordinator") if isinstance(routing.get("coordinator"), dict) else {}
+    mono = cfg.get("monorepo") if isinstance(cfg.get("monorepo"), dict) else {}
+    roster = cfg.get("roster") if isinstance(cfg.get("roster"), dict) else {}
+    tc = cfg.get("toolchain") if isinstance(cfg.get("toolchain"), dict) else {}
+    kz = cfg.get("kaizen") if isinstance(cfg.get("kaizen"), dict) else {}
+    intake = cfg.get("intake") if isinstance(cfg.get("intake"), dict) else {}
+    default_coord = f"{pack_prefix}-coordinator" if pack_prefix else "coordinator"
+    default_harness = str(harnesses.get("default") or "antigravity-vertex")
+    return _emit_sh_vars({
+        "CFG_SCHEMA_VERSION": str(cfg.get("schema_version") or "2"),
+        "CFG_SLUG": str(cfg.get("slug") or ""),
+        "CFG_PACK": str(cfg.get("pack") or ""),
+        "CFG_MODE": str(cfg.get("mode") or "sandbox-direct"),
+        "CFG_DEPLOY_TARGET": str(cfg.get("deploy_target") or ""),
+        "CFG_EXISTING_HUB": _sh_bool(cfg.get("existing_hub"), False),
+        "CFG_CONFIG_REL_PATH": str(cfg.get("config_rel_path") or ".factory/factory.yaml"),
+        "CFG_BRIEF_REL": str(cfg.get("coordinator_brief_rel") or ".factory/coordinator-bootstrap-brief.md"),
+        "CFG_MONO_ENABLED": _sh_bool(mono.get("enabled"), False),
+        "CFG_MONO_PREFIX": str(mono.get("agent_prefix") or "") if mono.get("enabled") else "",
+        "CFG_MAX_DURATION": str(limits.get("default_max_duration") or "2h"),
+        "CFG_MAX_TURNS": str(limits.get("default_max_turns") if limits.get("default_max_turns") is not None else 60),
+        "CFG_MAX_MODEL_CALLS": str(limits.get("default_max_model_calls") if limits.get("default_max_model_calls") is not None else 150),
+        "CFG_AUTO_SUSPEND": _sh_bool(limits.get("auto_suspend_idle"), True),
+        "CFG_TB_CONFIGURED": _sh_bool(tb.get("configured"), False),
+        "CFG_TB_DAILY": str(tb.get("project_daily_tokens") if tb.get("project_daily_tokens") is not None else 0),
+        "CFG_TB_MONTHLY": str(tb.get("project_monthly_tokens") if tb.get("project_monthly_tokens") is not None else 0),
+        "CFG_TB_ACTION": str(tb.get("action") or "pause_new"),
+        "CFG_TB_UNMEASURED": str(tb.get("unmeasured_harness_policy") or "allow"),
+        "CFG_DEFAULT_HARNESS": default_harness,
+        "CFG_CLAUDE_MG_ENABLED": _sh_bool(harnesses.get("claude_model_garden_enabled"), False),
+        "CFG_GEMINI_LOC": str(harnesses.get("vertex_gemini_location") or "global"),
+        "CFG_CLAUDE_REG": str(harnesses.get("vertex_claude_region") or "global"),
+        "CFG_COORD_HARNESS": str(coord_rt.get("harness") or default_harness),
+        "CFG_COORD_MODEL": str(coord_rt.get("model") or ""),
+        "CFG_COORD_THINKING": str(coord_rt.get("thinking_level") if coord_rt.get("thinking_level") is not None else ""),
+        "CFG_DF_REL": str(tc.get("dockerfile") or ""),
+        "CFG_TESTER_DF_REL": str(tc.get("tester_dockerfile") or ""),
+        "CFG_VERIFY_BINS_JSON": json.dumps(tc.get("verify_binaries") or [], separators=(",", ":")),
+        "CFG_TESTER_VERIFY_BINS_JSON": json.dumps(tc.get("tester_verify_binaries") or [], separators=(",", ":")),
+        "CFG_KZ_ENABLED": _sh_bool(kz.get("enabled"), True),
+        "CFG_KZ_CRON": str(kz.get("schedule_cron") or "0 0 * * *"),
+        "CFG_KZ_TZ": str(kz.get("time_zone") or "America/Sao_Paulo"),
+        "CFG_KZ_COORD": str(kz.get("coordinator_agent") or default_coord),
+        "CFG_INTAKE_ENABLED": _sh_bool(intake.get("enabled"), False),
+        "CFG_INTAKE_PROVIDER": str(intake.get("provider") or "github"),
+        "CFG_INTAKE_CAP": str(intake.get("max_concurrent_issues") if intake.get("max_concurrent_issues") is not None else 2),
+        "CFG_INTAKE_REL": str(intake.get("release_label") or "factory:ready"),
+        "CFG_INTAKE_HOLD": str(intake.get("hold_label") or "factory:hold"),
+        "CFG_INTAKE_SCOPE": str(intake.get("scope_label") or ""),
+        "CFG_INTAKE_CRON": str(intake.get("cadence_cron") or "*/5 * * * *"),
+        "CFG_INTAKE_TZ": str(intake.get("time_zone") or "America/Sao_Paulo"),
+        "CFG_INTAKE_PAUSED": _sh_bool(intake.get("paused"), False),
+        "CFG_DISABLED_ROLES_JSON": json.dumps(roster.get("disabled_roles") or [], separators=(",", ":")),
+        "CFG_EXCLUDE_SKILLS_JSON": json.dumps(cfg.get("exclude_skills") or [], separators=(",", ":")),
+    }, keys=keys)
+
+
+def render_lz_shell_env(lz_path: pathlib.Path, keys: list[str] | None = None) -> str:
+    """Flattens Stage 01 Terraform outputs JSON into shlex-quoted LZ_* Bash variables."""
+    raw = json.loads(lz_path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError(f"Landing Zone outputs must be a JSON object: {lz_path}")
+
+    def _val(key: str) -> str:
+        entry = raw.get(key)
+        val = entry.get("value") if isinstance(entry, dict) else entry
+        return "" if val is None else str(val)
+
+    lz_keys = (
+        "hub_project_id",
+        "inference_project_id",
+        "sandbox_project_id",
+        "sandbox_project_number",
+        "region",
+        "name_prefix",
+        "coordinator_sa_email",
+        "worker_sa_email",
+        "sandbox_deployer_sa_email",
+        "sandbox_evaluator_sa_email",
+        "sandbox_janitor_sa_email",
+        "delta_watcher_sa_email",
+        "hub_admin_sa_email",
+        "github_wif_provider_name",
+        "staging_bucket",
+        "sandbox_staging_bucket",
+        "sandbox_builder_sa_email",
+        "sandbox_artifact_registry_url",
+        "artifact_registry_url",
+        "release_builder_sa_email",
+        "builder_sa_email",
+    )
+    return _emit_sh_vars({f"LZ_{k.upper()}": _val(k) for k in lz_keys}, keys=keys)
+
+
+def render_stage02_shell_env(s02_path: pathlib.Path, keys: list[str] | None = None) -> str:
+    """Flattens Stage 02 Terraform outputs JSON into shlex-quoted S02_* Bash variables."""
+    raw = json.loads(s02_path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError(f"Stage 02 outputs must be a JSON object: {s02_path}")
+
+    def _val(key: str) -> str:
+        entry = raw.get(key)
+        val = entry.get("value") if isinstance(entry, dict) else entry
+        return "" if val is None else str(val)
+
+    s02_keys = (
+        "hub_admin_sa_email",
+        "iap_proxy_service_uri",
+        "hub_url",
+        "hub_endpoint",
+        "gcp_iam_deny_unknown_policy",
+    )
+    return _emit_sh_vars({f"S02_{k.upper()}": _val(k) for k in s02_keys}, keys=keys)
+
+
+def render_manifest_shell_env(manifest_path: pathlib.Path, keys: list[str] | None = None) -> str:
+    """Flattens Release Kit manifest.json into shlex-quoted KIT_* Bash variables."""
+    raw = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError(f"Release Kit manifest must be a JSON object: {manifest_path}")
+    pack = str(raw.get("pack") or "")
+    prefix = str(raw.get("pack_prefix") or pack)
+    images = raw.get("images") if isinstance(raw.get("images"), dict) else {}
+    skills = [str(s["name"]) for s in (raw.get("skills") or []) if isinstance(s, dict) and s.get("name")]
+    tested = [str(v) for v in (raw.get("scion_tested") or []) if v]
+    req_exps = [str(e) for e in (raw.get("scion_experiments_required") or []) if e]
+    return _emit_sh_vars({
+        "KIT_PACK": pack,
+        "KIT_PACK_PREFIX": prefix,
+        "KIT_PACK_RUNTIME_IMAGE": str(images.get(f"{pack}-runtime") or ""),
+        "KIT_PACK_AGY_IMAGE": str(images.get(f"{pack}-antigravity-runtime") or ""),
+        "KIT_PACK_SKILLS_JSON": json.dumps(skills, separators=(",", ":")),
+        "KIT_SCION_TESTED_NL": "\n".join(tested),
+        "KIT_REQUIRED_EXPERIMENTS_NL": "\n".join(req_exps),
+    }, keys=keys)
+
+
 def main(argv: list[str] | None = None) -> int:
     """CLI entrypoint parsing factory.yaml, linting Dockerfiles, checking skills, or rendering harnesses."""
     parser = argparse.ArgumentParser(description="Parse .factory/[<prefix>/]factory.yaml (schema_version 2).")
     parser.add_argument("--defaults", action="store_true", help="Print schema-derived Stage 03 default config JSON.")
+    parser.add_argument("--cfg-env", action="store_true", help="Read parsed config JSON from stdin and print shell-quoted CFG_* assignments.")
+    parser.add_argument("--pack-prefix", default="", help="Optional pack prefix for --cfg-env coordinator fallback.")
+    parser.add_argument("--lz-env", type=pathlib.Path, default=None, help="Read Stage 01 outputs JSON and print shell-quoted LZ_* assignments.")
+    parser.add_argument("--stage02-env", type=pathlib.Path, default=None, help="Read Stage 02 outputs JSON and print shell-quoted S02_* assignments.")
+    parser.add_argument("--manifest-env", type=pathlib.Path, default=None, help="Read Release Kit manifest.json and print shell-quoted KIT_* assignments.")
+    parser.add_argument("--keys", default="", help="Optional comma-separated variable names to emit for --*-env modes (prevents Bash dynamic-scope clobbering).")
     parser.add_argument("--repo", type=pathlib.Path)
     parser.add_argument("--config", type=pathlib.Path, default=None)
     parser.add_argument("--expected-pack", default="")
@@ -67,6 +243,22 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--verify-binaries-json", default="[]")
     args = parser.parse_args(argv)
     try:
+        selected_keys = _parse_keys_arg(args.keys)
+        if args.cfg_env:
+            parsed_cfg = json.loads(sys.stdin.read() or "{}")
+            if not isinstance(parsed_cfg, dict):
+                raise ValueError("--cfg-env stdin must be a JSON object.")
+            print(render_cfg_shell_env(parsed_cfg, pack_prefix=args.pack_prefix, keys=selected_keys))
+            return 0
+        if args.lz_env is not None:
+            print(render_lz_shell_env(args.lz_env, keys=selected_keys))
+            return 0
+        if args.stage02_env is not None:
+            print(render_stage02_shell_env(args.stage02_env, keys=selected_keys))
+            return 0
+        if args.manifest_env is not None:
+            print(render_manifest_shell_env(args.manifest_env, keys=selected_keys))
+            return 0
         if args.defaults:
             print(json.dumps(build_default_config(), separators=(",", ":")))
             return 0

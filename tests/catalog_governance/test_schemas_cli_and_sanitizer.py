@@ -4,6 +4,7 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import json
+import os
 import pathlib
 import subprocess
 import sys
@@ -223,7 +224,9 @@ def test_skill_section_without_source_fails(tmp_path: pathlib.Path) -> None:
 
 
 def test_doctor_composes_native_scion_doctor_and_validates_catalog_and_repo(tmp_path: pathlib.Path) -> None:
-    """Confirms doctor checks compat parity, skills.lock, TTL, target repo, and native `scion doctor --format json`."""
+    """Confirms doctor composes native `scion doctor`, validates target repo, omits catalog-only checks (M-04), and groups --help."""
+    from scripts.lib.cli import _build_parser
+
     fake_bin = tmp_path / "bin"
     fake_scion = create_fake_scion(fake_bin, version="v0.4.0")
 
@@ -233,14 +236,20 @@ def test_doctor_composes_native_scion_doctor_and_validates_catalog_and_repo(tmp_
         scion_bin=str(fake_scion),
     )
     assert report["ok"] is True
+    assert report["mode"] == "local"
     by_name = {c["name"]: c for c in report["checks"]}
-    assert by_name["compat_parity"]["status"] == "pass"
-    assert by_name["skills_lock"]["status"] == "pass"
-    assert by_name["workarounds_ttl"]["status"] == "pass"
+    # M-04: catalog-maintainer checks live in `fde-factory check`, not customer `doctor`.
+    assert "compat_parity" not in by_name
+    assert "skills_lock" not in by_name
+    assert "workarounds_ttl" not in by_name
     assert by_name["scion_version"]["status"] == "pass"
     assert by_name["scion_native_doctor"]["status"] == "pass"
     assert by_name["target_repo_factory_config"]["status"] == "pass"
     assert report["scion_doctor"]["formatVersion"] == 2
+
+    help_text = _build_parser().format_help()
+    assert "Customer & Operator:" in help_text
+    assert "Catalog Maintainer:" in help_text
 
 
 def test_doctor_fails_closed_on_untested_scion_version_and_reports_gcp_org_policies(tmp_path: pathlib.Path) -> None:
@@ -273,12 +282,13 @@ def test_doctor_fails_closed_on_untested_scion_version_and_reports_gcp_org_polic
     assert by_name["org_policy:iam.allowedPolicyMemberDomains"]["status"] == "pass"
 
 
-def test_cli_doctor_json_and_check_entrypoint(capsys: Any, tmp_path: pathlib.Path) -> None:
+def test_cli_doctor_json_and_check_entrypoint(capsys: Any, monkeypatch: Any, tmp_path: pathlib.Path) -> None:
     """Confirms `fde-factory doctor --json` and `fde-factory check` execute cleanly via CLI."""
     fake_bin = tmp_path / "bin"
     fake_scion = create_fake_scion(fake_bin, version="v0.4.0")
+    monkeypatch.setenv("SCION_BIN", str(fake_scion))
 
-    rc = cli.main(["doctor", "--scion-bin", str(fake_scion), "--json"])
+    rc = cli.main(["doctor", "--json"])
     assert rc == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["ok"] is True
@@ -287,7 +297,8 @@ def test_cli_doctor_json_and_check_entrypoint(capsys: Any, tmp_path: pathlib.Pat
     venv_cli = REPO_ROOT / ".venv" / "bin" / "fde-factory"
     if venv_cli.is_file():
         proc = subprocess.run(
-            [str(venv_cli), "doctor", "--scion-bin", str(fake_scion), "--json"],
+            [str(venv_cli), "doctor", "--json"],
+            env={**os.environ, "SCION_BIN": str(fake_scion)},
             text=True,
             capture_output=True,
             timeout=30,

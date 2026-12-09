@@ -5,10 +5,10 @@
 do_preflight() {
   require_cmd scion
   require_cmd jq
-  local version_out tested_list
+  local version_out KIT_SCION_TESTED_NL="" KIT_PACK=""
+  eval "$(load_manifest_env "$KIT_DIR/manifest.json" "KIT_SCION_TESTED_NL,KIT_PACK")"
   version_out="$(scion version 2>&1 | grep -Eo 'v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?' | head -n 1 | sed 's/\.$//' || true)"
-  tested_list="$(jq -re '.scion_tested[]' "$KIT_DIR/manifest.json")"
-  if ! grep -Fxq "$version_out" <<< "$tested_list"; then
+  if ! grep -Fxq "$version_out" <<< "$KIT_SCION_TESTED_NL"; then
     echo "PREFLIGHT FAILED: Scion version '${version_out:-unknown}' is not in compat.yaml closed tested list." >&2
     exit 1
   fi
@@ -28,13 +28,12 @@ do_preflight() {
     scion hub status --hub "$HUB_URL"
   fi
   if [[ "$ACTION" == "preflight" || "$ACTION" == "apply" ]]; then
-    local pre_pack pre_cfg pre_existing_hub
-    pre_pack="$(jq -re '.pack' "$KIT_DIR/manifest.json")"
+    local pre_pack="$KIT_PACK" pre_cfg CFG_EXISTING_HUB="false"
     if [[ -n "$TARGET_REPO" && ( -n "$CONFIG_PATH" || -f "$TARGET_REPO/.factory/factory.yaml" || -f "$TARGET_REPO/.factory/hub-project.yaml" ) ]]; then
       pre_cfg="$(parse_repo_cfg "$pre_pack")"
-      pre_existing_hub="$(jq -r '(.existing_hub // false) | tostring' <<< "$pre_cfg")"
+      eval "$(load_cfg_env "$pre_cfg" "" "CFG_EXISTING_HUB")"
       if [[ "$ACTION" == "preflight" ]]; then
-        if [[ "$pre_existing_hub" == "true" ]]; then
+        if [[ "$CFG_EXISTING_HUB" == "true" ]]; then
           check_never_suspend_experiment "check"
         else
           echo "PREFLIGHT NOTE: Dedicated Hub (existing_hub=false) enables lifecycle.never_suspend during Stage 03 apply."
@@ -72,11 +71,9 @@ do_preflight() {
 compute_effective_hc_prefix() {
   # Resolves the isolated harness-config prefix shared between plan and apply when a custom Dockerfile is declared (P2-13).
   local pack_prefix="$1" repo_cfg="$2"
-  local hc_prefix="$pack_prefix" mono_prefix="" cfg_slug="" df_declared="" tester_df_declared="" origin_url="" origin_hash=""
-  mono_prefix="$(jq -r 'if .monorepo.enabled then (.monorepo.agent_prefix // "") else "" end' <<< "$repo_cfg")"
-  cfg_slug="$(jq -r '(.slug // "") | if . == "" then "customer" else . end' <<< "$repo_cfg")"
-  df_declared="$(jq -r '.toolchain.dockerfile // ""' <<< "$repo_cfg")"
-  tester_df_declared="$(jq -r '.toolchain.tester_dockerfile // ""' <<< "$repo_cfg")"
+  local hc_prefix="$pack_prefix" CFG_MONO_PREFIX="" CFG_SLUG="" CFG_DF_REL="" CFG_TESTER_DF_REL="" origin_url="" origin_hash=""
+  eval "$(load_cfg_env "$repo_cfg" "$pack_prefix" "CFG_MONO_PREFIX,CFG_SLUG,CFG_DF_REL,CFG_TESTER_DF_REL")"
+  local mono_prefix="$CFG_MONO_PREFIX" cfg_slug="${CFG_SLUG:-customer}" df_declared="$CFG_DF_REL" tester_df_declared="$CFG_TESTER_DF_REL"
   if [[ -n "$df_declared" || -n "$tester_df_declared" ]]; then
     hc_prefix="${pack_prefix}-${cfg_slug}"
     if [[ -n "$mono_prefix" && "$mono_prefix" != "$pack_prefix" ]]; then
@@ -97,23 +94,18 @@ compute_effective_hc_prefix() {
 
 do_plan() {
   do_preflight
-  local pack_name pack_prefix repo_cfg disabled_roles_json mode deploy_target coord_tpl coord_name hc_prefix
-  local claude_mg_enabled df_declared tester_df_declared kz_enabled kz_cron kz_tz
-  pack_name="$(jq -re '.pack' "$KIT_DIR/manifest.json")"
-  pack_prefix="$(jq -re '.pack_prefix // .pack' "$KIT_DIR/manifest.json")"
+  local KIT_PACK="" KIT_PACK_PREFIX="" repo_cfg coord_tpl hc_prefix
+  local CFG_DISABLED_ROLES_JSON="[]" CFG_MODE="" CFG_DEPLOY_TARGET="" CFG_KZ_COORD="" CFG_CLAUDE_MG_ENABLED="false" CFG_DF_REL="" CFG_TESTER_DF_REL="" CFG_KZ_ENABLED="true" CFG_KZ_CRON="0 0 * * *" CFG_KZ_TZ="America/Sao_Paulo" CFG_TB_CONFIGURED="false" CFG_TB_DAILY="0" CFG_TB_MONTHLY="0" CFG_TB_ACTION="pause_new" CFG_TB_UNMEASURED="allow"
+  eval "$(load_manifest_env "$KIT_DIR/manifest.json" "KIT_PACK,KIT_PACK_PREFIX")"
+  local pack_name="$KIT_PACK" pack_prefix="$KIT_PACK_PREFIX"
   repo_cfg="$(parse_repo_cfg "$pack_name")"
-  disabled_roles_json="$(jq -c '.roster.disabled_roles // []' <<< "$repo_cfg")"
-  mode="$(jq -re '.mode' <<< "$repo_cfg")"
-  deploy_target="$(jq -r '.deploy_target // ""' <<< "$repo_cfg")"
+  eval "$(load_cfg_env "$repo_cfg" "$pack_prefix" "CFG_DISABLED_ROLES_JSON,CFG_MODE,CFG_DEPLOY_TARGET,CFG_KZ_COORD,CFG_CLAUDE_MG_ENABLED,CFG_DF_REL,CFG_TESTER_DF_REL,CFG_KZ_ENABLED,CFG_KZ_CRON,CFG_KZ_TZ,CFG_TB_CONFIGURED,CFG_TB_DAILY,CFG_TB_MONTHLY,CFG_TB_ACTION,CFG_TB_UNMEASURED")"
+  local disabled_roles_json="$CFG_DISABLED_ROLES_JSON" mode="$CFG_MODE" deploy_target="$CFG_DEPLOY_TARGET"
   coord_tpl="${pack_prefix}-coordinator"
-  coord_name="$(jq -re --arg p "$pack_prefix" '.kaizen.coordinator_agent // ($p + "-coordinator")' <<< "$repo_cfg")"
+  local coord_name="$CFG_KZ_COORD"
   hc_prefix="$(compute_effective_hc_prefix "$pack_prefix" "$repo_cfg")"
-  claude_mg_enabled="$(jq -r '(.harnesses.claude_model_garden_enabled // false) | tostring' <<< "$repo_cfg")"
-  df_declared="$(jq -r '.toolchain.dockerfile // ""' <<< "$repo_cfg")"
-  tester_df_declared="$(jq -r '.toolchain.tester_dockerfile // ""' <<< "$repo_cfg")"
-  kz_enabled="$(jq -r '(if .kaizen.enabled == null then true else .kaizen.enabled end) | tostring' <<< "$repo_cfg")"
-  kz_cron="$(jq -r '.kaizen.schedule_cron // "0 0 * * *"' <<< "$repo_cfg")"
-  kz_tz="$(jq -r '.kaizen.time_zone // "America/Sao_Paulo"' <<< "$repo_cfg")"
+  local claude_mg_enabled="$CFG_CLAUDE_MG_ENABLED" df_declared="$CFG_DF_REL" tester_df_declared="$CFG_TESTER_DF_REL"
+  local kz_enabled="$CFG_KZ_ENABLED" kz_cron="$CFG_KZ_CRON" kz_tz="$CFG_KZ_TZ"
 
   echo "=== PLAN: Pack Templates (Prefix-Scoped, Roster-Filtered) ==="
   for tpl_dir in "$KIT_DIR"/templates/*; do
@@ -176,8 +168,8 @@ do_plan() {
   echo "=== PLAN: Kaizen Schedule ==="
   echo "kaizen=enabled:${kz_enabled} cron:${kz_cron} tz:${kz_tz} agent:${coord_name}"
   echo "=== PLAN: Project-Scoped Scion Native Token Budgets (ADR-026) ==="
-  if [[ "$(jq -r '(.limits.token_budgets.configured // false) | tostring' <<< "$repo_cfg")" == "true" ]]; then
-    echo "token_budgets=daily:$(jq -r '.limits.token_budgets.project_daily_tokens // 0' <<< "$repo_cfg") monthly:$(jq -r '.limits.token_budgets.project_monthly_tokens // 0' <<< "$repo_cfg") action:$(jq -r '.limits.token_budgets.action // "pause_new"' <<< "$repo_cfg") unmeasured:$(jq -r '.limits.token_budgets.unmeasured_harness_policy // "allow"' <<< "$repo_cfg")"
+  if [[ "$CFG_TB_CONFIGURED" == "true" ]]; then
+    echo "token_budgets=daily:${CFG_TB_DAILY} monthly:${CFG_TB_MONTHLY} action:${CFG_TB_ACTION} unmeasured:${CFG_TB_UNMEASURED}"
   else
     echo "token_budgets=not configured (unlimited)"
   fi
@@ -189,9 +181,9 @@ do_backup() {
   local ts dir pulled=0 bkp_proj_id="${RESOLVED_HUB_PROJECT_ID:-}"
   # Resolve project ID only on standalone `backup` so `apply` keeps operator --project authoritative (M-3, N-6).
   if [[ "$ACTION" == "backup" && -z "$bkp_proj_id" && -n "$TARGET_REPO" && ( -n "$CONFIG_PATH" || -f "$TARGET_REPO/.factory/factory.yaml" || -f "$TARGET_REPO/.factory/hub-project.yaml" ) ]]; then
-    local bkp_pack bkp_cfg
-    bkp_pack="$(jq -re '.pack' "$KIT_DIR/manifest.json")"
-    bkp_cfg="$(parse_repo_cfg "$bkp_pack")"
+    local KIT_PACK="" bkp_cfg
+    eval "$(load_manifest_env "$KIT_DIR/manifest.json" "KIT_PACK")"
+    bkp_cfg="$(parse_repo_cfg "$KIT_PACK")"
     bkp_proj_id="$(resolve_project_id "$bkp_cfg")"
     if [[ -n "$bkp_proj_id" ]]; then
       RESOLVED_HUB_PROJECT_ID="$bkp_proj_id"
@@ -235,11 +227,13 @@ do_platform_init() {
 
 do_apply() {
   do_preflight
-  local pack_name pack_prefix repo_cfg mode max_dur max_turns max_calls auto_susp exclude_json existing_hub_pre
-  pack_name="$(jq -re '.pack' "$KIT_DIR/manifest.json")"
-  pack_prefix="$(jq -re '.pack_prefix // .pack' "$KIT_DIR/manifest.json")"
+  local KIT_PACK="" KIT_PACK_PREFIX="" repo_cfg
+  local CFG_MODE="" CFG_DEPLOY_TARGET="" CFG_EXISTING_HUB="false" CFG_MAX_DURATION="" CFG_MAX_TURNS="" CFG_MAX_MODEL_CALLS="" CFG_AUTO_SUSPEND="true" CFG_EXCLUDE_SKILLS_JSON="[]" CFG_DISABLED_ROLES_JSON="[]" CFG_DEFAULT_HARNESS="antigravity-vertex" CFG_CLAUDE_MG_ENABLED="false" CFG_GEMINI_LOC="global" CFG_CLAUDE_REG="global" CFG_MONO_ENABLED="false" CFG_INTAKE_ENABLED="false" CFG_KZ_ENABLED="true" CFG_KZ_CRON="" CFG_KZ_TZ="" CFG_KZ_COORD=""
+  eval "$(load_manifest_env "$KIT_DIR/manifest.json" "KIT_PACK,KIT_PACK_PREFIX")"
+  local pack_name="$KIT_PACK" pack_prefix="$KIT_PACK_PREFIX"
   repo_cfg="$(parse_repo_cfg "$pack_name")"
-  existing_hub_pre="$(jq -r '(.existing_hub // false) | tostring' <<< "$repo_cfg")"
+  eval "$(load_cfg_env "$repo_cfg" "$pack_prefix" "CFG_MODE,CFG_DEPLOY_TARGET,CFG_EXISTING_HUB,CFG_MAX_DURATION,CFG_MAX_TURNS,CFG_MAX_MODEL_CALLS,CFG_AUTO_SUSPEND,CFG_EXCLUDE_SKILLS_JSON,CFG_DISABLED_ROLES_JSON,CFG_DEFAULT_HARNESS,CFG_CLAUDE_MG_ENABLED,CFG_GEMINI_LOC,CFG_CLAUDE_REG,CFG_MONO_ENABLED,CFG_INTAKE_ENABLED,CFG_KZ_ENABLED,CFG_KZ_CRON,CFG_KZ_TZ,CFG_KZ_COORD")"
+  local existing_hub_pre="$CFG_EXISTING_HUB"
   if [[ -n "$TARGET_REPO" ]]; then
     check_remote_factory_landed "$repo_cfg"
   fi
@@ -253,12 +247,7 @@ do_apply() {
   fi
   ensure_remote_hub_project "$repo_cfg"
 
-  mode="$(jq -re '.mode' <<< "$repo_cfg")"
-  max_dur="$(jq -re '.limits.default_max_duration' <<< "$repo_cfg")"
-  max_turns="$(jq -re '.limits.default_max_turns' <<< "$repo_cfg")"
-  max_calls="$(jq -re '.limits.default_max_model_calls // 150' <<< "$repo_cfg")"
-  auto_susp="$(jq -re '(if .limits.auto_suspend_idle == null then true else .limits.auto_suspend_idle end) | tostring' <<< "$repo_cfg")"
-  exclude_json="$(jq -c '.exclude_skills' <<< "$repo_cfg")"
+  local mode="$CFG_MODE" max_dur="$CFG_MAX_DURATION" max_turns="$CFG_MAX_TURNS" max_calls="$CFG_MAX_MODEL_CALLS" auto_susp="$CFG_AUTO_SUSPEND" exclude_json="$CFG_EXCLUDE_SKILLS_JSON"
 
   do_backup
 
@@ -310,16 +299,12 @@ do_apply() {
   # then materialize Vertex AI project/region + real harness image and sync to Scion Hub.
   build_and_pin_customer_dockerfile "$repo_cfg" "$pack_name" "$pack_prefix"
 
-  local default_harness claude_mg_enabled gemini_loc claude_reg existing_hub mono_enabled="false" inf_proj="" hc_prefix="$pack_prefix"
-  default_harness="$(jq -re '.harnesses.default // "antigravity-vertex"' <<< "$repo_cfg")"
-  claude_mg_enabled="$(jq -re '(.harnesses.claude_model_garden_enabled // false) | tostring' <<< "$repo_cfg")"
-  gemini_loc="$(jq -re '.harnesses.vertex_gemini_location // "global"' <<< "$repo_cfg")"
-  claude_reg="$(jq -re '.harnesses.vertex_claude_region // "global"' <<< "$repo_cfg")"
-  existing_hub="$(jq -r '(.existing_hub // false) | tostring' <<< "$repo_cfg")"
-  mono_enabled="$(jq -r '(.monorepo.enabled // false) | tostring' <<< "$repo_cfg")"
+  local default_harness="$CFG_DEFAULT_HARNESS" claude_mg_enabled="$CFG_CLAUDE_MG_ENABLED" gemini_loc="$CFG_GEMINI_LOC" claude_reg="$CFG_CLAUDE_REG" existing_hub="$CFG_EXISTING_HUB" mono_enabled="$CFG_MONO_ENABLED" inf_proj="" hc_prefix="$pack_prefix"
+  local LZ_INFERENCE_PROJECT_ID="" LZ_SANDBOX_PROJECT_ID="" LZ_COORDINATOR_SA_EMAIL="" LZ_WORKER_SA_EMAIL="" LZ_SANDBOX_DEPLOYER_SA_EMAIL="" LZ_SANDBOX_EVALUATOR_SA_EMAIL=""
   hc_prefix="$(compute_effective_hc_prefix "$pack_prefix" "$repo_cfg")"
   if [[ -n "$LANDING_ZONE_JSON" && -f "$LANDING_ZONE_JSON" ]]; then
-    inf_proj="$(jq -r '.inference_project_id.value // empty' "$LANDING_ZONE_JSON")"
+    eval "$(load_lz_env "$LANDING_ZONE_JSON" "LZ_INFERENCE_PROJECT_ID,LZ_SANDBOX_PROJECT_ID,LZ_COORDINATOR_SA_EMAIL,LZ_WORKER_SA_EMAIL,LZ_SANDBOX_DEPLOYER_SA_EMAIL,LZ_SANDBOX_EVALUATOR_SA_EMAIL")"
+    inf_proj="$LZ_INFERENCE_PROJECT_ID"
   fi
 
   if [[ -d "$KIT_DIR/harness-configs" ]]; then
@@ -418,8 +403,7 @@ do_apply() {
   fi
 
   # 3. Sync local templates filtered by roster.disabled_roles (zero upstream source URL).
-  local disabled_roles_json
-  disabled_roles_json="$(jq -c '.roster.disabled_roles // []' <<< "$repo_cfg")"
+  local disabled_roles_json="$CFG_DISABLED_ROLES_JSON"
   for tpl_dir in "$KIT_DIR"/templates/*; do
     [[ -d "$tpl_dir" ]] || continue
     local tname role_short is_disabled
@@ -435,21 +419,17 @@ do_apply() {
   done
 
   # 4. Register and verify factory SAs idempotently (never register sandbox_janitor on the Hub).
-  local resolved_proj_id coord_sa="" worker_sa="" deploy_target
-  deploy_target="$(jq -r '.deploy_target // ""' <<< "$repo_cfg")"
+  local resolved_proj_id coord_sa="" worker_sa="" deploy_target="$CFG_DEPLOY_TARGET"
   resolved_proj_id="$(resolve_project_id "$repo_cfg")"
   if [[ -n "$resolved_proj_id" ]]; then
     RESOLVED_HUB_PROJECT_ID="$resolved_proj_id"
     export SCION_HUB_PROJECT_ID="$resolved_proj_id"
   fi
   if [[ -n "$LANDING_ZONE_JSON" ]]; then
-    local inf_p sbx_p dep_sa eval_sa
-    inf_p="$(jq -re '.inference_project_id.value' "$LANDING_ZONE_JSON")"
-    sbx_p="$(jq -r '.sandbox_project_id.value // empty' "$LANDING_ZONE_JSON")"
-    coord_sa="$(jq -r '.coordinator_sa_email.value // empty' "$LANDING_ZONE_JSON")"
-    worker_sa="$(jq -re '.worker_sa_email.value' "$LANDING_ZONE_JSON")"
-    dep_sa="$(jq -r '.sandbox_deployer_sa_email.value // empty' "$LANDING_ZONE_JSON")"
-    eval_sa="$(jq -r '.sandbox_evaluator_sa_email.value // empty' "$LANDING_ZONE_JSON")"
+    local inf_p="$LZ_INFERENCE_PROJECT_ID" sbx_p="$LZ_SANDBOX_PROJECT_ID" dep_sa="$LZ_SANDBOX_DEPLOYER_SA_EMAIL" eval_sa="$LZ_SANDBOX_EVALUATOR_SA_EMAIL"
+    coord_sa="$LZ_COORDINATOR_SA_EMAIL"
+    worker_sa="$LZ_WORKER_SA_EMAIL"
+    [[ -n "$inf_p" && -n "$worker_sa" ]] || { echo "APPLY FAILED: landing-zone outputs must include inference_project_id and worker_sa_email." >&2; exit 1; }
 
     local id_proj_flags=("${PROJ_FLAGS[@]}")
     if [[ -n "${SCION_HUB_PROJECT_ID:-}" ]]; then
@@ -519,7 +499,7 @@ do_apply() {
         k="${kv%%=*}"; v="${kv#*=}"
         if scion hub env set --project="$env_target" --always "${k}=${v}" --hub "$HUB_URL" >/dev/null 2>&1; then
           echo "SET PROJECT ENV: ${k}=${v}"
-        elif [[ -n "$proj_id" && -n "${SCION_HUB_TOKEN:-}" ]]; then
+        elif [[ -n "$proj_id" ]] && has_hub_api_auth; then
           env_payload="$(jq -n --arg val "$v" '{value:$val,injectionMode:"always"}')"
           if hub_api_request "PUT" "/api/v1/projects/${proj_id}/env/${k}" "$env_payload" && [[ "$HUB_HTTP_STATUS" =~ ^2[0-9][0-9]$ ]]; then
             echo "SET PROJECT ENV: ${k}=${v}"
@@ -532,10 +512,8 @@ do_apply() {
       done
     fi
     if [[ -n "$proj_id" ]]; then
-      local intake_enabled
-      intake_enabled="$(jq -r '(.intake.enabled // false) | tostring' <<< "$repo_cfg")"
       warn_github_token_injection_mode "$proj_id"
-      ensure_delta_watcher_hub_rbac "$proj_id" "$intake_enabled"
+      ensure_delta_watcher_hub_rbac "$proj_id" "$CFG_INTAKE_ENABLED"
     fi
   fi
 
@@ -548,10 +526,10 @@ do_apply() {
   # 6. Schedule daily closed-loop Kaizen by default on every project (sibling-safe in monorepos/shared Hubs, H3).
   ensure_kaizen_schedule \
     "$pack_prefix" \
-    "$(jq -re '.kaizen.enabled | tostring' <<< "$repo_cfg")" \
-    "$(jq -re '.kaizen.schedule_cron' <<< "$repo_cfg")" \
-    "$(jq -re '.kaizen.time_zone' <<< "$repo_cfg")" \
-    "$(jq -re '.kaizen.coordinator_agent' <<< "$repo_cfg")" \
+    "$CFG_KZ_ENABLED" \
+    "$CFG_KZ_CRON" \
+    "$CFG_KZ_TZ" \
+    "$CFG_KZ_COORD" \
     "$existing_hub" \
     "$mono_enabled"
   warn_adk_ge_license_preflight "$pack_name"
@@ -562,12 +540,12 @@ do_apply() {
 
 do_overlay_sync() {
   [[ -n "$TARGET_REPO" ]] || { echo "--repo is required for overlay-sync" >&2; exit 2; }
-  local pack_name pack_prefix repo_cfg pack_skills_json disabled_roles_json proj_id existing_skills_json count=0
-  pack_name="$(jq -re '.pack' "$KIT_DIR/manifest.json")"
-  pack_prefix="$(jq -re '.pack_prefix // .pack' "$KIT_DIR/manifest.json")"
-  pack_skills_json="$(jq -c '[.skills[].name]' "$KIT_DIR/manifest.json")"
+  local KIT_PACK="" KIT_PACK_PREFIX="" KIT_PACK_SKILLS_JSON="[]" CFG_DISABLED_ROLES_JSON="[]" repo_cfg proj_id existing_skills_json count=0
+  eval "$(load_manifest_env "$KIT_DIR/manifest.json" "KIT_PACK,KIT_PACK_PREFIX,KIT_PACK_SKILLS_JSON")"
+  local pack_name="$KIT_PACK" pack_prefix="$KIT_PACK_PREFIX" pack_skills_json="$KIT_PACK_SKILLS_JSON"
   repo_cfg="$(parse_repo_cfg "$pack_name")"
-  disabled_roles_json="$(jq -c '.roster.disabled_roles // []' <<< "$repo_cfg")"
+  eval "$(load_cfg_env "$repo_cfg" "$pack_prefix" "CFG_DISABLED_ROLES_JSON")"
+  local disabled_roles_json="$CFG_DISABLED_ROLES_JSON"
 
   # Scion v0.4 requires the Hub project UUID in project-scoped skill URIs:
   # skill://scion/project/<project_id>/<name>@<version> (HC-03 F2, P0-2).
@@ -679,9 +657,9 @@ do_rollback() {
     manifest_pid="$(jq -r '.project_id // empty' "$BACKUP_DIR/backup-manifest.json" 2>/dev/null || true)"
   fi
   if [[ -n "$TARGET_REPO" && ( -n "$CONFIG_PATH" || -f "$TARGET_REPO/.factory/factory.yaml" || -f "$TARGET_REPO/.factory/hub-project.yaml" ) ]]; then
-    local rb_pack rb_cfg
-    rb_pack="$(jq -re '.pack' "$KIT_DIR/manifest.json")"
-    rb_cfg="$(parse_repo_cfg "$rb_pack")"
+    local KIT_PACK="" rb_cfg
+    eval "$(load_manifest_env "$KIT_DIR/manifest.json" "KIT_PACK")"
+    rb_cfg="$(parse_repo_cfg "$KIT_PACK")"
     rb_proj_id="$(resolve_project_id "$rb_cfg")"
   elif [[ -n "$PROJECT_SLUG" ]]; then
     # Never let cwd ./.scion override an explicit --project <slug> when running rollback without --repo (N-3).

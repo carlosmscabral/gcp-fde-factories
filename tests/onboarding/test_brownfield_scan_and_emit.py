@@ -265,7 +265,9 @@ def test_emitter_refuses_orphan_markers_and_preserves_scaffold_sibling_parity(tm
 
 
 def test_factory_onboard_cli_supports_json_flag_on_all_subcommands(tmp_path: pathlib.Path) -> None:
-    """Confirms factory_onboard.py scan --json and check --json work via CLI."""
+    """Confirms factory_onboard.py scan/summary/emit --json and internal check_v2_readiness() work cleanly (M-02)."""
+    from scripts.lib.onboard_factory_v2 import check_v2_readiness
+
     repo = _make_brownfield_repo(tmp_path / "cli-repo")
     res = subprocess.run(
         [sys.executable, str(ONBOARD_CLI), "scan", "--repo", str(repo), "--toolchain-manifest", str(GECX_TOOLCHAIN), "--json"],
@@ -273,15 +275,31 @@ def test_factory_onboard_cli_supports_json_flag_on_all_subcommands(tmp_path: pat
     )
     assert res.returncode == 0, res.stderr
     scan = json.loads(res.stdout)
+    prof_data = _base_profile(scan, track="complete")
     prof_path = tmp_path / "profile.yaml"
-    prof_path.write_text(yaml.safe_dump(_base_profile(scan, track="complete")), encoding="utf-8")
+    prof_path.write_text(yaml.safe_dump(prof_data), encoding="utf-8")
 
-    res_chk = subprocess.run(
-        [sys.executable, str(ONBOARD_CLI), "check", "--profile", str(prof_path), "--json"],
+    # M-02: check subcommand removed from CLI while internal check_v2_readiness() remains intact.
+    assert check_v2_readiness(prof_data, FACTORY_SCHEMA)["ready"] is True
+
+    res_sum = subprocess.run(
+        [sys.executable, str(ONBOARD_CLI), "summary", "--profile", str(prof_path), "--repo", str(repo), "--json"],
         capture_output=True, text=True, check=False,
     )
-    assert res_chk.returncode == 0, res_chk.stderr
-    assert json.loads(res_chk.stdout)["ready"] is True
+    assert res_sum.returncode == 0, res_sum.stderr
+    sum_json = json.loads(res_sum.stdout)
+    assert len(sum_json["profile_sha256"]) == 64
+
+    res_emit = subprocess.run(
+        [
+            sys.executable, str(ONBOARD_CLI), "emit", "--repo", str(repo), "--profile", str(prof_path),
+            "--pack-image", "us-central1-docker.pkg.dev/demo/repo/gecx-runtime@sha256:" + ("a" * 64),
+            "--expect-sha", sum_json["profile_sha256"], "--dry-run", "--json",
+        ],
+        capture_output=True, text=True, check=False,
+    )
+    assert res_emit.returncode == 0, res_emit.stdout + res_emit.stderr
+    assert json.loads(res_emit.stdout)["dry_run"] is True
 
 
 def test_model_routing_fail_closed_and_drift_note_truncation(tmp_path: pathlib.Path) -> None:

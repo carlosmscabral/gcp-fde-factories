@@ -3,6 +3,40 @@
 # Sourced by bootstrap-hub-project.sh so Hub HTTP auth, pagination, symlink checks, and fail-closed guards live in one place.
 
 UUID_REGEX='^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+# Allow sourcing lib/hub_api.sh standalone in tests or subshells without requiring bootstrap-hub-project.sh to pre-set SCRIPT_DIR.
+: "${SCRIPT_DIR:="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"}"
+
+load_cfg_env() {
+  # Flattens parsed factory config JSON into scoped CFG_* shell variables in one Python call instead of repeated jq forks (W2-4).
+  local repo_cfg="$1" pack_prefix="${2:-}" keys="${3:-}"
+  local extra=()
+  [[ -n "$keys" ]] && extra=(--keys "$keys")
+  "${FDE_PYTHON:-python3}" "$SCRIPT_DIR/parse_hub_project.py" --cfg-env --pack-prefix "$pack_prefix" "${extra[@]}" <<< "$repo_cfg"
+}
+
+load_lz_env() {
+  # Flattens Stage 01 landing-zone outputs JSON into scoped LZ_* shell variables in one Python call (W2-4).
+  local lz_file="$1" keys="${2:-}"
+  local extra=()
+  [[ -n "$keys" ]] && extra=(--keys "$keys")
+  "${FDE_PYTHON:-python3}" "$SCRIPT_DIR/parse_hub_project.py" --lz-env "$lz_file" "${extra[@]}"
+}
+
+load_s02_env() {
+  # Flattens Stage 02 outputs JSON into scoped S02_* shell variables in one Python call (W2-4, QW-3).
+  local s02_file="$1" keys="${2:-}"
+  local extra=()
+  [[ -n "$keys" ]] && extra=(--keys "$keys")
+  "${FDE_PYTHON:-python3}" "$SCRIPT_DIR/parse_hub_project.py" --stage02-env "$s02_file" "${extra[@]}"
+}
+
+load_manifest_env() {
+  # Flattens Release Kit manifest.json into scoped KIT_* shell variables in one Python call (W2-4).
+  local manifest_file="$1" keys="${2:-}"
+  local extra=()
+  [[ -n "$keys" ]] && extra=(--keys "$keys")
+  "${FDE_PYTHON:-python3}" "$SCRIPT_DIR/parse_hub_project.py" --manifest-env "$manifest_file" "${extra[@]}"
+}
 
 validate_uuid_or_fail() {
   # Rejects malformed Hub project UUIDs before interpolation into REST paths or skill URIs.
@@ -65,10 +99,14 @@ resolve_iap_hub_admin_sa() {
   fi
   local candidate=""
   if [[ -n "${STAGE02_OUTPUTS_JSON:-}" && -f "$STAGE02_OUTPUTS_JSON" ]]; then
-    candidate="$(jq -r '.hub_admin_sa_email.value // empty' "$STAGE02_OUTPUTS_JSON" 2>/dev/null || true)"
+    local S02_HUB_ADMIN_SA_EMAIL=""
+    eval "$(load_s02_env "$STAGE02_OUTPUTS_JSON" "S02_HUB_ADMIN_SA_EMAIL")" 2>/dev/null || true
+    candidate="$S02_HUB_ADMIN_SA_EMAIL"
   fi
   if [[ -z "$candidate" && -n "${LANDING_ZONE_JSON:-}" && -f "$LANDING_ZONE_JSON" ]]; then
-    candidate="$(jq -r '.hub_admin_sa_email.value // empty' "$LANDING_ZONE_JSON" 2>/dev/null || true)"
+    local LZ_HUB_ADMIN_SA_EMAIL=""
+    eval "$(load_lz_env "$LANDING_ZONE_JSON" "LZ_HUB_ADMIN_SA_EMAIL")" 2>/dev/null || true
+    candidate="$LZ_HUB_ADMIN_SA_EMAIL"
   fi
   if [[ -z "$candidate" ]]; then
     echo "ERROR: --auth-mode iap-sa requires --hub-admin-sa or hub_admin_sa_email in --stage02-outputs / --landing-zone." >&2
@@ -78,39 +116,8 @@ resolve_iap_hub_admin_sa() {
   printf '%s\n' "$HUB_ADMIN_SA"
 }
 
-ensure_iap_sa_jwt_file() {
-  # Mints or reuses a cached 0600 IAP signed JWT file without passing JWT bytes on command lines (Issue #53).
-  local target_url="${CANONICAL_HUB_URL:-$HUB_URL}"
-  validate_https_hub_url_for_iap "$target_url" || return 1
-  local sa_email auth_py now_ts exp_ts
-  sa_email="$(resolve_iap_hub_admin_sa)" || return 1
-  auth_py="$(resolve_iap_sa_auth_py)" || return 1
-  now_ts="$(date +%s)"
-  if [[ -n "${IAP_JWT_CACHE_FILE:-}" && -f "$IAP_JWT_CACHE_FILE" && -f "${IAP_JWT_CACHE_FILE}.exp" ]]; then
-    local cached_exp
-    cached_exp="$(tr -d '[:space:]' < "${IAP_JWT_CACHE_FILE}.exp" 2>/dev/null || echo 0)"
-    if [[ "$cached_exp" =~ ^[0-9]+$ && $(( cached_exp - now_ts )) -ge 60 ]]; then
-      return 0
-    fi
-  fi
-  if [[ -z "${IAP_JWT_CACHE_FILE:-}" ]]; then
-    echo "ERROR: IAP_JWT_CACHE_FILE is unset. Call init_iap_sa_auth_session in the parent shell before hub_api_request (ADV-L10)." >&2
-    return 1
-  fi
-  local sign_args=(sign-jwt --hub "$target_url" --sa "$sa_email" --out "$IAP_JWT_CACHE_FILE")
-  if [[ -n "${GCLOUD_CONFIG:-}" ]]; then
-    sign_args+=(--gcloud-config "$GCLOUD_CONFIG")
-  fi
-  exp_ts="$("${FDE_PYTHON:-python3}" "$auth_py" "${sign_args[@]}")" || return 1
-  local tmp_exp
-  tmp_exp="$(mktemp "$(dirname "$IAP_JWT_CACHE_FILE")/.iap-exp.XXXXXX")"
-  chmod 0600 "$tmp_exp"
-  printf '%s\n' "${exp_ts:-0}" > "$tmp_exp"
-  mv -f -T "$tmp_exp" "${IAP_JWT_CACHE_FILE}.exp"
-}
-
 init_iap_sa_auth_session() {
-  # Starts a loopback-only 127.0.0.1:0 IAP Proxy-Authorization forwarder for scion CLI commands (Issue #53).
+  # Starts a loopback-only 127.0.0.1:0 IAP Proxy-Authorization forwarder shared by scion CLI and Hub REST calls (Issue #53, P-2).
   validate_https_hub_url_for_iap "$CANONICAL_HUB_URL" || exit 1
   local sa_email auth_py proxy_dir ready_file err_log local_url waited=0
   sa_email="$(resolve_iap_hub_admin_sa)" || exit 1
@@ -118,7 +125,6 @@ init_iap_sa_auth_session() {
   proxy_dir="$(mktemp -d)"
   chmod 0700 "$proxy_dir"
   TMP_CLEANUP_DIRS+=("$proxy_dir")
-  IAP_JWT_CACHE_FILE="${proxy_dir}/iap.jwt"
   ready_file="${proxy_dir}/ready.url"
   err_log="${proxy_dir}/proxy.err"
 
@@ -146,20 +152,20 @@ init_iap_sa_auth_session() {
     echo "ERROR: Timed out waiting for headless IAP loopback forwarder to bind." >&2
     exit 1
   fi
-  # Route scion CLI calls via loopback forwarder while keeping CANONICAL_HUB_URL for settings.yaml and direct HTTPS REST.
+  # Route both scion CLI and Hub REST calls via the in-memory loopback forwarder while keeping CANONICAL_HUB_URL for settings.yaml (P-2).
   HUB_URL="$local_url"
   unset SCION_HUB_TOKEN || true
   echo "HEADLESS IAP SA AUTH ACTIVE: ${sa_email} -> ${CANONICAL_HUB_URL} (loopback forwarder bound)"
 }
 
 hub_api_request() {
-  # Executes an authenticated Hub REST call with timeout, zero argv token exposure (L1), and HTTP status capture (M8).
-  # Supports both --auth-mode token (Authorization: Bearer) and --auth-mode iap-sa (Proxy-Authorization: Bearer, Issue #53).
+  # Executes an authenticated Hub REST call with timeout, zero argv secret exposure (L1), and HTTP status capture (M8).
+  # In --auth-mode iap-sa, routes through the bound loopback forwarder via curl -K url so JWTs never touch disk and session prefixes never appear in argv (P-2).
   # Optional 4th argument passes one extra HTTP header (for example If-Match for optimistic concurrency, ADR-026).
   # Sets HUB_HTTP_STATUS and HUB_HTTP_BODY in the caller scope.
   local method="$1" path="$2" body="${3:-}" extra_header="${4:-}"
   local target_base="${CANONICAL_HUB_URL:-$HUB_URL}"
-  local cfg_file resp_file body_file="" status rc=0
+  local cfg_file resp_file body_file="" status rc=0 url_in_cfg="false"
   cfg_file="$(mktemp)"
   resp_file="$(mktemp)"
   chmod 0600 "$cfg_file" "$resp_file"
@@ -168,10 +174,12 @@ hub_api_request() {
 
   if [[ "${AUTH_MODE:-token}" == "iap-sa" ]]; then
     validate_https_hub_url_for_iap "$target_base" || return 1
-    ensure_iap_sa_jwt_file || return 1
-    local iap_jwt
-    iap_jwt="$(tr -d '\r\n' < "$IAP_JWT_CACHE_FILE")"
-    printf 'header = "Proxy-Authorization: Bearer %s"\n' "$iap_jwt" > "$cfg_file"
+    if [[ ! "${HUB_URL:-}" =~ ^http://127\.0\.0\.1:[0-9]+/[^[:space:]]+$ ]]; then
+      echo "ERROR: IAP loopback forwarder URL is unbound. Call init_iap_sa_auth_session in the parent shell before hub_api_request (P-2)." >&2
+      return 1
+    fi
+    printf 'url = "%s%s"\n' "${HUB_URL%/}" "$path" > "$cfg_file"
+    url_in_cfg="true"
   else
     validate_hub_url_for_api "$target_base" || return 1
     if [[ -z "${SCION_HUB_TOKEN:-}" ]]; then
@@ -206,7 +214,11 @@ hub_api_request() {
     printf '%s' "$body" > "$body_file"
     curl_args+=(-H "Content-Type: application/json" --data-binary "@${body_file}")
   fi
-  status="$(curl "${curl_args[@]}" "${target_base%/}${path}")" || rc=$?
+  if [[ "$url_in_cfg" == "true" ]]; then
+    status="$(curl "${curl_args[@]}")" || rc=$?
+  else
+    status="$(curl "${curl_args[@]}" "${target_base%/}${path}")" || rc=$?
+  fi
   HUB_HTTP_STATUS="${status:-000}"
   HUB_HTTP_BODY="$(cat "$resp_file" 2>/dev/null || true)"
   rm -f "$cfg_file" "$resp_file" "${body_file:-}"
@@ -289,26 +301,25 @@ is_monorepo_factory_cfg() {
   # Returns 0 when repo_cfg represents a monorepo factory (monorepo.enabled=true or non-root factory.yaml) (P0-2).
   local repo_cfg="${1:-}"
   [[ -n "$repo_cfg" ]] || return 1
-  local mono_enabled cfg_rel
-  mono_enabled="$(jq -r '(.monorepo.enabled // false) | tostring' <<< "$repo_cfg" 2>/dev/null || echo "false")"
-  cfg_rel="$(jq -r '.config_rel_path // ".factory/factory.yaml"' <<< "$repo_cfg" 2>/dev/null || echo ".factory/factory.yaml")"
-  [[ "$mono_enabled" == "true" || ( -n "$cfg_rel" && "$cfg_rel" != ".factory/factory.yaml" ) ]]
+  local CFG_MONO_ENABLED="false" CFG_CONFIG_REL_PATH=".factory/factory.yaml"
+  eval "$(load_cfg_env "$repo_cfg" "" "CFG_MONO_ENABLED,CFG_CONFIG_REL_PATH")" 2>/dev/null || return 1
+  [[ "$CFG_MONO_ENABLED" == "true" || ( -n "$CFG_CONFIG_REL_PATH" && "$CFG_CONFIG_REL_PATH" != ".factory/factory.yaml" ) ]]
 }
 
 compute_target_project_slug() {
   # Derives the canonical Hub project slug from --project, factory slug, and monorepo.agent_prefix (P0-2).
-  local repo_cfg="$1" slug="" mono_enabled="false" mono_prefix=""
-  slug="$(jq -r '.slug // empty' <<< "$repo_cfg")"
-  mono_enabled="$(jq -r '(.monorepo.enabled // false) | tostring' <<< "$repo_cfg")"
-  mono_prefix="$(jq -r 'if .monorepo.enabled then (.monorepo.agent_prefix // "") else "" end' <<< "$repo_cfg")"
+  local repo_cfg="$1"
   if [[ -n "$PROJECT_SLUG" ]]; then
     printf '%s' "$PROJECT_SLUG"
     return 0
   fi
+  local CFG_SLUG="" CFG_MONO_ENABLED="false" CFG_MONO_PREFIX=""
+  eval "$(load_cfg_env "$repo_cfg" "" "CFG_SLUG,CFG_MONO_ENABLED,CFG_MONO_PREFIX")"
+  local slug="$CFG_SLUG"
   if [[ -z "$slug" ]]; then
     slug="$(basename "${TARGET_REPO:-.}")"
-  elif [[ "$mono_enabled" == "true" && -n "$mono_prefix" && "$slug" != *"-${mono_prefix}" ]]; then
-    slug="${slug}-${mono_prefix}"
+  elif [[ "$CFG_MONO_ENABLED" == "true" && -n "$CFG_MONO_PREFIX" && "$slug" != *"-${CFG_MONO_PREFIX}" ]]; then
+    slug="${slug}-${CFG_MONO_PREFIX}"
   fi
   printf '%s' "$slug"
 }
@@ -466,68 +477,69 @@ scion_supports_never_suspend() {
 }
 
 check_never_suspend_experiment() {
-  # Verifies lifecycle.never_suspend fail-closed across all known Hub JSON shapes (M2, M3, L3, L4).
+  # Verifies required Hub experiments from compat.yaml/manifest.json fail-closed (defaulting to lifecycle.never_suspend, M2, M3).
   # Modes: 'check' (fail-closed if disabled or unreadable) or 'auto-enable' (explicit opt-in only).
   local mode="${1:-check}"
   if ! scion_supports_never_suspend; then
     return 0
   fi
-  local exp_json="" exp_rc=0 state=""
+  local req_list="lifecycle.never_suspend"
+  if [[ -n "${KIT_DIR:-}" && -f "$KIT_DIR/manifest.json" ]]; then
+    local KIT_REQUIRED_EXPERIMENTS_NL=""
+    eval "$(load_manifest_env "$KIT_DIR/manifest.json" "KIT_REQUIRED_EXPERIMENTS_NL")"
+    if [[ -n "$KIT_REQUIRED_EXPERIMENTS_NL" ]]; then
+      req_list="$KIT_REQUIRED_EXPERIMENTS_NL"
+    fi
+  fi
+  local exp_json="" exp_rc=0 exp_name="" state=""
   exp_json="$(scion hub experiments list --format json --hub "$HUB_URL" 2>/dev/null)" || exp_rc=$?
   if [[ "$exp_rc" -ne 0 || -z "$exp_json" ]] || ! jq -e 'type == "array" or type == "object"' <<< "$exp_json" >/dev/null 2>&1; then
     echo "PREFLIGHT FAILED: Could not verify Hub experiment 'lifecycle.never_suspend' via 'scion hub experiments list --format json' (rc=${exp_rc})." >&2
     echo "  Verify Hub admin auth or run Phase A 'bootstrap-hub-project.sh platform-init' before apply." >&2
     exit 1
   fi
-  state="$(jq -r '
-    def norm(v):
-      if (v | type) == "boolean" then (if v then "true" else "false" end)
-      elif (v | type) == "string" then
-        (v | ascii_downcase | if . == "true" or . == "on" or . == "enabled" then "true"
-         elif . == "false" or . == "off" or . == "disabled" then "false"
-         else "unknown" end)
-      elif (v | type) == "object" then
-        if (v | has("enabled")) then norm(v.enabled)
-        elif (v | has("state")) then norm(v.state)
-        elif (v | has("status")) then norm(v.status)
-        else "unknown" end
-      else "unknown" end;
-    def find_in_array(arr):
-      ([arr[] | select((.name // .key // .id // "") == "lifecycle.never_suspend")] | if length == 0 then "missing" else norm(.[0]) end);
-    if type == "array" then find_in_array(.)
-    elif (.experiments | type) == "array" then find_in_array(.experiments)
-    elif (.experiments | type) == "object" then
-      if (.experiments | has("lifecycle.never_suspend")) then norm(.experiments["lifecycle.never_suspend"]) else "missing" end
-    elif has("lifecycle.never_suspend") then norm(.["lifecycle.never_suspend"])
-    else "missing" end
-  ' <<< "$exp_json" 2>/dev/null | head -n 1 || echo "unknown")"
+  while IFS= read -r exp_name; do
+    [[ -n "$exp_name" ]] || continue
+    state="$(jq -r --arg name "$exp_name" '
+      def val: if type == "object" then (if has("enabled") then .enabled elif has("state") then .state elif has("status") then .status else "unknown" end) else . end;
+      def pick(arr): ([arr[] | select((.name // .key // .id) == $name)] | if length == 0 then "missing" else (.[0] | val) end);
+      (if type == "array" then pick(.)
+       elif (.experiments | type) == "array" then pick(.experiments)
+       elif (.experiments | type) == "object" then (if (.experiments | has($name)) then (.experiments[$name] | val) else "missing" end)
+       elif has($name) then (.[$name] | val)
+       else "missing" end)
+      | tostring | ascii_downcase
+      | if . == "true" or . == "on" or . == "enabled" then "true"
+        elif . == "false" or . == "off" or . == "disabled" then "false"
+        elif . == "missing" then "missing" else "unknown" end
+    ' <<< "$exp_json" 2>/dev/null | head -n 1 || echo "unknown")"
 
-  if [[ "$state" == "true" ]]; then
-    return 0
-  fi
-  if [[ "$mode" == "auto-enable" ]]; then
-    echo "PREFLIGHT NOTE: lifecycle.never_suspend is '${state}' on ${CANONICAL_HUB_URL:-$HUB_URL}. Enabling because --allow-hub-experiment-enable was passed."
-    if scion hub experiments enable lifecycle.never_suspend --hub "$HUB_URL" >/dev/null 2>&1; then
-      echo "ENABLED HUB EXPERIMENT: lifecycle.never_suspend"
-      return 0
+    if [[ "$state" == "true" ]]; then
+      continue
     fi
-  fi
-  echo "PREFLIGHT FAILED: Hub experiment 'lifecycle.never_suspend' is '${state}' on ${CANONICAL_HUB_URL:-$HUB_URL}." >&2
-  echo "  Run Phase A 'bootstrap-hub-project.sh platform-init' (or pass --allow-hub-experiment-enable as Hub admin) first." >&2
-  exit 1
+    if [[ "$mode" == "auto-enable" ]]; then
+      echo "PREFLIGHT NOTE: ${exp_name} is '${state}' on ${CANONICAL_HUB_URL:-$HUB_URL}. Enabling because --allow-hub-experiment-enable was passed."
+      if scion hub experiments enable "$exp_name" --hub "$HUB_URL" >/dev/null 2>&1; then
+        echo "ENABLED HUB EXPERIMENT: ${exp_name}"
+        continue
+      fi
+    fi
+    echo "PREFLIGHT FAILED: Hub experiment '${exp_name}' is '${state}' on ${CANONICAL_HUB_URL:-$HUB_URL}." >&2
+    echo "  Run Phase A 'bootstrap-hub-project.sh platform-init' (or pass --allow-hub-experiment-enable as Hub admin) first." >&2
+    exit 1
+  done <<< "$req_list"
 }
 
 will_start_coordinator_for_cfg() {
   # Evaluates the exact Coordinator startup predicate shared by plan, preflight, and apply (M3).
   local pack_prefix="$1" repo_cfg="$2"
-  local coord_tpl="${pack_prefix}-coordinator" disabled_json coord_disabled brief_rel has_brief="false"
-  disabled_json="$(jq -c '.roster.disabled_roles // []' <<< "$repo_cfg")"
-  coord_disabled="$(jq -r --arg full "$coord_tpl" 'index("coordinator") != null or index($full) != null' <<< "$disabled_json")"
-  if [[ "$coord_disabled" == "true" ]]; then
+  local coord_tpl="${pack_prefix}-coordinator" has_brief="false"
+  local CFG_DISABLED_ROLES_JSON="[]" CFG_BRIEF_REL=".factory/coordinator-bootstrap-brief.md"
+  eval "$(load_cfg_env "$repo_cfg" "$pack_prefix" "CFG_DISABLED_ROLES_JSON,CFG_BRIEF_REL")"
+  if [[ "$(jq -r --arg full "$coord_tpl" 'index("coordinator") != null or index($full) != null' <<< "$CFG_DISABLED_ROLES_JSON")" == "true" ]]; then
     return 1
   fi
-  brief_rel="$(jq -r '.coordinator_brief_rel // ".factory/coordinator-bootstrap-brief.md"' <<< "$repo_cfg")"
-  if [[ -n "$TARGET_REPO" && -f "$TARGET_REPO/$brief_rel" ]]; then
+  if [[ -n "$TARGET_REPO" && -f "$TARGET_REPO/$CFG_BRIEF_REL" ]]; then
     has_brief="true"
   fi
   if [[ "$START_COORDINATOR" == "false" || -z "$TARGET_REPO" || ( "$START_COORDINATOR" == "auto" && "$has_brief" != "true" ) ]]; then
