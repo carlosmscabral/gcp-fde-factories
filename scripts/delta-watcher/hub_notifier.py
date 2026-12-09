@@ -24,9 +24,17 @@ HttpPostFn = Callable[[str, dict[str, Any], dict[str, str], float], tuple[int, b
 IdentityTokenFn = Callable[[str], str]
 
 
+def _validate_single_line_token(name: str, raw: str) -> str:
+    """Strips surrounding whitespace and rejects embedded CR/LF characters without leaking token bytes (Q05-F2, B-12)."""
+    clean = raw.strip()
+    if "\r" in clean or "\n" in clean:
+        raise ValueError(f"{name} contains embedded CR/LF characters.")
+    return clean
+
+
 def _default_identity_token(audience: str) -> str:
     """Mints an OIDC identity token from the Cloud Run metadata server or env override."""
-    override = os.environ.get("SCION_HUB_TOKEN", "").strip()
+    override = _validate_single_line_token("SCION_HUB_TOKEN", os.environ.get("SCION_HUB_TOKEN", ""))
     if override:
         return override
     query = urllib.parse.urlencode({"audience": audience, "format": "full"})
@@ -35,7 +43,7 @@ def _default_identity_token(audience: str) -> str:
         headers={"Metadata-Flavor": "Google"},
     )
     with urllib.request.urlopen(req, timeout=5.0) as resp:
-        token = resp.read().decode("utf-8").strip()
+        token = _validate_single_line_token("OIDC identity token", resp.read().decode("utf-8"))
     if not token:
         raise RuntimeError("Metadata server returned an empty OIDC identity token.")
     return token

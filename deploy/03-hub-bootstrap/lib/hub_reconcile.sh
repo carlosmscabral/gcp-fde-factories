@@ -271,16 +271,21 @@ ensure_kaizen_schedule() {
       (.message // (parsed_payload | .message) // "");
   '
   if [[ "$kz_enabled" != "true" ]]; then
-    # Remove any previously scheduled daily-kaizen cron on Day-2 opt-out so the Coordinator stops waking (M-4).
-    local off_json="" off_stale_ids="" off_id=""
-    off_json="$(scion --format json schedule list --show recurring "${PROJ_FLAGS[@]}" --hub "$HUB_URL" 2>/dev/null || echo '[]')"
+    # Fail closed if schedule list or deletion fails on Day-2 opt-out so the Coordinator never keeps waking silently (B-14, M-4).
+    local off_json="" off_stale_ids="" off_id="" off_rc=0
+    off_json="$(scion --format json schedule list --show recurring "${PROJ_FLAGS[@]}" --hub "$HUB_URL" 2>/dev/null)" || off_rc=$?
+    if [[ "$off_rc" -ne 0 ]]; then
+      echo "ERROR: Failed to list recurring schedules during kaizen.enabled=false opt-out (rc=${off_rc}). Refusing to report Kaizen disabled while a stale schedule may still be active (B-14)." >&2
+      return 1
+    fi
     off_stale_ids="$(jq -r --arg sn "$sched_name" --arg coord "$kz_coord" "${jq_sched_helpers}"'(sched_items[] | select((.name == $sn or ($sn == "daily-kaizen" and .name == "weekly-kaizen")) and (sched_agent($coord) == $coord)) | .id) // empty' <<< "$off_json" 2>/dev/null || true)"
     while IFS= read -r off_id; do
       [[ -n "$off_id" ]] || continue
       if scion schedule delete "$off_id" "${PROJ_FLAGS[@]}" --hub "$HUB_URL" >/dev/null 2>&1; then
         echo "DELETED STALE KAIZEN SCHEDULE: ${sched_name} (${off_id})"
       else
-        echo "WARNING: Failed to delete stale Kaizen schedule '${sched_name}' (${off_id}) during kaizen.enabled=false opt-out." >&2
+        echo "ERROR: Failed to delete stale Kaizen schedule '${sched_name}' (${off_id}) during kaizen.enabled=false opt-out (B-14)." >&2
+        return 1
       fi
     done <<< "$off_stale_ids"
     echo "KAIZEN SCHEDULE: explicitly disabled via factory config (kaizen.enabled=false)."
@@ -299,7 +304,10 @@ ensure_kaizen_schedule() {
   stale_ids="$(jq -r --arg sn "$sched_name" --arg coord "$kz_coord" "${jq_sched_helpers}"'(sched_items[] | select((.name == $sn or ($sn == "daily-kaizen" and .name == "weekly-kaizen")) and (sched_agent($coord) == $coord)) | .id) // empty' <<< "$sched_json" 2>/dev/null || true)"
   while IFS= read -r stale_id; do
     [[ -n "$stale_id" ]] || continue
-    scion schedule delete "$stale_id" "${PROJ_FLAGS[@]}" --hub "$HUB_URL" >/dev/null 2>&1 || true
+    if ! scion schedule delete "$stale_id" "${PROJ_FLAGS[@]}" --hub "$HUB_URL" >/dev/null 2>&1; then
+      echo "ERROR: Failed to delete stale Kaizen schedule '${sched_name}' (${stale_id}) before recreation (B-14)." >&2
+      return 1
+    fi
   done <<< "$stale_ids"
   local sched_cmd=(
     schedule create-recurring
@@ -483,20 +491,29 @@ apply_hub_global_governance() {
     return 1
   fi
   resolved_deny_policy="${s02_deny_policy:-$env_deny_policy}"
+  local deny_get_rc=0 skip_deny_set="false"
   if [[ -z "$resolved_deny_policy" ]]; then
-    current_hub_policy="$(scion hub settings get server.hub.gcp_iam_deny_unknown_policy --hub "$HUB_URL" 2>/dev/null | tr -d '"\r\n ' || true)"
-    if [[ "$current_hub_policy" == "fail-closed" || "$current_hub_policy" == *"fail-closed"* ]]; then
+    current_hub_policy="$(scion hub settings get server.hub.gcp_iam_deny_unknown_policy --hub "$HUB_URL" 2>/dev/null | tr -d '"\r\n ')" || deny_get_rc=$?
+    if [[ "$deny_get_rc" -ne 0 || -z "$current_hub_policy" ]]; then
+      echo "WARNING: Could not read server.hub.gcp_iam_deny_unknown_policy from ${CANONICAL_HUB_URL:-$HUB_URL} (rc=${deny_get_rc}). Skipping update fail-closed to preserve active Hub posture (B-13)." >&2
+      skip_deny_set="true"
+    elif [[ "$current_hub_policy" == "fail-closed" || "$current_hub_policy" == *"fail-closed"* ]]; then
       resolved_deny_policy="fail-closed"
-    else
+    elif [[ "$current_hub_policy" == "fail-open" || "$current_hub_policy" == *"fail-open"* ]]; then
       resolved_deny_policy="fail-open"
+    else
+      echo "WARNING: Unrecognized server.hub.gcp_iam_deny_unknown_policy response '${current_hub_policy}'. Skipping update fail-closed (B-13)." >&2
+      skip_deny_set="true"
     fi
   fi
-  if [[ "$resolved_deny_policy" != "fail-open" && "$resolved_deny_policy" != "fail-closed" ]]; then
+  if [[ "$skip_deny_set" != "true" && "$resolved_deny_policy" != "fail-open" && "$resolved_deny_policy" != "fail-closed" ]]; then
     echo "ERROR: Invalid gcp_iam_deny_unknown_policy '${resolved_deny_policy}'. Expected fail-open or fail-closed." >&2
     return 1
   fi
   scion hub settings set server.hub.gcp_iam_check_mode enforce --hub "$HUB_URL"
-  scion hub settings set server.hub.gcp_iam_deny_unknown_policy "$resolved_deny_policy" --hub "$HUB_URL"
+  if [[ "$skip_deny_set" != "true" ]]; then
+    scion hub settings set server.hub.gcp_iam_deny_unknown_policy "$resolved_deny_policy" --hub "$HUB_URL"
+  fi
   scion hub settings set default_gcp_identity_mode block --hub "$HUB_URL"
   scion hub settings set default_max_duration "$max_dur" --hub "$HUB_URL"
   scion hub settings set default_max_turns "$max_turns" --hub "$HUB_URL"
@@ -544,7 +561,7 @@ apply_hub_global_governance() {
       if [[ "$get_rc" -ne 0 || -z "${cur_admins_raw//[[:space:]]/}" ]]; then
         echo "WARNING: Could not read server.hub.admin_emails from ${CANONICAL_HUB_URL:-$HUB_URL} (rc=${get_rc}). Skipping admin_emails reconciliation fail-closed so existing human admins are preserved (ADV-R1)." >&2
       else
-        desired_admins_json="$(python3 - "$cur_admins_raw" "$s02_hub_admin" "$lz_hub_admin" <<'PYEOF'
+        desired_admins_json="$("${FDE_PYTHON:-python3}" - "$cur_admins_raw" "$s02_hub_admin" "$lz_hub_admin" <<'PYEOF'
 import json, sys
 raw, want_add, known_sa = sys.argv[1].strip(), sys.argv[2].strip(), sys.argv[3].strip()
 try:

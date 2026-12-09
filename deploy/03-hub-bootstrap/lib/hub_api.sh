@@ -101,7 +101,7 @@ ensure_iap_sa_jwt_file() {
   if [[ -n "${GCLOUD_CONFIG:-}" ]]; then
     sign_args+=(--gcloud-config "$GCLOUD_CONFIG")
   fi
-  exp_ts="$(python3 "$auth_py" "${sign_args[@]}")" || return 1
+  exp_ts="$("${FDE_PYTHON:-python3}" "$auth_py" "${sign_args[@]}")" || return 1
   local tmp_exp
   tmp_exp="$(mktemp "$(dirname "$IAP_JWT_CACHE_FILE")/.iap-exp.XXXXXX")"
   chmod 0600 "$tmp_exp"
@@ -126,7 +126,7 @@ init_iap_sa_auth_session() {
   if [[ -n "${GCLOUD_CONFIG:-}" ]]; then
     proxy_args+=(--gcloud-config "$GCLOUD_CONFIG")
   fi
-  python3 "$auth_py" "${proxy_args[@]}" 2>"$err_log" &
+  "${FDE_PYTHON:-python3}" "$auth_py" "${proxy_args[@]}" 2>"$err_log" &
   IAP_PROXY_PID=$!
 
   while [[ "$waited" -lt 100 ]]; do
@@ -163,8 +163,8 @@ hub_api_request() {
   cfg_file="$(mktemp)"
   resp_file="$(mktemp)"
   chmod 0600 "$cfg_file" "$resp_file"
-  # Clean temporary auth/body files even on SIGINT/SIGTERM (ADV-L25).
-  trap 'rm -f "${cfg_file:-}" "${resp_file:-}" "${body_file:-}"' RETURN
+  # Register temporary auth and response files in the parent cleanup list so EXIT/SIGINT/SIGTERM removes them (D-6).
+  TMP_CLEANUP_FILES+=("$cfg_file" "$resp_file")
 
   if [[ "${AUTH_MODE:-token}" == "iap-sa" ]]; then
     validate_https_hub_url_for_iap "$target_base" || return 1
@@ -202,6 +202,7 @@ hub_api_request() {
   if [[ -n "$body" ]]; then
     body_file="$(mktemp)"
     chmod 0600 "$body_file"
+    TMP_CLEANUP_FILES+=("$body_file")
     printf '%s' "$body" > "$body_file"
     curl_args+=(-H "Content-Type: application/json" --data-binary "@${body_file}")
   fi
@@ -225,7 +226,7 @@ fetch_all_hub_projects() {
       if [[ "$next_token" == /api/* ]]; then
         path="$next_token"
       else
-        path="/api/v1/projects?pageToken=$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$next_token")"
+        path="/api/v1/projects?pageToken=$("${FDE_PYTHON:-python3}" -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$next_token")"
       fi
     fi
     hub_api_request "GET" "$path" || return 1
@@ -320,8 +321,8 @@ read_root_scion_project_id() {
     return 1
   fi
   if [[ -f "${base_dir}/.scion/settings.yaml" ]]; then
-    require_cmd python3
-    pid="$(python3 "$SCRIPT_DIR/parse_hub_project.py" --read-scion-project-id "${base_dir}/.scion/settings.yaml")" || return 1
+    require_cmd "${FDE_PYTHON:-python3}"
+    pid="$("${FDE_PYTHON:-python3}" "$SCRIPT_DIR/parse_hub_project.py" --read-scion-project-id "${base_dir}/.scion/settings.yaml")" || return 1
   elif [[ -f "${base_dir}/.scion/project-id" ]]; then
     pid="$(tr -d '[:space:]' < "${base_dir}/.scion/project-id")" || return 1
   fi
@@ -547,7 +548,7 @@ read_raw_git_origin_url() {
 normalize_git_remote_identity() {
   # Ports upstream Scion util.NormalizeGitRemote so scheme-less Hub values match HTTPS, SSH, SCP, and custom ports (P1-2, H1).
   local raw="$1"
-  python3 - "$raw" <<'PYEOF'
+  "${FDE_PYTHON:-python3}" - "$raw" <<'PYEOF'
 import re, sys
 from urllib.parse import urlparse
 
@@ -814,7 +815,7 @@ ensure_remote_hub_project() {
     fi
     local tmp_cfg
     tmp_cfg="$(mktemp "${TARGET_REPO}/.scion/.settings.XXXXXX")"
-    python3 - "${CANONICAL_HUB_URL:-$HUB_URL}" "$proj_id" "$tmp_cfg" <<'PYEOF'
+    "${FDE_PYTHON:-python3}" - "${CANONICAL_HUB_URL:-$HUB_URL}" "$proj_id" "$tmp_cfg" <<'PYEOF'
 import pathlib, sys, yaml
 payload = {"schema_version": "1", "hub": {"linked": True, "endpoint": sys.argv[1], "project_id": sys.argv[2]}}
 pathlib.Path(sys.argv[3]).write_text(yaml.safe_dump(payload, sort_keys=False), encoding="utf-8")
@@ -829,6 +830,13 @@ PYEOF
   RESOLVED_HUB_PROJECT_ID="$proj_id"
   export SCION_HUB_PROJECT_ID="$proj_id"
   PROJ_FLAGS=(--project "$proj_id")
+}
+
+redact_cli_err() {
+  # Strips bearer tokens, OAuth tokens, and loopback forwarder session paths from CLI error text (Q05-F2, B-12).
+  local raw="${1:-}" cleaned=""
+  cleaned="$(sed -E 's/(Bearer[[:space:]]+|token[=: ]+)[^[:space:]"]+/\1[REDACTED]/gi; s/("access_token"[[:space:]]*:[[:space:]]*")[^"]*"/\1[REDACTED]"/gi; s/[y]a29\.[A-Za-z0-9._-]+/[REDACTED]/g; s/(gh[pousr]|github_pat)_[A-Za-z0-9_]+/[REDACTED]/g; s#(http://(127\.0\.0\.1|localhost):[0-9]+)/[0-9a-fA-F]{16,}#\1/[REDACTED]#g' <<< "${raw:0:4000}")"
+  printf '%s' "${cleaned:0:240}"
 }
 
 set_project_default_harness_config() {
@@ -855,8 +863,7 @@ set_project_default_harness_config() {
     return 0
   fi
   # Avoid piping sed into head under pipefail+inherit_errexit to prevent rc 141 SIGPIPE on >4 KB stderr (P2-M2, P2-L5).
-  safe_err="$(sed -E 's/(Bearer[[:space:]]+|token[=: ]+)[^[:space:]"]+/\1[REDACTED]/gi; s/("access_token"[[:space:]]*:[[:space:]]*")[^"]*"/\1[REDACTED]"/gi; s/[y]a29\.[A-Za-z0-9._-]+/[REDACTED]/g' <<< "${err_out:0:4000}")"
-  safe_err="${safe_err:0:240}"
+  safe_err="$(redact_cli_err "$err_out")"
   if [[ "$failure_mode" == "warn" ]]; then
     echo "WARNING: Dedicated Hub could not set project default_harness_config='${isolated_hc}' (agents still pass --harness-config explicitly): ${safe_err}" >&2
     echo "  Run manually if needed: scion project settings set ${target_flags[*]} default_harness_config ${isolated_hc} --hub \"${CANONICAL_HUB_URL:-$HUB_URL}\"" >&2
@@ -880,17 +887,20 @@ apply_project_scoped_limits() {
     echo "APPLY FAILED: Cannot apply per-project limits on shared Hub (existing_hub=true) because Hub project ID is unresolved." >&2
     exit 1
   fi
-  local kv k v err_out=""
+  local kv k v err_out="" safe_err=""
   for kv in "default_max_duration=${max_dur}" "default_max_turns=${max_turns}" "default_max_model_calls=${max_calls}"; do
     k="${kv%%=*}"; v="${kv#*=}"
     if err_out="$(scion project settings set --project="$proj_target" "$k" "$v" --hub "$HUB_URL" 2>&1)"; then
       echo "SET PROJECT LIMIT: ${k}=${v} (project=${proj_target})"
-    elif [[ "${ALLOW_MISSING_PROJECT_LIMITS:-false}" == "true" ]]; then
-      echo "WARNING: Could not set project limit ${k}=${v} (--allow-missing-project-limits active): ${err_out}" >&2
     else
-      echo "APPLY FAILED: Could not set project limit ${k}=${v} on shared Hub project '${proj_target}': ${err_out}" >&2
-      echo "  Upgrade Hub CLI/server to Scion v0.4.0-preview.4+ or pass --allow-missing-project-limits to override." >&2
-      exit 1
+      safe_err="$(redact_cli_err "$err_out")"
+      if [[ "${ALLOW_MISSING_PROJECT_LIMITS:-false}" == "true" ]]; then
+        echo "WARNING: Could not set project limit ${k}=${v} (--allow-missing-project-limits active): ${safe_err}" >&2
+      else
+        echo "APPLY FAILED: Could not set project limit ${k}=${v} on shared Hub project '${proj_target}': ${safe_err}" >&2
+        echo "  Upgrade Hub CLI/server to Scion v0.4.0+ or pass --allow-missing-project-limits to override." >&2
+        exit 1
+      fi
     fi
   done
   if [[ -n "$isolated_hc" ]]; then

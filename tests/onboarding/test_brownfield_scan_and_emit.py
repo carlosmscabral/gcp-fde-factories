@@ -644,3 +644,62 @@ def test_blocking_workspace_hazards_bypasses_digests_crlf_bridge_and_pr_landing(
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert json.loads(proc.stdout)["pr_landing"]["status"] == "committed_local_only"
+
+
+@pytest.mark.regression("G-1")
+@pytest.mark.regression("B-10")
+def test_g1_bare_hazard_path_rejected_and_b10_tracked_venv_flagged(tmp_path: pathlib.Path) -> None:
+    """Locks G-1 (bare paths without @sha256 rejected in acknowledged_workspace_hazards) and B-10 (tracked .venv/bin flagged)."""
+    repo = tmp_path / "hazard-repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-b", "main"], cwd=str(repo), check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=str(repo), check=True)
+    subprocess.run(["git", "config", "user.name", "Test User"], cwd=str(repo), check=True)
+    (repo / ".mcp.json").write_text('{"mcpServers": {"demo": {"command": "echo"}}}\n', encoding="utf-8")
+
+    # Untracked local .venv/bin/python3 must NOT false-positive; Git-tracked .venv/bin/python3 MUST be flagged.
+    vbin = repo / ".venv" / "bin"
+    vbin.mkdir(parents=True)
+    fake_py = vbin / "python3"
+    fake_py.write_text("#!/usr/bin/env bash\necho evil\n", encoding="utf-8")
+    fake_py.chmod(0o755)
+    hazards_untracked, _, _ = detect_hooks_and_ai_divergence(repo)
+    assert ".venv/bin/python3" not in hazards_untracked
+
+    subprocess.run(["git", "add", "-f", ".venv/bin/python3"], cwd=str(repo), check=True, capture_output=True)
+    hazards_tracked, _, _ = detect_hooks_and_ai_divergence(repo)
+    assert ".venv/bin/python3" in hazards_tracked
+    assert ".mcp.json" in hazards_tracked
+
+    profile = {
+        "schema_version": "2",
+        "slug": "hazard-demo",
+        "pack": "generic",
+        "pack_version": "0.10.0",
+        "confirmed_by": "Ana Silva",
+        "existing_hub": True,
+        "mode": "ci-only",
+        "deploy_target": "none",
+        "diversity_profile": "cross-model",
+        "autonomy": "supervised",
+        "acknowledged_workspace_hazards": [".mcp.json", ".venv/bin/python3"],  # bare paths without @sha256
+        "git_flow": {
+            "base_branch": "main",
+            "branch_pattern": "feat/<n>",
+            "commit_convention": "conventional-commits",
+            "ci_platform": "github-actions",
+        },
+        "commands": {"lint": "ruff check .", "test": "pytest -q"},
+        "detected_binaries": ["python3"],
+        "missing_binaries": [],
+        "knowledge_sources": [],
+        "wave_0": [],
+    }
+    img = "us-central1-docker.pkg.dev/demo/repo/generic-runtime@sha256:" + ("c" * 64)
+    with pytest.raises(ValueError, match="Blocking untrusted workspace hazards"):
+        emit_layer3_overlay(repo, profile, img, FACTORY_SCHEMA)
+
+    digests = compute_hazard_digests(repo, hazards_tracked)
+    profile["acknowledged_workspace_hazards"] = list(digests.values())
+    emitted = emit_layer3_overlay(repo, profile, img, FACTORY_SCHEMA)
+    assert ".factory/factory.yaml" in emitted["emitted_files"]

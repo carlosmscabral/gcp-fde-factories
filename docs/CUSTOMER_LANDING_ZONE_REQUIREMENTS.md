@@ -17,14 +17,14 @@ A fábrica roda integralmente dentro da organização Google Cloud do cliente. N
 
 ```mermaid
 flowchart LR
-    P1["Estágio 01: Landing Zone<br/>(Plataforma / SecOps)<br/>VPC, AR, 6-12 SAs, 7 Custom Roles, WIF"] -->|"landing-zone-outputs.json"| P2["Estágio 02: Factory Runtime<br/>(lite-vm Shielded ou Scion GKE upstream)"]
+    P1["Estágio 01: Landing Zone<br/>(Plataforma / SecOps)<br/>VPC, AR, 6-12 SAs, 8 Custom Roles, WIF"] -->|"landing-zone-outputs.json"| P2["Estágio 02: Factory Runtime<br/>(lite-vm Shielded ou Scion GKE upstream)"]
     P2 -->|"Hub saudável via IAP"| P3["Estágio 03: Hub Bootstrap<br/>(Principal do Cliente + FDE)<br/>stage-release-kit -> apply"]
     P3 -->|"PR + Veredito verificado"| CI["GitHub Actions do Cliente<br/>(WIF -> Verdict Gate -> DEV/HML/PRD)"]
 ```
 
 | Estágio | Executor Recomendado | O que Provisiona | Privilégio Necessário |
 | :--- | :--- | :--- | :--- |
-| **01 — `01-landing-zone`** | Plataforma / SecOps do Cliente | Rede (VPC nova ou Shared VPC), Artifact Registry, **6 a 12 SAs** (6 base sem Sandbox, 9 base com Sandbox, até 12 com `adk-runtime`, `sbx-builder` e `delta-watcher`), **7 Custom Roles explícitas sem curingas** (mais papéis pré-definidos verificados nos Sandboxes sem PII), opcional GitHub WIF (requer Sandbox ativo) e bucket efêmero. | `Owner` temporário nos projetos alvo (ou `Project IAM Admin` + `Service Account Admin` + `Role Administrator` + `Service Usage Admin` + `Compute Network Admin` + `Artifact Registry Admin` + `Storage Admin` + `Workload Identity Pool Admin`) |
+| **01 — `01-landing-zone`** | Plataforma / SecOps do Cliente | Rede (VPC nova ou Shared VPC), Artifact Registry, **6 a 12 SAs** (6 base sem Sandbox, 9 base com Sandbox, até 12 com `adk-runtime`, `sbx-builder` e `delta-watcher`), **8 Custom Roles explícitas sem curingas** (mais papéis pré-definidos verificados nos Sandboxes sem PII), opcional GitHub WIF (requer Sandbox ativo) e bucket efêmero. | `Owner` temporário nos projetos alvo (ou `Project IAM Admin` + `Service Account Admin` + `Role Administrator` + `Service Usage Admin` + `Compute Network Admin` + `Artifact Registry Admin` + `Storage Admin` + `Workload Identity Pool Admin`) |
 | **02 — `02-factory-runtime`** | Plataforma ou FDE | Perfil **`lite-vm`** (Shielded VM sem IP público, SHA-256 pinado do binário Scion). Para GKE HA corporativo, use diretamente o stack Helm/Terraform upstream do Scion (referências em `deploy/README.md`). | Compute Admin (sem IAM Admin) |
 | **03 — `03-hub-bootstrap`** | **Principal do Cliente** (+ FDE) | Rebuild/espelhamento de imagens por `@sha256:`, Phase A `platform-init` (1× por Hub: governança global, `web.decisions`, `hub.artifacts`, `lifecycle.never_suspend`) + Phase B `apply` (N× por fábrica: registro de SAs, skills, harness-configs Vertex AI globais, templates filtrados por `roster`, agenda `daily-kaizen` às `00:00 BRT` e start do `<prefix>-coordinator` sob posse do cliente). | Hub Admin + `roles/iam.serviceAccountUser` nas SAs atribuíveis + `cloudbuild.builds.editor` (modo `rebuild`) |
 
@@ -97,6 +97,7 @@ A arquitetura proíbe chaves estáticas JSON de Service Account. O Scion Hub emi
 
 | Custom Role | Projeto & Gatilho | Permissões Explícitas | Finalidade |
 | :--- | :--- | :--- | :--- |
+| **`hubAdminJwtSigner`** | `hub_project_id` (`iam_hub.tf`) | `iam.serviceAccounts.signJwt` (**1** perm) | Permite que `factory_operator_members` assinem JWTs curtos na SA `hub_admin` para o Cloud Run IAP Proxy sem conceder `getAccessToken` ou `signBlob`. |
 | **`vertexInferencePredict`** | `inference_project_id` (`iam_inference.tf`) | `aiplatform.endpoints.predict` (**1** perm) | Permite inferência Vertex AI para `coordinator`, `worker`, `deployer`, `eval` e `adk-runtime` sem poder criar `reasoningEngines` (`INV-03`). |
 | **`sandboxEvaluatorPredict`** | `sandbox_project_id` (`enable_sandbox_project=true`, `iam_inference.tf`) | `aiplatform.endpoints.predict` (**1** perm) | Permite predição de modelos na avaliação no Sandbox sem poder criar ou alterar `reasoningEngines`. |
 | **`gecxSandboxDeployer`** | Sandbox (`"gecx"` em `var.packs`, `iam_gecx.tf`) | **65** perms explícitas de metadados + escrita CES | Cria, importa, atualiza e remove apps `[CI]` no Sandbox (zero conversas/Insights). |
@@ -106,7 +107,7 @@ A arquitetura proíbe chaves estáticas JSON de Service Account. O Scion Hub emi
 | **`sandboxJanitor`** | Sandbox (`"adk"` ou `"generic"` em `var.packs`, `iam_adk_roles.tf`) | **10** perms explícitas delete/get/list (`reasoningEngines`, `discoveryengine.agents`, `run.services`) | Limpa recursos efêmeros `[CI]` de ADK e Generic sem `create`, `update`, `predict` ou `customJobs` (`INV-04`, `ADV-M3`). |
 
 > [!NOTE]
-> **Simplificação IAM (`#41`, `ADV-M3`):** Os Sandboxes não-PII (`packs/generic` e runtimes ADK/Cloud Run) usam papéis pré-definidos verificados da Google Cloud (`roles/run.developer` apenas no `deployer`, `roles/run.invoker`, `roles/run.viewer`, `roles/aiplatform.user` apenas no `deployer` do Sandbox, `roles/aiplatform.viewer`, `roles/discoveryengine.viewer`, `roles/aiplatform.sessionUser` e `roles/aiplatform.memoryUser`), mantendo as **7 Custom Roles** acima exclusivamente onde papéis pré-definidos carregam risco comprovado de PII, escalada ou privilégio excessivo no Janitor (`INV-03`, `INV-04`).
+> **Simplificação IAM (`#41`, `ADV-M3`):** Os Sandboxes não-PII (`packs/generic` e runtimes ADK/Cloud Run) usam papéis pré-definidos verificados da Google Cloud (`roles/run.developer` apenas no `deployer`, `roles/run.invoker`, `roles/run.viewer`, `roles/aiplatform.user` apenas no `deployer` do Sandbox, `roles/aiplatform.viewer`, `roles/discoveryengine.viewer`, `roles/aiplatform.sessionUser` e `roles/aiplatform.memoryUser`), mantendo as **8 Custom Roles** acima exclusivamente onde papéis pré-definidos carregam risco comprovado de PII, escalada (`getAccessToken`) ou privilégio excessivo no Janitor (`INV-03`, `INV-04`).
 
 ### 4.2 Matriz Completa de Service Accounts (6 a 12 SAs conforme Toggles)
 
@@ -114,7 +115,7 @@ A arquitetura proíbe chaves estáticas JSON de Service Account. O Scion Hub emi
 | :--- | :--- | :--- | :--- |
 | `<prefix>-hub@` | Hub (`iam.tf`) | Runtime do Hub | `roles/iam.securityReviewer` nos projetos alvo + `roles/iam.serviceAccountTokenCreator` apenas nas SAs atribuíveis (`coordinator`, `worker`, e se ativos: `deployer`, `eval`) + `artifactregistry.reader` + `logging.logWriter` + `monitoring.viewer`/`metricWriter` + `cloudtrace.agent`. |
 | `<prefix>-iap@` | Hub (`iam.tf`) | Não (Proxy IAP) | Zero roles de projeto (invocação interna do backend apenas). |
-| `<prefix>-hub-admin@` | Hub (`iam.tf`, `iam_hub.tf`) | Não agente (Admin IAP opcional) | Zero roles de projeto GCP e zero self-signing (`factory_operator_members` recebem `roles/iam.serviceAccountTokenCreator` exclusivamente nela para assinar JWTs curtos `signJwt` contra o Cloud Run IAP Proxy via `--auth-mode iap-sa`, com `roles/iap.httpsResourceAccessor` estrito no proxy quando `enable_iap_proxy=true` e `roles/iam.serviceAccountUser` escopado estritamente nas SAs atribuíveis em `assignable_sa_map` — nunca em `janitor`, `hub` ou `builder`). |
+| `<prefix>-hub-admin@` | Hub (`iam.tf`, `iam_hub.tf`) | Não agente (Admin IAP opcional) | Zero roles de projeto GCP e zero self-signing (`factory_operator_members` recebem a Custom Role `hubAdminJwtSigner` — estritamente `iam.serviceAccounts.signJwt`, sem `getAccessToken` — exclusivamente nela para assinar JWTs curtos contra o Cloud Run IAP Proxy via `--auth-mode iap-sa`, com `roles/iap.httpsResourceAccessor` estrito no proxy quando `enable_iap_proxy=true` e `roles/iam.serviceAccountUser` escopado estritamente nas SAs atribuíveis em `assignable_sa_map` — nunca em `janitor`, `hub` ou `builder`). |
 | `<prefix>-builder@` | Hub (`iam.tf`) | Não (Cloud Build) | `artifactregistry.writer`, `logging.logWriter`, `storage.objectViewer` (usada no `--mode rebuild`). |
 | `<prefix>-coordinator@` | Inferência (`iam.tf`, `iam_inference.tf`) | **Sim (Label: `factory-coordinator`)** | `vertexInferencePredict`, `serviceusage.serviceUsageConsumer`, `logging.logWriter`, `monitoring.metricWriter` + `roles/iam.serviceAccountUser` (`actAs` apenas, nunca `TokenCreator`) em `worker`, `deployer` e `eval` (`ADR-003`). |
 | `<prefix>-worker@` | Inferência (`iam.tf`, `iam_inference.tf`) | **Sim (Label: `factory-worker`)** | **`vertexInferencePredict`** (nunca `roles/aiplatform.user`, zero `actAs`), `serviceusage.serviceUsageConsumer`, `logging.logWriter`, `monitoring.metricWriter`. |

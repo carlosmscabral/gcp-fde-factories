@@ -344,7 +344,7 @@ def test_stage01_hcl_structural_invariants() -> None:
 
     all_lz = load_tf_tree(LZ_DIR, "*.tf")
     custom_roles = iter_blocks(all_lz, "resource", "google_project_iam_custom_role")
-    assert len(custom_roles) == 7
+    assert len(custom_roles) == 8
     for _, role_name, body in custom_roles:
         assert '".*"' not in body and '"*"' not in body, f"Wildcard permission forbidden in custom role {role_name}"
         assert "ces.conversations." not in body and "contactcenterinsights." not in body, f"PII perm in {role_name}"
@@ -361,6 +361,7 @@ def test_issue41_simplified_split_sa_custom_roles_and_retired_invoker_sas() -> N
 
     custom_roles = [name for _, name, _ in iter_blocks(code_lz, "resource", "google_project_iam_custom_role")]
     assert set(custom_roles) == {
+        "hub_admin_jwt_signer",
         "inference_vertex_predict",
         "sandbox_evaluator_predict",
         "gecx_sandbox_deployer",
@@ -369,7 +370,10 @@ def test_issue41_simplified_split_sa_custom_roles_and_retired_invoker_sas() -> N
         "adk_sandbox_deployer",
         "sandbox_janitor",
     }
-    assert len(custom_roles) <= 7
+    assert len(custom_roles) <= 8
+    jwt_role = [body for _, name, body in iter_blocks(code_lz, "resource", "google_project_iam_custom_role") if name == "hub_admin_jwt_signer"][0]
+    jwt_perms = re.findall(r'"([a-z0-9_]+\.[A-Za-z0-9_]+\.[A-Za-z0-9_]+)"', jwt_role)
+    assert jwt_perms == ["iam.serviceAccounts.signJwt"]
 
     # ADV-M3 + Q07-F1: sandboxJanitor stays strictly 10 live-valid delete/get/list perms (zero invalid aiplatform.operations.get).
     jan_role = [body for _, name, body in iter_blocks(code_lz, "resource", "google_project_iam_custom_role") if name == "sandbox_janitor"][0]

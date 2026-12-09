@@ -692,10 +692,12 @@ def test_doctor_iap_sa_admin_role_no_redirect_skip_msg_and_terraform_invariants(
     assert bad_by["post_hub_iap_sa_auth"]["status"] == "fail"
     assert "--auth-mode iap-sa preflight failed" in bad_by["scion_native_doctor"]["detail"]
 
-    # Stage 01 & Stage 02 Terraform structural invariants (including ADV-L8 removal of hub_admin_self_sign_jwt).
+    # Stage 01 & Stage 02 Terraform structural invariants (including ADV-L8, Wave 2A signJwt-only Custom Role, and B-11 VM replacement).
     lz_tf = strip_hcl_comments(load_tf_tree(REPO_ROOT / "deploy" / "01-landing-zone", "*.tf"))
     assert 'resource "google_service_account" "hub_admin"' in lz_tf
+    assert 'resource "google_project_iam_custom_role" "hub_admin_jwt_signer"' in lz_tf
     assert 'resource "google_service_account_iam_member" "operator_hub_admin_sign_jwt"' in lz_tf
+    assert "google_project_iam_custom_role.hub_admin_jwt_signer.id" in lz_tf
     assert 'resource "google_service_account_iam_member" "hub_admin_act_as"' in lz_tf
     assert "hub_admin_self_sign_jwt" not in lz_tf
     # Q07-F7: hub_admin gets actAs strictly on assignable_sa_map (never janitor/hub/builder) and holds zero project IAM roles.
@@ -858,4 +860,28 @@ def test_iap_loopback_proxy_sends_zero_content_length_on_empty_post_put_patch() 
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+@pytest.mark.regression("B-11")
+@pytest.mark.regression("D-8")
+def test_b11_vm_replace_on_iap_toggle_and_d8_proxy_non_ascii_fail_closed() -> None:
+    """Locks B-11 (vm.tf replace_triggered_by on enable_iap_proxy) and D-8 (non-ASCII path fails closed 403)."""
+    vm_tf = strip_hcl_comments((REPO_ROOT / "deploy" / "02-factory-runtime" / "lite-vm" / "vm.tf").read_text(encoding="utf-8"))
+    assert 'resource "terraform_data" "iap_mode"' in vm_tf
+    assert "input = var.enable_iap_proxy" in vm_tf
+    assert "replace_triggered_by = [terraform_data.iap_mode]" in vm_tf
+
+    # D-8: non-ASCII request path over raw TCP must return HTTP 403 cleanly instead of raising TypeError in hmac.compare_digest.
+    import socket
+
+    with IAPLoopbackProxy(SAMPLE_HUB, SAMPLE_SA, sign_fn=lambda *_a: SYNTH_JWT_1) as proxy:
+        parsed = urllib.parse.urlsplit(proxy.local_url)
+        with socket.create_connection((parsed.hostname or "127.0.0.1", parsed.port or 80), timeout=5) as sock:
+            raw_req = (
+                b"GET /caf\xc3\xa9/api/v1/auth/me HTTP/1.1\r\n"
+                + f"Host: 127.0.0.1:{parsed.port}\r\nConnection: close\r\n\r\n".encode("ascii")
+            )
+            sock.sendall(raw_req)
+            raw_resp = sock.recv(4096).decode("latin-1")
+            assert raw_resp.startswith("HTTP/1.0 403 ") or raw_resp.startswith("HTTP/1.1 403 "), raw_resp
 

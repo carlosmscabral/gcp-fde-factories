@@ -84,7 +84,7 @@ compute_effective_hc_prefix() {
     fi
     origin_url="$(read_raw_git_origin_url "$TARGET_REPO")"
     if [[ -n "$origin_url" ]]; then
-      origin_hash="$(printf '%s' "$origin_url" | python3 -c 'import hashlib, sys; print(hashlib.sha256(sys.stdin.read().strip().encode()).hexdigest()[:6])')"
+      origin_hash="$(printf '%s' "$origin_url" | "${FDE_PYTHON:-python3}" -c 'import hashlib, sys; print(hashlib.sha256(sys.stdin.read().strip().encode()).hexdigest()[:6])')"
       hc_prefix="${hc_prefix}-${origin_hash}"
     fi
     if [[ "$hc_prefix" == "$pack_prefix" ]]; then
@@ -349,13 +349,13 @@ do_apply() {
       fi
       rm -rf "${global_hc_root:?}/${hc_name}"
       local base_harness base_yaml_args=()
-      base_harness="$(python3 -c 'import sys, yaml; print((yaml.safe_load(open(sys.argv[1])) or {}).get("harness", ""))' "$hc_dir/config.yaml")"
+      base_harness="$("${FDE_PYTHON:-python3}" -c 'import sys, yaml; print((yaml.safe_load(open(sys.argv[1])) or {}).get("harness", ""))' "$hc_dir/config.yaml")"
       if [[ -n "$base_harness" ]] && scion harness-config pull "$base_harness" --to "${global_hc_root}/${hc_name}" --hub "$HUB_URL" >/dev/null 2>&1; then
         base_yaml_args=(--base-harness-yaml "${global_hc_root}/${hc_name}/config.yaml")
       else
         cp -r "$hc_dir" "${global_hc_root}/${hc_name}"
       fi
-      python3 "$SCRIPT_DIR/parse_hub_project.py" \
+      "${FDE_PYTHON:-python3}" "$SCRIPT_DIR/parse_hub_project.py" \
         --render-harness-src "$hc_dir/config.yaml" \
         --render-harness-dst "${global_hc_root}/${hc_name}/config.yaml" \
         "${base_yaml_args[@]}" \
@@ -394,7 +394,7 @@ do_apply() {
       else
         cp -r "$tester_src" "${global_hc_root}/${tester_hc_name}"
       fi
-      python3 "$SCRIPT_DIR/parse_hub_project.py" \
+      "${FDE_PYTHON:-python3}" "$SCRIPT_DIR/parse_hub_project.py" \
         --render-harness-src "$tester_src/config.yaml" \
         --render-harness-dst "${global_hc_root}/${tester_hc_name}/config.yaml" \
         "${tester_base_args[@]}" \
@@ -595,7 +595,7 @@ do_overlay_sync() {
     [[ -n "$rel_dir" ]] || continue
     local sdir="$TARGET_REPO/$rel_dir"
     [[ -d "$sdir" ]] || { echo "Missing declared overlay skill directory: $sdir" >&2; exit 1; }
-    python3 "$SCRIPT_DIR/parse_hub_project.py" \
+    "${FDE_PYTHON:-python3}" "$SCRIPT_DIR/parse_hub_project.py" \
       --check-overlay-skill "$sdir" \
       --pack-skills-json "$pack_skills_json" \
       --roles-json "${roles_json:-[]}" \
@@ -649,13 +649,13 @@ do_overlay_sync() {
         continue
       fi
       staged_tpl="${role_map_dir}/templates/${tname}"
-      python3 "$SCRIPT_DIR/parse_hub_project.py" \
+      "${FDE_PYTHON:-python3}" "$SCRIPT_DIR/parse_hub_project.py" \
         --inject-template-src "$KIT_DIR/templates/$tname" \
         --inject-template-dst "$staged_tpl" \
         --extra-skill-uris-json "$uris_json"
       scion templates sync "$staged_tpl" --name "$tname" --scope project "${PROJ_FLAGS[@]}" --hub "$HUB_URL"
       echo "ATTACHED ROLE-SCOPED OVERLAY SKILLS: ${tname} <- ${uris_json}"
-    done < <(python3 - "$role_map_tsv" <<'PYEOF'
+    done < <("${FDE_PYTHON:-python3}" - "$role_map_tsv" <<'PYEOF'
 import collections, json, sys
 by_role = collections.defaultdict(list)
 with open(sys.argv[1], encoding="utf-8") as fh:

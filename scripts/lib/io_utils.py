@@ -8,10 +8,53 @@ import hashlib
 import json
 import os
 import pathlib
+import re
 import tempfile
 from typing import Any
 
 import yaml
+
+# Keep Google OAuth prefix bracketed so clean-room and git-secrets scanners do not flag the regex itself.
+_SECRET_REDACT_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"(?i)((?:Bearer|Basic)\s+)[^\s\"'\\]+"), r"\1[REDACTED]"),
+    (re.compile(r'(?i)(X-Scion-Agent-Token\s*:\s*)[^\s"\'\\]+'), r"\1[REDACTED]"),
+    (re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b"), "[REDACTED_JWT]"),
+    (re.compile(r"\b[y]a29\.[A-Za-z0-9._-]+\b"), "[REDACTED_TOKEN]"),
+    (re.compile(r"\b(?:gh[pousr]|github_pat)_[A-Za-z0-9_]+\b"), "[REDACTED_TOKEN]"),
+    (re.compile(r"(http://(?:127\.0\.0\.1|localhost):\d+)/[0-9a-fA-F]{16,}"), r"\1/[REDACTED]"),
+)
+
+
+def redact_secrets(text: str) -> str:
+    """Replaces bearer credentials, compact JWTs, known tokens, and loopback session paths (Q05-F2, B-12)."""
+    out = str(text or "")
+    for pat, repl in _SECRET_REDACT_PATTERNS:
+        out = pat.sub(repl, out)
+    return out
+
+
+def read_secret(
+    name: str,
+    *,
+    env_var: str | None = None,
+    file_path: pathlib.Path | None = None,
+    raw: str | None = None,
+) -> str:
+    """Reads a secret, strips surrounding whitespace, and rejects embedded CR/LF without leaking its value (Q05-F2, B-12)."""
+    if raw is not None:
+        value = raw
+    elif file_path is not None:
+        if not file_path.is_file():
+            return ""
+        value = file_path.read_text(encoding="utf-8", errors="ignore")
+    elif env_var is not None:
+        value = os.environ.get(env_var, "")
+    else:
+        return ""
+    clean = value.strip()
+    if "\r" in clean or "\n" in clean:
+        raise ValueError(f"{name} contains embedded CR/LF characters. Export a single-line secret.")
+    return clean
 
 
 def assert_no_symlink_escape(repo: pathlib.Path, target: pathlib.Path) -> pathlib.Path:

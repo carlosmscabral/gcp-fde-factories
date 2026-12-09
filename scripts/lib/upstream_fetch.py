@@ -16,6 +16,8 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
+from scripts.lib.io_utils import read_secret, redact_secrets
+
 from scripts.lib.io_utils import load_yaml
 
 ALLOWED_HOSTS = {"api.github.com", "github.com", "codeload.github.com", "raw.githubusercontent.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"}
@@ -85,33 +87,39 @@ def _build_opener() -> urllib.request.OpenerDirector:
     return urllib.request.build_opener(_AllowlistedRedirectHandler())
 
 def _github_headers(url: str, accept: str = "application/vnd.github+json") -> dict[str, str]:
-    """Builds GitHub request headers, attaching GITHUB_TOKEN only to api.github.com."""
+    """Builds GitHub request headers, attaching a validated GITHUB_TOKEN only to api.github.com (B-12)."""
     headers = {"Accept": accept, "User-Agent": "gcp-fde-factories-upstream-sync/1.0"}
-    token = os.environ.get("GITHUB_TOKEN", "").strip()
+    token = read_secret("GITHUB_TOKEN", env_var="GITHUB_TOKEN")
     if token and urllib.parse.urlparse(url).hostname == "api.github.com":
         headers["Authorization"] = f"Bearer {token}"
     return headers
 
 
 def fetch_json(url: str, *, timeout: int = DEFAULT_TIMEOUT_S) -> Any:
-    """Fetches and decodes JSON from an allowlisted GitHub API endpoint."""
+    """Fetches and decodes JSON from an allowlisted GitHub API endpoint with secret redaction (B-12)."""
     _assert_allowed_url(url)
     req = urllib.request.Request(url, headers=_github_headers(url))
-    with _build_opener().open(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+    try:
+        with _build_opener().open(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except ValueError as exc:
+        raise ValueError(redact_secrets(str(exc))) from None
 
 
 def fetch_bytes(url: str, *, timeout: int = DEFAULT_TIMEOUT_S, max_bytes: int = MAX_DOWNLOAD_BYTES) -> bytes:
-    """Downloads bounded raw bytes from an allowlisted GitHub URL."""
+    """Downloads bounded raw bytes from an allowlisted GitHub URL with secret redaction (B-12)."""
     _assert_allowed_url(url)
     req = urllib.request.Request(url, headers=_github_headers(url, accept="application/octet-stream"))
     chunks, total = [], 0
-    with _build_opener().open(req, timeout=timeout) as resp:
-        while buf := resp.read(65536):
-            total += len(buf)
-            if total > max_bytes:
-                raise ValueError(f"Upstream download exceeded {max_bytes} byte limit: {url}")
-            chunks.append(buf)
+    try:
+        with _build_opener().open(req, timeout=timeout) as resp:
+            while buf := resp.read(65536):
+                total += len(buf)
+                if total > max_bytes:
+                    raise ValueError(f"Upstream download exceeded {max_bytes} byte limit: {url}")
+                chunks.append(buf)
+    except ValueError as exc:
+        raise ValueError(redact_secrets(str(exc))) from None
     return b"".join(chunks)
 
 

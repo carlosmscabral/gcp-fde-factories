@@ -6,17 +6,40 @@ set -euo pipefail
 shopt -s inherit_errexit 2>/dev/null || true
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# Prefer the factory virtualenv when active python3 lacks jsonschema or PyYAML for v2 factory.yaml parsing (HC16-F4).
-if ! python3 -c "import yaml, jsonschema" >/dev/null 2>&1; then
-  FACTORY_REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
-  for _venv_bin in "${FACTORY_REPO_ROOT}/.venv/bin" "${PWD}/.venv/bin" "/opt/gcp-fde/.venv/bin"; do
-    if [[ -x "${_venv_bin}/python3" ]]; then
-      export PATH="${_venv_bin}:${PATH}"
-      break
+# Resolve an explicit Python interpreter without mutating PATH from CWD or world-writable parents (B-10).
+# Callers may pass FDE_PYTHON=/abs/path/to/python3. Otherwise prefer active PATH python3 or root-owned /opt/gcp-fde/.venv.
+resolve_fde_python() {
+  if [[ -n "${FDE_PYTHON:-}" ]]; then
+    if [[ "${FDE_PYTHON}" != /* || ! -x "${FDE_PYTHON}" ]]; then
+      echo "ERROR: FDE_PYTHON must be an absolute path to an executable Python interpreter: '${FDE_PYTHON}'." >&2
+      exit 1
     fi
-  done
-  unset _venv_bin
-fi
+    return 0
+  fi
+  if command -v python3 >/dev/null 2>&1 && python3 -c "import yaml, jsonschema" >/dev/null 2>&1; then
+    FDE_PYTHON="$(command -v python3)"
+    return 0
+  fi
+  if [[ -x "/opt/gcp-fde/.venv/bin/python3" ]] && /opt/gcp-fde/.venv/bin/python3 -c "import yaml, jsonschema" >/dev/null 2>&1; then
+    FDE_PYTHON="/opt/gcp-fde/.venv/bin/python3"
+    return 0
+  fi
+  local repo_root=""
+  repo_root="$(cd "${SCRIPT_DIR}/../.." 2>/dev/null && pwd)" || true
+  if [[ -n "$repo_root" && "$repo_root" != /tmp && "$repo_root" != /tmp/* && -f "${repo_root}/compat.yaml" && -d "${repo_root}/packs" && -x "${repo_root}/.venv/bin/python3" ]]; then
+    if "${repo_root}/.venv/bin/python3" -c "import yaml, jsonschema" >/dev/null 2>&1; then
+      FDE_PYTHON="${repo_root}/.venv/bin/python3"
+      return 0
+    fi
+  fi
+  if command -v python3 >/dev/null 2>&1; then
+    FDE_PYTHON="$(command -v python3)"
+    return 0
+  fi
+  FDE_PYTHON="python3"
+}
+resolve_fde_python
+export FDE_PYTHON
 # shellcheck source=lib/hub_api.sh
 source "${SCRIPT_DIR}/lib/hub_api.sh"
 # shellcheck source=lib/customer_image.sh
@@ -38,7 +61,6 @@ AUTH_MODE="token"
 HUB_ADMIN_SA=""
 IAP_PROXY_PID=""
 IAP_JWT_CACHE_FILE=""
-IAP_JWT_CACHE_EXP=0
 PROJECT_SLUG=""
 TARGET_REPO=""
 CONFIG_PATH=""
@@ -58,21 +80,27 @@ GITHUB_TOKEN_MISSING_WARNING="false"
 RESOLVED_HUB_PROJECT_ID=""
 SIBLING_ROOT_SETTINGS_IGNORED="false"
 TMP_CLEANUP_DIRS=()
+TMP_CLEANUP_FILES=()
 PROJ_FLAGS=()
 
 cleanup_tmp() {
-  local d
+  local d f
   if [[ -n "${IAP_PROXY_PID:-}" ]]; then
     kill "$IAP_PROXY_PID" >/dev/null 2>&1 || true
     wait "$IAP_PROXY_PID" >/dev/null 2>&1 || true
     IAP_PROXY_PID=""
   fi
+  for f in "${TMP_CLEANUP_FILES[@]:-}"; do
+    [[ -n "$f" && -f "$f" ]] && rm -f "$f"
+  done
   for d in "${TMP_CLEANUP_DIRS[@]:-}"; do
     [[ -n "$d" && -d "$d" ]] && rm -rf "$d"
   done
   return 0
 }
 trap cleanup_tmp EXIT
+trap 'cleanup_tmp; exit 130' INT
+trap 'cleanup_tmp; exit 143' TERM
 
 usage() {
   cat <<'EOF'
@@ -138,7 +166,7 @@ if [[ -n "$TARGET_REPO" && ! -d "$TARGET_REPO" ]]; then echo "ERROR: --repo '${T
 if [[ -n "$TARGET_REPO" && -d "$TARGET_REPO" ]]; then
   TARGET_REPO="$(cd "$TARGET_REPO" && pwd -P)"
   if [[ -n "$CONFIG_PATH" ]]; then
-    CONFIG_PATH="$(python3 - "$TARGET_REPO" "$CONFIG_PATH" <<'PYEOF'
+    CONFIG_PATH="$("${FDE_PYTHON}" - "$TARGET_REPO" "$CONFIG_PATH" <<'PYEOF'
 import pathlib, sys
 repo = pathlib.Path(sys.argv[1]).resolve()
 raw = pathlib.Path(sys.argv[2])
@@ -174,8 +202,12 @@ parse_repo_cfg() {
   local pack_name="$1" cfg_args=()
   [[ -n "$CONFIG_PATH" ]] && cfg_args=(--config "$CONFIG_PATH")
   if [[ -n "$TARGET_REPO" && ( -n "$CONFIG_PATH" || -f "$TARGET_REPO/.factory/factory.yaml" || -f "$TARGET_REPO/.factory/hub-project.yaml" ) ]]; then
-    require_cmd python3
-    python3 "$SCRIPT_DIR/parse_hub_project.py" --repo "$TARGET_REPO" --expected-pack "$pack_name" "${cfg_args[@]}"
+    require_cmd "${FDE_PYTHON}"
+    if ! "${FDE_PYTHON}" -c "import yaml, jsonschema" >/dev/null 2>&1; then
+      echo "ERROR: Python interpreter '${FDE_PYTHON}' lacks PyYAML or jsonschema. Export FDE_PYTHON=/abs/path/to/venv/bin/python3 or activate the factory virtualenv." >&2
+      exit 1
+    fi
+    "${FDE_PYTHON}" "$SCRIPT_DIR/parse_hub_project.py" --repo "$TARGET_REPO" --expected-pack "$pack_name" "${cfg_args[@]}"
   else
     cat <<'JSON'
 {"schema_version":"2","slug":"","config_rel_path":".factory/factory.yaml","coordinator_brief_rel":".factory/coordinator-bootstrap-brief.md","pack":"","mode":"sandbox-direct","deploy_target":"","existing_hub":false,"diversity_profile":"cross-model","limits":{"default_max_duration":"2h","default_max_turns":60,"default_max_model_calls":150,"auto_suspend_idle":true,"token_budgets":{"configured":false,"project_daily_tokens":0,"project_monthly_tokens":0,"action":"pause_new","unmeasured_harness_policy":"allow"}},"exclude_skills":[],"overlay_skills":[],"kaizen":{"enabled":true,"schedule_cron":"0 0 * * *","time_zone":"America/Sao_Paulo","coordinator_agent":"coordinator"},"harnesses":{"default":"antigravity-vertex","claude_model_garden_enabled":false,"vertex_gemini_location":"global","vertex_claude_region":"global"},"model_routing":{},"monorepo":{"enabled":false,"subdir":"","agent_prefix":""},"roster":{"preset":"lean","enabled_roles":[],"disabled_roles":[],"max_wip":3,"reviewer_replicas":1},"toolchain":{"dockerfile":"","tester_dockerfile":"","verify_binaries":[],"tester_verify_binaries":[],"pinned_image":""},"intake":{"enabled":false,"provider":"github","max_concurrent_issues":2,"scope_label":"","release_label":"factory:ready","hold_label":"factory:hold","cadence_cron":"*/5 * * * *","time_zone":"America/Sao_Paulo","paused":false}}

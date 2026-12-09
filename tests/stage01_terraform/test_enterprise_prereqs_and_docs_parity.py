@@ -53,7 +53,7 @@ def test_terraform_catalog_prereqs_and_docs_parity() -> None:
     """Verifies every Stage 01 API, SA, Custom Role table count, and Stage 02 var parity against docs."""
     cat = parse_terraform_catalog(REPO_ROOT)
     assert len(cat["service_accounts"]) == 12
-    assert len(cat["custom_roles"]) == 7
+    assert len(cat["custom_roles"]) == 8
 
     req_doc = (REPO_ROOT / "docs" / "CUSTOMER_LANDING_ZONE_REQUIREMENTS.md").read_text(encoding="utf-8")
     sec3 = req_doc.split("\n## 3.")[1].split("\n## 4.")[0]
@@ -475,7 +475,7 @@ def test_post_hub_doctor_producer_consumer_contract_with_all_optional_stage01_ou
         "delta_watcher_sa_email": {"value": f"{prefix}-delta-watcher@ephem-hub-01.iam.gserviceaccount.com"},
     }
     assert all(sa["resource_name"] not in ("delta_watcher_invoker", "sandbox_janitor_invoker") for sa in plan["service_accounts"])
-    assert len(plan["custom_roles"]) <= 4  # ADK uses vertexInferencePredict + sandboxEvaluatorPredict + adkSandboxDeployer + delete-only sandboxJanitor (Issue #41, ADV-M3)
+    assert len(plan["custom_roles"]) <= 5  # ADK uses hubAdminJwtSigner + vertexInferencePredict + sandboxEvaluatorPredict + adkSandboxDeployer + delete-only sandboxJanitor (Issue #41, ADV-M3, Wave 2A)
 
     expected_apis = set()
     for apis in (plan.get("apis_by_project") or {}).values():

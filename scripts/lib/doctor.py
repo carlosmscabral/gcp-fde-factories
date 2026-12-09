@@ -167,7 +167,12 @@ def run_doctor(
     parity_errs = check_cross_pack_compat_parity(repo_root)
     checks.append(make_check("compat_parity", "pass" if not parity_errs else "fail", "All compat.yaml files match root pins." if not parity_errs else "; ".join(parity_errs[:3])))
 
-    lock_errs = verify_skills_lock(repo_root / "skills.lock", compat_path=repo_root / "compat.yaml")
+    lock_errs = verify_skills_lock(
+        repo_root / "skills.lock",
+        compat_path=repo_root / "compat.yaml",
+        repo_root=repo_root,
+        verify_content=True,
+    )
     checks.append(make_check("skills_lock", "pass" if not lock_errs else "fail", "skills.lock pins and licenses valid." if not lock_errs else "; ".join(lock_errs[:3])))
 
     ttl_errs = check_workarounds_ttl(repo_root / "WORKAROUNDS.yaml")

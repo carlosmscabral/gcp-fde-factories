@@ -7,7 +7,7 @@ from __future__ import annotations
 import pathlib
 import re
 
-from scripts.lib.io_utils import load_yaml
+from scripts.lib.io_utils import load_yaml, sha256_file
 
 SHA40_RE = re.compile(r"^[0-9a-f]{40}$")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -15,8 +15,30 @@ ALLOWED_LICENSES = {"MIT", "Apache-2.0"}
 FLOATING_GH_URL_RE = re.compile(r"https://github\.com/[^\s\"'`]+/(?:tree|blob)/(?:main|master|HEAD)\b")
 
 
-def verify_skills_lock(lock_path: pathlib.Path, compat_path: pathlib.Path | None = None) -> list[str]:
-    """Validates every entry in skills.lock for 40-char SHA, SHA-256 digest, OSS license, and compat alignment."""
+def verify_vendored_skill_file(
+    skill_md: pathlib.Path,
+    skill_name: str,
+    expected_sha: str,
+) -> list[str]:
+    """Verifies a single vendored SKILL.md matches its pinned SHA-256 digest in skills.lock (T3)."""
+    if not expected_sha:
+        return [f"Vendored skill '{skill_name}' is missing an entry in skills.lock."]
+    if not skill_md.is_file():
+        return [f"Missing vendored SKILL.md for '{skill_name}' at {skill_md}."]
+    actual_sha = sha256_file(skill_md)
+    if actual_sha != expected_sha:
+        return [f"Vendored skill '{skill_name}' SHA-256 mismatch: got {actual_sha}, expected {expected_sha}."]
+    return []
+
+
+def verify_skills_lock(
+    lock_path: pathlib.Path,
+    compat_path: pathlib.Path | None = None,
+    *,
+    repo_root: pathlib.Path | None = None,
+    verify_content: bool = False,
+) -> list[str]:
+    """Validates every entry in skills.lock for 40-char SHA, SHA-256 digest, OSS license, compat alignment, and on-disk digests (T3)."""
     errors: list[str] = []
     data = load_yaml(lock_path)
     skills = data.get("skills")
@@ -52,6 +74,14 @@ def verify_skills_lock(lock_path: pathlib.Path, compat_path: pathlib.Path | None
         digest = str(entry.get("sha256", ""))
         if not SHA256_RE.match(digest):
             errors.append(f"Skill '{name}' sha256 '{digest}' is not a 64-char hex digest.")
+        elif verify_content:
+            base_root = repo_root if repo_root is not None else lock_path.resolve().parent
+            repo_slug = str(entry.get("repository", "")).split("/", 1)[-1]
+            rel_path = str(entry.get("path", "")).lstrip("/")
+            if repo_slug and rel_path:
+                cand = base_root / "vendor" / repo_slug / rel_path
+                if (base_root / "vendor" / repo_slug).is_dir():
+                    errors.extend(verify_vendored_skill_file(cand, name, digest))
 
         lic = str(entry.get("license", ""))
         if lic not in ALLOWED_LICENSES:

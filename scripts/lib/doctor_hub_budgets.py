@@ -164,7 +164,7 @@ def check_hub_token_budgets_readiness(
                 if role == "admin":
                     checks.append(make_check("post_hub_iap_admin_role", "pass", "Headless IAP SA authenticated with Hub role='admin' via /api/v1/auth/me."))
                 elif role:
-                    checks.append(make_check("post_hub_iap_admin_role", "fail", f"Headless IAP SA authenticated as role='{role}', expected 'admin'. Reconcile server.hub.admin_emails via platform-init (token mode) or recreate the Hub VM (ADV-M2)."))
+                    checks.append(make_check("post_hub_iap_admin_role", "fail", f"Headless IAP SA authenticated as role='{role}', expected 'admin'. If enable_iap_proxy changed Day-2, back up the Hub and let Stage 02 terraform apply replace the VM (B-11), then re-run Stage 03 apply; if only admin_emails drifted, run platform-init --stage02-outputs (ADV-M2)."))
                 else:
                     checks.append(make_check("post_hub_iap_admin_role", "warn", "GET /api/v1/auth/me returned HTTP 200 without a role field (ADV-R2)."))
             elif me_code in (401, 403):

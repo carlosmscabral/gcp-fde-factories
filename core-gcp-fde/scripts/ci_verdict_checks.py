@@ -34,10 +34,11 @@ PII_PATTERNS: dict[str, re.Pattern[str]] = {
 
 
 def _sanitize_token(raw: str) -> str:
-    """Strips surrounding whitespace and rejects CR or LF bytes in tokens (Q05-F2)."""
-    if "\r" in raw or "\n" in raw:
+    """Strips surrounding whitespace first and rejects embedded CR or LF bytes in tokens (Q05-F2, B-12)."""
+    clean = raw.strip()
+    if "\r" in clean or "\n" in clean:
         raise ValueError("GH_TOKEN contains embedded CR or LF characters.")
-    return raw.strip()
+    return clean
 
 
 def _redact_secret(message: str, secret: str) -> str:

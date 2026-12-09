@@ -165,11 +165,12 @@ def emit_layer3_overlay(
 
     detected_hazards, _, _ = detect_hooks_and_ai_divergence(repo)
     hazard_digests = compute_hazard_digests(repo, detected_hazards)
-    acknowledged = set(str(h) for h in (profile.get("acknowledged_workspace_hazards") or []))
+    # Require exact content-addressed path@sha256 digests so bare paths cannot bypass TOCTOU checks (G-1, H5).
+    acknowledged = {str(h) for h in (profile.get("acknowledged_workspace_hazards") or []) if "@sha256:" in str(h)}
     unacknowledged_hazards = [
         h
         for h in detected_hazards
-        if hazard_digests[h] not in acknowledged and h not in acknowledged
+        if hazard_digests[h] not in acknowledged
     ]
     if unacknowledged_hazards and not acknowledge_hazards and not dry_run:
         expected_tokens = [hazard_digests[h] for h in unacknowledged_hazards]
