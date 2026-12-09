@@ -325,17 +325,19 @@ def test_post_hub_doctor_handles_shared_inference_predict_role_id() -> None:
 
 
 @pytest.mark.regression("Q05-F3")
-def test_onboard_default_pack_version_matches_compat_yaml() -> None:
-    """Locks default_pack_version parity against root compat.yaml packs overrides without drift (Q05-F3)."""
+def test_onboard_default_pack_version_matches_compat_yaml(tmp_path: pathlib.Path) -> None:
+    """Locks default_pack_version parity against root compat.yaml and fail-closed error when missing (Q05-F3, INV-24)."""
     from scripts.lib.compat_checks import resolve_pack_compat
     from scripts.lib.onboard_questions import build_draft_profile
-    from scripts.lib.onboard_roles import PACK_DEFAULT_VERSIONS, default_pack_version
+    from scripts.lib.onboard_roles import default_pack_version
 
     root_compat = yaml.safe_load((REPO_ROOT / "compat.yaml").read_text(encoding="utf-8"))
     for pack in ("adk", "gecx", "generic"):
         compat = resolve_pack_compat(root_compat, pack)
         expected = str(compat["pack_version"])
         assert default_pack_version(pack) == expected
-        assert PACK_DEFAULT_VERSIONS[pack] == expected
         draft = build_draft_profile({"repo_path": f"/tmp/{pack}-demo", "stacks": [pack]}, pack=pack)
         assert draft["pack_version"] == expected
+
+    with pytest.raises(FileNotFoundError, match="Cannot resolve pack_version"):
+        default_pack_version("generic", repo_root=tmp_path)

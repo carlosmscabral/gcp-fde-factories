@@ -29,7 +29,7 @@ Before opening or merging a PR that changes features, schemas, CLI flags, or Ter
 
 1. Update only the affected canonical docs/READMEs (avoid mirroring identical prose across unrelated files) and keep `deploy/01-landing-zone/example.tfvars` accurate.
 2. When APIs, IAM roles, Service Accounts, Org Policies, or Terraform toggles change, verify dry-run and diagnostic parity across `fde-factory prereqs`, `fde-factory doctor`, and `factory-onboard` previews for both disabled and enabled states.
-3. Update `docs-site/src/content/docs/{index.mdx,referencia/guias-e-adrs.mdx}` whenever counts change (locked by `tests/catalog_governance/test_docs_parity_guard.py`), verify `docs-site` with `npm run check` and `npm run build`, and run `scripts/sanitize-public-check.py`.
+3. Keep volatile campaign counts, `Q-NN` labels, and ADR/INV totals strictly inside their canonical single sources (`docs/QUALIFICATION_STATUS.md`, `docs/adr/README.md`, `docs/INVARIANTS.md`) instead of mirroring them in landing pages (locked by `tests/catalog_governance/test_docs_parity_guard.py`), verify `docs-site` with `npm run check` and `npm run build`, and run `scripts/sanitize-public-check.py`.
 
 ## Verification Gates
 

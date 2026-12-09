@@ -112,7 +112,7 @@ do_plan() {
   df_declared="$(jq -r '.toolchain.dockerfile // ""' <<< "$repo_cfg")"
   tester_df_declared="$(jq -r '.toolchain.tester_dockerfile // ""' <<< "$repo_cfg")"
   kz_enabled="$(jq -r '(if .kaizen.enabled == null then true else .kaizen.enabled end) | tostring' <<< "$repo_cfg")"
-  kz_cron="$(jq -r '.kaizen.schedule_cron // "0 9 * * 1-5"' <<< "$repo_cfg")"
+  kz_cron="$(jq -r '.kaizen.schedule_cron // "0 0 * * *"' <<< "$repo_cfg")"
   kz_tz="$(jq -r '.kaizen.time_zone // "America/Sao_Paulo"' <<< "$repo_cfg")"
 
   echo "=== PLAN: Pack Templates (Prefix-Scoped, Roster-Filtered) ==="
@@ -542,7 +542,7 @@ do_apply() {
   if [[ -n "$TARGET_REPO" ]]; then
     do_overlay_sync
   fi
-  # Start Coordinator before scheduling recurring messages targeting it (Scion v0.4.0-preview.4 validates agent existence, HC13-F4).
+  # Start Coordinator before scheduling recurring messages targeting it (Scion v0.4.0 validates agent existence, HC13-F4).
   ensure_coordinator_started "$pack_prefix" "$default_harness" "$repo_cfg" "${coord_sa:-$worker_sa}" "$hc_prefix"
 
   # 6. Schedule daily closed-loop Kaizen by default on every project (sibling-safe in monorepos/shared Hubs, H3).

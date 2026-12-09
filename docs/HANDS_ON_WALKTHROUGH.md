@@ -1,7 +1,7 @@
 # Guia Didático Hands-On — Fábricas Autônomas do Zero ao Teardown (`packs/gecx`, `packs/adk` e `packs/generic`)
 
-**Versão:** `v0.10.0` (`entrecôte · Q-01–Q-07`) · **Scion Pinado:** `v0.4.0`
-**Audiência:** FDEs e engenheiros Google Cloud executando o fluxo completo de `packs/gecx`, `packs/adk` ou `packs/generic` (`sw-*`) do zero até o teardown a `$0`, sem passos ocultos.
+**Scion Pinado:** [`compat.yaml`](../compat.yaml) (`v0.4.0`) · **Status de Qualificação:** [`docs/QUALIFICATION_STATUS.md`](QUALIFICATION_STATUS.md)
+**Audiência:** FDEs e engenheiros Google Cloud executando o fluxo completo de `packs/gecx`, `packs/adk` ou `packs/generic` (`sw-*`) do zero até o teardown a `$0`, sem passos ocultos. Este guia é o **runbook único canônico de comandos** do repositório.
 
 ---
 
@@ -45,7 +45,7 @@ Para inspecionar uma Hub VM já implantada via IAP SSH (**Step 6**):
 
 ### Etapa 0 — Pré-Requisitos Locais & Binário `scion` Pinado
 
-Garanta os binários locais antes de começar: `gcloud`, `terraform` (`>= 1.6`, conforme `deploy/01-landing-zone/versions.tf`), `jq`, `uv`, `python3` com `PyYAML` instalado (usado por `parse_hub_project.py` no Stage 03), `crane` (apenas se usar `--mode mirror`) e o **CLI `scion` exato listado em `compat.yaml`** (`v0.4.0` — o `preflight` do Stage 03 aborta se a versão divergir):
+Garanta os binários locais antes de começar: `gcloud`, `terraform` (`>= 1.7.0`), `jq`, `uv`, `python3` com `PyYAML` e `jsonschema` instalados (usados pelo Stage 03), `crane` (apenas se usar `--mode mirror`) e o **CLI `scion` exato listado em `compat.yaml`** (`v0.4.0` — o `preflight` do Stage 03 aborta se a versão divergir):
 
 ```bash
 # Instale o scion v0.4.0 verificando o SHA-256 exato de compat.yaml
@@ -133,42 +133,41 @@ jq '{
 
 terraform -chdir=deploy/02-factory-runtime/lite-vm init
 terraform -chdir=deploy/02-factory-runtime/lite-vm apply -var-file=/tmp/stage02.tfvars.json
+terraform -chdir=deploy/02-factory-runtime/lite-vm output -json > /tmp/stage02-outputs.json
 ```
 
 > [!TIP]
-> **Web UI HTTPS e Stage 03 headless sem túnel SSH (`enable_iap_proxy = true`):** para acessar o Scion Web UI direto pelo navegador sob IAP (zero `allUsers`) e rodar Stage 03 / `doctor` headless sem túnel SSH nem login interativo, passe `--enable-iap-proxy` no `fde-factory prereqs` (e no `fde-factory doctor --mode post-hub`), preencha `admin_emails` / `oidc_allowed_domains`, `iap_proxy_image`, `iap_proxy_sa_email`, `hub_admin_sa_email` (outputs do Stage 01) e `iap_proxy_members` no `stage02.tfvars`. Depois rode Stage 03 (`platform-init`, `apply`) e `doctor` diretamente contra `https://<iap-proxy>.run.app` com `--auth-mode iap-sa --stage02-outputs /tmp/stage02-outputs.json` (Issue `#53`).
+> **Caminho humano padrão Dia 1:** use o túnel IAP SSH (`terraform output -raw tunnel_command`) + `scion hub auth login` (Etapa E2 abaixo). Se quiser também expor o Web UI via HTTPS sob Cloud Run IAP (`enable_iap_proxy = true`, zero `allUsers`) ou rodar Stage 03 headless (`--auth-mode iap-sa`), construa a imagem `extras/cloudrun-iap-proxy` do `GoogleCloudPlatform/scion` na tag pinada de `compat.yaml` no seu Artifact Registry (`gcloud builds submit` -> `iap_proxy_image`) e siga [PLATFORM_HUB_SETUP.md §2](PLATFORM_HUB_SETUP.md#2-phase-a--platform--hub-setup-run-once).
 
 ### Etapa D — Construir Imagens por Digest (`stage-release-kit.sh`)
 
-Constrói **a imagem lean de CI (`<pack>-runtime`)** e **a imagem de agente Scion com `sciontool` (`<pack>-antigravity-runtime`)** dentro do `hub_project_id` do cliente e carimba os `@sha256:` reais no `manifest.json` e nos `harness-configs/*/config.yaml`:
+Constrói **a imagem lean de CI (`<pack>-runtime`)** e **a imagem de agente Scion com `sciontool` (`<pack>-antigravity-runtime`)** dentro do `hub_project_id` do cliente e carimba os `@sha256:` reais no `manifest.json` e nos `harness-configs/*/config.yaml`. O script lê automaticamente os digests `@sha256:` pinados em `compat.yaml` (`scion.harness_base_images`, nunca usando a tag inexistente `:v0.4.0` no GHCR):
 
 ```bash
-# Use os digests @sha256 fixados em compat.yaml (o release upstream v0.4.0 GA corresponde ao commit 8333e761 no GHCR)
 "/tmp/${PACK}-kit/bootstrap/stage-release-kit.sh" \
   --mode rebuild \
   --gcloud-config <CONFIG> \
   --kit "/tmp/${PACK}-kit" \
-  --landing-zone /tmp/landing-zone-outputs.json \
-  --antigravity-base-image ghcr.io/homebrew-scion/scion-antigravity@sha256:614d496fa9b409bbcddc4bbdefdfcc258390c416fb1af8c0adbb8814a9d5cc4f
+  --landing-zone /tmp/landing-zone-outputs.json
+# Adicione --with-claude quando harnesses.claude_model_garden_enabled: true (le o digest de compat.yaml).
 ```
 
-*(Adicione `--claude-base-image ghcr.io/homebrew-scion/scion-claude@sha256:b4ab31da587dfde3f3f42667aaad1fdbf5b0393aba9738ba16cef191c9020555` quando `harnesses.claude_model_garden_enabled: true`.)*
+### Etapa E2 — Emitir & Mergear PR `.factory/[<prefix>/]factory.yaml` e Abrir Túnel IAP
 
-### Etapa E2 — Emitir `.factory/[<prefix>/]factory.yaml` & Abrir Acesso ao Hub
-
-Materialize o Layer 3 (`.factory/[<prefix>/]factory.yaml` + `AGENTS.md <= 6 KB`) no repositório cliente, rode o gate unificado `validate` e abra o túnel IAP + autenticação no Scion Hub. Passe `--pack-image "$PACK_IMAGE_DIGEST"` apenas quando `missing_binaries` ou `heavy_test_binaries` exigir um `Dockerfile.customer` gerado automaticamente (quando não há binários extras, o `emit` dispensa `--pack-image` e pode rodar antes mesmo do Cloud Build da Etapa D):
+Materialize o Layer 3 (`.factory/[<prefix>/]factory.yaml` + bloco cirúrgico `<= 2 KB` em `AGENTS.md`, com aviso se o total exceder `6 KB`), valide, abra o PR e **faça merge na `main` antes do Stage 03 `apply`** (o Stage 03 falha fechado se `.factory/` não estiver commitado em `origin/<base_branch>`). Passe `--pack-image "$PACK_IMAGE_DIGEST"` apenas quando `missing_binaries` ou `heavy_test_binaries` exigir um `Dockerfile.customer` gerado automaticamente:
 
 ```bash
-# 1. Visualize os diffs (--dry-run --preview), use o TUI interativo (wizard) ou emita o overlay Wave 2 (--interactive / --pr suportados) e valide
+# 1. Visualize o diff (--dry-run), valide e abra o PR de onboarding (--pr)
 #    Se houver missing_binaries/heavy_test_binaries, adicione: --pack-image "$(jq -r ".images[\"${PACK}-antigravity-runtime\"]" "/tmp/${PACK}-kit/manifest.json")"
 python3 core-gcp-fde/scripts/factory_onboard.py emit \
   --repo /caminho/do/repo-cliente \
   --profile /tmp/factory-draft.yaml \
-  --dry-run --preview
+  --dry-run
 
 python3 core-gcp-fde/scripts/factory_onboard.py emit \
   --repo /caminho/do/repo-cliente \
-  --profile /tmp/factory-draft.yaml
+  --profile /tmp/factory-draft.yaml \
+  --pr
 
 python3 core-gcp-fde/scripts/factory_onboard.py validate \
   --repo /caminho/do/repo-cliente
@@ -179,31 +178,20 @@ python3 core-gcp-fde/scripts/factory_onboard.py validate \
 python3 core-gcp-fde/scripts/factory_onboard.py routing \
   --repo /caminho/do/repo-cliente --role code-reviewer
 
-# 2. Em um terminal separado, abra o tunel IAP SSH para a VM privada do Hub (zero IP publico)
-HUB_VM="$(terraform -chdir=deploy/02-factory-runtime/lite-vm output -raw hub_vm_name)"
-HUB_PROJECT="$(jq -r '.hub_project_id.value' /tmp/landing-zone-outputs.json)"
-HUB_ZONE="$(jq -r '.zone.value' /tmp/landing-zone-outputs.json)"
-gcloud --configuration=<CONFIG> compute ssh "$HUB_VM" \
-  --project="$HUB_PROJECT" --zone="$HUB_ZONE" --tunnel-through-iap \
-  -- -N -L 8080:127.0.0.1:8080
+# >>> APROVE E MERGEIE O PR DE ONBOARDING EM origin/main E ATUALIZE O CHECKOUT LOCAL (`git pull`) ANTES DA ETAPA F <<<
 
-# 3. No terminal principal, conecte o CLI e autentique
+# 2. Em um terminal separado, abra o tunel IAP SSH para a VM privada do Hub (zero IP publico)
+eval "$(terraform -chdir=deploy/02-factory-runtime/lite-vm output -raw tunnel_command)"
+
+# 3. No terminal principal, conecte o CLI e autentique (caminho padrao humano Dia 1)
 scion hub add fde-hub http://127.0.0.1:8080
 scion hub auth login --hub fde-hub
 scion use --hub fde-hub
 # Em estacoes com Docker local:
 #   cd /caminho/do/repo-cliente && scion init && scion hub link
-# Em estacoes sem Docker local (ex.: Cloudtop), exporte SCION_HUB_TOKEN no passo 5:
-#   o proprio `bootstrap-hub-project.sh apply --repo ...` cria e vincula o projeto remoto via API!
+# Em estacoes sem Docker local (ex.: Cloudtop), o `bootstrap-hub-project.sh apply --repo ...` cria e vincula o projeto remoto via API!
 
-# 4. Para repos privados no GitHub, grave GITHUB_TOKEN e GH_TOKEN via stdin (sem expor o segredo em argv) com injectionMode=always (no Scion v0.4 o default e as_needed)
-#    Substitua <PROJECT_ID_OU_SLUG> pelo UUID ou slug do projeto no Hub (ou use --project sem valor quando .scion/settings.yaml estiver vinculado).
-gh auth token | scion hub secret set --project="<PROJECT_ID_OU_SLUG>" GITHUB_TOKEN - --hub http://127.0.0.1:8080
-scion hub secret update --project="<PROJECT_ID_OU_SLUG>" GITHUB_TOKEN --injection-mode always --hub http://127.0.0.1:8080
-gh auth token | scion hub secret set --project="<PROJECT_ID_OU_SLUG>" GH_TOKEN - --hub http://127.0.0.1:8080
-scion hub secret update --project="<PROJECT_ID_OU_SLUG>" GH_TOKEN --injection-mode always --hub http://127.0.0.1:8080
-
-# 5. Exporte SCION_HUB_TOKEN sem gravar no historico do shell (use apenas sobre https:// ou tunel loopback 127.0.0.1)
+# 4. Exporte SCION_HUB_TOKEN sem gravar no historico do shell (use apenas sobre https:// ou tunel loopback 127.0.0.1)
 #    O Stage 03 envia o bearer token via arquivo temporario 0600 (`curl -K`), nunca na linha de comando.
 set +o history
 export SCION_HUB_TOKEN="$(scion hub token create --name stage03-bootstrap --expires 1h --format json | jq -r '.token')"
@@ -219,7 +207,6 @@ O Stage 03 segue a separação **1 Hub → N Factories** ([PLATFORM_HUB_SETUP.md
 # export GCP_IAM_DENY_UNKNOWN_POLICY=fail-closed
 
 # Phase A (1x por Hub): inicializa governanca global, Decisions/Artifacts e lifecycle
-# Com enable_iap_proxy = true, troque --hub por https://<iap-proxy>.run.app e adicione --auth-mode iap-sa (zero SSH/SCION_HUB_TOKEN).
 "/tmp/${PACK}-kit/bootstrap/bootstrap-hub-project.sh" platform-init \
   --kit "/tmp/${PACK}-kit" --hub http://127.0.0.1:8080 \
   --landing-zone /tmp/landing-zone-outputs.json \
@@ -227,21 +214,30 @@ O Stage 03 segue a separação **1 Hub → N Factories** ([PLATFORM_HUB_SETUP.md
 
 # Phase B (Nx por fabrica): preflight, plan e apply do repositorio cliente
 "/tmp/${PACK}-kit/bootstrap/bootstrap-hub-project.sh" preflight \
-  --kit "/tmp/${PACK}-kit" --hub http://127.0.0.1:8080
+  --kit "/tmp/${PACK}-kit" --hub http://127.0.0.1:8080 \
+  --repo /caminho/do/repo-cliente
 
 "/tmp/${PACK}-kit/bootstrap/bootstrap-hub-project.sh" plan \
-  --kit "/tmp/${PACK}-kit" --hub http://127.0.0.1:8080
+  --kit "/tmp/${PACK}-kit" --hub http://127.0.0.1:8080 \
+  --repo /caminho/do/repo-cliente
 
 "/tmp/${PACK}-kit/bootstrap/bootstrap-hub-project.sh" apply \
   --kit "/tmp/${PACK}-kit" --hub http://127.0.0.1:8080 \
   --landing-zone /tmp/landing-zone-outputs.json \
   --repo /caminho/do/repo-cliente
-  # Opcional sob Cloud Run IAP: --hub https://<iap-proxy>.run.app --auth-mode iap-sa --stage02-outputs /tmp/stage02-outputs.json
   # Opcional em monorepos com multiplas fabricas: --config .factory/<prefix>/factory.yaml
+  # Para uso headless sob Cloud Run IAP (--auth-mode iap-sa), veja docs/PLATFORM_HUB_SETUP.md.
+
+# Opcional (somente se usar PAT em vez do GitHub App global do Hub em repos privados):
+# Rode APOS o apply criar o projeto no Hub, substituindo <PROJECT_ID_OU_SLUG> pelo slug/UUID criado:
+#   gh auth token | scion hub secret set --project="<PROJECT_ID_OU_SLUG>" GITHUB_TOKEN - --hub http://127.0.0.1:8080
+#   scion hub secret update --project="<PROJECT_ID_OU_SLUG>" GITHUB_TOKEN --injection-mode always --hub http://127.0.0.1:8080
+#   gh auth token | scion hub secret set --project="<PROJECT_ID_OU_SLUG>" GH_TOKEN - --hub http://127.0.0.1:8080
+#   scion hub secret update --project="<PROJECT_ID_OU_SLUG>" GH_TOKEN --injection-mode always --hub http://127.0.0.1:8080
 ```
 
 > [!TIP]
-> Confira o nome exato do Coordinator com `scion list` (em repos `v0.7.0+`, o nome é `<prefix>-coordinator`, ex.: `sw-coordinator`, definido em `kaizen.coordinator_agent` de `.factory/[<prefix>/]factory.yaml`). Antes do `apply`, valide Stage 01/02 com `fde-factory doctor --mode post-hub --landing-zone /tmp/landing-zone-outputs.json --repo /caminho/do/repo-cliente --hub http://127.0.0.1:8080` (ou `--hub https://<iap-proxy>.run.app --auth-mode iap-sa --stage02-outputs /tmp/stage02-outputs.json`).
+> Confira o nome exato do Coordinator com `scion list` (em repos `v0.7.0+`, o nome é `<prefix>-coordinator`, ex.: `sw-coordinator`, definido em `kaizen.coordinator_agent` de `.factory/[<prefix>/]factory.yaml`). Valide Stage 01/02 antes ou depois do `apply` com `fde-factory doctor --mode post-hub --landing-zone /tmp/landing-zone-outputs.json --repo /caminho/do/repo-cliente --hub http://127.0.0.1:8080`.
 
 ### Etapa G — Ciclo Split-SA de PR e Anti-Falsificação (CI Verdict Gate)
 

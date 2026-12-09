@@ -321,7 +321,7 @@ ensure_kaizen_schedule() {
     ${PROJ_FLAGS[@]+"${PROJ_FLAGS[@]}"}
     --hub "$HUB_URL"
   )
-  # Scion v0.4.0-preview.4+ returns HTTP 404 if --agent does not exist on the Hub.
+  # Scion v0.4.0 returns HTTP 404 if --agent does not exist on the Hub.
   # When coordinator start was skipped and the agent does not exist yet, print the ready schedule command instead of failing (HC16-F4).
   if [[ "${COORDINATOR_START_SKIPPED:-false}" == "true" ]]; then
     local agents_json coord_exists=""

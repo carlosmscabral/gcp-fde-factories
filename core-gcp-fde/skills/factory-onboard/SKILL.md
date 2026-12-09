@@ -66,5 +66,6 @@ description: Wave 2 lean 80/20 onboarding skill (1 Hub -> N Factories) with pre-
 - Pre-Hub probe: `fde-factory doctor --mode pre-hub --hub-project <HUB> --inference-project <INF> [--sandbox-project <SBX>] [--profile "$DRAFT"] --json`
 - Prereqs + tfvars: `fde-factory prereqs --profile "$DRAFT" --topology <1-project|2-project|3-project|no-sandbox> --hub-project <HUB> --inference-project <INF> [--sandbox-project <SBX>] --region <REGION> --github-repo <OWNER/REPO> --out-dir ./prereqs`
 - Post-Hub verify: `fde-factory doctor --mode post-hub --landing-zone <outputs.json> --profile "$DRAFT" --repo <TARGET_REPO>`
-- Headless Hub auth: `export SCION_HUB_TOKEN="$(gcloud auth print-identity-token --audiences=<IAP_OR_HUB_AUDIENCE>)"` (or `scion hub auth login --hub <URL>`).
+- Human Day-1 Hub auth (IAP SSH tunnel): `scion hub auth login --hub http://127.0.0.1:8080` and `export SCION_HUB_TOKEN="$(scion hub token create --name stage03-bootstrap --expires 1h --format json | jq -r '.token')"`
+- Headless Cloud Run IAP auth (`enable_iap_proxy = true`): pass `--hub https://<iap-proxy>.run.app --auth-mode iap-sa --stage02-outputs <stage02-outputs.json>` to Stage 03 / `doctor` (see `docs/PLATFORM_HUB_SETUP.md`).
 - source: https://github.com/GoogleCloudPlatform/scion

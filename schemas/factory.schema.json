@@ -24,12 +24,12 @@
     "pack_version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$" },
     "confirmed_by": { "type": "string", "minLength": 2, "maxLength": 80 },
     "existing_hub": { "type": "boolean", "default": false },
-    "mode": { "type": "string", "enum": ["sandbox-direct", "ci-only"] },
+    "mode": { "type": "string", "enum": ["sandbox-direct", "ci-only"], "default": "sandbox-direct" },
     "deploy_target": {
       "type": "string",
       "enum": ["cloud-run", "gke", "agent-engine", "ces", "custom", "none"]
     },
-    "diversity_profile": { "type": "string", "enum": ["cross-vendor", "cross-model", "single-family"] },
+    "diversity_profile": { "type": "string", "enum": ["cross-vendor", "cross-model", "single-family"], "default": "cross-model" },
     "autonomy": { "type": "string", "enum": ["supervised", "standard"] },
     "git_support_tier": { "type": "string", "enum": ["native_github", "best_effort"], "default": "native_github" },
     "mission": { "type": "string", "minLength": 10, "maxLength": 400 },
@@ -82,10 +82,10 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "default_max_duration": { "type": "string", "pattern": "^[0-9]+(m|h)$" },
-        "default_max_turns": { "type": "integer", "minimum": 10, "maximum": 200 },
-        "default_max_model_calls": { "type": "integer", "minimum": 10, "maximum": 500 },
-        "auto_suspend_idle": { "type": "boolean" },
+        "default_max_duration": { "type": "string", "pattern": "^[0-9]+(m|h)$", "default": "2h" },
+        "default_max_turns": { "type": "integer", "minimum": 10, "maximum": 200, "default": 60 },
+        "default_max_model_calls": { "type": "integer", "minimum": 10, "maximum": 500, "default": 150 },
+        "auto_suspend_idle": { "type": "boolean", "default": true },
         "token_budgets": {
           "type": ["object", "null"],
           "additionalProperties": false,
@@ -323,7 +323,7 @@
         "enabled": { "type": "boolean", "default": true },
         "schedule_cron": { "type": "string", "default": "0 0 * * *" },
         "time_zone": { "type": "string", "default": "America/Sao_Paulo" },
-        "coordinator_agent": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,63}$" }
+        "coordinator_agent": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,63}$", "default": "coordinator" }
       }
     },
     "intake": {

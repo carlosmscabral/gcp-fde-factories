@@ -161,13 +161,13 @@ def test_contrasting_prereqs_and_existing_hub_protection(tmp_path: pathlib.Path)
 @pytest.mark.regression("ISSUE-6")
 def test_doctor_modes_a_b_c_read_only_h3_h6_m5_m9(tmp_path: pathlib.Path) -> None:
     """Verifies Mode A/B/C read-only command safety, REST IAM, value-aware Org Policies, H3, and H6."""
-    fake_scion = create_fake_scion(tmp_path / "bin", version="v0.4.0-preview.5")
+    fake_scion = create_fake_scion(tmp_path / "bin", version="v0.4.0")
     recorded_cmds: list[list[str]] = []
 
     def fake_mode_a(cmd: list[str]) -> tuple[int, str, str]:
         recorded_cmds.append(cmd)
         if cmd[-1] == "version":
-            return 0, "scion v0.4.0-preview.5", ""
+            return 0, "scion v0.4.0", ""
         if "doctor" in cmd:
             return 0, json.dumps({"formatVersion": 2, "status": "pass"}), ""
         if "auth" in cmd and "list" in cmd:
@@ -231,7 +231,7 @@ def test_doctor_modes_a_b_c_read_only_h3_h6_m5_m9(tmp_path: pathlib.Path) -> Non
     def fake_mode_b(cmd: list[str]) -> tuple[int, str, str]:
         recorded_cmds.append(cmd)
         if cmd[-1] == "version":
-            return 0, "scion v0.4.0-preview.5", ""
+            return 0, "scion v0.4.0", ""
         if "doctor" in cmd:
             return 0, json.dumps({"formatVersion": 2, "status": "pass"}), ""
         if "auth" in cmd and "list" in cmd:
@@ -296,7 +296,7 @@ def test_doctor_modes_a_b_c_read_only_h3_h6_m5_m9(tmp_path: pathlib.Path) -> Non
 @pytest.mark.regression("ISSUE-6")
 def test_error_paths_cli_h1_m1_m8_m10_m11_m12_l2_l4_l6(tmp_path: pathlib.Path) -> None:
     """Locks H1, M1, M8, M10, M11, M12, and L1-L7 adversarial edge cases including CLI subprocess checks."""
-    fake_scion = create_fake_scion(tmp_path / "bin", version="v0.4.0-preview.5")
+    fake_scion = create_fake_scion(tmp_path / "bin", version="v0.4.0")
 
     # H1 & M1: missing inputs in explicit modes must fail, never pass silently.
     assert run_doctor(REPO_ROOT, mode="post-hub", landing_zone_path=tmp_path / "missing.json", scion_bin=str(fake_scion))["ok"] is False
@@ -376,12 +376,12 @@ def test_error_paths_cli_h1_m1_m8_m10_m11_m12_l2_l4_l6(tmp_path: pathlib.Path) -
 @pytest.mark.regression("Q01-F2")
 def test_doctor_cloud_mode_skips_localhost_and_downgrades_remote_docker_only_fail(tmp_path: pathlib.Path) -> None:
     """Locks Q01-F1 (skip localhost scion doctor in cloud modes without --hub) and Q01-F2 (thin workstation without local docker)."""
-    fake_scion = create_fake_scion(tmp_path / "bin", version="v0.4.0-preview.5")
+    fake_scion = create_fake_scion(tmp_path / "bin", version="v0.4.0")
     called_doctor: list[list[str]] = []
 
     def run_no_hub(cmd: list[str]) -> tuple[int, str, str]:
         if cmd[-1] == "version":
-            return 0, "scion v0.4.0-preview.5", ""
+            return 0, "scion v0.4.0", ""
         if "doctor" in cmd:
             called_doctor.append(cmd)
             return 1, json.dumps({"status": "fail"}), ""
@@ -417,7 +417,7 @@ def test_doctor_cloud_mode_skips_localhost_and_downgrades_remote_docker_only_fai
 
     def run_remote_hub(cmd: list[str]) -> tuple[int, str, str]:
         if cmd[-1] == "version":
-            return 0, "scion v0.4.0-preview.5", ""
+            return 0, "scion v0.4.0", ""
         if "doctor" in cmd:
             return 1, json.dumps(remote_docker_only), ""
         return 0, "", ""
@@ -434,7 +434,7 @@ def test_doctor_cloud_mode_skips_localhost_and_downgrades_remote_docker_only_fai
         mode="catalog",
         hub_url="http://127.0.0.1:18080",
         scion_bin=str(fake_scion),
-        run_fn=lambda cmd: (0, "scion v0.4.0-preview.5", "") if cmd[-1] == "version" else (1, json.dumps(broken_hub), ""),
+        run_fn=lambda cmd: (0, "scion v0.4.0", "") if cmd[-1] == "version" else (1, json.dumps(broken_hub), ""),
     )
     by_broken = {c["name"]: c for c in rep_broken["checks"]}
     assert by_broken["scion_native_doctor"]["status"] == "fail"
@@ -629,7 +629,7 @@ def test_dogfood_prereqs_prefix_delta_watcher_iap_proxy_and_l0_doctor_parity(tmp
 
     def fake_run(cmd: list[str]) -> tuple[int, str, str]:
         if pathlib.Path(cmd[0]).name == "scion":
-            return 0, "scion v0.4.0-preview.5\n", ""
+            return 0, "scion v0.4.0\n", ""
         if "auth" in cmd and "list" in cmd:
             return 0, "ops@example.com\n", ""
         if "services" in cmd and "list" in cmd:

@@ -166,7 +166,7 @@ def _install_stub_scion(bin_dir: pathlib.Path, log_file: pathlib.Path) -> None:
         f"""#!/usr/bin/env bash
 echo "$*" >> "{log_file}"
 if [[ "$1" == "version" ]]; then
-  echo "scion version v0.4.0-preview.5"
+  echo "scion version v0.4.0"
   exit 0
 fi
 if [[ "$*" == *"service-accounts list"* || "$*" == *"schedule list"* || "$*" == *"project skills list"* ]]; then

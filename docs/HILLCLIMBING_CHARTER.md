@@ -1,6 +1,6 @@
 # Factory Qualification Charter: Tiered Regression Pyramid (`L0`–`L3`) & Live E2E Matrix
 
-**Status:** Active (Ledger Schema v2 live since `Q-2026-12-03-01`, **6/6 `S1`–`S6` `FRESH`** through `Q-2026-12-08-07` on `scion v0.4.0` GA per [ADR-022](adr/ADR-022-tiered-qualification-matrix-and-shift-left-ci.md) and [ADR-026](adr/ADR-026-native-scion-token-budgets-and-estimated-finops.md))  
+**Status:** Active (Ledger Schema v2 per [ADR-022](adr/ADR-022-tiered-qualification-matrix-and-shift-left-ci.md) and [ADR-026](adr/ADR-026-native-scion-token-budgets-and-estimated-finops.md); see live freshness in [`docs/QUALIFICATION_STATUS.md`](QUALIFICATION_STATUS.md))  
 **Ledger:** [`docs/hillclimbing-runs.jsonl`](hillclimbing-runs.jsonl) (`schemas/qualification-run.schema.json` v2)  
 **Qualification Status Matrix:** [`docs/QUALIFICATION_STATUS.md`](QUALIFICATION_STATUS.md) (generated deterministically by `scripts/render-hillclimbing-report.py`)  
 **Legacy Archive:** Legacy `HC-01`–`HC-16` (`core_v1`) runs and gate snapshots remain archived in GitHub Releases (`v0.8.0`)  
@@ -71,19 +71,9 @@ With functional plumbing stabilized across `HC-01`–`HC-16` (`ADR-022` supersed
 
 ---
 
-## 7. Program Ledger (`Q-01`–`Q-07`)
+## 7. Program Ledger (Single Source of Truth)
 
-All 7 qualification campaigns (Schema v2) remain queryable in `docs/hillclimbing-runs.jsonl` and rendered in [`docs/QUALIFICATION_STATUS.md`](QUALIFICATION_STATUS.md):
-
-| Round Group | Release | Primary Scope Verified | End-of-Round Teardown |
-| :--- | :--- | :--- | :--- |
-| `Q-2026-12-03-01` | `cupim v0.8.0+q01` | Ledger v2 debut (`S2` ADK + `BM-ADK-01` Pass@1, `S3` GECX/CES, `S4` HA GKE `1.36.4` WI, `S6` 403/PT/`INV-18`), `6/6` `FRESH`, `Q01-F1`/`Q01-F2` fixed | `$0` residual |
-| `Q-2026-12-03-02` | `cupim v0.8.0+q02` | Issue #22 Work-Item Anchoring & Per-PR Cost Estimate (`S1` Generic + `BM-GENERIC-01` Pass@1 autonomous labeled pipeline, `S5` Delta Watcher `[work_item=issue-1]` + `INV-19` zero echo + live `usage`/`list --deleted` golden fixtures, `S6` baseline `403` + `10/10` PT + `/opt/*` RO + `INV-18` `0` denials), `6/6` `FRESH`, `Q02-F1`–`Q02-F4` fixed | `$0` residual |
-| `Q-2026-12-03-03` | `cupim v0.8.0+q03` | Historical BigQuery Analytical Plane spike (`ADR-024`, later deferred to roadmap in Wave 1A): `S6` + `INV-18` with `Q03-F1`..`Q03-F3` fixed (audit counts gRPC status code `7`) | `$0` residual |
-| `Q-2026-12-03-04` | `cupim v0.8.0+q04` | L0–L3 full matrix on 2 parallel topologies: `S1`–`S6` all re-qualified with the fixed `INV-18` audit, `BM-ADK-01` (Pass@1, 1.6 min) and `BM-GENERIC-01` (Pass@1, 14.6 min), `Q04-A-F1`..`F4` and `Q04-B-F1`..`F5` fixed | `$0` residual |
-| `Q-2026-12-04-05` | `cupim v0.8.0+q05` | Live `ADR-025` cross-vendor matrix (`S1`–`S6` 6/6 `FRESH`) on 2 topologies sharing a persistent Claude Inference project. `BM-GENERIC-01` (18.8 min) and `BM-ADK-01` (7.05 min) passed Pass@1 with Gemini authors and Claude Opus 5.5 reviewers. Zero hardcoded model IDs, `$0` Claude `doctor` probes, `INV-18` `0` denials, and `Q05-F1`..`Q05-F3` fixed | `$0` residual |
-| `Q-2026-12-04-06` | `cupim v0.8.0+q06` | Live `ADR-026` (`L2`) native Scion token budgets and estimated-only FinOps on `<q06-hub>` + `<shared-inf>` (`S1` + `S6`, `6/6` `FRESH`). Verified Stage 01 without Billing Budgets, Hub system seeding (`5 -> 13`), fail-closed `H1` + `If-Match` update + `M1` declarative clear, sibling isolation (`consumed=0`), empirical `/usage/budgets` metering (`consumed=43564 == summable_tokens`), `doctor --mode post-hub`, `INV-18` `0` denials, and `Q06-F1` (`claude-haiku-4-5` auxiliary pricing) fixed | `$0` residual |
-| `Q-2026-12-08-07` | `entrecôte v0.10.0` | Full `L3_release_matrix` on `Scion v0.4.0` GA (`S1`–`S6` **6/6 `FRESH`**) with `#41` simplified Split-SA (`7` max custom roles, `10`-perm delete-only `sandboxJanitor`, consolidated Scheduler SAs) and `#53` headless `--auth-mode iap-sa` (`signJwt` -> `/api/v1/auth/me` HTTP `200` `role=admin`, 100% headless Stage 03 + `M2.6` backup/rollback `7/7` templates, `doctor --mode post-hub --auth-mode iap-sa`). Verified cross-vendor `BM-GENERIC-01` Pass@1 (`gemini-4-neon-high` -> `claude-opus-5-5`, `7/7` mutants killed, `593,960` tokens metered, `WK-008` confirmed), `S2` ADK Cloud Run + Scheduled Janitor, `S3` CES `v1beta`, `S4` Shielded GKE `1.36.4` (`4/4` WI Attempt 1), `S5` Delta Watcher + in-container Kaizen, `S6` `16/16` GCP `403` + `2/2` container probes + `INV-18` `0` unexpected denials, and `Q07-F1`–`Q07-F7` fixed | `$0` residual |
+All Schema v2 qualification campaigns are recorded append-only in [`docs/hillclimbing-runs.jsonl`](hillclimbing-runs.jsonl) and rendered deterministically into [`docs/QUALIFICATION_STATUS.md`](QUALIFICATION_STATUS.md) by `scripts/render-hillclimbing-report.py` (enforced by CI via `--check`). Do not duplicate per-campaign summary rows or run counts in hand-written Markdown files.
 
 ---
 

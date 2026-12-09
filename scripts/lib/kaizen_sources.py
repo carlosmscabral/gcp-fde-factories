@@ -1,6 +1,6 @@
 """Scion Hub HTTP and CLI telemetry adapters for the 0-token Kaizen collector.
 
-Uses verified Scion v0.4.0-preview.4 (and preview.3 compatible) flags (--format json for list
+Uses verified Scion v0.4.0 CLI flags (--format json for list
 and artifact list, --all --json for decisions list), blocks insecure non-loopback HTTP and
 cross-host redirects, and re-exports repository/GitHub adapters from kaizen_repo_sources.
 """

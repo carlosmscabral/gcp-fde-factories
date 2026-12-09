@@ -13,7 +13,7 @@ flowchart LR
     subgraph S1["Stage 01: 01-landing-zone (Platform / SecOps)"]
         NET["Custom VPC + Cloud NAT<br/>or Shared VPC"]
         AR["Artifact Registry<br/>(factory-images)"]
-        IAM["6-12 Service Accounts<br/>+ 7 Explicit Custom Roles<br/>+ Optional GitHub WIF"]
+        IAM["6-12 Service Accounts<br/>+ 8 Explicit Custom Roles<br/>+ Optional GitHub WIF"]
         STGB["Sandbox Staging Bucket<br/>(Optional CMEK, 7d TTL)"]
     end
 
@@ -45,10 +45,10 @@ Stage 03 distinguishes clearly between two container classes so CI stays fast an
 | Image Class | Base Image (`--base-image` / flags) | Contains | Used By |
 | :--- | :--- | :--- | :--- |
 | **Lean CI Runtime (`<pack>-runtime`)** | `python:3.12-slim-bookworm` (default) | `/opt/gcp-fde/`, pack SDK (`cxas` or `google-adk` + `agents-cli`), schemas | GitHub Actions Verdict Gate (`docker run`), offline Level 1 checks |
-| **Scion Antigravity Harness (`<pack>-antigravity-runtime`)** | Upstream `scion-antigravity` digest from `compat.yaml` (`--antigravity-base-image`) | `sciontool`, `git >= 2.48`, Antigravity CLI + `/opt/gcp-fde/` + pack SDK | Scion Hub agents spawned with `<prefix>-antigravity-vertex` |
-| **Scion Claude Harness (`<pack>-claude-runtime`)** | Upstream `scion-claude` digest from `compat.yaml` (`--claude-base-image`) | `sciontool`, `git >= 2.48`, Claude Code CLI + `/opt/gcp-fde/` + pack SDK | Scion Hub agents spawned with `<prefix>-claude-vertex` (when `claude_model_garden_enabled: true`) |
+| **Scion Antigravity Harness (`<pack>-antigravity-runtime`)** | Auto-resolved from `compat.yaml` `scion.harness_base_images.antigravity` (`@sha256:`) | `sciontool`, `git >= 2.48`, Antigravity CLI + `/opt/gcp-fde/` + pack SDK | Scion Hub agents spawned with `<prefix>-antigravity-vertex` |
+| **Scion Claude Harness (`<pack>-claude-runtime`)** | Auto-resolved from `compat.yaml` via `--with-claude` (`@sha256:`) | `sciontool`, `git >= 2.48`, Claude Code CLI + `/opt/gcp-fde/` + pack SDK | Scion Hub agents spawned with `<prefix>-claude-vertex` (when `claude_model_garden_enabled: true`) |
 
-> **Fail-Closed Guard:** `bootstrap-hub-project.sh apply` rejects any harness-config whose `image:` still contains `REPLACE_` or an all-zero `@sha256:0000...` placeholder. Either pass `--antigravity-base-image` / `--claude-base-image` to `stage-release-kit.sh --mode rebuild` (which stamps the pushed `@sha256:` digests automatically) or pass explicit `--harness-image-antigravity` / `--harness-image-claude` refs to `bootstrap-hub-project.sh apply`.
+> **Fail-Closed Guard:** `bootstrap-hub-project.sh apply` rejects any harness-config whose `image:` still contains `REPLACE_` or an all-zero `@sha256:0000...` placeholder. Run `stage-release-kit.sh --mode rebuild` (which auto-reads the `@sha256:` digests from `compat.yaml` and stamps pushed digests into the kit; pass `--with-claude` for Claude harnesses) or pass explicit `--harness-image-antigravity` / `--harness-image-claude` refs to `bootstrap-hub-project.sh apply`.
 
 ---
 
@@ -81,31 +81,12 @@ To expose the Scion Hub Web UI over HTTPS without opening SSH tunnels or adding 
 
 ## 4. Stage 03 Canonical Execution Sequence
 
-```bash
-# 1. Rebuild CI + Scion harness images inside customer Hub project and stamp digests into the kit
-# Use the pinned @sha256 digests from compat.yaml (upstream v0.4.0 GA maps to commit 8333e761 on GHCR, not :v0.4.0)
-/tmp/adk-kit/bootstrap/stage-release-kit.sh \
-  --mode rebuild \
-  --kit /tmp/adk-kit \
-  --landing-zone /tmp/landing-zone-outputs.json \
-  --antigravity-base-image ghcr.io/homebrew-scion/scion-antigravity@sha256:614d496fa9b409bbcddc4bbdefdfcc258390c416fb1af8c0adbb8814a9d5cc4f
+For the complete copy-paste command runbook from Stage 01 through teardown (using the default IAP SSH tunnel + `SCION_HUB_TOKEN` human Day-1 path, plus `stage-release-kit.sh --mode rebuild` auto-reading pinned `@sha256:` digests from `compat.yaml`), follow **[docs/HANDS_ON_WALKTHROUGH.md](../docs/HANDS_ON_WALKTHROUGH.md)** (Steps D–F). For headless Cloud Run IAP (`--auth-mode iap-sa`) and `1 Hub → N Factories` Phase A/Phase B separation rules, see **[docs/PLATFORM_HUB_SETUP.md](../docs/PLATFORM_HUB_SETUP.md)**.
 
-# 2a. Phase A (1x per Hub): lock Hub-global governance, Decisions/Artifacts, lifecycle, and telemetry
-# Pass --stage02-outputs <stage02-outputs.json> so Stage 03 inherits gcp_iam_deny_unknown_policy from Stage 02 (B-1)
-# Behind Cloud Run IAP (enable_iap_proxy = true), replace --hub with https://<iap-proxy>.run.app and add --auth-mode iap-sa (zero browser login, zero SSH tunnel)
-/tmp/adk-kit/bootstrap/bootstrap-hub-project.sh platform-init \
-  --kit /tmp/adk-kit --hub http://127.0.0.1:8080 \
-  --landing-zone /tmp/landing-zone-outputs.json \
-  --stage02-outputs /tmp/stage02-outputs.json
-
-# 2b. Phase B (Nx per factory): reconcile per-repo skills, templates, SAs, Coordinator (--never-suspend), and default daily-kaizen
-/tmp/adk-kit/bootstrap/bootstrap-hub-project.sh preflight --kit /tmp/adk-kit --hub http://127.0.0.1:8080
-/tmp/adk-kit/bootstrap/bootstrap-hub-project.sh plan      --kit /tmp/adk-kit --hub http://127.0.0.1:8080
-/tmp/adk-kit/bootstrap/bootstrap-hub-project.sh apply     --kit /tmp/adk-kit --hub http://127.0.0.1:8080 \
-  --landing-zone /tmp/landing-zone-outputs.json \
-  --repo /path/to/customer-repo
-  # Optional for monorepos with multiple factories: --config .factory/<prefix>/factory.yaml
-```
+Summary order:
+1. **Stage images (`stage-release-kit.sh --mode rebuild`):** builds `<pack>-runtime` and `<pack>-antigravity-runtime` (plus `--with-claude` when needed) from `compat.yaml` `@sha256:` digests and stamps pushed digests into the Release Kit.
+2. **Phase A (`bootstrap-hub-project.sh platform-init`, 1× per Hub):** locks Hub-global governance, `gcp_iam_deny_unknown_policy` from `--stage02-outputs`, lifecycle, Tokenomics, and telemetry.
+3. **Phase B (`preflight` → `plan` → `apply`, N× per factory):** reconciles per-repo skills, templates, SAs, token budgets, Coordinator (`--never-suspend`), and default `daily-kaizen`.
 
 ### Production HA GKE (Upstream Scion)
 

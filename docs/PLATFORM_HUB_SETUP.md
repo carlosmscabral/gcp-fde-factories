@@ -20,21 +20,12 @@ NOTE: One Scion Hub safely hosts multiple factories across distinct repositories
    - Set `enable_delta_watcher = true` if you want zero-token GitHub Issue polling behind IAP (**Lite Single-VM runtime only**, singleton limit: at most 1 intake-enabled factory per Stage 02 Hub deployment).
    - Set `enable_scheduled_janitor = true` to run the out-of-band hourly Sandbox Janitor Cloud Run v2 Job (`ADR-005`).
 3. Apply Stage 02 Terraform (`deploy/02-factory-runtime/lite-vm`, or the upstream Scion GKE Helm/Terraform stack in `deploy/README.md`) to boot Scion Hub `v0.4.0`, and save `terraform output -json > stage02-outputs.json`.
-   - Optional HTTPS Web UI behind IAP (`enable_iap_proxy = true`): deploys the upstream `GoogleCloudPlatform/scion` `extras/cloudrun-iap-proxy` image on Cloud Run v2 with native `iap_enabled = true` (zero `allUsers`), Direct VPC Egress to the private Hub VM, explicit `iap_proxy_members`, zero-project-role `hub_admin_sa_email` (`<prefix>-hub-admin@`) bound strictly to `roles/iap.httpsResourceAccessor` + Hub `admin_emails`, and `server.auth` IAP JWT verification. Generate starter variables via `fde-factory prereqs --enable-iap-proxy`.
+   - Optional HTTPS Web UI behind IAP (`enable_iap_proxy = true`): builds the upstream `GoogleCloudPlatform/scion` `extras/cloudrun-iap-proxy` image (pinned to `compat.yaml` `scion.tested`) into your Hub Artifact Registry (`iap_proxy_image`), deploys Cloud Run v2 with native `iap_enabled = true` (zero `allUsers`), Direct VPC Egress to the private Hub VM, explicit `iap_proxy_members`, zero-project-role `hub_admin_sa_email` (`<prefix>-hub-admin@`, bounded by `hubAdminJwtSigner` `iam.serviceAccounts.signJwt`) bound strictly to `roles/iap.httpsResourceAccessor` + Hub `admin_emails`, and `server.auth` IAP JWT verification. Generate starter variables via `fde-factory prereqs --enable-iap-proxy`.
    - **Day-2 IAP upgrades or `enable_iap_proxy: true -> false` toggles on an existing VM (`B-11`, `ADV-M2`):** `cloud-init.tftpl` writes `/home/scion/.scion/settings.yaml` (including layer-1 read-only `server.auth.mode` and IAP audience) only on first boot. Changing `enable_iap_proxy` triggers VM replacement (`replace_triggered_by = [terraform_data.iap_mode]`) so `cloud-init` writes the new auth posture cleanly. **Before applying a Day-2 `enable_iap_proxy` toggle**, back up Hub state (`bootstrap-hub-project.sh backup` or verify `enable_disk_snapshots = true`), apply Stage 02, then re-run Stage 03 `platform-init` and `apply`. Verify effective admin role via `fde-factory doctor --mode post-hub --hub https://<iap-proxy>.run.app --auth-mode iap-sa`.
 4. Configure Hub-global Git authentication once in the Hub Admin UI (`/admin/server-config -> GitHub App`).
    - Recommended (enterprise): Scion GitHub App mints short-lived 1-hour repository-scoped tokens with zero PAT rotation.
    - Fallback (PAT or non-GitHub HTTPS host such as GitLab/ADO): store a project-scoped `GITHUB_TOKEN` secret with `injectionMode=always`.
-5. Lock Hub-wide governance, lifecycle, Tokenomics, and telemetry defaults **once** using Phase A `platform-init`:
-   ```bash
-   <kit>/bootstrap/bootstrap-hub-project.sh platform-init \
-     --kit <kit> \
-     --hub <HUB_URL> \
-     --landing-zone <lz-outputs.json> \
-     --stage02-outputs <stage02-outputs.json>
-   # Behind Cloud Run IAP (enable_iap_proxy = true), run headless with zero SSH tunnel or browser login:
-   #   --hub https://<iap-proxy>.run.app --auth-mode iap-sa
-   ```
+5. Lock Hub-wide governance, lifecycle, Tokenomics, and telemetry defaults **once** using Phase A `platform-init` (see exact commands in [HANDS_ON_WALKTHROUGH.md §Etapa F](HANDS_ON_WALKTHROUGH.md#etapa-f--reconciliar-o-scion-hub-no-stage-03-bootstrap-hub-projectsh); for headless Cloud Run IAP, pass `--hub https://<iap-proxy>.run.app --auth-mode iap-sa --stage02-outputs <stage02-outputs.json>`).
    - Sets `gcp_iam_check_mode=enforce`, `default_gcp_identity_mode=block`, Hub-global limits, `server.hub.soft_delete_retention=168h` (retaining deleted worker `work_item`/`work_phase` labels for `ADR-026` per-PR cost estimation), `lifecycle.idle_suspend`, `lifecycle.never_suspend`, Decisions/Artifacts experiments, `tokenomics.usage_ledger`, `tokenomics.token_budgets`, `agent_policy.limit_ceilings`, `hub.admin_managed_brokers`, and GCP telemetry once.
    - Set `ENFORCE_ADMIN_MANAGED_BROKERS=true` on dedicated Hubs to block unmanaged developer laptops from registering as brokers.
    - Subsequent factories attaching with `existing_hub: true` never overwrite these Hub-global settings.
@@ -70,17 +61,7 @@ NOTE: One Scion Hub safely hosts multiple factories across distinct repositories
      --repo /path/to/repo \
      [--config .factory/<prefix>/factory.yaml]
    ```
-5. Merge the onboarding PR into `origin/<base_branch>`.
-6. Link the repository to the Hub (`scion hub link`) and reconcile Stage 03:
-   ```bash
-   <kit>/bootstrap/bootstrap-hub-project.sh apply \
-     --kit <kit> \
-     --hub <HUB_URL> \
-     --landing-zone <lz-outputs.json> \
-     --repo /path/to/repo \
-     [--stage02-outputs <stage02-outputs.json> --auth-mode iap-sa] \
-     [--config .factory/<prefix>/factory.yaml]
-   ```
+6. Merge the onboarding PR into `origin/<base_branch>`, then link the repository to the Hub and reconcile Stage 03 `apply` following [HANDS_ON_WALKTHROUGH.md §Etapa F](HANDS_ON_WALKTHROUGH.md#etapa-f--reconciliar-o-scion-hub-no-stage-03-bootstrap-hub-projectsh) (default Day-1 human path uses the IAP SSH tunnel + `SCION_HUB_TOKEN`; headless Cloud Run IAP adds `--hub https://<iap-proxy>.run.app --auth-mode iap-sa --stage02-outputs <stage02-outputs.json>`).
    - When `--auth-mode iap-sa` is passed against an `https://` Cloud Run IAP Hub URL, Stage 03 resolves `hub_admin_sa_email` from `--hub-admin-sa`, `--stage02-outputs`, or `--landing-zone`, mints short-lived `signJwt` tokens (`aud: https://<host>/*`), routes `scion` CLI calls via an ephemeral `127.0.0.1:0` loopback forwarder (`Proxy-Authorization: Bearer <jwt>`), writes the canonical `https://` Hub URL to `.scion/settings.yaml`, and reconciles token budgets over direct HTTPS without requiring `SCION_HUB_TOKEN` or SSH tunnels.
    - Stage 03 reconciles per-project `limits.token_budgets` (system-seeded `llm_tokens_per_project_day`, `llm_tokens_per_project_month`, and `usageUnmeasuredPolicy`) onto the target project UUID on both dedicated and shared Hubs (`ADR-026`, `INV-25`), reading back `/api/v1/projects/{id}/usage/budgets`. Reconciling active caps fails closed unless `SCION_HUB_TOKEN` carries `quota:read`, `quota:create`, `quota:update`, and `project:update` scopes or `--auth-mode iap-sa` authenticates as Hub admin (or the operator passes `--allow-missing-project-limits` when Platform Hub Admins manage budgets centrally). Removing or nulling `limits.token_budgets` declaratively clears previously enforced caps back to `0` when Hub API auth is active.
    - Stage 03 resolves `--project` by either exact slug or Hub project UUID, writes `hub.linked: true` in Dockerless `.scion/settings.yaml`, normalizes SSH/HTTPS `gitRemote` identities on Day-2 links, syncs all templates explicitly with `--scope project`, binds `delta-watcher-messenger` RBAC strictly when `intake.enabled: true` (revoking stale bindings on opt-out), publishes `overlay_skills` at `--scope project` (attaching role-scoped `overlay_skills[*].roles` entries only to matching `--scope project` templates without mutating the Release Kit), lints `.factory/[<prefix>/]Dockerfile.customer` and chained `Dockerfile.customer-tester` (`toolchain.tester_verify_binaries`, including Debian 13 Trixie Playwright `>= 1.55`), archives only committed files from `origin/<base_branch>`, builds via the isolated Sandbox Cloud Build SA (`sandbox_builder` -> `sandbox_images` AR when `enable_sandbox_project = true`), verifies every binary as non-root `scion` inside `docker build --network=none`, and pins the resulting `@sha256` digest into a factory-isolated harness-config.

@@ -10,6 +10,8 @@ GCLOUD_CONFIG=""
 BASE_IMAGE="python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64"
 ANTIGRAVITY_BASE_IMAGE=""
 CLAUDE_BASE_IMAGE=""
+WITH_CLAUDE="false"
+CI_ONLY="false"
 CORE_VERSION=""
 DRY_RUN="false"
 
@@ -18,7 +20,7 @@ usage() {
 Usage: stage-release-kit.sh --kit <release-kit-dir> --landing-zone <landing-zone-outputs.json> \
   [--mode rebuild|mirror] [--base-image <ci-base-ref>] \
   [--antigravity-base-image <scion-antigravity-base>] [--claude-base-image <scion-claude-base>] \
-  [--core-version <semver>] [--gcloud-config <name>] [--dry-run]
+  [--with-claude] [--ci-only] [--core-version <semver>] [--gcloud-config <name>] [--dry-run]
 EOF
   exit 2
 }
@@ -31,6 +33,8 @@ while [[ $# -gt 0 ]]; do
     --base-image) BASE_IMAGE="$2"; shift 2 ;;
     --antigravity-base-image) ANTIGRAVITY_BASE_IMAGE="$2"; shift 2 ;;
     --claude-base-image) CLAUDE_BASE_IMAGE="$2"; shift 2 ;;
+    --with-claude) WITH_CLAUDE="true"; shift 1 ;;
+    --ci-only) CI_ONLY="true"; shift 1 ;;
     --core-version) CORE_VERSION="$2"; shift 2 ;;
     --gcloud-config) GCLOUD_CONFIG="$2"; shift 2 ;;
     --dry-run) DRY_RUN="true"; shift 1 ;;
@@ -51,7 +55,7 @@ PACK_NAME="$(jq -re '.pack' "$KIT_DIR/manifest.json")"
 PACK_PREFIX="$(jq -re '.pack_prefix // .pack' "$KIT_DIR/manifest.json")"
 PACK_VERSION="$(jq -re '.pack_version' "$KIT_DIR/manifest.json")"
 if [[ -z "$CORE_VERSION" ]]; then
-  CORE_VERSION="$(jq -r '.core_version // "0.9.0"' "$KIT_DIR/manifest.json")"
+  CORE_VERSION="$(jq -re '.core_version' "$KIT_DIR/manifest.json")"
 fi
 PACK_DOCKERFILE="packs/${PACK_NAME}/Dockerfile"
 if [[ ! -f "$KIT_DIR/$PACK_DOCKERFILE" ]]; then
@@ -76,14 +80,39 @@ resolve_trusted_yaml_python() {
   # Resolves one trusted Python interpreter with PyYAML lazily without mutating PATH or trusting CWD (F6, H3, P2-L3).
   [[ -n "$PYTHON_BIN" ]] && return 0
   local _py_cand
-  for _py_cand in "$(command -v python3 2>/dev/null || true)" "${FACTORY_REPO_ROOT}/.venv/bin/python3" "/opt/gcp-fde/.venv/bin/python3"; do
+  local -a _cands=()
+  if [[ -n "${FDE_PYTHON:-}" && "${FDE_PYTHON}" == /* ]]; then
+    _cands+=("${FDE_PYTHON}")
+  fi
+  _cands+=(
+    "$(command -v python3 2>/dev/null || true)"
+    "${FACTORY_REPO_ROOT}/.venv/bin/python3"
+    "/opt/gcp-fde/.venv/bin/python3"
+  )
+  for _py_cand in "${_cands[@]}"; do
     if [[ -n "$_py_cand" && -x "$_py_cand" ]] && "$_py_cand" -c "import yaml" >/dev/null 2>&1; then
       PYTHON_BIN="$_py_cand"
       return 0
     fi
   done
-  echo "ERROR: No trusted python3 interpreter with PyYAML found (checked PATH, ${FACTORY_REPO_ROOT}/.venv, and /opt/gcp-fde/.venv)." >&2
+  echo "ERROR: No trusted python3 interpreter with PyYAML found (checked FDE_PYTHON, PATH, ${FACTORY_REPO_ROOT}/.venv, and /opt/gcp-fde/.venv)." >&2
   return 1
+}
+
+resolve_kit_compat_base_image() {
+  # Reads pinned upstream GHCR harness base image digests from $KIT_DIR/compat.yaml (Q07-F2, INV-24).
+  local key="$1"
+  local compat_file="$KIT_DIR/compat.yaml"
+  [[ -f "$compat_file" ]] || return 0
+  resolve_trusted_yaml_python
+  "$PYTHON_BIN" - "$compat_file" "$key" <<'PY'
+import pathlib, sys, yaml
+data = yaml.safe_load(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")) or {}
+imgs = ((data.get("scion") or {}).get("harness_base_images") or {})
+val = str(imgs.get(sys.argv[2]) or "").strip()
+if val:
+    print(val)
+PY
 }
 
 stamp_manifest_and_harness() {
@@ -233,17 +262,29 @@ case "$MODE" in
     ;;
   rebuild)
     echo "=== Staging Release Kit (${PACK_NAME}@${PACK_VERSION}) via internal Cloud Build rebuild -> $AR_URL ==="
+    if [[ "$CI_ONLY" != "true" ]]; then
+      if [[ -z "$ANTIGRAVITY_BASE_IMAGE" ]]; then
+        ANTIGRAVITY_BASE_IMAGE="$(resolve_kit_compat_base_image antigravity)"
+      fi
+      if [[ "$WITH_CLAUDE" == "true" && -z "$CLAUDE_BASE_IMAGE" ]]; then
+        CLAUDE_BASE_IMAGE="$(resolve_kit_compat_base_image claude)"
+        if [[ -z "$CLAUDE_BASE_IMAGE" ]]; then
+          echo "ERROR: --with-claude requested, but $KIT_DIR/compat.yaml lacks scion.harness_base_images.claude." >&2
+          exit 1
+        fi
+      fi
+    fi
     # 1. Always build the lean CI/verification runtime image (<pack>-runtime, non-root scion).
     submit_and_stamp "$BASE_IMAGE" "core-gcp-fde-base" "${PACK_NAME}-runtime" "" "scion"
     # 2. Build Scion agent harness images (USER root preserved so sciontool init PID 1 drops privileges cleanly).
-    if [[ -n "$ANTIGRAVITY_BASE_IMAGE" ]]; then
+    if [[ "$CI_ONLY" != "true" && -n "$ANTIGRAVITY_BASE_IMAGE" ]]; then
       submit_and_stamp "$ANTIGRAVITY_BASE_IMAGE" "core-gcp-fde-antigravity-base" "${PACK_NAME}-antigravity-runtime" "antigravity-vertex" "root"
     fi
-    if [[ -n "$CLAUDE_BASE_IMAGE" ]]; then
+    if [[ "$CI_ONLY" != "true" && -n "$CLAUDE_BASE_IMAGE" ]]; then
       submit_and_stamp "$CLAUDE_BASE_IMAGE" "core-gcp-fde-claude-base" "${PACK_NAME}-claude-runtime" "claude-vertex" "root"
     fi
-    if [[ -z "$ANTIGRAVITY_BASE_IMAGE" && -z "$CLAUDE_BASE_IMAGE" ]]; then
-      echo "NOTE: Built lean CI runtime image (${PACK_NAME}-runtime) only. Pass --antigravity-base-image / --claude-base-image here, OR pass --harness-image-antigravity / --harness-image-claude to bootstrap-hub-project.sh apply."
+    if [[ "$CI_ONLY" == "true" || ( -z "$ANTIGRAVITY_BASE_IMAGE" && -z "$CLAUDE_BASE_IMAGE" ) ]]; then
+      echo "NOTE: Built lean CI runtime image (${PACK_NAME}-runtime) only. Omit --ci-only (or pass --antigravity-base-image / --with-claude) to stage Scion harness images."
     fi
     ;;
   *)

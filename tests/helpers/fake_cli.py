@@ -20,10 +20,10 @@ def write_executable(path: pathlib.Path, script: str) -> pathlib.Path:
 def create_fake_scion(
     bin_dir: pathlib.Path,
     *,
-    version: str = "v0.4.0-preview.5",
+    version: str = "v0.4.0",
     experiments_json: str = '[{"name": "lifecycle.never_suspend", "enabled": true}]',
     usage_json: str = '{"totals": {"input_tokens": 1200, "output_tokens": 300, "api_calls": 4}}',
-    doctor_json: str = '{"formatVersion": 2, "status": "pass", "hub": {"version": "v0.4.0-preview.5"}}',
+    doctor_json: str = '{"formatVersion": 2, "status": "pass", "hub": {"version": "v0.4.0"}}',
     log_file: pathlib.Path | None = None,
 ) -> pathlib.Path:
     """Creates a contract-compliant fake `scion` binary in bin_dir for offline subprocess tests."""
