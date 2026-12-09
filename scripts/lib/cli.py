@@ -64,6 +64,11 @@ def _handle_prereqs(repo_root: pathlib.Path, args: argparse.Namespace) -> int:
             if not args.live_probe_json.is_file():
                 raise ValueError(f"Live probe JSON not found: {args.live_probe_json}")
             live_probe = load_json(args.live_probe_json)
+        landing_zone: dict[str, Any] | None = None
+        if args.landing_zone is not None:
+            if not args.landing_zone.is_file():
+                raise ValueError(f"Landing Zone JSON not found: {args.landing_zone}")
+            landing_zone = load_json(args.landing_zone)
         github_repo = args.github_repo
         if not github_repo and args.repo and args.repo.is_dir():
             github_repo = parse_github_slug(read_git_origin_url(args.repo.resolve()))
@@ -85,6 +90,7 @@ def _handle_prereqs(repo_root: pathlib.Path, args: argparse.Namespace) -> int:
             enable_iap_proxy=args.enable_iap_proxy,
             github_repo=github_repo,
             live_probe=live_probe,
+            landing_zone=landing_zone,
         )
     except (OSError, ValueError, json.JSONDecodeError, yaml.YAMLError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
@@ -143,10 +149,11 @@ def _build_parser() -> argparse.ArgumentParser:
     p_pre.add_argument("--hub-project", default="")
     p_pre.add_argument("--inference-project", default="")
     p_pre.add_argument("--sandbox-project", default="")
-    p_pre.add_argument("--region", default="us-central1")
+    p_pre.add_argument("--region", default="")
     p_pre.add_argument("--zone", default="")
     p_pre.add_argument("--name-prefix", default="")
     p_pre.add_argument("--github-repo", default="")
+    p_pre.add_argument("--landing-zone", type=pathlib.Path, default=None)
     p_pre.add_argument("--shared-vpc", action="store_true")
     p_pre.add_argument("--enable-delta-watcher", action=argparse.BooleanOptionalAction, default=None)
     p_pre.add_argument("--enable-scheduled-janitor", action=argparse.BooleanOptionalAction, default=None)

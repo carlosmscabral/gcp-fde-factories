@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import pathlib
+import re
 import shutil
 from typing import Any
 
@@ -233,6 +234,18 @@ def _copy_build_and_deploy_assets(
         stage_src = repo_root / "deploy" / stage
         if stage_src.is_dir():
             shutil.copytree(stage_src, out_dir / "deploy" / stage, ignore=ignore_cache)
+
+    # Materialize Stage 02 pinned Scion variables from compat.yaml so lite-vm needs no hardcoded TF defaults (2D-2).
+    lite_vm_dir = out_dir / "deploy" / "02-factory-runtime" / "lite-vm"
+    if lite_vm_dir.is_dir():
+        scion_cfg = compat_cfg.get("scion") or {}
+        url_match = re.search(r"/releases/download/([^/]+)/", str(scion_cfg.get("binary_url") or ""))
+        scion_tag = url_match.group(1) if url_match else str((scion_cfg.get("tested") or [""])[0])
+        scion_sha = str(scion_cfg.get("binary_sha256") or "").strip().lower()
+        (lite_vm_dir / "scion.auto.tfvars.json").write_text(
+            json.dumps({"scion_version": scion_tag, "scion_binary_sha256": scion_sha}, indent=2) + "\n",
+            encoding="utf-8",
+        )
 
     (out_dir / "compat.yaml").write_text(yaml.safe_dump(compat_cfg, sort_keys=False, width=120), encoding="utf-8")
     shutil.copy2(repo_root / "skills.lock", out_dir / "skills.lock")

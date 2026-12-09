@@ -23,8 +23,6 @@ from scripts.lib.upstream_fetch import COMPONENT_REPOS, fetch_live_snapshot, is_
 
 BRT_TZ = dt.timezone(dt.timedelta(hours=-3))
 SCION_URL_TAG_RE = re.compile(r"/releases/download/([^/]+)/")
-TF_SCION_VER_RE = re.compile(r'(variable\s+"scion_version"\s*\{[^}]*?default\s*=\s*")([^"]+)(")', re.DOTALL)
-TF_SCION_SHA_RE = re.compile(r'(variable\s+"scion_binary_sha256"\s*\{[^}]*?default\s*=\s*")([^"]+)(")', re.DOTALL)
 VENDOR_ROOTS: dict[str, pathlib.Path] = {
     "scion-frontiers/agent-team": pathlib.Path("vendor/agent-team"),
     "google/agents-cli": pathlib.Path("vendor/agents-cli"),
@@ -300,16 +298,7 @@ def _stage_writes(repo_root: pathlib.Path, snapshot: dict[str, Any], changed: se
         writes.append((compat_path, patched_compat.encode("utf-8"), "compat.yaml"))
 
     if "scion" in changed:
-        sc = snapshot["scion"]
-        tag, sha = str(sc["tag"]), str(sc["binary_sha256"]).lower()
-        tf_path = repo_root / "deploy/02-factory-runtime/lite-vm/variables.tf"
-        if tf_path.is_file():
-            tf_raw = tf_path.read_text(encoding="utf-8")
-            tf_raw, c1 = TF_SCION_VER_RE.subn(lambda m: f"{m.group(1)}{tag}{m.group(3)}", tf_raw, count=1)
-            tf_raw, c2 = TF_SCION_SHA_RE.subn(lambda m: f"{m.group(1)}{sha}{m.group(3)}", tf_raw, count=1)
-            if c1 != 1 or c2 != 1:
-                raise ValueError("Could not locate scion_version or scion_binary_sha256 defaults in lite-vm/variables.tf.")
-            writes.append((tf_path, tf_raw.encode("utf-8"), "deploy/02-factory-runtime/lite-vm/variables.tf"))
+        tag = str(snapshot["scion"]["tag"])
         contract_path = repo_root / "canaries/scion/cli_contract.json"
         if contract_path.is_file():
             contract = json.loads(contract_path.read_text(encoding="utf-8"))

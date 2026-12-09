@@ -11,7 +11,7 @@ import tempfile
 import pytest
 
 from scripts.lib.sanitizer import scan_text_for_leaks
-from scripts.lib.tf_prereqs_parser import parse_terraform_catalog
+from scripts.lib.prereqs_generator import load_prereqs_catalog
 from tests.helpers.paths import REPO_ROOT
 
 ARCH_HTML = REPO_ROOT / "docs" / "gcp-factory-architectures.html"
@@ -145,10 +145,10 @@ def test_architecture_html_structure_geometry_origins_and_didactic_fields() -> N
 def test_architecture_html_dynamic_iac_parity_accessibility_and_offline_hygiene() -> None:
     """Cross-checks HTML claims against parsed Terraform catalog, ARIA contracts, and clean-room rules."""
     html = ARCH_HTML.read_text(encoding="utf-8")
-    cat = parse_terraform_catalog(REPO_ROOT)
+    cat = load_prereqs_catalog(REPO_ROOT)
 
-    # Dynamic Terraform parity checks derived directly from deploy/01-landing-zone and Stage 02.
-    subnet_default = str(cat["stage01_variables"]["subnet_cidr"]["default"]).strip('"')
+    # Dynamic Terraform parity checks backed by deploy/01-landing-zone/prereqs.yaml (verified by terraform test).
+    subnet_default = str(cat["defaults"]["subnet_cidr"]).strip('"')
     assert subnet_default in html, f"Expected Stage 01 subnet_cidr {subnet_default} in architecture HTML"
     assert f"{len(cat['custom_roles'])} explicit" in html, "Custom role count must match Stage 01 Terraform"
     deploy_readme = (REPO_ROOT / "deploy" / "README.md").read_text(encoding="utf-8")

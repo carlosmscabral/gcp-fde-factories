@@ -1,0 +1,136 @@
+# Behavioral Terraform contract tests for Stage 02 (lite-vm) via mock_provider.
+# Verifies real rendered cloud-init, IAP proxy hardening, zero public IP, Shielded Boot,
+# Day-2 IAP mode VM replacement trigger (B-11), Scheduled Janitor Job, and input validation.
+
+mock_provider "google-beta" {}
+mock_provider "google" {
+  mock_data "google_project" {
+    defaults = {
+      number = "123456789"
+    }
+  }
+}
+
+variables {
+  hub_project_id        = "hub-proj-a"
+  subnet_self_link      = "https://www.googleapis.com/compute/v1/projects/hub-proj-a/regions/us-central1/subnetworks/scion"
+  hub_sa_email          = "fac-hub@hub-proj-a.iam.gserviceaccount.com"
+  artifact_registry_url = "us-central1-docker.pkg.dev/hub-proj-a/fac-images"
+  region                = "us-central1"
+  zone                  = "us-central1-a"
+  scion_version         = "v0.4.0"
+  scion_binary_sha256   = "1ab0b3aa9de8d70ad3c4e145344b1b4b8f1ad41cea49e30450a7f540a3901c31"
+}
+
+run "vm_defaults_are_private_shielded_and_iap_off" {
+  command = plan
+  variables {
+    enable_iap_proxy   = false
+    hub_admin_sa_email = "fac-hub-admin@hub-proj-a.iam.gserviceaccount.com"
+  }
+
+  assert {
+    condition     = length(google_compute_instance.scion_hub_vm.network_interface[0].access_config) == 0
+    error_message = "Hub VM must never allocate a public external IP."
+  }
+  assert {
+    condition     = google_compute_instance.scion_hub_vm.shielded_instance_config[0].enable_secure_boot && google_compute_instance.scion_hub_vm.metadata["enable-oslogin"] == "TRUE"
+    error_message = "Hub VM must enforce Shielded Secure Boot and OS Login."
+  }
+  assert {
+    condition     = !strcontains(google_compute_instance.scion_hub_vm.metadata["user-data"], "fac-hub-admin@")
+    error_message = "hub_admin SA must not enter admin_emails when IAP proxy is disabled."
+  }
+  assert {
+    condition     = !strcontains(google_compute_instance.scion_hub_vm.metadata["user-data"], "mode: \"proxy\"")
+    error_message = "auth.mode proxy must stay absent when IAP proxy is disabled."
+  }
+  assert {
+    condition     = length(google_cloud_run_v2_service.iap_proxy) == 0 && terraform_data.iap_mode.input == false
+    error_message = "IAP proxy must stay absent and iap_mode trigger must record false."
+  }
+}
+
+run "iap_enabled_wires_relative_subnet_admin_audience_and_b11_trigger" {
+  command = plan
+  variables {
+    enable_iap_proxy   = true
+    iap_proxy_image    = "us-central1-docker.pkg.dev/hub-proj-a/fac-images/proxy@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+    iap_proxy_sa_email = "fac-iap@hub-proj-a.iam.gserviceaccount.com"
+    iap_proxy_members  = ["group:ops@example.com"]
+    hub_admin_sa_email = "fac-hub-admin@hub-proj-a.iam.gserviceaccount.com"
+  }
+
+  assert {
+    condition     = google_cloud_run_v2_service.iap_proxy[0].template[0].vpc_access[0].network_interfaces[0].subnetwork == "projects/hub-proj-a/regions/us-central1/subnetworks/scion"
+    error_message = "HC13-F3: Cloud Run v2 requires the relative subnetwork path."
+  }
+  assert {
+    condition     = strcontains(google_compute_instance.scion_hub_vm.metadata["user-data"], "- \"fac-hub-admin@hub-proj-a.iam.gserviceaccount.com\"")
+    error_message = "Issue #53: hub_admin SA must enter admin_emails when IAP proxy is enabled."
+  }
+  assert {
+    condition     = strcontains(google_compute_instance.scion_hub_vm.metadata["user-data"], "audience: \"/projects/123456789/locations/us-central1/services/")
+    error_message = "IAP audience must embed the Hub project number."
+  }
+  assert {
+    condition     = google_cloud_run_v2_service.iap_proxy[0].iap_enabled && google_cloud_run_v2_service.iap_proxy[0].launch_stage == "BETA" && terraform_data.iap_mode.input == true
+    error_message = "IAP must be enabled on Cloud Run v2 (BETA) and iap_mode trigger must record true (B-11)."
+  }
+  assert {
+    condition     = google_cloud_run_v2_service.iap_proxy[0].template[0].timeout == "3600s" && google_cloud_run_v2_service.iap_proxy[0].template[0].containers[0].startup_probe[0].http_get[0].path == "/proxy-healthz"
+    error_message = "IAP proxy must preserve 3600s WebSocket timeout and /proxy-healthz startup probe."
+  }
+  assert {
+    condition     = google_cloud_run_v2_service_iam_member.iap_proxy_invoker[0].role == "roles/run.invoker" && google_iap_web_cloud_run_service_iam_member.iap_proxy_accessors["group:ops@example.com"].role == "roles/iap.httpsResourceAccessor" && google_iap_web_cloud_run_service_iam_member.iap_proxy_hub_admin[0].role == "roles/iap.httpsResourceAccessor"
+    error_message = "IAP proxy IAM must grant roles/run.invoker to the IAP service agent and roles/iap.httpsResourceAccessor to declared principals and hub_admin."
+  }
+}
+
+run "iap_enabled_without_members_fails_closed" {
+  command = plan
+  variables {
+    enable_iap_proxy   = true
+    iap_proxy_image    = "us-central1-docker.pkg.dev/hub-proj-a/fac-images/proxy@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+    iap_proxy_sa_email = "fac-iap@hub-proj-a.iam.gserviceaccount.com"
+    iap_proxy_members  = []
+  }
+  expect_failures = [google_cloud_run_v2_service.iap_proxy]
+}
+
+run "iap_members_reject_allusers" {
+  command = plan
+  variables {
+    enable_iap_proxy  = true
+    iap_proxy_members = ["allUsers"]
+  }
+  expect_failures = [var.iap_proxy_members]
+}
+
+run "scheduled_janitor_wires_cloud_run_v2_job_and_scheduler" {
+  command = plan
+  variables {
+    enable_scheduled_janitor = true
+    sandbox_project_id       = "sbx-proj-c"
+    sandbox_janitor_sa_email = "fac-janitor@sbx-proj-c.iam.gserviceaccount.com"
+    scheduled_janitor_pack   = "generic"
+    scheduled_janitor_image  = "us-central1-docker.pkg.dev/hub-proj-a/fac-images/generic-runtime@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  }
+
+  assert {
+    condition     = length(google_cloud_run_v2_job.sandbox_janitor) == 1 && google_cloud_run_v2_job.sandbox_janitor[0].project == "sbx-proj-c"
+    error_message = "Scheduled Janitor must create a Cloud Run v2 Job in sandbox_project_id."
+  }
+  assert {
+    condition     = length(google_cloud_scheduler_job.sandbox_janitor_hourly) == 1 && strcontains(google_cloud_scheduler_job.sandbox_janitor_hourly[0].http_target[0].uri, ":run")
+    error_message = "Scheduled Janitor must trigger the Cloud Run v2 Job :run endpoint via Cloud Scheduler."
+  }
+}
+
+run "scion_sha256_validation_rejects_non_hex" {
+  command = plan
+  variables {
+    scion_binary_sha256 = "not-a-valid-sha"
+  }
+  expect_failures = [var.scion_binary_sha256]
+}

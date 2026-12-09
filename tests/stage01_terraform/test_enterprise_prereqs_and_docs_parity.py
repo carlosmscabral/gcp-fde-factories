@@ -18,12 +18,13 @@ from scripts.lib.gcp_org_policies import ENTERPRISE_ORG_POLICIES
 from scripts.lib.onboard_summary import build_blueprint_summary, render_blueprint_markdown
 from scripts.lib.prereqs_generator import (
     generate_prereqs_plan,
+    load_prereqs_catalog,
+    matches_prereq_when,
     parse_github_slug,
 )
 from scripts.lib.prereqs_renderer import build_summary_gcp_prerequisites, render_access_request_markdown, write_prereqs_bundle
 from scripts.lib.prereqs_tfvars import default_prefix
 from scripts.lib.sanitizer import scan_text_for_leaks
-from scripts.lib.tf_prereqs_parser import evaluate_tf_condition, parse_terraform_catalog, safe_evaluate_tf_condition
 from tests.helpers.fake_cli import create_fake_scion
 from tests.helpers.paths import REPO_ROOT
 
@@ -51,7 +52,7 @@ def _assert_readonly_gcloud_commands(commands: list[list[str]]) -> None:
 @pytest.mark.regression("ISSUE-6")
 def test_terraform_catalog_prereqs_and_docs_parity() -> None:
     """Verifies every Stage 01 API, SA, Custom Role table count, and Stage 02 var parity against docs."""
-    cat = parse_terraform_catalog(REPO_ROOT)
+    cat = load_prereqs_catalog(REPO_ROOT)
     assert len(cat["service_accounts"]) == 12
     assert len(cat["custom_roles"]) == 8
 
@@ -334,12 +335,37 @@ def test_error_paths_cli_h1_m1_m8_m10_m11_m12_l2_l4_l6(tmp_path: pathlib.Path) -
     p_delta = subprocess.run([sys.executable, "-m", "scripts.lib.cli", "doctor", "--mode", "delta", "--landing-zone", str(lz_delta), "--profile", str(good_prof), "--scion-bin", str(fake_scion), "--fail-on-delta"], capture_output=True, text=True, cwd=str(REPO_ROOT), check=False)
     assert p_delta.returncode == 3
 
-    # M8: HCL block comments + unsupported condition safety + onboard_summary degradation.
-    with pytest.raises(ValueError):
-        evaluate_tf_condition("length(var.x) > 0 ? 1 : 0", {})
-    assert safe_evaluate_tf_condition("length(var.x) > 0 ? 1 : 0", {}) == (True, False)
+    # W2-1 / W2-3 / D-1 / D-2: declarative prereqs.yaml rules, --landing-zone Stage 01->02 auto-fill, and doctor IAP default.
+    assert matches_prereq_when({"all_flags": ["a"], "any_flags": ["b", "c"]}, {"a": True, "b": False, "c": True}) is True
+    assert matches_prereq_when({"all_flags": ["a"], "any_flags": ["b", "c"]}, {"a": True, "b": False, "c": False}) is False
     summary_bad, warn_bad = build_summary_gcp_prerequisites(REPO_ROOT, {"slug": "bad\nslug", "pack": "generic"}, False)
     assert summary_bad is None and warn_bad is not None
+
+    lz_full = tmp_path / "lz-full.json"
+    lz_full.write_text(json.dumps({
+        "hub_project_id": {"value": "hub-proj-01"},
+        "inference_project_id": {"value": "inf-proj-01"},
+        "sandbox_project_id": {"value": "sbx-proj-01"},
+        "region": {"value": "us-central1"},
+        "zone": {"value": "us-central1-a"},
+        "name_prefix": {"value": "acme-fac"},
+        "subnet_self_link": {"value": "https://www.googleapis.com/compute/v1/projects/hub-proj-01/regions/us-central1/subnetworks/scion"},
+        "hub_sa_email": {"value": "acme-fac-hub@hub-proj-01.iam.gserviceaccount.com"},
+        "artifact_registry_url": {"value": "us-central1-docker.pkg.dev/hub-proj-01/acme-fac-images"},
+        "iap_proxy_sa_email": {"value": "acme-fac-iap@hub-proj-01.iam.gserviceaccount.com"},
+        "hub_admin_sa_email": {"value": "acme-fac-hub-admin@hub-proj-01.iam.gserviceaccount.com"},
+    }), encoding="utf-8")
+    out_lz = tmp_path / "prereqs-lz"
+    p_lz = subprocess.run(
+        [sys.executable, "-m", "scripts.lib.cli", "prereqs", "--profile", str(good_prof), "--landing-zone", str(lz_full), "--out-dir", str(out_lz)],
+        capture_output=True, text=True, cwd=str(REPO_ROOT), check=False,
+    )
+    assert p_lz.returncode == 0, p_lz.stderr
+    s2_txt = (out_lz / "stage02.suggested.tfvars").read_text(encoding="utf-8")
+    assert "<FROM_STAGE01:" not in s2_txt
+    assert 'hub_sa_email          = "acme-fac-hub@hub-proj-01.iam.gserviceaccount.com"' in s2_txt
+    assert 'scion_version         = "v0.4.0"' in s2_txt
+    assert 'scion_binary_sha256   = "' in s2_txt
 
     # M11, L1, L2, L3, L7, M3: zone mapping, short prefix padding, spoofed GitHub URL rejection, ignored_flags, GENERIC_SANDBOX_REGION.
     assert default_prefix("a", "adk") == "adk-fac"
@@ -653,6 +679,36 @@ def test_dogfood_prereqs_prefix_delta_watcher_iap_proxy_and_l0_doctor_parity(tmp
     assert by_name["post_hub_iap_proxy_sa"]["status"] == "pass"
     assert by_name["post_hub_iap_hub_admin_sa"]["status"] == "pass"
     assert by_name["post_hub_sas:ephem-hub-01"]["status"] == "pass"
+
+    # D-2: unconditional Stage 01 iap_proxy_sa_email output must NOT auto-infer enable_iap_proxy=True in post-hub doctor.
+    report_iap_off = run_doctor(
+        REPO_ROOT,
+        mode="post-hub",
+        landing_zone_path=lz_path,
+        profile_path=prof_path,
+        enable_iap_proxy=None,
+        scion_bin=str(fake_scion),
+        run_fn=fake_run,
+    )
+    off_by_name = {c["name"]: c for c in report_iap_off["checks"]}
+    assert "post_hub_iap_proxy_sa" not in off_by_name
+    assert "post_hub_iap_hub_admin_sa" not in off_by_name
+
+    # W2-3 + 2D-2: prereqs with landing_zone fills <FROM_STAGE01:*> placeholders and emits compat.yaml Scion pins.
+    plan_hydrated = generate_prereqs_plan(
+        REPO_ROOT,
+        profile,
+        topology="1-project",
+        hub_project_id="ephem-hub-01",
+        github_repo="acme/navinha",
+        enable_iap_proxy=True,
+        landing_zone=lz_payload,
+    )
+    s02_hydrated = render_stage02_tfvars(plan_hydrated)
+    assert f'iap_proxy_sa_email       = "{prefix}-iap@ephem-hub-01.iam.gserviceaccount.com"' in s02_hydrated
+    assert f'hub_admin_sa_email       = "{prefix}-hub-admin@ephem-hub-01.iam.gserviceaccount.com"' in s02_hydrated
+    assert 'scion_version         = "v0.4.0"' in s02_hydrated
+    assert 'scion_binary_sha256   = "' in s02_hydrated
 
     lz_missing = dict(lz_payload)
     lz_missing.pop("iap_proxy_sa_email")
