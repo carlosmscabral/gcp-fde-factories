@@ -13,9 +13,12 @@ from zoneinfo import ZoneInfo
 
 import yaml
 
-from scripts.lib.kaizen_gh_compat import run_gh_json
+from scripts.lib.io_utils import parse_iso_utc
 
 RunCmdFn = Callable[[list[str], pathlib.Path | None], tuple[int, str, str]]
+
+# Fields that newer gh releases expose but gh 2.46.0 rejects (Q04-B-F4).
+OPTIONAL_GH_JSON_FIELDS: tuple[str, ...] = ("closingIssuesReferences",)
 
 ALLOWED_VERDICTS = frozenset({
     "live-gcp-verified",
@@ -27,22 +30,29 @@ ALLOWED_VERDICTS = frozenset({
 })
 
 
+def run_gh_json(
+    run_cmd: RunCmdFn,
+    args: list[str],
+    fields: str,
+    repo_dir: pathlib.Path | None,
+) -> tuple[int, str, str]:
+    """Runs `gh <args> --json <fields>` and retries once without optional fields on old gh releases."""
+    rc, out, err = run_cmd([*args, "--json", fields], repo_dir)
+    requested = [f for f in fields.split(",") if f]
+    optional = [f for f in requested if f in OPTIONAL_GH_JSON_FIELDS]
+    # Retry only for the specific unknown-field rejection so auth and network errors stay visible.
+    if rc == 0 or not optional or "Unknown JSON field" not in str(err or ""):
+        return rc, out, err
+    reduced = ",".join(f for f in requested if f not in OPTIONAL_GH_JSON_FIELDS)
+    return run_cmd([*args, "--json", reduced], repo_dir)
+
+
 def clean_token_str(raw: Any, max_len: int = 80) -> str:
     """Normalizes an external string to a single line with bounded length."""
     return " ".join(str(raw or "").split())[:max_len]
 
 
-def _parse_iso(raw: Any) -> dt.datetime | None:
-    """Parses an ISO-8601 timestamp string and normalizes naive values to UTC."""
-    if not raw or not isinstance(raw, str):
-        return None
-    try:
-        parsed = dt.datetime.fromisoformat(raw.replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    if parsed.tzinfo is None:
-        return parsed.replace(tzinfo=dt.timezone.utc)
-    return parsed.astimezone(dt.timezone.utc)
+_parse_iso = parse_iso_utc
 
 
 def collect_github_ci(

@@ -27,8 +27,9 @@ Runtime adapters reading secrets from Secret Manager or environment variables ca
 
 - `scripts/sanitize-public-check.py`
 - `scripts/lib/sanitizer.py`
-- `scripts/delta-watcher/server.py`
-- `scripts/delta-watcher/adapters/github.py`
+- `scripts/delta-watcher/watcher.py`
+- `scripts/delta-watcher/intake_models.py`
+- `scripts/delta-watcher/github.py`
 - `build.sh`
 - `tests/catalog_governance/test_schemas_cli_and_sanitizer.py`
 - `tests/delta_watcher/test_delta_watcher_hardening.py`

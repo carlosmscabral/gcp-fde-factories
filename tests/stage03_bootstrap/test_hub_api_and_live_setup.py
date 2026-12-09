@@ -563,14 +563,14 @@ def test_apply_security_guards_symlink_ambiguous_broker_http_error_and_limits_fa
         server.server_close()
 
 
-def test_delta_watcher_tf_least_privilege_openid_token_creator_and_modular_hub_api() -> None:
-    """Confirms Stage 01 delta_watcher.tf uses OpenIdTokenCreator (L6) and Stage 03 modularizes Hub API (M7)."""
+def test_delta_watcher_tf_least_privilege_job_token_creator_and_modular_hub_api() -> None:
+    """Confirms Stage 01 delta_watcher.tf binds TokenCreator for Cloud Run v2 Job OAuth triggers and Stage 03 modularizes Hub API (M7)."""
     text = DELTA_WATCHER_TF.read_text(encoding="utf-8")
     assert 'resource "google_project_service_identity" "delta_watcher_scheduler_agent"' in text
     assert 'service = "cloudscheduler.googleapis.com"' in text
     assert 'resource "google_service_account_iam_member" "delta_watcher_scheduler_token_creator"' in text
-    assert re.search(r'role\s+=\s+"roles/iam\.serviceAccountOpenIdTokenCreator"', text)
-    assert "roles/iam.serviceAccountTokenCreator" not in text
+    assert re.search(r'role\s+=\s+"roles/iam\.serviceAccountTokenCreator"', text)
+    assert "roles/iam.serviceAccountOpenIdTokenCreator" not in text
     assert "google_service_account.delta_watcher[0].name" in text
     assert "from = google_service_account.delta_watcher_invoker" in text
     assert HUB_API_SH.is_file()
@@ -1991,7 +1991,8 @@ exit 0
         '--history-dir "$HOME/.local/state/gcp-fde/kaizen/sw-coordinator/snapshots" '
         "--out /scion-volumes/scratchpad/kaizen-snapshot.json --exit-if-idle. "
         "If exit code is 3 (KAIZEN IDLE), log the quiet skip and stop without spawning sw-kaizen-analyst. "
-        "Otherwise spawn sw-kaizen-analyst (--role baseline, worker SA), publish report and Artifact, then retire it."
+        "Otherwise run python3 /opt/gcp-fde/pr_unit_economics.py --snapshot /scion-volumes/scratchpad/kaizen-snapshot.json --repo . --post-pr-comments || true, "
+        "then spawn sw-kaizen-analyst (--role baseline, worker SA), publish report and Artifact, then retire it."
     )
 
     # 1. Real Scion v0.4.0 wire shape (schedules.schedules[] with JSON-string payload) carrying stale v0.10.0 message MUST upgrade.
@@ -2031,6 +2032,7 @@ exit 0
     assert "--standing-ref origin/HEAD" in up_calls
     assert '$HOME/.local/state/gcp-fde/kaizen/sw-coordinator/snapshots' in up_calls
     assert "--exit-if-idle" in up_calls
+    assert "--post-pr-comments" in up_calls
 
     # 2. All three valid Hub JSON shapes matching v2 message MUST SKIP without delete or create (N2).
     matching_shapes = [

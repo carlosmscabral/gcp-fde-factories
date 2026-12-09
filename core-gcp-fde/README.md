@@ -76,16 +76,14 @@ stateDiagram-v2
 
 ```bash
 # Run 0-token Kaizen telemetry collection + closed-loop verification
-.venv/bin/python core-gcp-fde/scripts/kaizen_collect.py \
+KAIZEN_TOOLCHAIN_MANIFEST=packs/gecx/toolchain-manifest.json \
+  .venv/bin/python core-gcp-fde/scripts/kaizen_collect.py \
   --repo packs/gecx/repo-scaffold \
-  --toolchain-manifest packs/gecx/toolchain-manifest.json \
   --out /tmp/kaizen-snapshot.json
 
-# Run 0-token per-PR cost estimate (public Vertex AI list prices, Markdown comment)
+# Run 0-token per-PR cost estimate (public Vertex AI list prices, Markdown comment or idempotent gh post)
 .venv/bin/python core-gcp-fde/scripts/pr_unit_economics.py \
-  --repo . --hub-url http://127.0.0.1:18080 --project-id <PROJ_UUID> \
-  --since auto --pr-number 42 \
-  --out-md /tmp/pr-42-economics.md
+  --snapshot /tmp/kaizen-snapshot.json --repo . --post-pr-comments
 
 # Scan any customer repository statically before Day-0 onboarding
 python3 core-gcp-fde/scripts/factory_onboard.py scan \

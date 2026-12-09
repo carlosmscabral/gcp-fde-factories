@@ -19,7 +19,7 @@ from typing import Any
 import pytest
 import yaml
 
-from scripts.lib.doctor_claude import probe_vertex_claude_readiness
+from scripts.lib.doctor_gcp import probe_vertex_claude_readiness
 from scripts.lib.gcp_org_policies import evaluate_effective_org_policy
 from scripts.lib.model_family import (
     check_alias_table_drift,
@@ -38,7 +38,6 @@ from scripts.lib.model_routing import (
     upgrade_legacy_reviewer_specs,
     validate_factory_routing,
 )
-from scripts.lib.silent_403 import split_scoped_principals
 from scripts.lib.prereqs_generator import matches_prereq_when
 from tests.helpers.paths import REPO_ROOT
 
@@ -54,6 +53,9 @@ def _load_module(name: str, rel: str) -> Any:
     sys.modules[name] = mod
     spec.loader.exec_module(mod)
     return mod
+
+
+split_scoped_principals = _load_module("audit_silent_403_cm_test", "scripts/audit-silent-403.py").split_scoped_principals
 
 
 @pytest.mark.regression("Q04-B-F3")

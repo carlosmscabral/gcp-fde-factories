@@ -12,7 +12,7 @@ from typing import Any
 
 import yaml
 
-from scripts.lib.dockerfile_recipes import render_conditional_dockerfile
+from scripts.lib.dockerfile_linter import render_conditional_dockerfile
 from scripts.lib.io_utils import assert_no_symlink_escape, atomic_write_bytes
 from scripts.lib.onboard_factory_v2 import (
     GENERATED_DOCKERFILE_HEADER,

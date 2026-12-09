@@ -14,7 +14,7 @@ from typing import Any
 
 import yaml
 
-from scripts.lib.dockerfile_recipes import validate_customer_dockerfile
+from scripts.lib.dockerfile_linter import validate_customer_dockerfile
 from scripts.lib.io_utils import assert_no_symlink_escape, assert_read_path_inside_repo
 from scripts.lib.model_routing import validate_factory_routing
 from scripts.lib.onboard_roles import (

@@ -49,7 +49,7 @@ flowchart TB
 | [ADR-018](ADR-018-external-delta-watcher-and-hub-rbac.md) | External Delta Watcher and Least-Privilege Hub RBAC | Accepted | INV-19 | `deploy/01-landing-zone/delta_watcher.tf`, `scripts/delta-watcher/` |
 | [ADR-019](ADR-019-wave2-unified-factory-yaml-and-multifactory-hub.md) | Brownfield Onboarding, Unified `factory.yaml`, Generic Pack, `1 Hub -> N Factories`, and Strict Dockerfile Gate | Accepted | INV-12 | `schemas/factory.schema.json`, `core-gcp-fde/scripts/factory_onboard.py`, `scripts/lib/dockerfile_linter.py` |
 | [ADR-022](ADR-022-tiered-qualification-matrix-and-shift-left-ci.md) | Tiered Qualification Matrix (`L0`-`L3`), Shift-Left CI, and Verified Teardown | Accepted | INV-16 | `scripts/ci-l1-smoke.sh`, `schemas/qualification-run.schema.json`, `docs/QUALIFICATION_STATUS.md` |
-| [ADR-025](ADR-025-cross-model-review-premise.md) | Vertex AI Default Routing, Cross-Vendor Bias, Zero-Hardcode Tiers, and Fail-Closed Model-Family Gate | Accepted | INV-24 | `scripts/lib/model_family.py`, `scripts/lib/model_routing.py`, `scripts/lib/doctor_claude.py` |
+| [ADR-025](ADR-025-cross-model-review-premise.md) | Vertex AI Default Routing, Cross-Vendor Bias, Zero-Hardcode Tiers, and Fail-Closed Model-Family Gate | Accepted | INV-24 | `scripts/lib/model_family.py`, `scripts/lib/model_routing.py`, `scripts/lib/doctor_gcp.py` |
 | [ADR-026](ADR-026-native-scion-token-budgets-and-estimated-finops.md) | Native Scion Token Budgets, Active Rate-Card Parity, and Estimated-Only Per-PR FinOps | Accepted | INV-18, INV-25 | `core-gcp-fde/data/model-pricing.yaml`, `scripts/lib/pr_cost_estimate.py`, `deploy/03-hub-bootstrap/lib/hub_token_budgets.sh` |
 
 ## Consolidated & Deferred Lineage (Historical IDs)

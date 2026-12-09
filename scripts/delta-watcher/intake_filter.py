@@ -8,14 +8,16 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from adapters.base import CommentEvent, PullRequestEvent, WorkItem
 from intake_models import (
     DEFAULT_BOT_LOGINS,
     MAX_SEEN_COMMENT_IDS,
+    CommentEvent,
     IntakePolicy,
+    PullRequestEvent,
     TickDecision,
     WakeupEvent,
     WatcherState,
+    WorkItem,
     sanitize_untrusted_text,
 )
 

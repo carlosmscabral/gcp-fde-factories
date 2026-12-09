@@ -145,7 +145,7 @@ def test_scheduled_janitor_terraform_and_adr021_invariants() -> None:
 @pytest.mark.regression("ISSUE-36")
 def test_stage01_removed_blocks_and_doctor_hub_token_budgets_readiness() -> None:
     """Locks M4 Terraform removed handover blocks and L6 doctor post-hub token budget diagnostics."""
-    from scripts.lib.doctor_hub_budgets import check_hub_token_budgets_readiness
+    from scripts.lib.doctor import check_hub_token_budgets_readiness
 
     finops_tf = (REPO_ROOT / "deploy/01-landing-zone/finops.tf").read_text(encoding="utf-8")
     assert "from = google_billing_budget.inference_budget" in finops_tf

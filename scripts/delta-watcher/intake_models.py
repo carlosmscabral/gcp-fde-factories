@@ -1,22 +1,20 @@
-"""Policy, cursor state, and decision models for deterministic SEP intake filtering.
+"""Normalized tracker, policy, state, and stdlib YAML intake-override models for External Delta Watcher.
 
-Kept free of network I/O and control-flow branching so intake_filter.py stays focused
-strictly on pure policy evaluation.
+Kept free of network I/O and control-flow branching so intake_filter.py stays focused on pure
+policy evaluation and the container runtime stays strictly Python standard library only.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
 import re
-from typing import Any
+from dataclasses import dataclass, field
+from typing import Any, Protocol
 
 HTML_COMMENT_RE = re.compile(r"<!--(?:.*?-->|.*$)", re.DOTALL)
 INVISIBLE_UNICODE_RE = re.compile(r"[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff\U000e0000-\U000e007f]")
-
-
-def sanitize_untrusted_text(text: str) -> str:
-    """Removes hidden HTML comments and invisible Unicode characters before prompt forwarding."""
-    cleaned = INVISIBLE_UNICODE_RE.sub("", HTML_COMMENT_RE.sub(" ", text or ""))
-    return " ".join(cleaned.split())
+# Keep OAuth token prefix bracketed so public clean-room scanners do not flag the regex literal.
+_SECRET_RE = re.compile(
+    r"(?i)((?:bearer|basic)\s+)[^\s'\"\\]+|(?:gh[pousr]|github_pat)_[A-Za-z0-9_]+|[y]a29\.[A-Za-z0-9._-]+"
+)
 
 DEFAULT_BOT_LOGINS = (
     "github-actions",
@@ -28,6 +26,163 @@ DEFAULT_BOT_LOGINS = (
 )
 DEFAULT_ALLOWED_AUTHOR_ASSOCIATIONS = ("OWNER", "MEMBER", "COLLABORATOR")
 MAX_SEEN_COMMENT_IDS = 2000
+
+# Strictly allow only these 5 mutable intake knobs from customer .factory/factory.yaml (P-7).
+# Security-critical controls (allowed_associations, github_graphql_url, cadence_cron, time_zone) stay in Terraform.
+MUTABLE_REPO_INTAKE_KEYS = frozenset({
+    "release_label",
+    "hold_label",
+    "scope_label",
+    "max_concurrent_issues",
+    "paused",
+})
+
+
+def sanitize_untrusted_text(text: str) -> str:
+    """Removes hidden HTML comments and invisible Unicode characters before prompt forwarding."""
+    cleaned = INVISIBLE_UNICODE_RE.sub("", HTML_COMMENT_RE.sub(" ", text or ""))
+    return " ".join(cleaned.split())
+
+
+def redact_secrets(text: str) -> str:
+    """Replaces bearer credentials and known token prefixes before writing error logs (Q05-F2)."""
+    return _SECRET_RE.sub(lambda m: f"{m.group(1)}[REDACTED]" if m.group(1) else "[REDACTED]", str(text or ""))
+
+
+def _strip_yaml_comment(raw_val: str) -> str:
+    """Strips an unquoted trailing YAML comment while preserving colons and hashes inside quotes."""
+    val = raw_val.strip()
+    if not val:
+        return ""
+    if val[0] in ("'", '"'):
+        quote = val[0]
+        end_idx = val.find(quote, 1)
+        if end_idx != -1:
+            return val[1:end_idx]
+        return val[1:]
+    if " #" in val:
+        val = val.split(" #", 1)[0].rstrip()
+    return val
+
+
+def parse_intake_yaml_block(raw_yaml: str) -> dict[str, Any]:
+    """Parses the 5 mutable intake scalar keys from a factory.yaml text blob using Python stdlib only.
+
+    Ignores every security-critical or scheduling field (allowed_associations, github_graphql_url,
+    cadence_cron, time_zone) so repository edits can never weaken trust boundaries (P-7).
+    """
+    if not raw_yaml or not isinstance(raw_yaml, str):
+        return {}
+    lines = raw_yaml.splitlines()
+    in_intake = False
+    intake_indent: int | None = None
+    parsed: dict[str, Any] = {}
+
+    for line in lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        if not in_intake:
+            if indent == 0 and stripped.startswith("intake:"):
+                rest = stripped.split(":", 1)[1].strip()
+                if rest and not rest.startswith("#"):
+                    # Inline flow mapping or scalar is skipped cleanly in favor of env defaults.
+                    break
+                in_intake = True
+            continue
+
+        if indent == 0:
+            break
+        if intake_indent is None:
+            intake_indent = indent
+        if indent != intake_indent or ":" not in stripped:
+            continue
+        key, raw_val = stripped.split(":", 1)
+        key = key.strip()
+        if key not in MUTABLE_REPO_INTAKE_KEYS:
+            continue
+        val = _strip_yaml_comment(raw_val)
+        if key in ("release_label", "hold_label", "scope_label"):
+            if val.lower() in ("null", "~"):
+                parsed[key] = ""
+            else:
+                parsed[key] = sanitize_untrusted_text(val)[:80]
+        elif key == "paused":
+            low = val.lower()
+            if low in ("true", "yes", "1"):
+                parsed[key] = True
+            elif low in ("false", "no", "0"):
+                parsed[key] = False
+        elif key == "max_concurrent_issues":
+            if val.isascii() and val.isdigit():
+                parsed[key] = max(1, min(3, int(val)))
+    return parsed
+
+
+@dataclass(frozen=True)
+class WorkItem:
+    """Represents one normalized issue or work item from an external tracker."""
+
+    id: str
+    number: int
+    title: str
+    body: str
+    state: str
+    labels: tuple[str, ...]
+    author: str
+    url: str
+    updated_at: str
+    author_association: str = ""
+
+
+@dataclass(frozen=True)
+class CommentEvent:
+    """Represents one comment on an issue or linked pull request."""
+
+    id: str
+    item_number: int
+    target_kind: str
+    author: str
+    body: str
+    url: str
+    created_at: str
+    author_association: str = ""
+
+
+@dataclass(frozen=True)
+class PullRequestEvent:
+    """Represents one open pull request linked to zero or more work items."""
+
+    number: int
+    title: str
+    state: str
+    author: str
+    url: str
+    updated_at: str
+    linked_issue_numbers: tuple[int, ...]
+    checks_state: str
+    review_decision: str
+    author_association: str = ""
+
+
+class TrackerAdapter(Protocol):
+    """Defines the read-only tracker contract consumed by the Delta Watcher loop."""
+
+    def list_open_items(self) -> list[WorkItem]:
+        """Returns all open issues or work items for the configured repository."""
+
+    def list_comments(self, item_numbers: set[int]) -> list[CommentEvent]:
+        """Returns comments for the tracked issue numbers and their linked pull requests."""
+
+    def list_open_prs(self) -> list[PullRequestEvent]:
+        """Returns open pull requests with check rollup and review decision metadata."""
+
+    def get_closed_item_numbers(self, numbers: set[int]) -> set[int]:
+        """Returns the subset of referenced work item numbers currently in a closed state."""
+
+    def get_open_items_by_numbers(self, numbers: set[int]) -> list[WorkItem]:
+        """Returns still-open tracked items by number even after release labels are removed."""
 
 
 @dataclass(frozen=True)

@@ -882,7 +882,7 @@ def test_p0_1_day2_scan_emit_draft_seeds_existing_and_guards_slug_and_intent(tmp
 @pytest.mark.regression("DOGFOOD-P0-3")
 def test_p0_3_singleton_delta_watcher_guard_in_validate_doctor_and_summary(tmp_path: pathlib.Path) -> None:
     """Locks P0-3: validate and doctor --mode delta enforce the singleton Stage 02 Delta Watcher limit."""
-    from scripts.lib.doctor_delta import compute_shared_hub_delta
+    from scripts.lib.doctor import compute_shared_hub_delta
 
     repo = tmp_path / "mono-intake"
     (repo / "services" / "pay").mkdir(parents=True)

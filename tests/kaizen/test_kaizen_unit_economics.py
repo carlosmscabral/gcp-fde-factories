@@ -18,12 +18,14 @@ from scripts.lib.kaizen_usage import (
     collect_github_prs_for_attribution,
 )
 from scripts.lib.pr_cost_estimate import (
+    PR_COST_COMMENT_MARKER,
     PRICING_BASIS,
     build_unit_economics,
     estimate_row_cost_usd,
     load_pricing_card,
     lookup_model_rates,
     normalize_model_name,
+    post_pr_cost_comments,
     render_pr_unit_economics_markdown,
     select_work_item,
     validate_unit_economics_payload,
@@ -55,8 +57,8 @@ def test_work_item_anchoring_and_label_policy_present_across_all_packs() -> None
         assert "--label work_item=" in em and "--label work_phase=" in em
 
     sys.path.insert(0, str(REPO_ROOT / "scripts/delta-watcher"))
-    from hub_notifier import format_wakeup_message  # type: ignore[import-not-found]
-    from intake_filter import WakeupEvent  # type: ignore[import-not-found]
+    from intake_models import WakeupEvent  # type: ignore[import-not-found]
+    from runtime_io import format_wakeup_message  # type: ignore[import-not-found]
 
     msg = format_wakeup_message(
         "org/repo",
@@ -373,3 +375,60 @@ def test_q06_f1_claude_code_auxiliary_haiku_45_prices_cleanly() -> None:
     )
     assert was_priced is True and is_partial is False and note is None
     assert cost is not None and abs(cost - 0.000929) < 1e-6
+
+
+@pytest.mark.regression("W2-4A")
+def test_pr_cost_comment_posting_is_idempotent_and_fails_safe(tmp_path: pathlib.Path) -> None:
+    """Locks Trade-off 4A: daily Kaizen PR cost posting creates, skips unchanged, updates in place, and degrades safely."""
+    ue = {
+        "pricing_effective_date": "2026-12-04",
+        "by_work_item": [
+            {
+                "work_item": "issue-42",
+                "issue_number": 42,
+                "pr_numbers": [17, 18, 19],
+                "measurement_status": "measured",
+                "model_calls": 12,
+                "build_tokens": 100_000,
+                "review_tokens": 20_000,
+                "rework_tokens": 5_000,
+                "eval_deploy_tokens": 0,
+                "total_tokens": 125_000,
+                "phase_calls": {"build": 8, "review": 3, "rework": 1, "eval_deploy": 0},
+                "review_rounds": 1,
+                "estimated_cost_usd": 0.42,
+            }
+        ],
+    }
+    expected_body = render_pr_unit_economics_markdown(ue["by_work_item"][0], pricing_effective_date="2026-12-04")
+    assert "<!-- scion-factory -->" in expected_body
+    assert PR_COST_COMMENT_MARKER in expected_body
+
+    calls: list[list[str]] = []
+
+    def fake_gh(cmd: list[str], cwd: pathlib.Path | None) -> tuple[int, str, str]:
+        calls.append(cmd)
+        if cmd[:3] == ["gh", "repo", "view"]:
+            return 0, "acme/demo-app\n", ""
+        if cmd[:3] == ["gh", "api", "repos/acme/demo-app/issues/17/comments?per_page=100"]:
+            return 0, "[]", ""
+        if cmd[:3] == ["gh", "api", "repos/acme/demo-app/issues/18/comments?per_page=100"]:
+            return 0, json.dumps([{"id": 801, "body": expected_body}]), ""
+        if cmd[:3] == ["gh", "api", "repos/acme/demo-app/issues/19/comments?per_page=100"]:
+            return 0, json.dumps([{"id": 901, "body": f"<!-- scion-factory -->\n{PR_COST_COMMENT_MARKER}\nold body"}]), ""
+        if cmd[:3] == ["gh", "pr", "comment"]:
+            return 0, "", ""
+        if cmd[:4] == ["gh", "api", "-X", "PATCH"]:
+            return 0, "{}", ""
+        return 1, "", f"unexpected: {cmd}"
+
+    summary = post_pr_cost_comments(ue, tmp_path, run_cmd=fake_gh)
+    assert summary["status"] == "ok"
+    assert summary["created"] == 1 and summary["unchanged"] == 1 and summary["updated"] == 1 and summary["failed"] == 0
+    assert any(c[:4] == ["gh", "pr", "comment", "17"] for c in calls)
+    assert any(c[:5] == ["gh", "api", "-X", "PATCH", "repos/acme/demo-app/issues/comments/901"] for c in calls)
+    assert not any("801" in " ".join(c) for c in calls)
+
+    # Missing gh CLI degrades safely to skipped without raising.
+    skipped = post_pr_cost_comments(ue, tmp_path, run_cmd=lambda c, w: (127, "", "gh not found"))
+    assert skipped["status"] == "skipped" and skipped["created"] == 0 and skipped["warnings"]

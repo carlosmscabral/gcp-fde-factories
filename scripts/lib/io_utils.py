@@ -4,12 +4,14 @@ Provides lazy YAML/JSON loaders and SHA-256 tree hashing without global side eff
 """
 from __future__ import annotations
 
+import datetime as dt
 import hashlib
 import json
 import os
 import pathlib
 import re
 import tempfile
+import urllib.request
 from typing import Any
 
 import yaml
@@ -148,3 +150,31 @@ def sha256_tree(root: pathlib.Path) -> str:
         h.update(path.read_bytes())
         h.update(b"\0")
     return h.hexdigest()
+
+
+def safe_nonneg_int(value: Any, default: int = 0) -> int:
+    """Converts a counter to a non-negative integer while rejecting booleans."""
+    if isinstance(value, bool):
+        return default
+    try:
+        return max(0, int(value))
+    except (TypeError, ValueError):
+        return default
+
+
+def parse_iso_utc(raw: Any) -> dt.datetime | None:
+    """Parses an ISO-8601 timestamp string and normalizes naive values to UTC."""
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    try:
+        parsed = dt.datetime.fromisoformat(raw.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed.replace(tzinfo=dt.timezone.utc) if parsed.tzinfo is None else parsed.astimezone(dt.timezone.utc)
+
+
+class NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Refuses HTTP 3xx redirects so auth headers never leak across hosts (ADV-L5)."""
+
+    def redirect_request(self, *_args: Any, **_kwargs: Any) -> Any:
+        return None

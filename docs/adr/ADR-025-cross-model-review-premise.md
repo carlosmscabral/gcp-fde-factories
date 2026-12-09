@@ -23,7 +23,7 @@ Enabling `CLAUDE_CODE_USE_VERTEX=1` without `ANTHROPIC_VERTEX_PROJECT_ID` or Mod
    - **Explicit opt-out (`single-family`):** Allowed with a mandatory human review warning in pull requests.
    - Effort variants of one model (`-high`, `-medium`, `-low`) belong to one model family.
 3. **Verify Claude Model Garden readiness at `$0` and pin aliases for offline gating:**
-   - `scripts/lib/doctor_claude.py` verifies Vertex AI Model Garden Claude availability at zero tokens (`$0`) alongside Org Policies (`constraints/vertexai.allowedModels`, `constraints/vertexai.allowedPartnerModelFeatures`). Onboarding pauses with a 3-step enablement checklist when Claude is unavailable or lets the operator choose `cross-model`.
+   - `scripts/lib/doctor_gcp.py` verifies Vertex AI Model Garden Claude availability at zero tokens (`$0`) alongside Org Policies (`constraints/vertexai.allowedModels`, `constraints/vertexai.allowedPartnerModelFeatures`). Onboarding pauses with a 3-step enablement checklist when Claude is unavailable or lets the operator choose `cross-model`.
    - Root `compat.yaml` `models.tier_aliases` pins upstream Scion harness `model_aliases` (verified against the pinned binary by `canaries/scion/check_cli_contract.py --live-scion`).
 4. **Enforce the model-family gate fail-closed across four points:**
    - `scripts/lib/model_family.py` and `scripts/lib/model_routing.py` reject collisions during onboarding, `factory_onboard.py validate`, Stage 03 parsing/harness rendering, and `python3 /opt/gcp-fde/factory_onboard.py routing --repo . --role <role>` (called by Coordinators before every `scion start`).
@@ -40,7 +40,7 @@ Enabling `CLAUDE_CODE_USE_VERTEX=1` without `ANTHROPIC_VERTEX_PROJECT_ID` or Mod
 - `core-gcp-fde/harness-configs/claude-vertex.yaml`
 - `scripts/lib/model_family.py`
 - `scripts/lib/model_routing.py`
-- `scripts/lib/doctor_claude.py`
+- `scripts/lib/doctor_gcp.py`
 - `core-gcp-fde/scripts/factory_onboard.py`
 - `deploy/03-hub-bootstrap/parse_hub_project.py`
 - `deploy/03-hub-bootstrap/lib/hub_project_parser.py`

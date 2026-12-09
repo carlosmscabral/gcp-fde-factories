@@ -75,31 +75,24 @@ def test_hc11_f1_ha_gke_declares_coordinator_and_kaizen_ksas_without_janitor() -
 
 @pytest.mark.regression("HC13-F3")
 def test_hc13_f3_cloud_run_v2_strips_compute_v1_prefix_from_subnet_self_link() -> None:
-    """Confirms Stage 02 Lite VM Cloud Run v2 Direct VPC Egress passes a relative subnetwork path."""
+    """Confirms the portable Delta Watcher Cloud Run v2 Job module passes a relative subnetwork path."""
     dw_run_tf = strip_hcl_comments(
-        (REPO_ROOT / "deploy/02-factory-runtime/lite-vm/delta_watcher.tf").read_text(encoding="utf-8")
+        (REPO_ROOT / "deploy/modules/delta-watcher/main.tf").read_text(encoding="utf-8")
     )
     assert 'replace(var.subnet_self_link, "https://www.googleapis.com/compute/v1/", "")' in dw_run_tf
     assert "subnetwork = var.subnet_self_link" not in dw_run_tf
 
 
 @pytest.mark.regression("Q04-B-F1")
-def test_q04_b_f1_delta_watcher_ignores_api_filled_service_scaling() -> None:
-    """Stage 02 Delta Watcher must ignore the API-filled service-level scaling block to keep zero drift.
-
-    The Cloud Run v2 API returns service-level scaling zeros after an update. If Terraform tracks the
-    block, the second plan shows a perpetual diff. Revision scaling stays declared in template.scaling.
-    """
-    dw_run_tf = strip_hcl_comments(
-        (REPO_ROOT / "deploy/02-factory-runtime/lite-vm/delta_watcher.tf").read_text(encoding="utf-8")
+def test_q04_b_f1_delta_watcher_runs_as_portable_cloud_run_v2_job_without_service_scaling_drift() -> None:
+    """Portable Delta Watcher runs as a single-task Cloud Run v2 Job (eliminating service scaling drift, P-7)."""
+    dw_mod_tf = strip_hcl_comments(
+        (REPO_ROOT / "deploy/modules/delta-watcher/main.tf").read_text(encoding="utf-8")
     )
-    service = dw_run_tf.split('resource "google_cloud_run_v2_service" "delta_watcher"', 1)[1]
-    service = service.split('resource "google_cloud_run_v2_service_iam_member"', 1)[0]
-    assert re.search(r"lifecycle\s*\{\s*ignore_changes\s*=\s*\[scaling\]", service)
-    template_scaling = re.search(r"template\s*\{.*?scaling\s*\{(?P<body>[^}]*)\}", service, re.DOTALL)
-    assert template_scaling is not None
-    assert "min_instance_count = 0" in template_scaling.group("body")
-    assert "max_instance_count = 1" in template_scaling.group("body")
+    assert 'resource "google_cloud_run_v2_job" "delta_watcher"' in dw_mod_tf
+    assert 'resource "google_cloud_run_v2_service"' not in dw_mod_tf
+    assert "task_count = 1" in dw_mod_tf
+    assert "max_retries     = 0" in dw_mod_tf
 
 
 @pytest.mark.regression("HC16-F2")
@@ -151,8 +144,8 @@ def test_workflows_dockerfiles_cloud_init_and_oss_disclaimer_hardening() -> None
     assert "set -eu" in ci_tpl
     assert "mktemp -d" in ci_tpl
 
-    dw_tf = (REPO_ROOT / "deploy/02-factory-runtime/lite-vm/delta_watcher.tf").read_text(encoding="utf-8")
-    assert "max_instance_request_concurrency = 1" in dw_tf
+    dw_tf = (REPO_ROOT / "deploy/modules/delta-watcher/main.tf").read_text(encoding="utf-8")
+    assert "task_count = 1" in dw_tf
 
     assert (REPO_ROOT / "LICENSE").is_file()
     assert "Apache License" in (REPO_ROOT / "LICENSE").read_text(encoding="utf-8")

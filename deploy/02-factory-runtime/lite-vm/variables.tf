@@ -169,6 +169,12 @@ variable "delta_watcher_tracker_repo" {
   default     = ""
 }
 
+variable "delta_watcher_config_path" {
+  description = "Repository-relative path to factory.yaml read dynamically via GitHub GraphQL for mutable intake knobs (default .factory/factory.yaml)."
+  type        = string
+  default     = ".factory/factory.yaml"
+}
+
 variable "delta_watcher_token_secret_id" {
   description = "Optional Secret Manager secret ID in hub_project_id mounted as GITHUB_TOKEN."
   type        = string

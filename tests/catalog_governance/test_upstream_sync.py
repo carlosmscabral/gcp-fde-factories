@@ -19,7 +19,7 @@ from scripts.lib.upstream_bump import (
     plan_upstream_drift,
     render_drift_issue_markdown,
 )
-from scripts.lib.upstream_fetch import (
+from scripts.lib.upstream_bump import (
     _AllowlistedRedirectHandler,
     _assert_allowed_url,
     _parse_checksums_asset,
@@ -217,7 +217,7 @@ def test_slim_weekly_drift_workflow_security_cli_and_release_kit_exclusion(tmp_p
 @pytest.mark.regression("ISSUE-1")
 def test_upstream_fetch_semver_selection_ignores_backport_dates(monkeypatch: pytest.MonkeyPatch) -> None:
     """Verifies fetch_latest_scion_release picks highest semver even if an older backport was published later (H6)."""
-    import scripts.lib.upstream_fetch as uf
+    import scripts.lib.upstream_bump as uf
 
     sha_p6 = "d" * 64
 

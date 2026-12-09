@@ -29,6 +29,7 @@ from scripts.lib.kaizen_usage import (
 )
 from scripts.lib.pr_cost_estimate import (
     build_unit_economics,
+    post_pr_cost_comments,
     render_pr_unit_economics_markdown,
     resolve_auto_since,
     select_work_item,
@@ -58,6 +59,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--pr-number", type=int, default=None, help="GitHub PR number to select.")
     p.add_argument("--out-json", type=pathlib.Path, default=None, help="Write full rollup or selected item JSON.")
     p.add_argument("--out-md", type=pathlib.Path, default=None, help="Write PR/Issue cost estimate Markdown table.")
+    p.add_argument(
+        "--post-pr-comments",
+        action="store_true",
+        help="Post or update idempotent <!-- scion-factory-cost --> comments on attributed GitHub PRs via gh CLI.",
+    )
     return p.parse_args(argv)
 
 
@@ -111,6 +117,24 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         if args.out_md and selected is not None:
             safe_write_text_no_symlink(args.out_md, render_pr_unit_economics_markdown(selected, pricing_effective_date=str(ue.get("pricing_effective_date") or "")))
+        if args.post_pr_comments:
+            post_summary = post_pr_cost_comments(
+                ue,
+                args.repo or pathlib.Path("."),
+                run_cmd=default_run_cmd,
+                items=[selected] if selected is not None else None,
+            )
+            for warn in post_summary.get("warnings") or []:
+                print(f"PR COST COMMENT WARNING: {warn}", file=sys.stderr)
+            if args.out_json:
+                safe_write_text_no_symlink(args.out_json, json.dumps(post_summary, indent=2) + "\n")
+            else:
+                print(
+                    f"PR COST COMMENTS ({post_summary['status']}): "
+                    f"created={post_summary['created']} updated={post_summary['updated']} "
+                    f"unchanged={post_summary['unchanged']} failed={post_summary['failed']}"
+                )
+            return 0
         rendered = json.dumps(selected if selected is not None else ue, indent=2) + "\n"
         if args.out_json:
             safe_write_text_no_symlink(args.out_json, rendered)

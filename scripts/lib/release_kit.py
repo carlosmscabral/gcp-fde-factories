@@ -21,6 +21,41 @@ from scripts.lib.compat_checks import CORE_VERSION, resolve_pack_compat
 from scripts.lib.io_utils import load_yaml, sha256_file, sha256_tree
 from scripts.lib.lock_verifier import scan_for_floating_uris
 
+# Explicit runtime-only allowlist copied into offline Release Kits (W2-M).
+# Enforced against AST transitive imports by test_release_kit_lib_allowlist_closure.
+RELEASE_KIT_LIB_ALLOWLIST: tuple[str, ...] = (
+    "__init__.py",
+    "dockerfile_linter.py",
+    "gcp_org_policies.py",
+    "iap_sa_auth.py",
+    "io_utils.py",
+    "kaizen_collector.py",
+    "kaizen_repo_sources.py",
+    "kaizen_sources.py",
+    "kaizen_usage.py",
+    "kaizen_verifier.py",
+    "model_family.py",
+    "model_routing.py",
+    "onboard_emitter.py",
+    "onboard_factory_v2.py",
+    "onboard_git_ops.py",
+    "onboard_parsers.py",
+    "onboard_questions.py",
+    "onboard_roles.py",
+    "onboard_scanner.py",
+    "onboard_security.py",
+    "onboard_stack_detectors.py",
+    "onboard_summary.py",
+    "onboard_tier_a.py",
+    "onboard_validator.py",
+    "pr_cost_estimate.py",
+    "prereqs_generator.py",
+    "prereqs_renderer.py",
+    "prereqs_tfvars.py",
+    "schema_validator.py",
+    "verdict_checker.py",
+)
+
 
 def _prefixed_name(pack_prefix: str, name: str) -> str:
     """Applies pack_prefix once without duplicating an existing prefix."""
@@ -268,22 +303,10 @@ def _copy_build_and_deploy_assets(
             ignore=ignore_cache,
         )
 
-    ignore_kit_lib = shutil.ignore_patterns(
-        "__pycache__",
-        "*.pyc",
-        "sanitizer.py",
-        "release_kit.py",
-        "budget_engine.py",
-        "lock_verifier.py",
-        "cli.py",
-        "doctor.py",
-        "doctor_*.py",
-        "compat_checks.py",
-        "assets",
-        "hillclimbing_*.py",
-        "upstream_*.py",
-    )
-    shutil.copytree(repo_root / "scripts" / "lib", out_dir / "scripts" / "lib", ignore=ignore_kit_lib)
+    lib_dst = out_dir / "scripts" / "lib"
+    lib_dst.mkdir(parents=True, exist_ok=True)
+    for mod_name in RELEASE_KIT_LIB_ALLOWLIST:
+        shutil.copy2(repo_root / "scripts" / "lib" / mod_name, lib_dst / mod_name)
     shutil.copy2(repo_root / "scripts" / "verify-verdict.py", out_dir / "scripts" / "verify-verdict.py")
     shutil.copytree(repo_root / "schemas", out_dir / "schemas", ignore=ignore_cache)
 

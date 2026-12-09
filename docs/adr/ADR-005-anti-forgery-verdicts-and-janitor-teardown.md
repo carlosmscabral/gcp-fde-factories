@@ -16,7 +16,7 @@ Failed runs or interrupted sessions also leak ephemeral Sandbox apps, Cloud Run 
    - Every verified pull request emits `.factory/verdicts/pr-<n>.json` validated against `schemas/verdict.schema.json`.
    - Bind each Verdict to the exact `commit_sha`, `verification_level` (`live-gcp-verified`, `local-mock-verified`, or `static-only`), `evals/` tree SHA-256 integrity, and immutable GCP resource IDs (`sandbox_app_id`, `eval_run_ids`, or `reasoning_engine_id`).
 2. **Verify independently in CI using air-gap-safe container checks:**
-   - Execute `scripts/verify-verdict.py` (`scripts/lib/verdict_checker.py`, `scripts/lib/verdict_live.py`) and `/opt/gcp-fde/ci_verdict_checks.py` packaged inside the lean CI runtime image under the read-only `sandbox_evaluator` SA via keyless GitHub Actions WIF.
+   - Execute `scripts/verify-verdict.py` (`scripts/lib/verdict_checker.py`) and `/opt/gcp-fde/ci_verdict_checks.py` packaged inside the lean CI runtime image under the read-only `sandbox_evaluator` SA via keyless GitHub Actions WIF.
    - Reject stale `commit_sha` values, synthetic fixture IDs, invalid verification levels, or failed live GCP API readbacks.
    - Support `static-only` Level 1 verification for `packs/generic` when `enable_sandbox_project` is `false`.
 3. **Enforce `[CI]` naming and dual TTL Janitor teardown (CI + Scheduled Out-of-Band):**
@@ -35,7 +35,6 @@ Failed runs or interrupted sessions also leak ephemeral Sandbox apps, Cloud Run 
 - `schemas/verdict.schema.json`
 - `scripts/verify-verdict.py`
 - `scripts/lib/verdict_checker.py`
-- `scripts/lib/verdict_live.py`
 - `core-gcp-fde/scripts/janitor_common.py`
 - `core-gcp-fde/scripts/ci_verdict_checks.py`
 - `packs/gecx/scripts/sandbox_janitor.py`

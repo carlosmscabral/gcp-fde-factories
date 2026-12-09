@@ -11,7 +11,7 @@ import pytest
 import yaml
 
 from scripts.lib.budget_engine import check_context_budget
-from scripts.lib.dockerfile_recipes import render_conditional_dockerfile
+from scripts.lib.dockerfile_linter import render_conditional_dockerfile
 from scripts.lib.onboard_emitter import END_MARKER, START_MARKER, emit_layer3_overlay
 from scripts.lib.onboard_factory_v2 import check_v2_readiness, validate_factory_repo
 from scripts.lib.onboard_questions import _sanitize_slug, build_draft_profile

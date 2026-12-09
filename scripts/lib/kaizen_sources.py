@@ -15,13 +15,14 @@ import urllib.parse
 import urllib.request
 from typing import Any, Callable
 
-from scripts.lib.io_utils import read_secret, redact_secrets
+from scripts.lib.io_utils import read_secret, redact_secrets, safe_nonneg_int
 from scripts.lib.kaizen_repo_sources import (
     ALLOWED_VERDICTS,
     RunCmdFn,
     clean_token_str,
     collect_github_ci as _collect_github_ci,
     collect_scratchpad,
+    run_gh_json,
 )
 
 HttpGetFn = Callable[[str, dict[str, str]], tuple[int, dict[str, Any]]]
@@ -97,14 +98,7 @@ def collect_github_ci(
     return _collect_github_ci(repo_dir, run_cmd)
 
 
-def _safe_int(value: Any) -> int:
-    """Converts an integer-like Hub metric count safely, defaulting to zero."""
-    if isinstance(value, bool):
-        return 0
-    try:
-        return max(0, int(value))
-    except (TypeError, ValueError):
-        return 0
+_safe_int = safe_nonneg_int
 
 
 def collect_hub_metrics(
@@ -240,4 +234,5 @@ __all__ = [
     "default_http_get",
     "default_run_cmd",
     "resolve_hub_auth_header",
+    "run_gh_json",
 ]

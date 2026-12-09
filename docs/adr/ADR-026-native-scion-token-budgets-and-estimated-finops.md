@@ -16,7 +16,7 @@ Operators need real-time declarative token caps, zero-token per-PR estimated cos
    - `schemas/factory.schema.json` supports optional `limits.token_budgets` (`project_daily_tokens`, `project_monthly_tokens`, `action: pause_new|suspend_and_pause|notify_only`, `unmeasured_harness_policy: allow|deny`, where `0` or `null` means unlimited).
    - Repo scaffolds default to `action: notify_only`. `/grill-me` suggests preset-scaled defaults (`25M/day` and `300M/month` for `lean`, `50M/day` and `600M/month` for `full`), preserves custom or unlimited Day-2 values, and discloses the `00:00 UTC` (`21:00 BRT`) reset schedule.
    - Stage 03 (`deploy/03-hub-bootstrap/lib/hub_token_budgets.sh`) reconciles system-seeded `llm_tokens_per_project_day`, `llm_tokens_per_project_month`, and `usageUnmeasuredPolicy` idempotently onto the target project UUID on dedicated and shared Hubs with `If-Match` retry on HTTP `412`/`428`, `/usage/budgets` readback, and fail-closed `INV-18` HTTP `403` diagnostics (overridable with `--allow-missing-project-limits`).
-   - `fde-factory doctor --mode post-hub` (`scripts/lib/doctor_hub_budgets.py`) verifies `tokenomics.usage_ledger` and `tokenomics.token_budgets` readiness.
+   - `fde-factory doctor --mode post-hub` (`scripts/lib/doctor.py`) verifies `tokenomics.usage_ledger` and `tokenomics.token_budgets` readiness.
 2. **Keep Stage 01 FinOps lean with zero Cloud Billing Budget Pub/Sub alerts:**
    - Stage 01 (`deploy/01-landing-zone/finops.tf`) provisions only the `sandbox_staging` GCS bucket, CMEK binding, and lifecycle rules, with Terraform `removed { lifecycle { destroy = false } }` blocks for clean upgrade handover of retired billing budgets and alert topics.
    - Stage 01 never deploys custom billing-triggered IAM revocation services or Pub/Sub billing alert topics, keeping `constraints/iam.allowedPolicyMemberDomains` compatible by design.
@@ -43,7 +43,7 @@ If future multi-factory scale justifies reintroducing a BigQuery analytical plan
 - `core-gcp-fde/scripts/pr_unit_economics.py`
 - `scripts/lib/pr_cost_estimate.py`
 - `scripts/lib/kaizen_usage.py`
-- `scripts/lib/doctor_hub_budgets.py`
+- `scripts/lib/doctor.py`
 - `schemas/factory.schema.json`
 - `deploy/03-hub-bootstrap/lib/hub_project_parser.py`
 - `deploy/03-hub-bootstrap/lib/hub_token_budgets.sh`

@@ -213,14 +213,13 @@ def test_kaizen_collect_cli_degrades_gracefully_offline_hermetic(tmp_path: pathl
     out_file = tmp_path / "snapshot.json"
     clean_env = {k: v for k, v in os.environ.items() if not k.startswith("SCION_")}
     clean_env["HOME"] = str(tmp_path)
+    clean_env["KAIZEN_SCRATCHPAD_DIR"] = str(tmp_path / "missing-scratchpad")
     res = subprocess.run(
         [
             sys.executable,
             str(REPO_ROOT / "core-gcp-fde/scripts/kaizen_collect.py"),
             "--repo",
             str(REPO_ROOT / "packs/gecx/repo-scaffold"),
-            "--scratchpad",
-            str(tmp_path / "missing-scratchpad"),
             "--history-dir",
             str(tmp_path / "snapshots"),
             "--out",
@@ -314,12 +313,12 @@ def test_kaizen_verifier_hardening_and_cli_obs_json(tmp_path: pathlib.Path) -> N
     out_snap = tmp_path / "snap-obs.json"
     clean_env = {k: v for k, v in os.environ.items() if not k.startswith("SCION_")}
     clean_env["HOME"] = str(tmp_path)
+    clean_env["KAIZEN_PROPOSALS_PATH"] = str(props_file)
     res_obs = subprocess.run(
         [
             sys.executable,
             str(REPO_ROOT / "core-gcp-fde/scripts/kaizen_collect.py"),
             "--repo", str(tmp_path),
-            "--proposals", str(props_file),
             "--history-dir", str(hist_dir),
             "--out", str(out_snap),
         ],
@@ -421,8 +420,7 @@ def test_q04_b_f4_kaizen_gh_queries_survive_gh_2_46_unknown_json_field(tmp_path:
     'Unknown JSON field: "closingIssuesReferences"'. The shim retries once without the field, and the
     accumulator still links PRs to Issues through `Closes #N` in the PR body.
     """
-    from scripts.lib.kaizen_gh_compat import run_gh_json
-    from scripts.lib.kaizen_repo_sources import collect_github_ci
+    from scripts.lib.kaizen_repo_sources import collect_github_ci, run_gh_json
     from scripts.lib.pr_cost_estimate import _index_prs as index_prs
     from scripts.lib.kaizen_usage import collect_github_prs_for_attribution
 
@@ -559,12 +557,12 @@ def test_kaizen_quiet_wake_activity_delta_wk008_and_exit_if_idle(tmp_path: pathl
     out_nohist = tmp_path / "nohist.json"
     clean_env = {k: v for k, v in os.environ.items() if not k.startswith("SCION_")}
     clean_env["HOME"] = str(tmp_path)
+    clean_env["KAIZEN_SCRATCHPAD_DIR"] = str(tmp_path / "missing-sp")
     res1 = subprocess.run(
         [
             sys.executable,
             str(REPO_ROOT / "core-gcp-fde/scripts/kaizen_collect.py"),
             "--repo", str(repo),
-            "--scratchpad", str(tmp_path / "missing-sp"),
             "--history-dir", str(hist_dir),
             "--skip-drift",
             "--out", str(out_day1),
@@ -584,7 +582,6 @@ def test_kaizen_quiet_wake_activity_delta_wk008_and_exit_if_idle(tmp_path: pathl
             sys.executable,
             str(REPO_ROOT / "core-gcp-fde/scripts/kaizen_collect.py"),
             "--repo", str(repo),
-            "--scratchpad", str(tmp_path / "missing-sp"),
             "--history-dir", str(hist_dir),
             "--skip-drift",
             "--exit-if-idle",
@@ -610,7 +607,6 @@ def test_kaizen_quiet_wake_activity_delta_wk008_and_exit_if_idle(tmp_path: pathl
             sys.executable,
             str(REPO_ROOT / "core-gcp-fde/scripts/kaizen_collect.py"),
             "--repo", str(repo),
-            "--scratchpad", str(tmp_path / "missing-sp"),
             "--no-history",
             "--skip-drift",
             "--exit-if-idle",
@@ -920,6 +916,7 @@ def test_kaizen_standing_check_reverification_security_and_retirement(tmp_path: 
     hist_dir.mkdir()
     clean_env = {k: v for k, v in os.environ.items() if not k.startswith("SCION_")}
     clean_env["HOME"] = str(tmp_path)
+    clean_env["KAIZEN_SCRATCHPAD_DIR"] = str(tmp_path / "no-sp")
     out1 = tmp_path / "st1.json"
     out2 = tmp_path / "st2.json"
     r1 = subprocess.run(
@@ -927,7 +924,6 @@ def test_kaizen_standing_check_reverification_security_and_retirement(tmp_path: 
             sys.executable,
             str(REPO_ROOT / "core-gcp-fde/scripts/kaizen_collect.py"),
             "--repo", str(repo),
-            "--scratchpad", str(tmp_path / "no-sp"),
             "--history-dir", str(hist_dir),
             "--skip-drift",
             "--out", str(out1),
@@ -943,7 +939,6 @@ def test_kaizen_standing_check_reverification_security_and_retirement(tmp_path: 
             sys.executable,
             str(REPO_ROOT / "core-gcp-fde/scripts/kaizen_collect.py"),
             "--repo", str(repo),
-            "--scratchpad", str(tmp_path / "no-sp"),
             "--history-dir", str(hist_dir),
             "--skip-drift",
             "--exit-if-idle",

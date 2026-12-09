@@ -1,13 +1,8 @@
 """Hardening and adversarial regression tests for External Delta Watcher trust gates, CAS retries, and HTTP edges."""
 from __future__ import annotations
 
-import http.client
-import http.server
-import json
 import pathlib
 import sys
-import tempfile
-import threading
 import urllib.error
 import urllib.request
 from typing import Any
@@ -20,15 +15,20 @@ WATCHER_DIR = str(REPO_ROOT / "scripts" / "delta-watcher")
 if WATCHER_DIR not in sys.path:
     sys.path.insert(0, WATCHER_DIR)
 
-import http_retry  # type: ignore[import-not-found]
 import intake_filter  # type: ignore[import-not-found]
-import server  # type: ignore[import-not-found]
-import state_store  # type: ignore[import-not-found]
-from adapters.base import CommentEvent, PullRequestEvent, WorkItem  # type: ignore[import-not-found]
-from adapters.github import GitHubTrackerAdapter  # type: ignore[import-not-found]
+import runtime_io  # type: ignore[import-not-found]
+import watcher  # type: ignore[import-not-found]
+from github import GitHubTrackerAdapter  # type: ignore[import-not-found]
 from intake_filter import evaluate_tick, sanitize_untrusted_text  # type: ignore[import-not-found]
-from intake_models import IntakePolicy, WatcherState  # type: ignore[import-not-found]
-from state_store import ConcurrencyConflictError, LocalFileStateStore  # type: ignore[import-not-found]
+from intake_models import (  # type: ignore[import-not-found]
+    CommentEvent,
+    IntakePolicy,
+    PullRequestEvent,
+    WatcherState,
+    WorkItem,
+    redact_secrets,
+)
+from runtime_io import ConcurrencyConflictError, LocalFileStateStore  # type: ignore[import-not-found]
 from watcher import run_tick  # type: ignore[import-not-found]
 
 
@@ -102,8 +102,8 @@ def test_github_adapter_multipage_pagination_and_graphql_errors() -> None:
         bad_adapter.list_open_items()
 
 
-def test_delta_watcher_http_404_409_conflict_and_502_error(tmp_path: pathlib.Path) -> None:
-    """Confirms server.py maps unknown routes to 404, state CAS conflict to 409, and adapter failure to 502."""
+def test_delta_watcher_job_exit_codes_on_cas_conflict_and_adapter_failure(tmp_path: pathlib.Path) -> None:
+    """Confirms watcher.execute_job returns exit code 1 with structured error payload on CAS conflict or adapter failure."""
 
     class OkAdapter:
         def list_open_items(self) -> list[Any]:
@@ -138,61 +138,25 @@ def test_delta_watcher_http_404_409_conflict_and_502_error(tmp_path: pathlib.Pat
         def list_open_items(self) -> list[Any]:
             raise RuntimeError("upstream 503")
 
-    # 1. Unknown routes return 404 and CAS conflict returns 409.
-    rt_conflict = server.WatcherRuntime(
+    rt_conflict = watcher.WatcherRuntime(
         repo_slug="org/repo",
         policy=IntakePolicy(),
         adapter=OkAdapter(),
         state_store=ConflictStore(),
         notifier=None,
     )
-    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), server.create_handler(rt_conflict))
-    port = httpd.server_address[1]
-    t = threading.Thread(target=httpd.serve_forever, daemon=True)
-    t.start()
-    try:
-        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-        conn.request("GET", "/unknown")
-        r404 = conn.getresponse()
-        r404.read()
-        assert r404.status == 404
+    rc_conflict, body_conflict = watcher.execute_job(rt_conflict)
+    assert rc_conflict == 1 and body_conflict["error"] == "concurrency_conflict"
 
-        conn.request("POST", "/unknown")
-        r404p = conn.getresponse()
-        r404p.read()
-        assert r404p.status == 404
-
-        conn.request("POST", "/tick")
-        r409 = conn.getresponse()
-        b409 = json.loads(r409.read().decode("utf-8"))
-        assert r409.status == 409 and b409["error"] == "concurrency_conflict"
-        conn.close()
-    finally:
-        httpd.shutdown()
-        httpd.server_close()
-
-    # 2. Adapter exception returns 502 tick_failed.
-    rt_fail = server.WatcherRuntime(
+    rt_fail = watcher.WatcherRuntime(
         repo_slug="org/repo",
         policy=IntakePolicy(),
         adapter=FailingAdapter(),
         state_store=LocalFileStateStore(tmp_path / "state.json"),
         notifier=None,
     )
-    httpd2 = http.server.ThreadingHTTPServer(("127.0.0.1", 0), server.create_handler(rt_fail))
-    port2 = httpd2.server_address[1]
-    t2 = threading.Thread(target=httpd2.serve_forever, daemon=True)
-    t2.start()
-    try:
-        conn = http.client.HTTPConnection("127.0.0.1", port2, timeout=5)
-        conn.request("POST", "/tick")
-        r502 = conn.getresponse()
-        b502 = json.loads(r502.read().decode("utf-8"))
-        assert r502.status == 502 and b502["error"] == "tick_failed"
-        conn.close()
-    finally:
-        httpd2.shutdown()
-        httpd2.server_close()
+    rc_fail, body_fail = watcher.execute_job(rt_fail)
+    assert rc_fail == 1 and body_fail["error"] == "tick_failed"
 
 
 def test_build_runtime_from_env_and_local_state_store_roundtrip(
@@ -202,7 +166,7 @@ def test_build_runtime_from_env_and_local_state_store_roundtrip(
     monkeypatch.delenv("DELTA_WATCHER_REPO", raising=False)
     monkeypatch.delenv("DELTA_WATCHER_STATE_BUCKET", raising=False)
     with pytest.raises(ValueError, match="DELTA_WATCHER_REPO"):
-        server.build_runtime_from_env()
+        watcher.build_runtime_from_env()
 
     state_file = tmp_path / "cursor.json"
     monkeypatch.setenv("DELTA_WATCHER_REPO", "org/demo")
@@ -210,7 +174,7 @@ def test_build_runtime_from_env_and_local_state_store_roundtrip(
     monkeypatch.setenv("DELTA_WATCHER_LOCAL_CURSOR", str(state_file))
     monkeypatch.setenv("DELTA_WATCHER_MAX_CONCURRENT_ISSUES", "3")
     monkeypatch.setenv("DELTA_WATCHER_ALLOWED_ASSOCIATIONS", "OWNER,MEMBER")
-    rt = server.build_runtime_from_env()
+    rt = watcher.build_runtime_from_env()
     assert rt.repo_slug == "org/demo"
     assert rt.policy.max_concurrent_issues == 3
     assert rt.policy.allowed_author_associations == ("OWNER", "MEMBER")
@@ -312,7 +276,7 @@ def test_delta_watcher_trust_gates_unclosed_comments_and_active_label_removal(tm
 
 
 def test_delta_watcher_p0_concurrency_retry_and_fail_closed_association() -> None:
-    """Confirms delta-watcher rejects overlapping /tick with 409, retries 429/502, and fails closed on empty association."""
+    """Confirms delta-watcher retries 429/502, fails closed on empty association, and rejects unsafe GraphQL config paths."""
     # 1. Fail-closed on empty author_association for comments and PRs when allowlist is configured.
     policy = IntakePolicy(allowed_author_associations=("OWNER", "MEMBER"))
     active_issue = WorkItem(
@@ -367,83 +331,32 @@ def test_delta_watcher_p0_concurrency_retry_and_fail_closed_association() -> Non
             raise urllib.error.HTTPError(req.full_url, 502, "bad gateway", {}, None)
         return FakeResp(200, b'{"ok":true}')
 
-    status, body = http_retry.urlopen_with_retry(
-        http_retry.urllib.request.Request("https://example.invalid/api"),
+    status, body = runtime_io.urlopen_with_retry(
+        runtime_io.urllib.request.Request("https://example.invalid/api"),
         opener=flaky_opener,
         sleep_fn=lambda _: None,
     )
     assert status == 200 and body == b'{"ok":true}' and attempts["n"] == 3
 
-    # 3. Overlapping POST /tick returns HTTP 409 tick_in_progress.
-    entered = threading.Event()
-    release = threading.Event()
+    # 3. GraphQL factory.yaml fetcher rejects traversal/colon expressions and parses valid Blobs cleanly.
+    seen_exprs: list[str] = []
 
-    class SlowAdapter:
-        def list_open_items(self) -> list[Any]:
-            entered.set()
-            release.wait(timeout=5.0)
-            return []
+    def cfg_post(url: str, payload: dict[str, Any], headers: dict[str, str], timeout: float) -> dict[str, Any]:
+        seen_exprs.append(str(payload["variables"].get("expr") or ""))
+        return {"data": {"repository": {"object": {"text": "intake:\n  paused: true\n  max_concurrent_issues: 1\n"}}}}
 
-        def list_open_prs(self) -> list[Any]:
-            return []
-
-        def list_comments(self, item_numbers: set[int]) -> list[Any]:
-            return []
-
-        def get_open_items_by_numbers(self, numbers: set[int]) -> list[Any]:
-            return []
-
-        def get_closed_item_numbers(self, numbers: set[int]) -> set[int]:
-            return set()
-
-    with tempfile.TemporaryDirectory() as td:
-        rt = server.WatcherRuntime(
-            repo_slug="org/repo",
-            policy=IntakePolicy(),
-            adapter=SlowAdapter(),
-            state_store=LocalFileStateStore(pathlib.Path(td) / "state.json"),
-            notifier=None,
-        )
-        httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), server.create_handler(rt))
-        port = httpd.server_address[1]
-        srv_thread = threading.Thread(target=httpd.serve_forever, daemon=True)
-        srv_thread.start()
-        try:
-            res1: dict[str, int] = {}
-
-            def first_req() -> None:
-                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-                conn.request("POST", "/tick")
-                resp = conn.getresponse()
-                resp.read()
-                res1["status"] = resp.status
-                conn.close()
-
-            t1 = threading.Thread(target=first_req)
-            t1.start()
-            assert entered.wait(timeout=2.0)
-
-            conn2 = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-            conn2.request("POST", "/tick")
-            resp2 = conn2.getresponse()
-            body2 = json.loads(resp2.read().decode("utf-8"))
-            conn2.close()
-            assert resp2.status == 409
-            assert body2["error"] == "tick_in_progress"
-
-            release.set()
-            t1.join(timeout=5.0)
-            assert res1["status"] == 200
-        finally:
-            release.set()
-            httpd.shutdown()
-            httpd.server_close()
+    adapter = GitHubTrackerAdapter("org/repo", token="tok", http_post=cfg_post)
+    assert adapter.fetch_factory_intake_config("../etc/passwd") is None
+    assert adapter.fetch_factory_intake_config("main:foo") is None
+    assert seen_exprs == []
+    assert adapter.fetch_factory_intake_config(".factory/factory.yaml") == {"paused": True, "max_concurrent_issues": 1}
+    assert seen_exprs == ["HEAD:.factory/factory.yaml"]
 
 
 def test_adv_h3_m16_m20_l20_l21_delta_watcher_remediations() -> None:
     """Locks ADV-H3 (no POST retry on GCS conditional write), ADV-M16 (no Hub wake retry), ADV-M20, ADV-L20, ADV-L21."""
     # ADV-L20: non-ASCII unicode digits in Retry-After do not raise ValueError.
-    assert http_retry._retry_delay(0, "٢٥", 0.5) == 0.5
+    assert runtime_io._retry_delay(0, "٢٥", 0.5) == 0.5
 
     # ADV-H3: conditional GCS POST upload does NOT retry after timeout (prevents false 412 lost wake).
     calls = {"n": 0}
@@ -452,13 +365,13 @@ def test_adv_h3_m16_m20_l20_l21_delta_watcher_remediations() -> None:
         calls["n"] += 1
         raise TimeoutError("lost response after server commit")
 
-    orig = http_retry.urllib.request.urlopen
-    http_retry.urllib.request.urlopen = timeout_opener
+    orig = runtime_io.urllib.request.urlopen
+    runtime_io.urllib.request.urlopen = timeout_opener
     try:
         with pytest.raises(TimeoutError):
-            state_store._default_http_request("POST", "https://storage.googleapis.com/upload", {}, b"{}", 5.0)
+            runtime_io._default_http_request("POST", "https://storage.googleapis.com/upload", {}, b"{}", 5.0)
     finally:
-        http_retry.urllib.request.urlopen = orig
+        runtime_io.urllib.request.urlopen = orig
     assert calls["n"] == 1
 
     # ADV-L21: empty allowed_author_associations fails closed.
@@ -506,7 +419,7 @@ def test_q05_f2_token_newline_strip_and_secret_log_redaction(monkeypatch) -> Non
 
     fake_google = "ya" + "29.synthetic-token"
     raw_err = f"Invalid header value b'Bearer {fake_tok}\\n' and {fake_google}"
-    redacted = server.redact_secrets(raw_err)
+    redacted = redact_secrets(raw_err)
     assert fake_tok not in redacted
     assert fake_google not in redacted
     assert "[REDACTED]" in redacted

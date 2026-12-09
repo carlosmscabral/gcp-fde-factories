@@ -20,7 +20,7 @@ from scripts.lib.onboard_scanner import scan_repository_facts
 from scripts.lib.release_kit import build_release_kit
 from scripts.lib.schema_validator import validate_against_schema
 from scripts.lib.verdict_checker import verify_verdict
-from scripts.lib.verdict_live import verify_adk_live
+from scripts.lib.verdict_checker import verify_adk_live
 from tests.helpers.paths import REPO_ROOT
 
 GENERIC_GATE = REPO_ROOT / "packs/generic/scripts/generic_sandbox_gate.py"

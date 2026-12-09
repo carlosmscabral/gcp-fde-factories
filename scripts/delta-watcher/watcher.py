@@ -1,31 +1,149 @@
 #!/usr/bin/env python3
-"""External Delta Watcher tick orchestrator and legacy offline CLI helper.
+"""External Delta Watcher Cloud Run v2 Job entrypoint and tick orchestrator (ADR-018, P-7).
 
-Preserves backward-compatible compute_deltas, load_cursor, and save_cursor functions while
-orchestrating provider-agnostic polling, deterministic SEP filtering, Hub wake, and
-optimistic-concurrency cursor updates.
+Executes one deterministic poll-filter-persist-wake cycle per scheduled Job run with zero HTTP
+server footprint. Reads the 5 mutable intake knobs dynamically from HEAD:.factory/factory.yaml
+when available (falling back to Terraform env defaults) while keeping security trust lists strictly
+in Terraform environment variables. Also preserves legacy offline --cursor/--items-json diffing.
 """
 from __future__ import annotations
 
 import argparse
 import json
+import logging
 import os
 import pathlib
-import sys
 import tempfile
 import time
+from dataclasses import dataclass, replace
 from typing import Any
 
-# Ensure sibling modules resolve when executed as a standalone script or loaded via importlib.
-_THIS_DIR = str(pathlib.Path(__file__).resolve().parent)
-if _THIS_DIR not in sys.path:
-    sys.path.insert(0, _THIS_DIR)
+from github import DEFAULT_GRAPHQL_URL, GitHubTrackerAdapter
+from intake_filter import evaluate_tick, parse_dependencies
+from intake_models import (
+    DEFAULT_ALLOWED_AUTHOR_ASSOCIATIONS,
+    DEFAULT_BOT_LOGINS,
+    IntakePolicy,
+    TrackerAdapter,
+    WatcherState,
+    redact_secrets,
+)
+from runtime_io import (
+    DEFAULT_OIDC_AUDIENCE,
+    ConcurrencyConflictError,
+    GcsStateStore,
+    HubNotifier,
+    LocalFileStateStore,
+    StateStore,
+    set_tick_deadline,
+)
 
-from adapters.base import TrackerAdapter  # noqa: E402
-from http_retry import set_tick_deadline  # noqa: E402
-from hub_notifier import HubNotifier  # noqa: E402
-from intake_filter import IntakePolicy, WatcherState, evaluate_tick, parse_dependencies  # noqa: E402
-from state_store import ConcurrencyConflictError, StateStore  # noqa: E402
+LOG = logging.getLogger("delta_watcher")
+
+
+@dataclass
+class WatcherRuntime:
+    """Bundles initialized dependencies for one Cloud Run v2 Job execution."""
+
+    repo_slug: str
+    policy: IntakePolicy
+    adapter: TrackerAdapter
+    state_store: StateStore
+    notifier: HubNotifier | None
+    config_path: str = ".factory/factory.yaml"
+
+
+def _env_bool(name: str, default: bool) -> bool:
+    """Parses a boolean environment variable cleanly."""
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return default
+    return raw.strip().lower() in ("1", "true", "yes", "on")
+
+
+def apply_repo_intake_overrides(policy: IntakePolicy, overrides: dict[str, Any] | None) -> IntakePolicy:
+    """Overlays only the 5 mutable intake fields from customer factory.yaml onto env defaults (P-7)."""
+    if not overrides:
+        return policy
+    updates: dict[str, Any] = {}
+    for key in ("release_label", "hold_label", "scope_label"):
+        if key in overrides and isinstance(overrides[key], str):
+            val = overrides[key].strip()
+            if key == "scope_label" or val:
+                updates[key] = val
+    if "paused" in overrides and isinstance(overrides["paused"], bool):
+        updates["paused"] = overrides["paused"]
+    if "max_concurrent_issues" in overrides and isinstance(overrides["max_concurrent_issues"], int):
+        updates["max_concurrent_issues"] = max(1, min(3, overrides["max_concurrent_issues"]))
+    return replace(policy, **updates) if updates else policy
+
+
+def build_runtime_from_env() -> WatcherRuntime:
+    """Constructs WatcherRuntime lazily from Cloud Run v2 Job environment variables."""
+    provider = os.environ.get("DELTA_WATCHER_PROVIDER", "github").strip().lower()
+    repo_slug = os.environ.get("DELTA_WATCHER_REPO", "").strip()
+    if provider != "github":
+        raise ValueError(f"Unsupported tracker provider '{provider}' (expected 'github').")
+    if not repo_slug:
+        raise ValueError("DELTA_WATCHER_REPO must be set to 'owner/repo'.")
+
+    extra_bots = [
+        b.strip()
+        for b in os.environ.get("DELTA_WATCHER_BOT_LOGINS", "").split(",")
+        if b.strip()
+    ]
+    raw_assocs = [
+        a.strip().upper()
+        for a in os.environ.get("DELTA_WATCHER_ALLOWED_ASSOCIATIONS", "").split(",")
+        if a.strip()
+    ]
+    policy = IntakePolicy(
+        enabled=_env_bool("DELTA_WATCHER_ENABLED", True),
+        provider=provider,
+        max_concurrent_issues=int(os.environ.get("DELTA_WATCHER_MAX_CONCURRENT_ISSUES", "2")),
+        scope_label=os.environ.get("DELTA_WATCHER_SCOPE_LABEL", "").strip(),
+        release_label=os.environ.get("DELTA_WATCHER_RELEASE_LABEL", "factory:ready").strip(),
+        hold_label=os.environ.get("DELTA_WATCHER_HOLD_LABEL", "factory:hold").strip(),
+        paused=_env_bool("DELTA_WATCHER_PAUSED", False),
+        bot_logins=tuple(dict.fromkeys([*DEFAULT_BOT_LOGINS, *extra_bots])),
+        allowed_author_associations=tuple(raw_assocs) if raw_assocs else DEFAULT_ALLOWED_AUTHOR_ASSOCIATIONS,
+    )
+
+    server_labels = (policy.release_label,) if policy.release_label else ()
+    graphql_url = os.environ.get("DELTA_WATCHER_GITHUB_GRAPHQL_URL", DEFAULT_GRAPHQL_URL).strip() or DEFAULT_GRAPHQL_URL
+    adapter: TrackerAdapter = GitHubTrackerAdapter(
+        repo_slug=repo_slug,
+        api_url=graphql_url,
+        filter_labels=server_labels,
+    )
+    bucket = os.environ.get("DELTA_WATCHER_STATE_BUCKET", "").strip()
+    obj_name = os.environ.get("DELTA_WATCHER_STATE_OBJECT", "delta-watcher/cursor.json").strip()
+    if bucket:
+        store: StateStore = GcsStateStore(bucket=bucket, object_name=obj_name)
+    else:
+        local_path = pathlib.Path(os.environ.get("DELTA_WATCHER_LOCAL_CURSOR", "/tmp/delta-watcher-cursor.json"))
+        store = LocalFileStateStore(local_path)
+
+    hub_url = os.environ.get("SCION_HUB_URL", "").strip()
+    notifier = (
+        HubNotifier(
+            hub_url=hub_url,
+            project_id=os.environ.get("SCION_HUB_PROJECT_ID", "").strip(),
+            coordinator_agent=os.environ.get("DELTA_WATCHER_COORDINATOR_AGENT", "coordinator").strip(),
+            oidc_audience=os.environ.get("DELTA_WATCHER_OIDC_AUDIENCE", DEFAULT_OIDC_AUDIENCE).strip(),
+        )
+        if hub_url
+        else None
+    )
+    cfg_path = os.environ.get("DELTA_WATCHER_CONFIG_PATH", ".factory/factory.yaml").strip() or ".factory/factory.yaml"
+    return WatcherRuntime(
+        repo_slug=repo_slug,
+        policy=policy,
+        adapter=adapter,
+        state_store=store,
+        notifier=notifier,
+        config_path=cfg_path,
+    )
 
 
 def compute_deltas(
@@ -73,12 +191,7 @@ def run_tick(
     max_conflict_retries: int = 2,
     tick_timeout_seconds: float = 90.0,
 ) -> dict[str, Any]:
-    """Executes one idempotent poll-filter-persist-wake cycle with optimistic locking and monotonic deadline.
-
-    Commits the claimed cursor via ifGenerationMatch before waking the Hub so concurrent
-    Cloud Scheduler ticks never double-dispatch. If the Hub wake fails (for example during
-    scheduled VM off-hours), restores the prior cursor so the next tick retries cleanly.
-    """
+    """Executes one idempotent poll-filter-persist-wake cycle with optimistic locking and monotonic deadline."""
     set_tick_deadline(time.monotonic() + tick_timeout_seconds if tick_timeout_seconds > 0 else None)
     try:
         return _run_tick_loop(adapter, state_store, policy, repo_slug, notifier, max_conflict_retries)
@@ -144,7 +257,6 @@ def _run_tick_loop(
             try:
                 wake_result = notifier.wake_coordinator(repo_slug, policy.provider, decision.events)
             except Exception as exc:
-                # Roll back cursor when Hub is unreachable so off-hours ticks retry cleanly.
                 if state_changed:
                     try:
                         state_store.save(prev_state.to_dict(), new_generation)
@@ -164,19 +276,63 @@ def _run_tick_loop(
     raise ConcurrencyConflictError(f"Exhausted state conflict retries: {last_conflict}")
 
 
+def execute_job(runtime: WatcherRuntime) -> tuple[int, dict[str, Any]]:
+    """Applies dynamic repo intake overrides (best-effort) and runs one Cloud Run v2 Job tick."""
+    effective_policy = runtime.policy
+    if hasattr(runtime.adapter, "fetch_factory_intake_config") and runtime.config_path:
+        try:
+            overrides = runtime.adapter.fetch_factory_intake_config(runtime.config_path)
+            effective_policy = apply_repo_intake_overrides(effective_policy, overrides)
+            if hasattr(runtime.adapter, "set_filter_labels"):
+                labels = (effective_policy.release_label,) if effective_policy.release_label else ()
+                runtime.adapter.set_filter_labels(labels)
+        except Exception as exc:  # noqa: BLE001
+            LOG.warning(json.dumps({"event": "delta_watcher_config_fallback", "error": redact_secrets(str(exc))}))
+    try:
+        result = run_tick(
+            adapter=runtime.adapter,
+            state_store=runtime.state_store,
+            policy=effective_policy,
+            repo_slug=runtime.repo_slug,
+            notifier=runtime.notifier,
+        )
+        LOG.info(json.dumps({"event": "delta_watcher_tick", **result}, sort_keys=True))
+        return 0, result
+    except ConcurrencyConflictError as exc:
+        safe_err = redact_secrets(str(exc))
+        LOG.warning(json.dumps({"event": "delta_watcher_conflict", "error": safe_err}))
+        return 1, {"error": "concurrency_conflict", "detail": safe_err}
+    except Exception as exc:  # noqa: BLE001
+        safe_err = redact_secrets(str(exc))
+        LOG.error(json.dumps({"event": "delta_watcher_error", "error": safe_err}))
+        return 1, {"error": "tick_failed", "detail": safe_err}
+
+
 def main(argv: list[str] | None = None) -> int:
-    """Runs the legacy offline JSON cursor diff CLI for backward compatibility."""
-    parser = argparse.ArgumentParser(description="Compute repository Issue/PR deltas against a persisted cursor.")
-    parser.add_argument("--cursor", required=True, type=pathlib.Path)
-    parser.add_argument("--items-json", required=True, type=pathlib.Path)
+    """Runs one Cloud Run v2 Job tick by default, or legacy offline cursor diff when --cursor is passed."""
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
+    parser = argparse.ArgumentParser(description="External Delta Watcher Cloud Run v2 Job and offline cursor diff CLI.")
+    parser.add_argument("--cursor", type=pathlib.Path, default=None, help="Legacy offline cursor JSON file.")
+    parser.add_argument("--items-json", type=pathlib.Path, default=None, help="Legacy offline items JSON list.")
     args = parser.parse_args(argv)
 
-    prev = load_cursor(args.cursor)
-    items = json.loads(args.items_json.read_text(encoding="utf-8"))
-    deltas, next_state = compute_deltas(prev, items if isinstance(items, list) else [])
-    save_cursor(args.cursor, next_state)
-    print(json.dumps({"delta_count": len(deltas), "deltas": deltas}, indent=2))
-    return 0
+    if args.cursor is not None or args.items_json is not None:
+        if args.cursor is None or args.items_json is None:
+            parser.error("--cursor and --items-json must be passed together.")
+        prev = load_cursor(args.cursor)
+        items = json.loads(args.items_json.read_text(encoding="utf-8"))
+        deltas, next_state = compute_deltas(prev, items if isinstance(items, list) else [])
+        save_cursor(args.cursor, next_state)
+        print(json.dumps({"delta_count": len(deltas), "deltas": deltas}, indent=2))
+        return 0
+
+    try:
+        runtime = build_runtime_from_env()
+    except Exception as exc:  # noqa: BLE001
+        LOG.error(json.dumps({"event": "delta_watcher_config_error", "error": redact_secrets(str(exc))}))
+        return 1
+    rc, _ = execute_job(runtime)
+    return rc
 
 
 if __name__ == "__main__":
