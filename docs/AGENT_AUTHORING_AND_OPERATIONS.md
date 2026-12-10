@@ -1,4 +1,4 @@
-# Guia Didático & Visual — Scion `v0.4.0` + Plataforma `gcp-fde-factories` (`v0.10.0`)
+# Guia Didático & Visual — Scion `v0.4.0` + Plataforma `gcp-fde-factories` (`v0.11.0`)
 
 **Para quem é este guia:** FDEs, Arquitetos Google Cloud, Tech Leads e Engenheiros — **mesmo quem nunca ouviu falar de Scion**. Você começa entendendo o conceito em 3 minutos e avança gradualmente até arquitetura interna, segurança Zero-Key no GCP, onboarding via AI Coding Agent (`/grill-me`) e operação no Dia 2.
 
@@ -25,7 +25,7 @@
   6. [Capítulo 6 — Como Um Usuário Configura e Opera Uma Fábrica Usando Um AI Coding Agent](#capítulo-6--como-um-usuário-configura-e-opera-uma-fábrica-usando-um-ai-coding-agent)
   7. [Capítulo 7 — Conceitos do `gcp-fde-factories` (Alto Nível → Detalhes & Dia 2)](#capítulo-7--conceitos-do-gcp-fde-factories-alto-nível--detalhes--dia-2)
 - **Apêndice — Consulta Rápida**
-  - [Apêndice A — Convenção dos 3 Prefixos, Glossário, Ledger `Q-01`–`Q-07` e Referências](#apêndice-a--convenção-dos-3-prefixos-glossário-ledger-q-01q-07-e-referências)
+  - [Apêndice A — Convenção dos 3 Prefixos, Glossário, Qualificação Live e Referências](#apêndice-a--convenção-dos-3-prefixos-glossário-qualificação-live-e-referências)
 
 ---
 
@@ -241,7 +241,7 @@ Quando `dev-pix` chama a API do Vertex AI dentro do container:
 - **Inferência (`inference_project_id`):** `coordinator` (predict + `actAs` estrito nas SAs filhas) e `worker` (somente custom role `vertexInferencePredict` — recebe `403` até para criar ReasoningEngine!).
 - **Sandbox (`sandbox_project_id`, quando ativo):** `sandbox_builder` (única que constrói `Dockerfile.customer` no AR do Sandbox, isolando o Hub!), `sandbox_deployer` (escrita efêmera `[CI]`), `sandbox_evaluator` (execução read-only) e **`sandbox_janitor`** (**nunca registrada no Hub** — roda apenas via GitHub Actions WIF keyless em `if: always()` para varrer recursos `[CI]`).
 - **External Delta Watcher (`hub_project_id`, opcional):** Cloud Run v2 Job portável (`deploy/modules/delta-watcher`, Lite VM + HA GKE) + Cloud Scheduler (usando `roles/iam.serviceAccountTokenCreator` sobre a SA `delta_watcher` para chamar `:run` via OAuth) com a role customizada `delta-watcher-messenger` no Hub contendo apenas 2 permissões (`agent.message`, `agent.read`).
-- **Acesso Web HTTPS & Automação Headless sob IAP (`enable_iap_proxy = true`, opcional):** expõe o Hub privado via Cloud Run Direct IAP (zero `allUsers`) e provisiona `<name_prefix>-hub-admin@` com **zero roles de projeto**, `roles/iap.httpsResourceAccessor` no proxy, `server.hub.admin_emails` no Hub e `roles/iam.serviceAccountUser` restrito às SAs atribuíveis (`hub_admin_act_as`), permitindo rodar Stage 03 e `fde-factory doctor` sem túnel SSH via `--auth-mode iap-sa` ([PLATFORM_HUB_SETUP.md](PLATFORM_HUB_SETUP.md), [CUSTOMER_LANDING_ZONE_REQUIREMENTS.md](CUSTOMER_LANDING_ZONE_REQUIREMENTS.md#52-acesso-privado-ao-hub-iap-ssh--cloud-run-iap-proxy-opcional)).
+- **Acesso Web HTTPS & Automação Headless sob IAP (`enable_iap_proxy = true`, opcional):** expõe o Hub privado via Cloud Run Direct IAP (zero `allUsers`) e provisiona `<name_prefix>-hub-admin@` com **zero roles de projeto**, `roles/iap.httpsResourceAccessor` no proxy, `server.hub.admin_emails` no Hub e `roles/iam.serviceAccountUser` restrito às SAs atribuíveis (`hub_admin_act_as`), permitindo rodar Stage 03 e `fde-factory doctor` sem túnel SSH via `--auth-mode iap-sa` ([PLATFORM_HUB_SETUP.md](PLATFORM_HUB_SETUP.md), [CUSTOMER_LANDING_ZONE_REQUIREMENTS.md §5](CUSTOMER_LANDING_ZONE_REQUIREMENTS.md#5-rede-acesso-entrega-de-imagens-github-e-modelos-vertex-ai)).
 - **Barreira absoluta (`INV-03`, `INV-04`):** ambientes **`DEV`, `HML` e `PRD` nunca entram no Hub**. Promoções acontecem somente no pipeline de CI/CD após PR aprovado por humano e **Verdict Gate** validando que o `.factory/verdicts/pr-N.json` corresponde ao `commit_sha` exato do PR.
 
 ---
@@ -423,7 +423,7 @@ scion start i42-dev -t sw-developer --role baseline \
 
 # 2. Fase de revisao cega cross-model (ja vinculada ao PR #17 aberto com "Closes #42")
 scion start i42-rev-1 -t sw-code-reviewer --role baseline \
-  --harness-config sw-antigravity-vertex --model large --thinking-level 100 \
+  --harness-config sw-antigravity-vertex --model medium --thinking-level 100 \
   --label work_item=issue-42 --label work_phase=review --label pr_number=17
 
 # 3. Se houver rodada de retrabalho apos review, cria worker fresco (labels de spawn sao imutaveis!)
@@ -637,4 +637,4 @@ Consulte a fonte única gerada automaticamente do ledger para status atualizado,
 - **SEP (`scion-frontiers/agent-team`):** [Repositório @ `ed3296f9`](https://github.com/scion-frontiers/agent-team/tree/ed3296f9276a2c6285b9062f4ec3f6271daff680) e [SEP `SKILL.md`](https://github.com/scion-frontiers/agent-team/blob/ed3296f9276a2c6285b9062f4ec3f6271daff680/skills/software-engineering-process/SKILL.md).
 - **ADK & `google/agents-cli`:** [google/agents-cli](https://github.com/google/agents-cli) e [ADK Docs](https://google.github.io/adk-docs/).
 - **Guias Irmãos deste Repositório:** [HANDS_ON_WALKTHROUGH.md](HANDS_ON_WALKTHROUGH.md), [PLATFORM_HUB_SETUP.md](PLATFORM_HUB_SETUP.md), [UPGRADE_AND_MAINTENANCE.md](UPGRADE_AND_MAINTENANCE.md), [CUSTOMER_LANDING_ZONE_REQUIREMENTS.md](CUSTOMER_LANDING_ZONE_REQUIREMENTS.md), [INVARIANTS.md](INVARIANTS.md), [docs/adr/README.md](adr/README.md), [deploy/ENTERPRISE_PREREQUISITES.md](../deploy/ENTERPRISE_PREREQUISITES.md) e [gcp-factory-architectures.html](gcp-factory-architectures.html).
-- **Roadmap Público (Issues Abertas):** Issue `#3` (integração opt-in do CodeMender na camada de segurança), Issue `#5` (harnesses plugáveis OpenCode/Grok) e Issue `#30` (plano analítico BigQuery longitudinal diferido na Onda 1A — `ADR-026 §Deferred Roadmap`). *(Issues `#1`, `#2`, `#4`, `#6`, `#19`, `#22`, `#36`, `#41`, `#50` e `#53` já entregues e validadas.)*
+- **Roadmap Público (Issues Abertas):** Issue `#3` (integração opt-in do CodeMender na camada de segurança), Issue `#5` (harnesses plugáveis OpenCode/Grok) e Issue `#30` (plano analítico BigQuery longitudinal diferido na Onda 1A — `ADR-026 §Deferred Roadmap`). *(Issues `#1`, `#2`, `#4`, `#6`, `#19`, `#22`, `#36`, `#41`, `#50`, `#53`, `#58` e `#59` já entregues e validadas.)*

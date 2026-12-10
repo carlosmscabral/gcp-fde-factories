@@ -288,7 +288,7 @@ scion delete <worker-ou-coordinator> --non-interactive
 
 # 3. Destrua Stage 02 primeiro, depois Stage 01
 export GOOGLE_OAUTH_ACCESS_TOKEN="$(gcloud --configuration=<CONFIG> auth print-access-token)"
-terraform -chdir=deploy/02-factory-runtime/lite-vm destroy -var-file=/tmp/stage02.tfvars.json
+terraform -chdir=deploy/02-factory-runtime/lite-vm destroy -var-file=/tmp/prereqs/stage02.suggested.tfvars
 terraform -chdir=deploy/01-landing-zone destroy -var-file=/tmp/stage01.tfvars
 
 # 4. Confira zero recursos [CI] / factory_ci=true residuais no Sandbox (se ativo)

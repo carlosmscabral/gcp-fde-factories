@@ -1,7 +1,7 @@
 # ADR-003: Zero-PII Custom Roles, Split-SA Isolation, Coordinator Delegation, and Zero-Silent-403 IAM
 
 - **Status:** Accepted (consolidates former ADR-013 and ADR-017)
-- **Date:** 2026-11-22 (Consolidated: 2026-12-04, Amended: 2026-12-08)
+- **Date:** 2026-11-22 (Consolidated: 2026-12-04, Amended: 2026-12-10)
 - **Invariants:** [INV-03](../INVARIANTS.md#inv-03-additive-iam-only-zero-pii-explicit-custom-roles-and-decoupled-stage-contracts), [INV-04](../INVARIANTS.md#inv-04-split-sa-isolation-coordinator-delegation-and-janitor-exclusion), [INV-18](../INVARIANTS.md#inv-18-zero-silent-403-runtime-audit-and-predefined-observability-iam)
 
 ## Context
@@ -12,7 +12,8 @@ Enterprise organizations also enforce `constraints/iam.disableCrossProjectServic
 
 ## Decision
 
-1. **Define explicit non-wildcard Custom Roles strictly for PII or escalation gaps (`7` max in Stage 01, zero PII):**
+1. **Define explicit non-wildcard Custom Roles strictly for PII or escalation gaps (`8` max in Stage 01, zero PII):**
+   - `hubAdminJwtSigner` (`iam.serviceAccounts.signJwt` only on `hub_project_id`, `1` permission, replacing broad `roles/iam.serviceAccountTokenCreator` for `factory_operator_members` on `hub_admin`).
    - `vertexInferencePredict` (`aiplatform.endpoints.predict` only on `inference_project_id`, replacing broad `roles/aiplatform.user`) plus `sandboxEvaluatorPredict` when `sandbox_project_id` differs.
    - Pack-gated explicit roles strictly where Google predefined roles carry PII or privilege-escalation risk: `gecxSandboxDeployer`, `gecxSandboxEvaluator`, `gecxSandboxJanitor` (blocking 79 `contactcenterinsights.*` and `ces.conversations.*` permissions), `adkSandboxDeployer` (`8` Discovery Engine permissions only, blocking `discoveryengine.userStores.listUserLicenses`, `batchUpdateUserLicenses`, and `conversations.*`), and delete-only `sandboxJanitor` (`9` list/get/delete permissions across ReasoningEngines, Discovery Engine agents, and Cloud Run services with zero create, update, manage, predict, or `customJobs` rights).
    - Prefer verified Google predefined roles on disposable non-PII Sandboxes: `roles/run.developer` (on `sandbox_deployer` only), `roles/run.invoker`, `roles/run.viewer`, `roles/aiplatform.user` (on `sandbox_deployer` in `sandbox_project_id` only), `roles/aiplatform.viewer`, `roles/discoveryengine.viewer`, `roles/aiplatform.sessionUser`, and `roles/aiplatform.memoryUser`.

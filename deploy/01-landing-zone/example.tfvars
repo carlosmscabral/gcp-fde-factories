@@ -33,7 +33,7 @@ enable_github_wif = false
 github_repository = ""
 # github_repositories = ["org/repo-a", "org/repo-b"]
 
-# Optional private Cloud Run External Delta Watcher (ADR-018) and hourly Scheduled Sandbox Janitor (ADR-005).
+# Optional portable Cloud Run v2 Job External Delta Watcher (ADR-018) and hourly Scheduled Sandbox Janitor (ADR-005).
 # enable_delta_watcher            = false
 # enable_scheduled_janitor        = false
 # enable_agent_engine_re_ar_reader = false

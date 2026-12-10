@@ -38,7 +38,7 @@ Instead of appending open-ended `additive_gates` per release, every qualificatio
 | **`S2`** | ADK / Agent Engine | `packs/adk` + 3-project (`hub` + `inf` + `sbx`) + Agent Engine / Cloud Run + `ge_export` | `remote-smoke`, `verdict` | `STALE` after Scion upgrade or after 3 rounds without live pass (`REGRESSED` on `FAIL`/`PARTIAL`) |
 | **`S3`** | GECX / CES | `packs/gecx` + 3-project (`hub` + `inf` + `sbx`) + `cxas` deploy + CES `runSession` | `ces` | `STALE` after Scion upgrade or after 3 rounds without live pass (`REGRESSED` on `FAIL`/`PARTIAL`) |
 | **`S4`** | HA GKE / WI | Upstream Scion GKE Helm/Terraform + Workload Identity 4-KSA + Filestore RWX | `gke` | `STALE` after Scion upgrade or after 3 rounds without live pass (`REGRESSED` on `FAIL`/`PARTIAL`) |
-| **`S5`** | Delta Watcher / Kaizen | Private Cloud Run Delta Watcher + Cloud Scheduler OIDC + Kaizen + `INV-18` audit | `delta-watcher`, `kaizen` | `FRESH` if verified on `compat.yaml` Scion pin within 3 rounds and not regressed |
+| **`S5`** | Delta Watcher / Kaizen | Portable Cloud Run v2 Job Delta Watcher + Cloud Scheduler OAuth2 + Kaizen + `INV-18` audit | `delta-watcher`, `kaizen` | `FRESH` if verified on `compat.yaml` Scion pin within 3 rounds and not regressed |
 | **`S6`** | Security / 403 / PT | Negative IAM boundary probes (`403`), zero-PII custom roles, and Split-SA PT harness | `403` | `FRESH` if verified on `compat.yaml` Scion pin within 3 rounds and not regressed |
 
 ---

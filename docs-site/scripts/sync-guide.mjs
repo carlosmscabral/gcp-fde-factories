@@ -74,8 +74,8 @@ const PAGE_SPEC = [
   },
   {
     slug: 'referencia/glossario-e-prefixos',
-    title: 'Glossário, Prefixos & Ledger Q-01–Q-06',
-    description: 'Convenção dos 3 prefixos (GCP, Hub e Templates), glossário alfabético, histórico das 6 campanhas live Schema v2 (6/6 S1–S6 FRESH) e referências oficiais do Scion.',
+    title: 'Glossário, Prefixos & Qualificação Live',
+    description: 'Convenção dos 3 prefixos (GCP, Hub e Templates), glossário alfabético, ponteiro para a matriz live S1–S6 (Schema v2) e referências oficiais do Scion.',
     startHeading: '# Apêndice A —',
     endHeading: null,
   },

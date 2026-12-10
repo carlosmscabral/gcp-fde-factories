@@ -24,7 +24,7 @@ flowchart LR
 
     subgraph S3["Stage 03: 03-hub-bootstrap (Customer Principal)"]
         STG["stage-release-kit.sh<br/>--mode rebuild (default)<br/>or --mode mirror (crane)"]
-        BOOT["bootstrap-hub-project.sh<br/>Phase A: platform-init (1x)<br/>Phase B: preflight -> plan -> backup -> apply (Nx)"]
+        BOOT["bootstrap-hub-project.sh<br/>Phase A: platform-init (1x)<br/>Phase B: preflight -> apply --dry-run -> backup -> apply (Nx)"]
     end
 
     NET -->|"landing-zone-outputs.json"| VM
@@ -86,7 +86,7 @@ For the complete copy-paste command runbook from Stage 01 through teardown (usin
 Summary order:
 1. **Stage images (`stage-release-kit.sh --mode rebuild`):** builds `<pack>-runtime` and `<pack>-antigravity-runtime` (plus `--with-claude` when needed) from `compat.yaml` `@sha256:` digests and stamps pushed digests into the Release Kit.
 2. **Phase A (`bootstrap-hub-project.sh platform-init`, 1× per Hub):** locks Hub-global governance, `gcp_iam_deny_unknown_policy` from `--stage02-outputs`, lifecycle, Tokenomics, and telemetry.
-3. **Phase B (`preflight` → `plan` → `apply`, N× per factory):** reconciles per-repo skills, templates, SAs, token budgets, Coordinator (`--never-suspend`), and default `daily-kaizen`.
+3. **Phase B (`preflight` → `apply --dry-run` → `apply`, N× per factory):** reconciles per-repo skills, templates, SAs, token budgets, Coordinator (`--never-suspend`), and default `daily-kaizen`.
 
 ### Production HA GKE (Upstream Scion)
 
