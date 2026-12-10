@@ -228,11 +228,11 @@ do_platform_init() {
 do_apply() {
   do_preflight
   local KIT_PACK="" KIT_PACK_PREFIX="" repo_cfg
-  local CFG_MODE="" CFG_DEPLOY_TARGET="" CFG_EXISTING_HUB="false" CFG_MAX_DURATION="" CFG_MAX_TURNS="" CFG_MAX_MODEL_CALLS="" CFG_AUTO_SUSPEND="true" CFG_EXCLUDE_SKILLS_JSON="[]" CFG_DISABLED_ROLES_JSON="[]" CFG_DEFAULT_HARNESS="antigravity-vertex" CFG_CLAUDE_MG_ENABLED="false" CFG_GEMINI_LOC="global" CFG_CLAUDE_REG="global" CFG_MONO_ENABLED="false" CFG_INTAKE_ENABLED="false" CFG_KZ_ENABLED="true" CFG_KZ_CRON="" CFG_KZ_TZ="" CFG_KZ_COORD=""
+  local CFG_MODE="" CFG_DEPLOY_TARGET="" CFG_EXISTING_HUB="false" CFG_MAX_DURATION="" CFG_MAX_TURNS="" CFG_MAX_MODEL_CALLS="" CFG_AUTO_SUSPEND="true" CFG_EXCLUDE_SKILLS_JSON="[]" CFG_DISABLED_ROLES_JSON="[]" CFG_DEFAULT_HARNESS="antigravity-vertex" CFG_CLAUDE_MG_ENABLED="false" CFG_CLAUDE_REVIEW_MODEL="" CFG_CLAUDE_MODEL_GARDEN_URL="" CFG_GEMINI_LOC="global" CFG_CLAUDE_REG="global" CFG_MONO_ENABLED="false" CFG_INTAKE_ENABLED="false" CFG_KZ_ENABLED="true" CFG_KZ_CRON="" CFG_KZ_TZ="" CFG_KZ_COORD=""
   eval "$(load_manifest_env "$KIT_DIR/manifest.json" "KIT_PACK,KIT_PACK_PREFIX")"
   local pack_name="$KIT_PACK" pack_prefix="$KIT_PACK_PREFIX"
   repo_cfg="$(parse_repo_cfg "$pack_name")"
-  eval "$(load_cfg_env "$repo_cfg" "$pack_prefix" "CFG_MODE,CFG_DEPLOY_TARGET,CFG_EXISTING_HUB,CFG_MAX_DURATION,CFG_MAX_TURNS,CFG_MAX_MODEL_CALLS,CFG_AUTO_SUSPEND,CFG_EXCLUDE_SKILLS_JSON,CFG_DISABLED_ROLES_JSON,CFG_DEFAULT_HARNESS,CFG_CLAUDE_MG_ENABLED,CFG_GEMINI_LOC,CFG_CLAUDE_REG,CFG_MONO_ENABLED,CFG_INTAKE_ENABLED,CFG_KZ_ENABLED,CFG_KZ_CRON,CFG_KZ_TZ,CFG_KZ_COORD")"
+  eval "$(load_cfg_env "$repo_cfg" "$pack_prefix" "CFG_MODE,CFG_DEPLOY_TARGET,CFG_EXISTING_HUB,CFG_MAX_DURATION,CFG_MAX_TURNS,CFG_MAX_MODEL_CALLS,CFG_AUTO_SUSPEND,CFG_EXCLUDE_SKILLS_JSON,CFG_DISABLED_ROLES_JSON,CFG_DEFAULT_HARNESS,CFG_CLAUDE_MG_ENABLED,CFG_CLAUDE_REVIEW_MODEL,CFG_CLAUDE_MODEL_GARDEN_URL,CFG_GEMINI_LOC,CFG_CLAUDE_REG,CFG_MONO_ENABLED,CFG_INTAKE_ENABLED,CFG_KZ_ENABLED,CFG_KZ_CRON,CFG_KZ_TZ,CFG_KZ_COORD")"
   local existing_hub_pre="$CFG_EXISTING_HUB"
   if [[ -n "$TARGET_REPO" ]]; then
     check_remote_factory_landed "$repo_cfg"
@@ -299,7 +299,7 @@ do_apply() {
   # then materialize Vertex AI project/region + real harness image and sync to Scion Hub.
   build_and_pin_customer_dockerfile "$repo_cfg" "$pack_name" "$pack_prefix"
 
-  local default_harness="$CFG_DEFAULT_HARNESS" claude_mg_enabled="$CFG_CLAUDE_MG_ENABLED" gemini_loc="$CFG_GEMINI_LOC" claude_reg="$CFG_CLAUDE_REG" existing_hub="$CFG_EXISTING_HUB" mono_enabled="$CFG_MONO_ENABLED" inf_proj="" hc_prefix="$pack_prefix"
+  local default_harness="$CFG_DEFAULT_HARNESS" claude_mg_enabled="$CFG_CLAUDE_MG_ENABLED" claude_review_model="${CFG_CLAUDE_REVIEW_MODEL:-claude (tier: large from compat.yaml)}" claude_mg_url="${CFG_CLAUDE_MODEL_GARDEN_URL:-https://console.cloud.google.com/vertex-ai/publishers/anthropic/model-garden}" gemini_loc="$CFG_GEMINI_LOC" claude_reg="$CFG_CLAUDE_REG" existing_hub="$CFG_EXISTING_HUB" mono_enabled="$CFG_MONO_ENABLED" inf_proj="" hc_prefix="$pack_prefix"
   local LZ_INFERENCE_PROJECT_ID="" LZ_SANDBOX_PROJECT_ID="" LZ_COORDINATOR_SA_EMAIL="" LZ_WORKER_SA_EMAIL="" LZ_SANDBOX_DEPLOYER_SA_EMAIL="" LZ_SANDBOX_EVALUATOR_SA_EMAIL=""
   hc_prefix="$(compute_effective_hc_prefix "$pack_prefix" "$repo_cfg")"
   if [[ -n "$LANDING_ZONE_JSON" && -f "$LANDING_ZONE_JSON" ]]; then
@@ -328,7 +328,7 @@ do_apply() {
       fi
       if [[ "$src_hc_name" == *"-claude-vertex" ]]; then
         img_override="$HARNESS_IMAGE_CLAUDE"
-        echo "VERTEX MODEL GARDEN CHECKPOINT: confirm claude-opus-5-5 is manually enabled at https://console.cloud.google.com/vertex-ai/publishers/anthropic/model-garden/claude-opus-5-5?project=${inf_proj:-YOUR_INFERENCE_PROJECT} (region=${claude_reg})."
+        echo "VERTEX MODEL GARDEN CHECKPOINT: confirm ${claude_review_model} is manually enabled at ${claude_mg_url}?project=${inf_proj:-YOUR_INFERENCE_PROJECT} (region=${claude_reg})."
       elif [[ "$src_hc_name" == *"-antigravity-vertex" ]]; then
         img_override="$HARNESS_IMAGE_ANTIGRAVITY"
       fi

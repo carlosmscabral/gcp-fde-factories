@@ -210,7 +210,7 @@ def read_git_origin_url(repo_root: pathlib.Path) -> str:
 
 
 def _parse_origin_host(repo_root: pathlib.Path, git_dir: pathlib.Path | None) -> tuple[str, str]:
-    """Classifies origin host with exact/suffix matching; unknown or non-GitHub remotes default to best_effort (L4)."""
+    """Classifies origin host with exact or suffix matching. Unknown or non-GitHub remotes default to best_effort (L4)."""
     if git_dir is None:
         return "unknown", "best_effort"
     raw_url = read_git_origin_url(repo_root)

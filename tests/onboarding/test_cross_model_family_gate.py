@@ -373,3 +373,44 @@ def test_onboard_default_pack_version_matches_compat_yaml(tmp_path: pathlib.Path
 
     with pytest.raises(FileNotFoundError, match="Cannot resolve pack_version"):
         default_pack_version("generic", repo_root=tmp_path)
+
+
+@pytest.mark.regression("INV-24")
+def test_stage03_and_model_family_resolve_claude_from_compat_without_hardcoding(tmp_path: pathlib.Path) -> None:
+    """Locks INV-24 zero-hardcode model IDs across Stage 03 parser, lifecycle shell, and model_family fallback."""
+    import ast as py_ast
+    import re as py_re
+
+    concrete_model_re = py_re.compile(r"\b(?:claude-(?:opus|sonnet|haiku|fable)-\d|gemini-\d-[a-z]+)")
+    # Verify non-docstring Python code and Stage 03 Bash never hardcode concrete model IDs.
+    for rel_py in ("scripts/lib/model_family.py", "deploy/03-hub-bootstrap/lib/hub_project_parser.py"):
+        tree = py_ast.parse((REPO_ROOT / rel_py).read_text(encoding="utf-8"))
+        # Exclude module and function docstrings where illustrative examples may appear.
+        doc_ids: set[int] = set()
+        for node in py_ast.walk(tree):
+            if isinstance(node, (py_ast.Module, py_ast.FunctionDef, py_ast.AsyncFunctionDef, py_ast.ClassDef)):
+                if node.body and isinstance(node.body[0], py_ast.Expr) and isinstance(node.body[0].value, py_ast.Constant):
+                    doc_ids.add(id(node.body[0].value))
+        for node in py_ast.walk(tree):
+            if isinstance(node, py_ast.Constant) and isinstance(node.value, str) and id(node) not in doc_ids:
+                assert not concrete_model_re.search(node.value), f"{rel_py} hardcodes model literal: {node.value!r}"
+
+    lifecycle_sh = (REPO_ROOT / "deploy/03-hub-bootstrap/lib/hub_lifecycle.sh").read_text(encoding="utf-8")
+    assert not concrete_model_re.search(lifecycle_sh), "hub_lifecycle.sh must resolve Claude model from compat.yaml."
+
+    expected_claude = resolve_claude_review_model()
+    parser = _load_module("parse_hub_project_inv24_zero_hardcode", "deploy/03-hub-bootstrap/parse_hub_project.py")
+    env_out = parser.render_cfg_shell_env(
+        {}, keys=["CFG_CLAUDE_REVIEW_MODEL", "CFG_CLAUDE_MODEL_GARDEN_URL"]
+    )
+    assert f"CFG_CLAUDE_REVIEW_MODEL={expected_claude}" in env_out
+    assert f"/model-garden/{expected_claude}" in env_out
+
+    # When compat.yaml lacks claude tier_aliases, resolve_claude_review_model fails closed and guidance stays generic.
+    empty_compat = tmp_path / "compat.yaml"
+    empty_compat.write_text("models:\n  tier_aliases: {}\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="INV-24"):
+        resolve_claude_review_model(empty_compat)
+    fallback_guide = claude_enablement_guidance("inf-proj", compat_path=empty_compat)
+    assert not concrete_model_re.search(fallback_guide["model_id"])
+    assert "model-garden?project=inf-proj" in fallback_guide["console_url"]
