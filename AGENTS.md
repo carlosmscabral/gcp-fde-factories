@@ -11,7 +11,7 @@
 ## Upstream-First Design Gate
 
 1. Before implementing any runtime, FinOps, policy, or telemetry feature, inspect the pinned upstream `scion` binary (`--help` and `scion hub experiments list`), `vendor/agent-team/`, and `vendor/agents-cli/`.
-2. Reuse native upstream primitives first, check open upstream Scion PRs before designing workarounds for pinned-binary gaps, and document any unavoidable gap in the relevant ADR before adding custom code.
+2. Reuse native upstream primitives first, inspect upstream source code and open PRs before filing upstream issues or designing workarounds for pinned-binary gaps, and document any unavoidable gap in the relevant ADR before adding custom code.
 3. When bumping the pinned `scion` version in root `compat.yaml`, verify published GHCR harness base image digests (`scion.harness_base_images`, never assuming a `:vX.Y.Z` tag exists — `Q07-F2`), CLI contracts (`canaries/scion/check_cli_contract.py` offline and `./scripts/ci-l1-smoke.sh --live-scion` for live binary checks), Hub startup/API guards (`cloud-init.tftpl`, cold-project schedules), and active `WORKAROUNDS.yaml` entries, then regenerate `docs/QUALIFICATION_STATUS.md` via `scripts/render-hillclimbing-report.py`.
 
 ## Security and Clean-Room Boundaries
@@ -36,9 +36,9 @@ Before opening or merging a PR that changes features, schemas, CLI flags, or Ter
 1. Run `./build.sh --check` across `packs/{gecx,adk,generic,_template-pack}` plus `./build.sh --test --cov` before opening a PR.
 2. Run `./scripts/ci-l1-smoke.sh --live-scion` (and `--containers` when Docker is available) before spending cloud quota.
 3. Place new regression tests inside the matching domain package under `tests/<domain>/test_*.py` marked with `@pytest.mark.regression("<ID>")` instead of flat `tests/test_hc*.py` files.
-4. Run `terraform validate` across `deploy/01-landing-zone` and `deploy/02-factory-runtime/lite-vm` after any Terraform edit.
+4. Run `terraform validate` and `terraform test` across `deploy/01-landing-zone`, `deploy/02-factory-runtime/lite-vm`, and `deploy/modules/delta-watcher` after any Terraform edit.
 5. Keep `AGENTS.md` as the single source of truth inside `packs/*/repo-scaffold/` (`CLAUDE.md` and `GEMINI.md` import `@AGENTS.md`).
-6. After editing `scripts/lib/hillclimbing_*`, `docs/*.html`, or `docs-site/`, verify inline JS with `node --check`, rebuild `docs-site/`, inspect headless Chrome screenshots (`1440px` + `390px`, including clicked HTML tooltips and rendered portal tables/Mermaid), and keep `PT-BR` guides cleanly separated from `[EN]` governance pages.
+6. After editing `scripts/lib/hillclimbing_*`, `docs/*.html`, or `docs-site/`, verify inline JS with `node --check`, run `npm --prefix docs-site run test`, rebuild `docs-site/`, serve `docs-site/dist` under a local `python3 -m http.server` mounted at `/gcp-fde-factories/` (never `file://` or racing `npm run preview`) to inspect headless Chrome screenshots (`1440px` + `390px`, including clicked HTML tooltips and rendered portal tables/Mermaid), and keep `PT-BR` guides cleanly separated from `[EN]` governance pages.
 7. Run `scripts/sanitize-public-check.py` before committing any edit to `docs/hillclimbing-runs.jsonl`, docs, or tests.
 8. When adding or modifying optional Stage 01 Terraform outputs, add an L0 producer-to-consumer test passing realistic `landing-zone-outputs.json` directly through `fde-factory doctor` without mocking `check_iam_inventory` (`Q05-F1`). Avoid stacked PRs on this squash-merge repository because `docs.yml` runs only against `main`.
 9. When changing schemas, CLI flags, or Stage 03 toggles (`kaizen.enabled`, `intake.enabled`, `existing_hub`, `--pr`), test both fresh setup and Day-2 transitions (`true -> false` cleanup, re-run after squash-merge, backward compatibility with existing `v0.9.0` profiles) and enforce single-source-of-truth parity across `scripts/lib/` and `deploy/03-hub-bootstrap/`.
