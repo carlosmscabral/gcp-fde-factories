@@ -1,6 +1,6 @@
 # Requisitos de Landing Zone para Clientes — Fábricas GCP FDE (`packs/gecx`, `packs/adk` e `packs/generic`)
 
-**Versão:** `v0.10.0` (Release `entrecôte` — 08/12/2026 BRT)
+**Versão:** `v0.11.0` (Release `fraldinha` — 10/12/2026 BRT)
 **Audiência:** Times de Plataforma GCP, SecOps, IAM, FinOps e Engenharia de IA do Cliente
 **Escopo:** Piloto e operação controlada de fábricas autônomas **GECX (`packs/gecx`)**, **ADK + Gemini Enterprise (`packs/adk`)** e **Software Genérico (`packs/generic`, `sw-*`)** dentro do Google Cloud do cliente
 
@@ -129,7 +129,7 @@ A arquitetura proíbe chaves estáticas JSON de Service Account. O Scion Hub emi
 - **Service Agent gerenciado pelo Google (GECX):** quando `"gecx"` está em `var.packs`, o Stage 01 materializa `service-<SBX_NUM>@gcp-sa-ces...` e concede `roles/storage.objectUser` apenas no bucket efêmero de staging (evita falha no `cxas push`).
 - **Operadores Humanos (`var.factory_operator_members`):** recebem `roles/iam.serviceAccountUser` nas SAs atribuíveis e na `<prefix>-builder@`, além de `roles/cloudbuild.builds.editor` no Hub para rodar `stage-release-kit.sh --mode rebuild` sem precisar de Editor/Owner.
 - **GitHub Actions WIF (`var.enable_github_wif = true` + `var.github_repository` / `var.github_repositories`):** provisiona pool + provider OIDC restrito por `assertion.repository.lowerAscii()` (`iam_kaizen_wif.tf`) com `roles/iam.workloadIdentityUser` em `<prefix>-eval@` e `<prefix>-janitor@`. **Requer `enable_sandbox_project = true`** (`iam_kaizen_wif.tf` omite o pool quando o Sandbox está desligado).
-- **Jobs agendados fora do Hub:** o Scheduled Out-of-Band Sandbox Janitor (`enable_scheduled_janitor = true`, detalhado na Seção 7 e `ADR-005`) provisiona Cloud Run v2 Job + Cloud Scheduler horário rodando `sandbox_janitor.py` sob `<prefix>-janitor@` (ou roda no CI via `if: always()`). O External Delta Watcher (`scripts/delta-watcher/`) é implantado opcionalmente via `enable_delta_watcher = true` em Cloud Run privado + Cloud Scheduler + Direct VPC Egress (`ADR-018`).
+- **Jobs agendados fora do Hub:** o Scheduled Out-of-Band Sandbox Janitor (`enable_scheduled_janitor = true`, detalhado na Seção 7 e `ADR-005`) provisiona Cloud Run v2 Job + Cloud Scheduler horário rodando `sandbox_janitor.py` sob `<prefix>-janitor@` (ou roda no CI via `if: always()`). O External Delta Watcher (`scripts/delta-watcher/`) é implantado opcionalmente via `enable_delta_watcher = true` como Cloud Run v2 Job portável (`deploy/modules/delta-watcher/`, Lite VM + HA GKE, zero porta HTTP) + Cloud Scheduler + Direct VPC Egress (`ADR-018`).
 
 ---
 
@@ -164,7 +164,7 @@ A arquitetura proíbe chaves estáticas JSON de Service Account. O Scion Hub emi
 | `constraints/compute.skipDefaultNetworkCreation` | **100% Compatível** | Stage 01 nunca usa VPC `default` (VPC customizada ou Shared VPC). |
 | `constraints/storage.uniformBucketLevelAccess` e `publicAccessPrevention` | **100% Compatível** | Bucket efêmero do Sandbox usa Uniform Bucket-Level Access e acesso privado. |
 | `constraints/cloudbuild.disableCreateDefaultServiceAccount` e `useComputeServiceAccount` | **100% Compatível** | Stage 01 provisiona `<prefix>-builder@` dedicada. |
-| `constraints/run.managed.requireInvokerIam` e `allowedIngress` | **100% Compatível** | Proxy IAP e Delta Watcher exigem autenticação IAM e ingress restrito. |
+| `constraints/run.managed.requireInvokerIam` e `allowedIngress` | **100% Compatível** | Proxy IAP exige autenticação IAM e ingress restrito; Delta Watcher roda como Cloud Run v2 Job sem porta HTTP de entrada. |
 
 ### 6.2 Org Policies que Podem Exigir Allowlist ou Adaptação no Projeto/Folder
 

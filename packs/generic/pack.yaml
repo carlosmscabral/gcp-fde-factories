@@ -1,4 +1,4 @@
-# Executable Pack Contract (Contract 1) for packs/generic (v0.6.0).
+# Executable Pack Contract (Contract 1) for packs/generic (v0.11.0).
 # Composes the 13 scion-frontiers/agent-team (SEP) roles plus generic-deployer and kaizen-analyst
 # (15 offline sw-* templates) on top of core-gcp-fde-base without ADK or CES runtime bloat.
 schema_version: "1"
@@ -6,7 +6,7 @@ schema_version: "1"
 pack:
   name: generic
   prefix: sw
-  version: "0.10.0"
+  version: "0.11.0"
   status: active
   description: "Generic software engineering factory pack (sw-*) for arbitrary brownfield or greenfield repositories on Google Cloud."
 

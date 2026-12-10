@@ -5,6 +5,33 @@ Releases use semantic versioning paired with alphabetical Brazilian beef-cut cod
 
 ## [Unreleased]
 
+## [0.11.0] — 2026-12-10 (`fraldinha`)
+
+### Kaizen v2a — Quiet-Wake Gate, Sample-Size Floor & Standing Invariant Checks (PR `#68`, Closes `#58`, `#59`)
+- **Zero-token quiet-wake activity gate (`--exit-if-idle`):** `core-gcp-fde/scripts/kaizen_collect.py` computes deterministic `activity_delta` against the previous calendar-day snapshot (excluding Kaizen self-activity, `WK-008`-safe via `calls` + PRs + Verdicts) and exits with code `3` when idle so `daily-kaizen` wakes spend `0` LLM tokens on quiet days.
+- **Sample-size floor & continuous standing invariant re-verification (`--standing-ref origin/HEAD`):** Enforces a minimum `>= 2` sample-size floor before Step 3 prompt diffs and re-verifies accepted Kaizen changes (`files`, `must_contain`, `forbid_patterns`, `regressed_standing`, `reverted`/`retired`/`superseded`) past the 25-PR GitHub window via Coordinator-private `$HOME/.local/state/gcp-fde/kaizen/<coord>/` state.
+- **Scion `v0.4.0` schedule JSON contract hardening:** Added type-safe `parsed_payload` jq helpers in `deploy/03-hub-bootstrap/lib/hub_reconcile.sh` handling `schedules.schedules[].payload` as a JSON-encoded string, locked by a live loopback canary (`check_live_schedule_list_json`).
+
+### Wave 2A Security Hardening & Narrowed `hubAdminJwtSigner` (PR `#69`)
+- **Narrowed `hub_admin` SA to 1-permission custom role (`#3A`):** Replaced `roles/iam.serviceAccountTokenCreator` on `<prefix>-hub-admin@` with the 1-permission GA custom role `hubAdminJwtSigner` (`iam.serviceAccounts.signJwt` only; Stage 01 now declares `8` max custom roles).
+- **Closed security findings `B-10`–`B-14`, `G-1`, `T3`, and `D-6`–`D-8`:** Hardened Stage 03 `PATH` hygiene (`B-10`), added `replace_triggered_by` VM replacement when toggling `enable_iap_proxy` (`B-11`), fail-closed Stage 03 read errors and secret redaction (`B-12`–`B-14`), `factory_onboard.py emit --expect-sha` workspace TOCTOU guard (`G-1`), container build/runtime hygiene (`T3`), and Stage 01/02 input/network guards (`D-6`–`D-8`).
+
+### Wave 2B–2C Architectural Simplification, Portable Delta Watcher Job & Automatic PR Cost Comments (PRs `#70`–`#73`)
+- **Single-source-of-truth & Sync Tax relief (PR `#70`):** Consolidated Day-1 runbooks into `docs/HANDS_ON_WALKTHROUGH.md` (`H1`–`H7`), wired schema defaults and pack versions directly from root `compat.yaml` (`INV-24`), shortened root `README.md`/`README.en.md`, and locked `Scion v0.4.0` GA CLI contract canaries.
+- **Declarative `prereqs.yaml`, `terraform test` & compat-driven Stage 02 pins (PR `#71`):** Moved Stage 01 API/SA/role/Org-Policy catalogs into `deploy/01-landing-zone/prereqs.yaml` verified by `16/16` native `terraform test` suites across Stage 01, Lite VM, and Delta Watcher, and emitted `scion.auto.tfvars.json` from Release Kits so Stage 02 automatically tracks `compat.yaml`.
+- **Unified IAP Loopback Forwarder & CLI Trim (PR `#72`):** Unified Stage 03 and `doctor` onto one `IAPLoopbackProxy` (`scripts/lib/iap_sa_auth.py`, zero JWT files on disk), retired the unused onboarding TUI (`-667` LOC), and consolidated Stage 03 `plan` into `apply --dry-run`.
+- **Portable Delta Watcher Cloud Run v2 Job & Kaizen PR Cost Auto-Poster (PR `#73`):** Replaced the Lite-VM-only HTTP Delta Watcher Cloud Run Service with a portable zero-listener Cloud Run v2 Job (`deploy/modules/delta-watcher/`, invoked via Cloud Scheduler OAuth `:run`, supporting both Lite VM and HA GKE), wired `pr_unit_economics.py --post-pr-comments` into `daily-kaizen` (idempotent `<!-- scion-factory-cost -->` comments skipped by `INV-19`), and consolidated `scripts/lib/` (`53 -> 41` modules) behind an explicit `RELEASE_KIT_LIB_ALLOWLIST`.
+
+### Live `Q-2026-12-10-08` Qualification (`6/6 FRESH`), Empirical `D-3` 9-Perm Janitor & Upstream Scion `#7076` (PR `#74`)
+- **Live GCP `Q-2026-12-10-08` (`L2_pr_merge` on `Scion v0.4.0` GA):** Verified every Wave 2 surface and Kaizen v2a end-to-end across ephemeral `<q08-hub>` + `<q08-sbx>` and persistent shared `<shared-inf>` with **0 showstoppers**, **`INV-18` `0` unexpected denials**, and verified **`$0.00` residual teardown** (`17/17` pre-existing projects `ACTIVE`, `6/6` `S1`–`S6` `FRESH`).
+- **Empirical `D-3` Discovery Engine IAM proof (`Q08-D3`):** Proved live on Discovery Engine `v1alpha` that `DELETE .../agents/{id}` requires `discoveryengine.agents.delete` (`0`-perm negative control returned `HTTP 403`) and passes IAM without `discoveryengine.agents.manage` (`9`-perm role returned `HTTP 404 Engine does not exist`). Tightened `sandboxJanitor` from `10` to `9` strictly delete/list/get permissions.
+- **Locked 3 minor live friction escapes (`Q08-F1`–`Q08-F3`):** Auto-derived project IDs from `--landing-zone` in `fde-factory doctor --mode pre-hub` (`Q08-F1`), added race-free loopback session-URL redaction in `deploy/03-hub-bootstrap/lib/hub_api.sh` (`Q08-F2`), and downgraded `post_hub_wif` to `warn` when Stage 01 opted out of WIF unless `--enable-github-wif` is explicitly requested (`Q08-F3`).
+- **Upstream IAP transport issue filed (`WK-009`):** Opened `GoogleCloudPlatform/scion#7076` for native in-memory `signJwt` IAP transport, `Content-Length: 0` on empty mutating requests behind Cloud Run GFE, and external HTTPS transfer URLs behind `extras/cloudrun-iap-proxy`.
+- **Upgrade note for deployed Stage 01/02/03 installations:**
+  - Applying Stage 01 creates the 1-permission `hubAdminJwtSigner` custom role, removes `roles/iam.serviceAccountTokenCreator` from `<prefix>-hub-admin@`, and removes `discoveryengine.agents.manage` from `sandboxJanitor` (in-place update, zero downtime).
+  - If `enable_delta_watcher = true`, Stage 02 replaces the legacy Cloud Run Service with the portable `deploy/modules/delta-watcher` Cloud Run v2 Job and updates Cloud Scheduler to OAuth `:run` automatically on `terraform apply`.
+  - Use `bootstrap-hub-project.sh apply --dry-run` (replaces removed `plan` subcommand) and copy Release Kit `scion.auto.tfvars.json` into Stage 02 so `scion_version` stays synchronized with `compat.yaml`.
+
 ## [0.10.0] — 2026-12-08 (`entrecôte`)
 
 ### Upstream GA Alignment — Scion `v0.4.0` GA & `google/agents-cli v1.17.0` (PR `#57`, Closes `#50`)

@@ -3,7 +3,7 @@
 schema_version: "2"
 slug: "sw-starter"
 pack: "generic"
-pack_version: "0.10.0"
+pack_version: "0.11.0"
 confirmed_by: "template-scaffold"
 existing_hub: false
 mode: "ci-only"
