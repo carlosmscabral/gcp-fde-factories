@@ -28,12 +28,23 @@ if not _scripts_found and str(REPO_ROOT) not in sys.path:
 # Re-exported by parse_hub_project.py for backward-compatible Stage 03 imports (P2-L1, P3-L1).
 from scripts.lib.onboard_roles import ALL_OPTIONAL_ROLES  # noqa: F401
 
-MODEL_GARDEN_URL = "https://console.cloud.google.com/vertex-ai/publishers/anthropic/model-garden/claude-opus-5-5"
+MODEL_GARDEN_BASE = "https://console.cloud.google.com/vertex-ai/publishers/anthropic/model-garden"
 ZERO_DIGEST = "@sha256:" + ("0" * 64)
 ADVISORY_OVERLAY_SKILL_LINES = 500
 UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 
 LEAN_CORE_ROLES = frozenset({"coordinator", "developer", "code-reviewer", "security-auditor", "test-engineer"})
+
+
+def resolve_claude_model_garden() -> tuple[str, str]:
+    """Resolves the active Claude reviewer model ID and Model Garden URL from compat.yaml (INV-24)."""
+    try:
+        from scripts.lib.model_family import resolve_claude_review_model
+
+        model_id = resolve_claude_review_model()
+        return model_id, f"{MODEL_GARDEN_BASE}/{model_id}"
+    except (ImportError, ValueError, OSError):
+        return "claude (tier: large from compat.yaml)", MODEL_GARDEN_BASE
 
 
 def read_scion_project_id(settings_path: pathlib.Path) -> str:
@@ -145,7 +156,7 @@ DEFAULT_CONFIG: dict[str, Any] = build_default_config()
 
 
 def _validate_schema(raw: dict[str, Any], schema_filename: str, *, require_validator: bool = False) -> None:
-    """Validates raw YAML mapping against schema_filename; fails closed when require_validator=True (M1)."""
+    """Validates raw YAML mapping against schema_filename. Fails closed when require_validator=True (M1)."""
     schema_path = _find_schema(schema_filename)
     if schema_path is None:
         if require_validator:
@@ -372,9 +383,10 @@ def parse_hub_project(
     if not claude_enabled and (
         diversity == "cross-vendor" or harnesses["default"] == "claude-vertex" or uses_claude_routing
     ):
+        claude_model, model_garden_url = resolve_claude_model_garden()
         raise ValueError(
             "Claude Vertex AI harness requested while harnesses.claude_model_garden_enabled is false. "
-            f"Enable claude-opus-5-5 manually in Vertex AI Model Garden ({MODEL_GARDEN_URL}) and set "
+            f"Enable {claude_model} manually in Vertex AI Model Garden ({model_garden_url}) and set "
             "harnesses.claude_model_garden_enabled: true, OR switch diversity_profile to 'cross-model' "
             "(1P Vertex AI Gemini extra-large author + medium reviewer, zero hardcoded model IDs) or single-family."
         )

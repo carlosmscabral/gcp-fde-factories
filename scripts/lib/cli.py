@@ -218,7 +218,16 @@ def main(argv: list[str] | None = None) -> int:
         return _run_python_script(repo_root, "scripts/build.py", ["release-kit", "--pack", args.pack, "--out", args.out])
     if args.cmd == "test":
         extra = [a for a in args.pytest_args if a != "--"]
-        rc1 = subprocess.run([sys.executable, "-m", "pytest", "-q", str(repo_root / "tests"), *extra], check=False).returncode
+        has_xdist_flag = any(a == "-n" or a.startswith("-n") or a.startswith("--numprocesses") for a in extra)
+        xdist_args: list[str] = []
+        if not has_xdist_flag:
+            import importlib.util
+            import os
+
+            workers = os.environ.get("PYTEST_XDIST_WORKERS", "auto").strip()
+            if workers and workers != "0" and importlib.util.find_spec("xdist") is not None:
+                xdist_args = ["-n", workers]
+        rc1 = subprocess.run([sys.executable, "-m", "pytest", "-q", *xdist_args, str(repo_root / "tests"), *extra], check=False).returncode
         return int(rc1) if rc1 != 0 else int(subprocess.run([sys.executable, "-m", "pytest", "-q", str(repo_root / "packs/adk/repo-scaffold/tests")], check=False).returncode)
     if args.cmd == "doctor":
         report = run_doctor(

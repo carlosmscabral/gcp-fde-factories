@@ -21,11 +21,12 @@ from lib.hub_project_parser import (  # noqa: E402
     ALL_OPTIONAL_ROLES,
     DEFAULT_CONFIG,
     LEAN_CORE_ROLES,
-    MODEL_GARDEN_URL,
+    MODEL_GARDEN_BASE,
     UUID_RE,
     build_default_config,
     parse_hub_project,
     read_scion_project_id,
+    resolve_claude_model_garden,
 )
 
 # Re-export harness renderer helpers lazily when PyYAML is available, while keeping --defaults stdlib-only.
@@ -82,6 +83,11 @@ def render_cfg_shell_env(cfg: dict[str, Any], pack_prefix: str = "", keys: list[
     intake = cfg.get("intake") if isinstance(cfg.get("intake"), dict) else {}
     default_coord = f"{pack_prefix}-coordinator" if pack_prefix else "coordinator"
     default_harness = str(harnesses.get("default") or "antigravity-vertex")
+    # Resolve compat.yaml lazily only when callers request Claude Model Garden metadata (INV-24).
+    claude_review_model = ""
+    claude_mg_url = MODEL_GARDEN_BASE
+    if keys is None or "CFG_CLAUDE_REVIEW_MODEL" in keys or "CFG_CLAUDE_MODEL_GARDEN_URL" in keys:
+        claude_review_model, claude_mg_url = resolve_claude_model_garden()
     return _emit_sh_vars({
         "CFG_SCHEMA_VERSION": str(cfg.get("schema_version") or "2"),
         "CFG_SLUG": str(cfg.get("slug") or ""),
@@ -104,6 +110,8 @@ def render_cfg_shell_env(cfg: dict[str, Any], pack_prefix: str = "", keys: list[
         "CFG_TB_UNMEASURED": str(tb.get("unmeasured_harness_policy") or "allow"),
         "CFG_DEFAULT_HARNESS": default_harness,
         "CFG_CLAUDE_MG_ENABLED": _sh_bool(harnesses.get("claude_model_garden_enabled"), False),
+        "CFG_CLAUDE_REVIEW_MODEL": claude_review_model,
+        "CFG_CLAUDE_MODEL_GARDEN_URL": claude_mg_url,
         "CFG_GEMINI_LOC": str(harnesses.get("vertex_gemini_location") or "global"),
         "CFG_CLAUDE_REG": str(harnesses.get("vertex_claude_region") or "global"),
         "CFG_COORD_HARNESS": str(coord_rt.get("harness") or default_harness),

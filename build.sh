@@ -48,7 +48,11 @@ case "$ACTION" in
         echo "WARN: pytest-cov not installed in ${PYTHON_BIN} (running without --cov)." >&2
       fi
     fi
-    "$PYTHON_BIN" -m pytest -v ${COV_ARGS[@]+"${COV_ARGS[@]}"} "$REPO_ROOT/tests"
+    XDIST_ARGS=()
+    if [[ "${PYTEST_XDIST_WORKERS:-auto}" != "0" ]] && "$PYTHON_BIN" -c "import xdist" >/dev/null 2>&1; then
+      XDIST_ARGS=(-n "${PYTEST_XDIST_WORKERS:-auto}")
+    fi
+    "$PYTHON_BIN" -m pytest -v ${XDIST_ARGS[@]+"${XDIST_ARGS[@]}"} ${COV_ARGS[@]+"${COV_ARGS[@]}"} "$REPO_ROOT/tests"
     exec "$PYTHON_BIN" -m pytest -v "$REPO_ROOT/packs/adk/repo-scaffold/tests"
     ;;
   *)

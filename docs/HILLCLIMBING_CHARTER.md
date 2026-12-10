@@ -1,6 +1,6 @@
 # Factory Qualification Charter: Tiered Regression Pyramid (`L0`–`L3`) & Live E2E Matrix
 
-**Status:** Active (Ledger Schema v2 per [ADR-022](adr/ADR-022-tiered-qualification-matrix-and-shift-left-ci.md) and [ADR-026](adr/ADR-026-native-scion-token-budgets-and-estimated-finops.md); see live freshness in [`docs/QUALIFICATION_STATUS.md`](QUALIFICATION_STATUS.md))  
+**Status:** Active under Ledger Schema v2 per [ADR-022](adr/ADR-022-tiered-qualification-matrix-and-shift-left-ci.md) and [ADR-026](adr/ADR-026-native-scion-token-budgets-and-estimated-finops.md). Check live freshness in [`docs/QUALIFICATION_STATUS.md`](QUALIFICATION_STATUS.md).  
 **Ledger:** [`docs/hillclimbing-runs.jsonl`](hillclimbing-runs.jsonl) (`schemas/qualification-run.schema.json` v2)  
 **Qualification Status Matrix:** [`docs/QUALIFICATION_STATUS.md`](QUALIFICATION_STATUS.md) (generated deterministically by `scripts/render-hillclimbing-report.py`)  
 **Legacy Archive:** Legacy `HC-01`–`HC-16` (`core_v1`) runs and gate snapshots remain archived in GitHub Releases (`v0.8.0`)  

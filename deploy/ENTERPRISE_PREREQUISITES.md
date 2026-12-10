@@ -1,6 +1,6 @@
 # Enterprise GCP Administrative Prerequisites (`deploy/`)
 
-This empirical symptom and troubleshooting catalog lists Google Cloud Organization Policies, IAM boundaries, service-agent materialization rules, and licensing prerequisites discovered during live qualification runs (`HC-01` through `HC-16` plus Schema v2 `Q-*` runs; see `docs/QUALIFICATION_STATUS.md`).
+This empirical symptom and troubleshooting catalog lists Google Cloud Organization Policies, IAM boundaries, service-agent materialization rules, and licensing prerequisites discovered during live qualification runs (`HC-01` through `HC-16` plus Schema v2 `Q-*` runs). See live run status in [docs/QUALIFICATION_STATUS.md](../docs/QUALIFICATION_STATUS.md).
 For the canonical API, Service Account, and Custom Role matrix, see [docs/CUSTOMER_LANDING_ZONE_REQUIREMENTS.md](../docs/CUSTOMER_LANDING_ZONE_REQUIREMENTS.md).
 To generate a tailored least-privilege access request and `stage01.suggested.tfvars` for your repository, run `fde-factory prereqs --profile <draft.yaml> --out-dir ./prereqs`, and audit target projects with `fde-factory doctor --mode pre-hub`.
 

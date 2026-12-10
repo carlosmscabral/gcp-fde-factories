@@ -92,14 +92,13 @@ def load_model_catalog(compat_path: pathlib.Path | None = None) -> dict[str, Any
 
 def resolve_claude_review_model(compat_path: pathlib.Path | None = None) -> str:
     """Returns the concrete Claude model behind the `large` tier from compat.yaml."""
-    try:
-        aliases = load_model_catalog(compat_path).get("tier_aliases") or {}
-        model = str(((aliases.get("claude") or {}).get("large")) or "").strip()
-        if model:
-            return model
-    except ValueError:
-        pass
-    return "claude-opus-5-5"
+    models = load_model_catalog(compat_path)
+    aliases = models.get("tier_aliases") if isinstance(models.get("tier_aliases"), dict) else {}
+    claude_aliases = aliases.get("claude") if isinstance(aliases.get("claude"), dict) else {}
+    model = str(claude_aliases.get("large") or models.get("claude_default") or "").strip()
+    if not model:
+        raise ValueError("compat.yaml lacks models.tier_aliases.claude.large and models.claude_default (INV-24).")
+    return model
 
 
 def claude_enablement_guidance(
@@ -110,8 +109,12 @@ def claude_enablement_guidance(
 ) -> dict[str, Any]:
     """Builds the explicit customer checklist to enable Claude on Vertex or pick 1P Gemini."""
     proj = inference_project.strip() or "<inference-project-id>"
-    model_id = resolve_claude_review_model(compat_path)
-    url = f"{_MODEL_GARDEN_BASE}/{model_id}?project={proj}"
+    try:
+        model_id = resolve_claude_review_model(compat_path)
+        url = f"{_MODEL_GARDEN_BASE}/{model_id}?project={proj}"
+    except ValueError:
+        model_id = "claude (tier: large from compat.yaml)"
+        url = f"{_MODEL_GARDEN_BASE}?project={proj}"
     steps = [
         f"1. Open Vertex AI Model Garden ({url}) on inference project '{proj}' and click Enable for Anthropic Claude.",
         f"2. If Org Policies block partner models, allow 'publishers/anthropic/models/*' on constraints/vertexai.allowedModels and required features on constraints/vertexai.allowedPartnerModelFeatures for '{proj}'.",
