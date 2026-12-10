@@ -95,8 +95,8 @@ run "adk_sandbox_topology_and_custom_roles" {
     error_message = "adkSandboxDeployer permission count drifted from prereqs.yaml (expected 8)."
   }
   assert {
-    condition     = length(google_project_iam_custom_role.sandbox_janitor[0].permissions) == 10
-    error_message = "sandboxJanitor permission count drifted from prereqs.yaml (expected 10)."
+    condition     = length(google_project_iam_custom_role.sandbox_janitor[0].permissions) == 9
+    error_message = "sandboxJanitor permission count drifted from prereqs.yaml (expected 9)."
   }
   assert {
     condition     = !anytrue([for p in google_project_iam_custom_role.adk_sandbox_deployer[0].permissions : strcontains(p, "storage.objects.")])

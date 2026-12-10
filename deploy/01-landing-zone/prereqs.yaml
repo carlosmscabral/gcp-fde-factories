@@ -208,7 +208,7 @@ custom_roles:
     project_var: sandbox_project_id
     role_id: sandboxJanitor
     title: Sandbox Ephemeral CI Resource Janitor (Delete-Only)
-    permission_count: 10
+    permission_count: 9
     when:
       all_flags: [enable_sandbox_project]
       any_flags: [enable_adk_sandbox_roles, enable_generic_sandbox_roles]

@@ -222,6 +222,7 @@ def check_post_hub_readiness(
     run_fn: RunFn,
     http_get_fn: HttpGetFn = default_http_get,
     http_post_fn: HttpPostFn = default_http_post,
+    explicit_github_wif: bool = True,
 ) -> list[dict[str, Any]]:
     """Runs Mode B read-only API, Service Account, Custom Role, and WIF checks against Stage 01 outputs."""
     base, err_chk = gcloud_base(gcloud_config)
@@ -264,7 +265,13 @@ def check_post_hub_readiness(
 
     if plan.get("github_ci"):
         wif = lz_val(landing_zone, "github_wif_provider_name")
-        checks.append(make_check("post_hub_wif", "pass" if wif else "fail", f"WIF provider present: {wif}" if wif else "enable_github_wif expected github_wif_provider_name in landing-zone outputs."))
+        if wif:
+            checks.append(make_check("post_hub_wif", "pass", f"WIF provider present: {wif}"))
+        elif explicit_github_wif:
+            checks.append(make_check("post_hub_wif", "fail", "enable_github_wif expected github_wif_provider_name in landing-zone outputs."))
+        else:
+            # Advisory only when Stage 01 opted out of WIF and caller did not pass --enable-github-wif (Q08-F3).
+            checks.append(make_check("post_hub_wif", "warn", "GitHub Actions workflow detected, but github_wif_provider_name is absent in landing-zone outputs (Stage 01 enable_github_wif=false). Pass --enable-github-wif to require WIF."))
     if (plan.get("iap_proxy") or {}).get("enabled"):
         iap_sa = lz_val(landing_zone, "iap_proxy_sa_email")
         checks.append(make_check("post_hub_iap_proxy_sa", "pass" if iap_sa else "fail", f"IAP proxy SA present: {iap_sa}" if iap_sa else "enable_iap_proxy expected iap_proxy_sa_email in landing-zone outputs."))

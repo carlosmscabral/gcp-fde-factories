@@ -578,9 +578,10 @@ def run_doctor(
     stage02_outputs, s02_errs = _load_json_input(stage02_outputs_path, "stage02_outputs_input", "Stage 02 outputs")
     checks.extend(s02_errs)
 
-    eff_hub = hub_project or gcp_project
-    eff_inf = inference_project or (gcp_project if (gcp_project and not hub_project) else "")
-    eff_sbx = sandbox_project or (gcp_project if (gcp_project and not hub_project) else "")
+    # Derive project IDs from --landing-zone in pre-hub mode when explicit project flags are omitted (Q08-F1).
+    eff_hub = hub_project or gcp_project or (lz_val(landing_zone, "hub_project_id") if landing_zone is not None else "")
+    eff_inf = inference_project or (gcp_project if (gcp_project and not hub_project) else "") or (lz_val(landing_zone, "inference_project_id") if landing_zone is not None else "")
+    eff_sbx = sandbox_project or (gcp_project if (gcp_project and not hub_project) else "") or (lz_val(landing_zone, "sandbox_project_id") if landing_zone is not None else "")
     has_projects = bool(eff_hub or eff_inf or eff_sbx)
     resolved_mode = _resolve_mode(mode, existing_hub=existing_hub, profile=profile, landing_zone=landing_zone, has_projects=has_projects)
 
@@ -665,7 +666,16 @@ def run_doctor(
                         http_kw["http_get_fn"] = http_get_fn
                     if http_post_fn is not None:
                         http_kw["http_post_fn"] = http_post_fn
-                    checks.extend(check_post_hub_readiness(landing_zone, plan, gcloud_config=gcloud_config, run_fn=run_fn, **http_kw))
+                    checks.extend(
+                        check_post_hub_readiness(
+                            landing_zone,
+                            plan,
+                            gcloud_config=gcloud_config,
+                            run_fn=run_fn,
+                            explicit_github_wif=(enable_github_wif is True),
+                            **http_kw,
+                        )
+                    )
                     if eff_hub_url and not iap_auth_failed:
                         resolved_scion = _resolve_scion_bin(scion_bin)
                         checks.extend(

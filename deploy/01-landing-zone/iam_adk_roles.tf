@@ -100,7 +100,6 @@ resource "google_project_iam_custom_role" "sandbox_janitor" {
     "discoveryengine.agents.delete",
     "discoveryengine.agents.get",
     "discoveryengine.agents.list",
-    "discoveryengine.agents.manage",
     "run.services.delete",
     "run.services.get",
     "run.services.list",

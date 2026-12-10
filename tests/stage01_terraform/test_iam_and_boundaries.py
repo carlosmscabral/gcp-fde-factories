@@ -115,7 +115,8 @@ def test_hc02_stage01_gke_node_adk_runtime_and_ge_manage_iam() -> None:
     ):
         assert res_name in iam_tf, f"Missing HC-02 IAM block: {res_name}"
 
-    assert iam_tf.count('"discoveryengine.agents.manage"') == 2
+    # Q-08 live D-3 proof: discoveryengine.agents.manage belongs solely in adkSandboxDeployer, never in delete-only sandboxJanitor.
+    assert iam_tf.count('"discoveryengine.agents.manage"') == 1
     assert 'role    = google_project_iam_custom_role.adk_sandbox_deployer[0].id' in iam_tf
 
     for out_name in ("vpc_name", "sandbox_project_number", "adk_runtime_sa_email"):
@@ -354,8 +355,9 @@ def test_stage01_hcl_structural_invariants() -> None:
 @pytest.mark.regression("ISSUE-41")
 @pytest.mark.regression("ADV-M3")
 @pytest.mark.regression("Q07-F1")
+@pytest.mark.regression("Q08-D3")
 def test_issue41_simplified_split_sa_custom_roles_and_retired_invoker_sas() -> None:
-    """Locks Issue #41 + ADV-M3 + Q07-F1: 7 max Custom Roles (incl. 10-perm delete-only sandboxJanitor), 12 max SAs, zero invoker SAs."""
+    """Locks Issue #41 + ADV-M3 + Q07-F1 + Q08-D3: 8 max Custom Roles (incl. 9-perm delete-only sandboxJanitor), 12 max SAs, zero invoker SAs."""
     all_lz = load_tf_tree(LZ_DIR, "*.tf")
     code_lz = strip_hcl_comments(all_lz)
 
@@ -375,14 +377,14 @@ def test_issue41_simplified_split_sa_custom_roles_and_retired_invoker_sas() -> N
     jwt_perms = re.findall(r'"([a-z0-9_]+\.[A-Za-z0-9_]+\.[A-Za-z0-9_]+)"', jwt_role)
     assert jwt_perms == ["iam.serviceAccounts.signJwt"]
 
-    # ADV-M3 + Q07-F1: sandboxJanitor stays strictly 10 live-valid delete/get/list perms (zero invalid aiplatform.operations.get).
+    # ADV-M3 + Q07-F1 + Q08-D3: sandboxJanitor stays strictly 9 live-valid delete/get/list perms (zero manage, zero invalid aiplatform.operations.get).
     jan_role = [body for _, name, body in iter_blocks(code_lz, "resource", "google_project_iam_custom_role") if name == "sandbox_janitor"][0]
     jan_perms = re.findall(r'"([a-z0-9_]+\.[A-Za-z0-9_]+\.[A-Za-z0-9_]+)"', jan_role)
-    assert len(jan_perms) == 10
+    assert len(jan_perms) == 9
     assert "aiplatform.operations.get" not in code_lz
     for p in jan_perms:
         verb = p.rsplit(".", 1)[-1]
-        assert verb in ("delete", "get", "list", "manage"), f"Forbidden non-delete/read verb in sandboxJanitor: {p}"
+        assert verb in ("delete", "get", "list"), f"Forbidden non-delete/read verb in sandboxJanitor: {p}"
         assert "predict" not in p and "customJobs" not in p and "userStores" not in p
     for _, res_name, body in iter_blocks(code_lz, "resource", "google_project_iam_member"):
         if "google_service_account.sandbox_janitor" in body:

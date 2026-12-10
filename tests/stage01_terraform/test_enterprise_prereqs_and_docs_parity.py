@@ -803,3 +803,99 @@ def test_p2_prereqs_estimate_stale_cleanup_stage02_oidc_and_audit_json(tmp_path:
     audit_out = json.loads(buf.getvalue())
     assert audit_out["total_unexpected_denials"] == 0 and "demo-hub" in audit_out["projects"]
 
+
+@pytest.mark.regression("Q08-F1")
+@pytest.mark.regression("Q08-F3")
+def test_q08_doctor_pre_hub_uses_landing_zone_and_post_hub_wif_opt_out_warns(tmp_path: pathlib.Path) -> None:
+    """Locks Q08-F1 (pre-hub derives projects from --landing-zone) and Q08-F3 (post-hub warns when WIF opted out)."""
+    import yaml
+
+    lz_path = tmp_path / "lz.json"
+    lz_path.write_text(
+        json.dumps(
+            {
+                "hub_project_id": {"value": "q08-ephem-hub"},
+                "inference_project_id": {"value": "q08-ephem-inf"},
+                "sandbox_project_id": {"value": "q08-ephem-sbx"},
+                "name_prefix": {"value": "q08-fac"},
+                "github_wif_provider_name": {"value": None},
+                "adk_sandbox_roles_enabled": {"value": True},
+                "adk_runtime_sa_email": {"value": "q08-fac-adk-runtime@q08-ephem-sbx.iam.gserviceaccount.com"},
+                "sandbox_artifact_registry_url": {"value": "us-central1-docker.pkg.dev/q08-ephem-sbx/q08-fac-sandbox-images"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    prof_path = tmp_path / "factory.yaml"
+    prof_path.write_text(
+        yaml.safe_dump(
+            {
+                "schema_version": "2",
+                "slug": "q08-demo",
+                "pack": "adk",
+                "mode": "sandbox-direct",
+                "deploy_target": "agent-engine",
+                "git_flow": {"ci_platform": "github-actions"},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    def fake_run(cmd: list[str], **_kw: Any) -> tuple[int, str, str]:
+        if cmd and cmd[0].endswith("scion") and "version" in cmd:
+            return 0, "scion v0.4.0\n", ""
+        if "auth" in cmd and "list" in cmd:
+            return 0, "op@example.com\n", ""
+        if "print-access-token" in cmd:
+            return 0, "dummy-token\n", ""
+        if "services" in cmd and "list" in cmd:
+            return 0, "iam.googleapis.com\ncompute.googleapis.com\naiplatform.googleapis.com\n", ""
+        if "service-accounts" in cmd:
+            return 0, "", ""
+        if "roles" in cmd:
+            return 0, "", ""
+        if "org-policies" in cmd:
+            return 0, json.dumps({"spec": {"rules": [{"enforce": False}]}}), ""
+        return 0, "", ""
+
+    def fake_post(_url: str, _headers: dict[str, str], _payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        return 200, {"permissions": ["serviceusage.services.use", "resourcemanager.projects.get"]}
+
+    # Q08-F1: pre-hub mode must derive hub/inf/sbx project IDs from --landing-zone without failing mode_input.
+    pre_rep = run_doctor(
+        REPO_ROOT,
+        mode="pre-hub",
+        landing_zone_path=lz_path,
+        profile_path=prof_path,
+        run_fn=fake_run,
+        http_post_fn=fake_post,
+    )
+    pre_by_name = {c["name"]: c for c in pre_rep["checks"]}
+    assert "mode_input" not in pre_by_name, f"Q08-F1 regression: pre-hub failed despite --landing-zone: {pre_by_name}"
+
+    # Q08-F3: post-hub without explicit --enable-github-wif warns (never hard-fails) when Stage 01 opted out of WIF.
+    post_default = run_doctor(
+        REPO_ROOT,
+        mode="post-hub",
+        landing_zone_path=lz_path,
+        profile_path=prof_path,
+        run_fn=fake_run,
+        http_post_fn=fake_post,
+    )
+    post_by_name = {c["name"]: c for c in post_default["checks"]}
+    assert post_by_name["post_hub_wif"]["status"] == "warn", post_by_name["post_hub_wif"]
+
+    # Explicit --enable-github-wif stays fail-closed when github_wif_provider_name is absent.
+    post_strict = run_doctor(
+        REPO_ROOT,
+        mode="post-hub",
+        landing_zone_path=lz_path,
+        profile_path=prof_path,
+        enable_github_wif=True,
+        run_fn=fake_run,
+        http_post_fn=fake_post,
+    )
+    strict_by_name = {c["name"]: c for c in post_strict["checks"]}
+    assert strict_by_name["post_hub_wif"]["status"] == "fail", strict_by_name["post_hub_wif"]
+
+
