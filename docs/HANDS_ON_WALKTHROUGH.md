@@ -218,12 +218,12 @@ O Stage 03 segue a separação **1 Hub → N Factories** ([PLATFORM_HUB_SETUP.md
   --landing-zone /tmp/landing-zone-outputs.json \
   --stage02-outputs /tmp/stage02-outputs.json
 
-# Phase B (Nx por fabrica): preflight, plan e apply do repositorio cliente
+# Phase B (Nx por fabrica): preflight, apply --dry-run e apply do repositorio cliente
 "/tmp/${PACK}-kit/bootstrap/bootstrap-hub-project.sh" preflight \
   --kit "/tmp/${PACK}-kit" --hub http://127.0.0.1:8080 \
   --repo /caminho/do/repo-cliente
 
-"/tmp/${PACK}-kit/bootstrap/bootstrap-hub-project.sh" plan \
+"/tmp/${PACK}-kit/bootstrap/bootstrap-hub-project.sh" apply --dry-run \
   --kit "/tmp/${PACK}-kit" --hub http://127.0.0.1:8080 \
   --repo /caminho/do/repo-cliente
 

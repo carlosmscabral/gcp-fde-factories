@@ -946,3 +946,53 @@ def test_b11_vm_replace_on_iap_toggle_and_d8_proxy_non_ascii_fail_closed() -> No
             raw_resp = sock.recv(4096).decode("latin-1")
             assert raw_resp.startswith("HTTP/1.0 403 ") or raw_resp.startswith("HTTP/1.1 403 "), raw_resp
 
+
+@pytest.mark.regression("Q08-F2")
+def test_q08_f2_stage03_scion_wrapper_redacts_loopback_session_token_in_iap_mode(tmp_path: pathlib.Path) -> None:
+    """Locks Q08-F2: Stage 03 scion() wrapper redacts loopback session tokens on stdout/stderr while preserving exit code and JSON."""
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    fake_scion = fake_bin / "scion"
+    fake_scion.write_text(
+        "#!/usr/bin/env bash\n"
+        'echo "Using hub: http://127.0.0.1:41234/deadbeef0123456789abcdef01234567"\n'
+        'echo "ERR: http://127.0.0.1:41234/deadbeef0123456789abcdef01234567/api/v1/test" >&2\n'
+        'echo \'{"ok":true}\'\n'
+        'exit "${FAKE_SCION_RC:-0}"\n',
+        encoding="utf-8",
+    )
+    fake_scion.chmod(0o755)
+    hub_api_sh = REPO_ROOT / "deploy" / "03-hub-bootstrap" / "lib" / "hub_api.sh"
+    env = {
+        **os.environ,
+        "PATH": f"{fake_bin}:{os.environ.get('PATH', '')}",
+        "AUTH_MODE": "iap-sa",
+        "HUB_URL": "http://127.0.0.1:41234/deadbeef0123456789abcdef01234567",
+    }
+    res_ok = subprocess.run(
+        ["bash", "-c", f'set -euo pipefail; source "{hub_api_sh}"; scion list'],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_ok.returncode == 0
+    assert "deadbeef0123456789abcdef01234567" not in res_ok.stdout
+    assert "deadbeef0123456789abcdef01234567" not in res_ok.stderr
+    assert "http://127.0.0.1:41234/[REDACTED]" in res_ok.stdout
+    assert "http://127.0.0.1:41234/[REDACTED]/api/v1/test" in res_ok.stderr
+    assert '{"ok":true}' in res_ok.stdout
+
+    # Non-zero exit code from scion must still propagate cleanly under set -euo pipefail.
+    res_fail = subprocess.run(
+        ["bash", "-c", f'set -euo pipefail; source "{hub_api_sh}"; scion list'],
+        env={**env, "FAKE_SCION_RC": "42"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_fail.returncode == 42
+    assert "deadbeef0123456789abcdef01234567" not in res_fail.stdout
+    assert "deadbeef0123456789abcdef01234567" not in res_fail.stderr
+
+

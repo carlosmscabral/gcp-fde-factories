@@ -158,6 +158,25 @@ init_iap_sa_auth_session() {
   echo "HEADLESS IAP SA AUTH ACTIVE: ${sa_email} -> ${CANONICAL_HUB_URL} (loopback forwarder bound)"
 }
 
+scion() {
+  # Redacts the ephemeral loopback session prefix from scion CLI stdout/stderr in --auth-mode iap-sa without touching JSON payloads (Q08-F2).
+  if [[ "${AUTH_MODE:-token}" != "iap-sa" || -z "${HUB_URL:-}" || ! "${HUB_URL}" =~ ^http://127\.0\.0\.1:[0-9]+/[0-9a-fA-F]{16,}$ ]]; then
+    command scion "$@"
+    return $?
+  fi
+  local _redacted="${HUB_URL%/*}/[REDACTED]"
+  local _rc=0
+  local _err_file
+  _err_file="$(mktemp)"
+  chmod 0600 "$_err_file"
+  command scion "$@" 2>"$_err_file" | sed "s|${HUB_URL}|${_redacted}|g" || _rc=${PIPESTATUS[0]}
+  if [[ -s "$_err_file" ]]; then
+    sed "s|${HUB_URL}|${_redacted}|g" "$_err_file" >&2
+  fi
+  rm -f "$_err_file"
+  return "$_rc"
+}
+
 hub_api_request() {
   # Executes an authenticated Hub REST call with timeout, zero argv secret exposure (L1), and HTTP status capture (M8).
   # In --auth-mode iap-sa, routes through the bound loopback forwarder via curl -K url so JWTs never touch disk and session prefixes never appear in argv (P-2).
