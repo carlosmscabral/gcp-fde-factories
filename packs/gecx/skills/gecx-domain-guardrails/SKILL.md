@@ -31,6 +31,10 @@ description: Distilled Google Cloud CX Agent Studio (GECX / CES) engineering gua
 - Treat `VpcScSettings.allowedOrigins` as exact-origin allowlisting for OpenAPI tools only. It does not cover Python tool direct HTTP egress.
 - Send `variables` and `text` as separate `SessionInput` items (`oneof input_type`), send `SessionConfig` first on `BidiRunSession`, and half-close after `EndSession`.
 - Set `ChannelProfile.disableBargeInControl` instead of deprecated `BargeInConfig.disableBargeIn`, and use `Part.from_customized_response(..., disable_barge_in=True)` for per-turn locks.
+- Verify matching-region Cloud DLP templates and CES service-agent IAM roles in staging because missing templates (`NOT_FOUND`) or missing IAM (`PERMISSION_DENIED`) fail open and store raw PII unredacted.
+- Treat `RedactionConfig` as persistence-only redaction for logs, history, and audio. Inject sensitive variables deterministically via `context.variables.get()`, `$context.variables`, or `before_tool_callback` instead of referencing them in instructions.
 - source: https://docs.cloud.google.com/customer-engagement-ai/conversational-agents/ps/reference/rpc/google.cloud.ces.v1
+- source: https://docs.cloud.google.com/gemini-enterprise-cx/cx-agent-studio/redaction
+- source: https://docs.cloud.google.com/gemini-enterprise-cx/cx-agent-studio/variable
 - source: https://ces.googleapis.com/$discovery/rest?version=v1
 - source: https://github.com/GoogleCloudPlatform/cxas-scrapi/blob/5ed000c973ad02f008eb6b6d1cf2b6c6590c8dfe/.agents/skills/cxas-agent-foundry/references/callback-api.md
