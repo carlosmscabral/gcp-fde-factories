@@ -36,10 +36,12 @@ description: Native google-agents-cli (adk_python) Dockerfile-first ADK 2.15+ la
 ## 4. Gemini 3+/4 and ADK Silent Runtime Traps
 - Use `thinking_level` instead of deprecated `thinking_budget` on Gemini 3+/4 models. Never pass both fields together, and remove `presence_penalty`/`frequency_penalty` and prefilled `model` turns (HTTP `400` on Gemini 4).
 - Preserve `thought_signature` on `functionCall` parts in custom turn history and return one grouped `functionResponse` per parallel `functionCall` (omission or mismatch returns HTTP `400`).
+- Keep Gemini 4 `thinking_level`, tool declarations (which serialize before `system_instruction`), and `system_instruction` static. Put volatile IDs or timestamps in the final user turn to preserve implicit prefix cache hits.
 - In `FunctionTool` signatures, assign a default value to every optional parameter (`Optional[T]` alone stays `required` in the LLM JSON Schema) and avoid `**kwargs` (silently omitted).
 - Guard `after_model_callback` against `llm_response.partial`, `function_call` parts, and exceptions (`try...except`) because unhandled callback errors abort the response stream.
 - Reserve `temp:` session state keys for single-turn data (cleared on the next turn) and bare keys for per-session state (`user:` and `app:` persist across sessions).
 - source: https://docs.cloud.google.com/gemini/platform/models/capabilities/thinking/thought-signatures
+- source: https://docs.cloud.google.com/gemini/platform/models/capabilities/context-caching
 - source: https://docs.cloud.google.com/gemini/platform/models/migrate
 - source: https://adk.dev/tools-custom/function-tools/
 - source: https://adk.dev/sessions/state/
