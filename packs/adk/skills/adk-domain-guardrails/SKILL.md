@@ -28,5 +28,18 @@ description: Native google-agents-cli (adk_python) Dockerfile-first ADK 2.15+ la
 - Level 1 runs offline with scrubbed credentials (`pytest`, `Dockerfile` check, `ge_export.py validate`).
 - Level 2 separates Deployer (`adk-deployer` SA) and Evaluator (`adk-evaluator` SA).
 - Run `adk eval app evals/synthetic/<name>.evalset.json --config_file_path evals/eval_config.json --print_detailed_results` (or `agents-cli eval run` with explicit thresholds/JSON check) and fail closed when `Tests passed == 0` or `Tests failed > 0`.
+- Pair `tool_trajectory_avg_score` with semantic `final_response_match_v2` (and `judge_model_options.num_samples` majority voting) instead of relying only on ROUGE-1 `response_match_score`.
 - For brownfield ADK repositories adopted via `factory-onboard` using a legacy `agent/` directory, pass `--agent-dir agent` or rely on `adk_sandbox_gate.py` auto-detection without forcing a rewrite.
 - source: https://google.github.io/adk-docs/evaluate/
+- source: https://adk.dev/evaluate/criteria/
+
+## 4. Gemini 3+/4 and ADK Silent Runtime Traps
+- Use `thinking_level` instead of deprecated `thinking_budget` on Gemini 3+/4 models. Never pass both fields together, and remove `presence_penalty`/`frequency_penalty` and prefilled `model` turns (HTTP `400` on Gemini 4).
+- Preserve `thought_signature` on `functionCall` parts in custom turn history and return one grouped `functionResponse` per parallel `functionCall` (omission or mismatch returns HTTP `400`).
+- In `FunctionTool` signatures, assign a default value to every optional parameter (`Optional[T]` alone stays `required` in the LLM JSON Schema) and avoid `**kwargs` (silently omitted).
+- Guard `after_model_callback` against `llm_response.partial`, `function_call` parts, and exceptions (`try...except`) because unhandled callback errors abort the response stream.
+- Reserve `temp:` session state keys for single-turn data (cleared on the next turn) and bare keys for per-session state (`user:` and `app:` persist across sessions).
+- source: https://docs.cloud.google.com/gemini/platform/models/capabilities/thinking/thought-signatures
+- source: https://docs.cloud.google.com/gemini/platform/models/migrate
+- source: https://adk.dev/tools-custom/function-tools/
+- source: https://adk.dev/sessions/state/

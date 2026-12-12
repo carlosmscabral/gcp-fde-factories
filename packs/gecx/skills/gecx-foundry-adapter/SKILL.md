@@ -16,7 +16,7 @@ This skill adapts the Apache-2.0 `cxas-agent-foundry` scripts vendored at `${GEC
 - source: https://github.com/GoogleCloudPlatform/cxas-scrapi/tree/f55e877638dfc07879aad4082abc35c34f18359c/.agents/skills/cxas-agent-foundry
 
 ## 2. Level 1 Offline Execution (Zero GCP Credentials)
-1. Validate app structure:
+1. Validate app structure (also fix `[W]` warnings `T016` missing `-> dict` and `C011` state `None`, because live CES rejects missing `-> dict` with HTTP `400`):
    `cxas --no-input lint --app-dir cxas_app/<App>`
 2. Synchronize local callback code and create required `test.py` symlinks:
    `python3 "${GECX_FOUNDRY_DIR:-/opt/gecx-foundry}/scripts/sync-callbacks.py" --from-local cxas_app/<App>`

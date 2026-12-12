@@ -24,3 +24,13 @@ description: Distilled Google Cloud CX Agent Studio (GECX / CES) engineering gua
 - Classify changes touching SIP trunks, SBCs, AudioCodes VAIC, carrier 8 kHz audio, DTMF signaling, or live CCaaS handoff as `not-verifiable-in-sandbox`.
 - Pilot 1 validates text evaluations and synthetic `Sessions.async_bidi_run_session` audio only.
 - source: https://github.com/GoogleCloudPlatform/cxas-scrapi
+
+## 5. Runtime State, Security, and Session Traps Outside `cxas lint`
+- Declare every client `SessionInput.variables` key in `app.json` (`variableDeclarations`), declare IDs and postal codes as `STRING` (`NUMBER` arrives as Python `float` such as `94107.0`), and compare boolean flags with `.lower() == "true"` (`"false"` is truthy).
+- Assign one writer tool per session variable because `App.toolExecutionMode` defaults to `PARALLEL` with a shared `ToolContext` (not enforced by `cxas-scrapi 1.11.0` lint).
+- Treat `VpcScSettings.allowedOrigins` as exact-origin allowlisting for OpenAPI tools only. It does not cover Python tool direct HTTP egress.
+- Send `variables` and `text` as separate `SessionInput` items (`oneof input_type`), send `SessionConfig` first on `BidiRunSession`, and half-close after `EndSession`.
+- Set `ChannelProfile.disableBargeInControl` instead of deprecated `BargeInConfig.disableBargeIn`, and use `Part.from_customized_response(..., disable_barge_in=True)` for per-turn locks.
+- source: https://docs.cloud.google.com/customer-engagement-ai/conversational-agents/ps/reference/rpc/google.cloud.ces.v1
+- source: https://ces.googleapis.com/$discovery/rest?version=v1
+- source: https://github.com/GoogleCloudPlatform/cxas-scrapi/blob/5ed000c973ad02f008eb6b6d1cf2b6c6590c8dfe/.agents/skills/cxas-agent-foundry/references/callback-api.md
