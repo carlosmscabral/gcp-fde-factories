@@ -63,13 +63,13 @@ variable "name_prefix" {
 }
 
 variable "create_custom_vpc" {
-  description = "If true, creates a dedicated non-default VPC and Cloud NAT. Set false for customer Shared VPC."
+  description = "If true, creates a dedicated non-default VPC, subnet, Cloud Router, Cloud NAT, and Lite-VM firewalls. Set false and provide existing_subnet_self_link to reuse an existing Hub-project subnet or customer Shared VPC (no new VPC or Compute Network Admin required)."
   type        = bool
   default     = true
 }
 
 variable "existing_subnet_self_link" {
-  description = "Existing custom or Shared VPC subnet self_link required when create_custom_vpc is false."
+  description = "Existing non-default Hub-project or Shared VPC subnet self_link (or relative path projects/<project>/regions/<region>/subnetworks/<subnet>) required when create_custom_vpc is false."
   type        = string
   default     = ""
 

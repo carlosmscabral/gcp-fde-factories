@@ -13,10 +13,10 @@ region      = "us-central1"
 zone        = "us-central1-a"
 name_prefix = "gecx-fac"
 
-# Set create_custom_vpc = false and provide existing_subnet_self_link for Shared VPC.
+# Optional: set create_custom_vpc = false and provide existing_subnet_self_link to reuse an existing Hub-project or Shared VPC subnet (no new VPC, Cloud NAT, or Compute Network Admin needed).
 create_custom_vpc = true
 subnet_cidr       = "10.42.0.0/20"
-# existing_subnet_self_link = "projects/<host-project>/regions/us-central1/subnetworks/<subnet>"
+# existing_subnet_self_link = "projects/<hub-or-host-project>/regions/us-central1/subnetworks/<subnet>"
 
 # Customer operators who start coordinator and assign factory SAs under gcp_iam_check_mode=enforce.
 factory_operator_members = [

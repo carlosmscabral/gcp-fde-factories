@@ -163,8 +163,17 @@ def render_stage01_tfvars(plan: dict[str, Any]) -> str:
         f'region                 = "{ident["region"]}"',
         f'zone                   = "{ident["zone"]}"',
         f'name_prefix            = "{ident["name_prefix"]}"',
-        f'create_custom_vpc      = {_hcl_bool(flags["create_custom_vpc"])}',
-        *(['existing_subnet_self_link = "<SHARED_VPC_SUBNET_SELF_LINK>"'] if not flags["create_custom_vpc"] else []),
+        *(
+            [
+                "# Optional: set create_custom_vpc = false and provide existing_subnet_self_link to reuse an existing project or Shared VPC subnet (no new VPC or Cloud NAT created).",
+                "create_custom_vpc      = true",
+            ]
+            if flags["create_custom_vpc"]
+            else [
+                "create_custom_vpc         = false",
+                'existing_subnet_self_link = "<EXISTING_OR_SHARED_VPC_SUBNET_SELF_LINK>"',
+            ]
+        ),
         'factory_operator_members = ["group:<CUSTOMER_OPERATORS_GROUP>@<CUSTOMER_DOMAIN>"]',
         "# Explicit target packs (required with no default in variables.tf, B-8)",
         f'packs                        = [{", ".join(f"{chr(34)}{p}{chr(34)}" for p in (flags.get("packs") or []))}]',

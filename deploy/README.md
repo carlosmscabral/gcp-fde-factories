@@ -11,7 +11,7 @@ All infrastructure deploys directly inside the customer's Google Cloud organizat
 ```mermaid
 flowchart LR
     subgraph S1["Stage 01: 01-landing-zone (Platform / SecOps)"]
-        NET["Custom VPC + Cloud NAT<br/>or Shared VPC"]
+        NET["Optional Custom VPC + NAT<br/>or Existing / Shared VPC Subnet"]
         AR["Artifact Registry<br/>(factory-images)"]
         IAM["6-12 Service Accounts<br/>+ 8 Explicit Custom Roles<br/>+ Optional GitHub WIF"]
         STGB["Sandbox Staging Bucket<br/>(Optional CMEK, 7d TTL)"]
@@ -58,7 +58,7 @@ Stage 03 distinguishes clearly between two container classes so CI stays fast an
 
 | Variable | Default | Effect |
 | :--- | :--- | :--- |
-| `create_custom_vpc` | `true` | Creates private VPC + Cloud NAT (exporting `vpc_name` for custom Filestore CSI StorageClass). Set `false` + `existing_subnet_self_link` for customer Shared VPC |
+| `create_custom_vpc` | `true` | Optional. Creates private VPC + Cloud NAT + Lite-VM firewalls (exporting `vpc_name`). Set `false` + `existing_subnet_self_link` to reuse an existing Hub-project subnet or customer Shared VPC (creates zero network resources and skips `Compute Network Admin`) |
 | `existing_inference_predict_role_id` | `""` | Optional existing Custom Role ID (for example `vertexInferencePredict`) on a shared/persistent `inference_project_id`. Stage 01 binds SAs to that role without recreating or destroying it (`ADR-025`) |
 | `enable_sandbox_project` | `true` | Provisions Sandbox project APIs, staging bucket, Sandbox AR, and Sandbox SAs. Set `false` for 2-Project Generic No-Sandbox setups (`deploy_target: none`) |
 | `packs` | *(required, no default)* | Explicit list of target packs (`"gecx"`, `"adk"`, `"generic"`, or `[]` when `enable_sandbox_project = false`). Replaces legacy boolean pack toggles so non-GECX projects never inherit CES roles or APIs by omission (`B-8`) |
@@ -97,6 +97,8 @@ For high-availability multi-replica GKE Hubs, deploy the official upstream `Goog
 - **Non-root GKE Hub image spec:** `https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0/image-build/cloudbuild-hub-gke.yaml`
 
 Apply the same security posture as `lite-vm`: `gcp_iam_check_mode=enforce`, `default_gcp_identity_mode=block`, `default_agent_role=baseline`, in-cluster TLS, ReadWriteMany StorageClass (`scion-filestore-rwx`), dedicated Workload Identity KSAs (`factory-coordinator`, `factory-worker`, `pack-deployer`, `pack-evaluator`; keep `sandbox-janitor` excluded from agent pods), and remember that Workload Identity bindings propagate in 1-5 min (retry for up to 5 min after binding).
+
+- **HA GKE Networking (New VPC or Customer-Supplied Existing / Shared VPC):** Generate a tailored network checklist via `fde-factory prereqs --runtime ha-gke [--existing-subnet]`. Whether using a new VPC or a customer-supplied existing/Shared VPC, the target subnet must be VPC-native with **two secondary IP ranges** (Pods and Services), Private Google Access, and outbound egress (Cloud NAT or corporate proxy) for private nodes. Point the Filestore CSI `StorageClass` `parameters.network` to the non-default VPC (`<vpc_name>` or `projects/<host-project>/global/networks/<vpc>` for Shared VPC, since Stage 01 `vpc_name` is `null` when `create_custom_vpc = false`), enable `--enable-dns-access` or Master Authorized Networks, add Private Services Access peering (`servicenetworking.googleapis.com`) if using Private IP Cloud SQL Postgres or Filestore Enterprise, and — in Shared VPC — grant `roles/compute.networkUser` (subnet + secondary ranges) and `roles/container.hostServiceAgentUser` on the Host Project to the Hub project's GKE Service Agent. See [CUSTOMER_LANDING_ZONE_REQUIREMENTS.md §5](../docs/CUSTOMER_LANDING_ZONE_REQUIREMENTS.md#5-rede-acesso-entrega-de-imagens-github-e-modelos-vertex-ai) and [ENTERPRISE_PREREQUISITES.md §2](ENTERPRISE_PREREQUISITES.md#2-network-administrators-custom-vpc-existing--shared-vpc-and-ha-gke).
 
 #### Portable External Delta Watcher on HA GKE (`deploy/modules/delta-watcher`)
 

@@ -78,11 +78,27 @@ def render_access_request_markdown(plan: dict[str, Any]) -> str:
             f"| `{role['role_id']}` | {_project_label(role['project_var'], projects)} | `{role['permission_count']}` | `{role['tf_file']}` | {role['title']} |"
         )
 
+    stage01_net_role = (
+        " + `Compute Network Admin` (not required if the customer supplies an existing subnet via `create_custom_vpc = false`)"
+        if flags["create_custom_vpc"]
+        else " (`Compute Network Admin` is not required because Stage 01 creates zero VPC, Router, NAT, or firewall resources)"
+    )
+    if ident["runtime"] == "ha-gke":
+        stage02_roles_line = (
+            "- **Stage 02 (Upstream Scion HA GKE, Platform):** `Kubernetes Engine Admin` + GKE cluster/ingress network permissions for the upstream Scion Helm or Terraform `hub-gke` stack "
+            "(plus `Cloud Run Admin` / `Cloud Scheduler Admin` when `enable_delta_watcher` or `enable_scheduled_janitor` is enabled)."
+        )
+    else:
+        stage02_roles_line = (
+            "- **Stage 02 (`02-factory-runtime`, Platform):** `Compute Admin` "
+            "(plus `Cloud Run Admin` / `Cloud Scheduler Admin` when `enable_delta_watcher` or `enable_scheduled_janitor` is enabled)."
+        )
+
     lines.extend([
         "",
         "### Bootstrap Executor Roles by Stage",
-        "- **Stage 01 (`01-landing-zone`, Platform / SecOps):** Temporary project `Owner`, or `Project IAM Admin` + `Service Account Admin` + `Role Administrator` + `Service Usage Admin` + `Compute Network Admin` + `Artifact Registry Admin` + `Storage Admin`.",
-        "- **Stage 02 (`02-factory-runtime`, Platform):** `Compute Admin` (plus `Cloud Run Admin` / `Cloud Scheduler Admin` when `enable_delta_watcher` or `enable_scheduled_janitor` is enabled).",
+        f"- **Stage 01 (`01-landing-zone`, Platform / SecOps):** Temporary project `Owner`, or `Project IAM Admin` + `Service Account Admin` + `Role Administrator` + `Service Usage Admin` + `Artifact Registry Admin` + `Storage Admin`{stage01_net_role}.",
+        stage02_roles_line,
         "- **Stage 03 (`03-hub-bootstrap`, Customer Operator):** Hub Admin + `roles/iam.serviceAccountUser` on assignable SAs (`factory_operator_members`) + `roles/cloudbuild.builds.editor` (when using `--mode rebuild`).",
         "",
         "### Applicable Organization Policies",
@@ -96,17 +112,86 @@ def render_access_request_markdown(plan: dict[str, Any]) -> str:
             f"| `constraints/{pol['constraint']}` | {projs} | {compat} | {pol['min_exception']} | {pol['zero_relaxation_alt']} |"
         )
 
-    lines.extend([
+    iap_or_dw = bool(flags["enable_delta_watcher"] or (plan.get("iap_proxy") or {}).get("enabled"))
+    if flags["create_custom_vpc"]:
+        vpc_option_line = (
+            "- **VPC & Subnet Option:** Default provisions a dedicated non-default VPC + Cloud NAT (`create_custom_vpc = true`). "
+            "Creating a new VPC is optional: the customer can supply an existing non-default subnet in the Hub project or a Shared VPC "
+            "(`create_custom_vpc = false` + `existing_subnet_self_link`, or re-run `fde-factory prereqs --existing-subnet`)."
+        )
+    else:
+        vpc_option_line = (
+            "- **VPC & Subnet Option:** Customer-supplied existing VPC/subnet (`create_custom_vpc = false` + `existing_subnet_self_link`, same-project or Shared VPC). "
+            "Stage 01 creates zero VPC, subnet, Cloud Router, Cloud NAT, or firewall resources."
+        )
+
+    network_lines = [
         "",
         "## 2. Network & Platform",
         "",
-        f"- **VPC & Ingress:** {'Dedicated non-default VPC + Cloud NAT' if flags['create_custom_vpc'] else 'Customer Shared VPC (`create_custom_vpc = false`)'}. IAP TCP forwarding `35.235.240.0/20` port `22`. Zero external Hub VM IP.",
-        f"- **Conditional Platform Triggers:** `boot_image` (if `trustedImageProjects`), Cloud KMS keys (`staging_bucket_kms_key_name` / `boot_disk_kms_key_self_link` if `restrictNonCmekServices`), private Cloud Build worker pool or `--mode mirror` (if `allowedWorkerPools`), and VPC-SC ingress/egress rules when perimeterized.",
+        vpc_option_line,
+    ]
+    if ident["runtime"] == "ha-gke":
+        network_lines.extend([
+            "- **HA GKE Network Requirements (New or Existing VPC/Subnet):** Deploy the upstream `GoogleCloudPlatform/scion` Helm or Terraform `hub-gke` stack on a VPC-native subnet with two secondary IP ranges (Pods and Services), Private Google Access, and outbound egress (Cloud NAT or corporate proxy) for private nodes with zero external IPs.",
+            "- **HA GKE Control Plane, Storage & TLS:** Enable private control-plane access (`--enable-dns-access` or Master Authorized Networks), terminate in-cluster HTTPS/TLS (`hub_transport_policy` rejects plain `http://`), point the Filestore CSI `ReadWriteMany` StorageClass `parameters.network` to the non-default VPC (`<vpc_name>` or `projects/<host-project>/global/networks/<vpc>` for Shared VPC, never `default`), and configure Private Services Access peering (`servicenetworking.googleapis.com`) when using Private IP Cloud SQL Postgres or Filestore Enterprise.",
+        ])
+        if flags["enable_delta_watcher"]:
+            network_lines.append(
+                "- **HA GKE Delta Watcher Reachability:** Expose the Scion Hub on a VPC-internal HTTPS Load Balancer (`:443`, requiring a regional proxy-only subnet for Regional Internal Application LB) reachable from `deploy/modules/delta-watcher` via Direct VPC Egress."
+            )
+        if not flags["create_custom_vpc"]:
+            dw_sa_note = (
+                " and grant `roles/compute.networkUser` to the Cloud Run Service Agent (`service-<HUB_NUM>@serverless-robot-prod.iam.gserviceaccount.com`)"
+                if flags["enable_delta_watcher"]
+                else ""
+            )
+            network_lines.append(
+                "- **Customer Shared VPC IAM (Host Project):** Grant `roles/compute.networkUser` on the subnet and secondary ranges plus `roles/container.hostServiceAgentUser` on the Host Project to the Hub project GKE Service Agent (`service-<HUB_NUM>@container-engine-robot.iam.gserviceaccount.com`) and Google APIs Service Agent"
+                + dw_sa_note
+                + "."
+            )
+        network_lines.append(
+            "- **Additional Upstream HA GKE Hub APIs (Outside Stage 01):** Enable `container.googleapis.com`, `file.googleapis.com` (Filestore CSI), and optionally `sqladmin.googleapis.com` + `servicenetworking.googleapis.com` (Private IP Cloud SQL Postgres) on the Hub project."
+        )
+    else:
+        port_8080_note = (
+            " and TCP `8080` from the subnet CIDR (Cloud Run Direct VPC Egress for IAP Proxy / Delta Watcher)."
+            if iap_or_dw
+            else " (plus TCP `8080` from the subnet CIDR if `enable_iap_proxy` or `enable_delta_watcher` is enabled later)."
+        )
+        network_lines.append(
+            f"- **Lite VM Network Requirements (Zero External Hub IP):** Private Google Access + outbound egress (Cloud NAT or corporate proxy) on the Hub subnet, plus ingress firewall targeting tag `{ident['name_prefix']}-hub` for TCP `22` from `35.235.240.0/20` (IAP SSH){port_8080_note}"
+        )
+        if not flags["create_custom_vpc"]:
+            cr_sa_note = (
+                " and to the Cloud Run Service Agent (`service-<HUB_NUM>@serverless-robot-prod.iam.gserviceaccount.com`)."
+                if iap_or_dw
+                else " (and to the Cloud Run Service Agent if `enable_iap_proxy` or `enable_delta_watcher` is enabled)."
+            )
+            network_lines.append(
+                "- **Customer-Supplied Subnet & Shared VPC Checklist:** Confirm the existing subnet provides Private Google Access, outbound NAT/proxy egress, and the ingress firewall rules above. If the subnet lives in a Shared VPC Host Project, grant `roles/compute.networkUser` on that subnet to the Hub project Compute Engine / Google APIs service agents"
+                + cr_sa_note
+            )
+    if ident["runtime"] == "ha-gke":
+        triggers_line = (
+            "- **Conditional Platform Triggers:** Shielded GKE node flags (`--enable-shielded-nodes --shielded-secure-boot --shielded-integrity-monitoring` if `requireShieldedVm`), "
+            "Cloud KMS keys (`staging_bucket_kms_key_name` plus CMEK on GKE disks/Filestore/Cloud SQL if `restrictNonCmekServices`), "
+            "private Cloud Build worker pool or `--mode mirror` (if `allowedWorkerPools`), and VPC-SC ingress/egress rules when perimeterized."
+        )
+    else:
+        triggers_line = (
+            "- **Conditional Platform Triggers:** `boot_image` (if `trustedImageProjects`), Cloud KMS keys (`staging_bucket_kms_key_name` / `boot_disk_kms_key_self_link` if `restrictNonCmekServices`), "
+            "private Cloud Build worker pool or `--mode mirror` (if `allowedWorkerPools`), and VPC-SC ingress/egress rules when perimeterized."
+        )
+    network_lines.extend([
+        triggers_line,
         "",
         "### Required Google Cloud APIs by Project",
         f"- **Hub (`{projects['hub']}`, {len(apis['hub'])} APIs):** {', '.join(f'`{a}`' for a in apis['hub'])}",
         f"- **Inference (`{projects['inference']}`, {len(apis['inference'])} APIs):** {', '.join(f'`{a}`' for a in apis['inference'])}",
     ])
+    lines.extend(network_lines)
     if flags["enable_sandbox_project"]:
         lines.append(
             f"- **Sandbox (`{projects['sandbox']}`, {len(apis['sandbox'])} APIs):** {', '.join(f'`{a}`' for a in apis['sandbox'])}"
@@ -158,7 +243,7 @@ def render_compact_prereqs_lines(plan: dict[str, Any], *, is_topology_estimate: 
     if ident["existing_hub"]:
         lines.append("- **Shared-Hub Delta:** Run `fde-factory doctor --mode delta --landing-zone <outputs.json> --profile <factory.yaml>` to check incremental Stage 01/02 requirements.")
     else:
-        lines.append("- **Access Request Pack:** Run `fde-factory prereqs --profile <draft.yaml> --topology <1-project|2-project|3-project|no-sandbox> --out-dir ./prereqs` to generate `gcp-access-request.md` and `stage01.suggested.tfvars`.")
+        lines.append("- **Access Request Pack:** Run `fde-factory prereqs --profile <draft.yaml> --topology <1-project|2-project|3-project|no-sandbox> [--existing-subnet] [--runtime lite-vm|ha-gke] --out-dir ./prereqs` to generate `gcp-access-request.md` and `stage01.suggested.tfvars` (new VPC is optional).")
     return lines
 
 
@@ -207,7 +292,14 @@ def write_prereqs_bundle(plan: dict[str, Any], out_dir: pathlib.Path) -> list[st
             "stage01.suggested.tfvars": delta_txt,
         }
         # Remove stale Stage 02 tfvars left from a prior dedicated-Hub prereqs run in the same out_dir (P2-12).
-        stale_files = ("stage02.suggested.tfvars",)
+        stale_files: tuple[str, ...] = ("stage02.suggested.tfvars",)
+    elif plan["identity"].get("runtime") == "ha-gke":
+        # HA GKE deploys via the upstream Scion Helm/Terraform stack rather than Stage 02 lite-vm tfvars.
+        files = {
+            "gcp-access-request.md": render_access_request_markdown(plan),
+            "stage01.suggested.tfvars": render_stage01_tfvars(plan),
+        }
+        stale_files = ("stage01.delta.tfvars", "stage02.suggested.tfvars")
     else:
         files = {
             "gcp-access-request.md": render_access_request_markdown(plan),

@@ -146,6 +146,8 @@ def check_pre_hub_readiness(
     sandbox_project: str,
     *,
     plan: dict[str, Any] | None = None,
+    create_custom_vpc: bool | None = None,
+    runtime: str | None = None,
     gcloud_config: str = "",
     run_fn: RunFn,
     http_post_fn: HttpPostFn = default_http_post,
@@ -171,15 +173,32 @@ def check_pre_hub_readiness(
     multi_project = len(grouped) > 1
     role_to_project = {role: pid for pid, roles in grouped.items() for role in roles}
     wif_enabled = bool((plan.get("stage01_toggles") or {}).get("enable_github_wif")) if plan else False
+    if create_custom_vpc is None:
+        eff_custom_vpc = bool((plan.get("stage01_toggles") or {}).get("create_custom_vpc", True)) if plan else True
+    else:
+        eff_custom_vpc = bool(create_custom_vpc)
     adjustments: list[str] = []
 
     for pid, roles in grouped.items():
-        checks.extend(probe_project_apis_and_iam(base, pid, roles, f":{pid}" if multi_project else "", run_fn, token, http_post_fn, wif_enabled))
+        checks.extend(
+            probe_project_apis_and_iam(
+                base,
+                pid,
+                roles,
+                f":{pid}" if multi_project else "",
+                run_fn,
+                token,
+                http_post_fn,
+                wif_enabled,
+                create_custom_vpc=eff_custom_vpc,
+            )
+        )
 
     if plan:
         policies = plan.get("org_policies") or []
     else:
-        triggers = {"lite_vm"} | ({"cross_project"} if len(grouped) > 1 else set()) | ({"cross_vendor"} if "inference" in role_to_project else set())
+        rt_trigger = str(runtime or "lite-vm").strip().lower().replace("-", "_")
+        triggers = {rt_trigger} | ({"cross_project"} if len(grouped) > 1 else set()) | ({"cross_vendor"} if "inference" in role_to_project else set())
         policies = filter_applicable_org_policies(triggers)
         checks.append(make_check("org_policy_profile_dependent", "skip", "Pass --profile to also inspect github_wif and pack-specific Org Policies."))
 
