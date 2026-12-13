@@ -200,3 +200,30 @@ run "prereqs_yaml_matches_stage01_declared_inventory" {
     error_message = "prereqs.yaml subnet_cidr default drifted from Stage 01 variables.tf."
   }
 }
+
+run "existing_subnet_skips_vpc_router_nat_and_firewalls" {
+  command = plan
+  variables {
+    enable_sandbox_project    = true
+    packs                     = ["generic"]
+    create_custom_vpc         = false
+    existing_subnet_self_link = "projects/host-net-proj/regions/us-central1/subnetworks/hub-sub"
+  }
+
+  assert {
+    condition     = length(google_compute_network.scion_vpc) == 0 && length(google_compute_subnetwork.scion_subnet) == 0
+    error_message = "create_custom_vpc=false must create zero VPC or subnet resources."
+  }
+  assert {
+    condition     = length(google_compute_router.scion_router) == 0 && length(google_compute_router_nat.scion_nat) == 0
+    error_message = "create_custom_vpc=false must create zero Cloud Router or Cloud NAT resources."
+  }
+  assert {
+    condition     = length(google_compute_firewall.allow_iap_ssh) == 0 && length(google_compute_firewall.allow_proxy_hub) == 0
+    error_message = "create_custom_vpc=false must create zero firewall resources."
+  }
+  assert {
+    condition     = output.vpc_name == null && output.vpc_self_link == null && output.subnet_self_link == "projects/host-net-proj/regions/us-central1/subnetworks/hub-sub"
+    error_message = "create_custom_vpc=false must export null vpc_name/vpc_self_link and pass through existing_subnet_self_link."
+  }
+}

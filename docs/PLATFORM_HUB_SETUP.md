@@ -13,8 +13,9 @@ NOTE: One Scion Hub safely hosts multiple factories across distinct repositories
 
 ## 2. Phase A — Platform / Hub Setup (Run Once)
 
-1. Run read-only preflight diagnostics (`fde-factory doctor --mode pre-hub --hub-project <HUB> --inference-project <INF> [--sandbox-project <SBX>]`) to check cold-start APIs, caller IAM, and Org Policies before Terraform.
-2. Apply Stage 01 Terraform (`deploy/01-landing-zone`) to create the Hub VPC, Artifact Registry, Staging bucket, and least-privilege Service Accounts.
+1. Run read-only preflight diagnostics (`fde-factory doctor --mode pre-hub --hub-project <HUB> --inference-project <INF> [--sandbox-project <SBX>] [--existing-subnet] [--runtime lite-vm|ha-gke]`) to check cold-start APIs, caller IAM, and Org Policies before Terraform.
+2. Apply Stage 01 Terraform (`deploy/01-landing-zone`) to provision the Artifact Registry, Staging bucket, least-privilege Service Accounts, and optional Hub VPC.
+   - **Existing / Shared VPC subnet (optional — new VPC is NOT required):** Set `create_custom_vpc = false` and pass `existing_subnet_self_link` to reuse an existing Hub-project or Shared VPC subnet (skips VPC/Router/NAT/firewall creation and removes the `Compute Network Admin` requirement). Generate the exact network checklist for `lite-vm` or `ha-gke` via `fde-factory prereqs --existing-subnet [--runtime ha-gke]` and review [CUSTOMER_LANDING_ZONE_REQUIREMENTS.md §5](CUSTOMER_LANDING_ZONE_REQUIREMENTS.md#5-rede-acesso-entrega-de-imagens-github-e-modelos-vertex-ai).
    - Set `enable_sandbox_project = false` when onboarded repositories use `ci-only` or `deploy_target: none`.
    - Set `packs = ["gecx"]`, `["adk"]`, `["generic"]`, or `[]` explicitly (`packs` has no default so non-GECX deployments never inherit CES roles/APIs).
    - Set `enable_delta_watcher = true` if you want zero-token GitHub Issue polling behind IAP (**portable Cloud Run v2 Job `deploy/modules/delta-watcher/` for both Lite VM and HA GKE**, singleton limit: at most 1 intake-enabled factory per Stage 02 Hub deployment).

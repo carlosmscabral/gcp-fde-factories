@@ -92,13 +92,14 @@ def _handle_prereqs(repo_root: pathlib.Path, args: argparse.Namespace) -> int:
             repo_root,
             profile,
             topology=args.topology,
+            runtime=args.runtime,
             hub_project_id=args.hub_project,
             inference_project_id=args.inference_project,
             sandbox_project_id=args.sandbox_project,
             region=args.region,
             zone=args.zone,
             name_prefix=args.name_prefix,
-            create_custom_vpc=not args.shared_vpc,
+            create_custom_vpc=not args.existing_subnet,
             enable_delta_watcher=args.enable_delta_watcher,
             enable_scheduled_janitor=args.enable_scheduled_janitor,
             enable_github_wif=args.enable_github_wif,
@@ -153,6 +154,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p_doc.add_argument("--landing-zone", type=pathlib.Path, default=None)
     p_doc.add_argument("--stage02-outputs", type=pathlib.Path, default=None, help="Stage 02 terraform output -json (derives IAP proxy enablement, Hub URL, and hub_admin SA).")
     p_doc.add_argument("--existing-hub", action="store_true")
+    p_doc.add_argument("--existing-subnet", "--shared-vpc", dest="existing_subnet", action="store_true", help="Reuse an existing Hub project or Shared VPC subnet (skips VPC/firewall creation checks in pre-hub).")
+    p_doc.add_argument("--runtime", choices=("lite-vm", "ha-gke"), default=None, help="Target Hub runtime profile for pre-hub/post-hub checks (default: lite-vm).")
     p_doc.add_argument("--github-repo", default="")
     p_doc.add_argument("--gcloud-config", default="")
     p_doc.add_argument("--json", action="store_true", dest="as_json")
@@ -161,6 +164,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_pre.add_argument("--profile", type=pathlib.Path, required=True)
     p_pre.add_argument("--repo", type=pathlib.Path, default=None)
     p_pre.add_argument("--topology", choices=("auto", "3-project", "2-project", "1-project", "no-sandbox"), default="auto")
+    p_pre.add_argument("--runtime", choices=("lite-vm", "ha-gke"), default=None, help="Target Hub runtime profile (default: lite-vm).")
     p_pre.add_argument("--hub-project", default="")
     p_pre.add_argument("--inference-project", default="")
     p_pre.add_argument("--sandbox-project", default="")
@@ -169,7 +173,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_pre.add_argument("--name-prefix", default="")
     p_pre.add_argument("--github-repo", default="")
     p_pre.add_argument("--landing-zone", type=pathlib.Path, default=None)
-    p_pre.add_argument("--shared-vpc", action="store_true")
+    p_pre.add_argument("--existing-subnet", "--shared-vpc", dest="existing_subnet", action="store_true", help="Reuse an existing Hub project or Shared VPC subnet (sets create_custom_vpc = false).")
     p_pre.add_argument("--enable-delta-watcher", action=argparse.BooleanOptionalAction, default=None)
     p_pre.add_argument("--enable-scheduled-janitor", action=argparse.BooleanOptionalAction, default=None)
     p_pre.add_argument("--enable-github-wif", action=argparse.BooleanOptionalAction, default=None)
@@ -236,7 +240,8 @@ def main(argv: list[str] | None = None) -> int:
             hub_project=args.hub_project, inference_project=args.inference_project,
             sandbox_project=args.sandbox_project, profile_path=args.profile, landing_zone_path=args.landing_zone,
             stage02_outputs_path=args.stage02_outputs,
-            existing_hub=args.existing_hub, enable_github_wif=args.enable_github_wif,
+            existing_hub=args.existing_hub, runtime=args.runtime, create_custom_vpc=not args.existing_subnet,
+            enable_github_wif=args.enable_github_wif,
             github_repo=args.github_repo, gcloud_config=args.gcloud_config,
         )
         print(json.dumps(report, indent=2)) if args.as_json else _render_doctor_text(report)

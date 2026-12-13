@@ -899,3 +899,152 @@ def test_q08_doctor_pre_hub_uses_landing_zone_and_post_hub_wif_opt_out_warns(tmp
     assert strict_by_name["post_hub_wif"]["status"] == "fail", strict_by_name["post_hub_wif"]
 
 
+@pytest.mark.regression("NET-EXISTING-GKE")
+def test_existing_subnet_and_ha_gke_network_prereqs_doctor_and_skill_parity(tmp_path: pathlib.Path) -> None:
+    """Verifies optional existing-subnet clarity, HA GKE network checklists, doctor pre-hub IAM skip, and skill parity."""
+    profile = {
+        "schema_version": "2",
+        "slug": "net-demo",
+        "pack": "generic",
+        "mode": "sandbox-direct",
+        "deploy_target": "cloud-run",
+        "existing_hub": False,
+        "intake": {"enabled": True, "provider": "github"},
+    }
+    prof_path = tmp_path / "net-demo.yaml"
+    prof_path.write_text(json.dumps(profile), encoding="utf-8")
+
+    # 1. Default lite-vm (create_custom_vpc=True) still documents the existing-subnet alternative clearly.
+    default_plan = generate_prereqs_plan(REPO_ROOT, profile, github_repo="acme/net-demo")
+    default_md = render_access_request_markdown(default_plan)
+    assert ";" not in default_md
+    assert "Creating a new VPC is optional" in default_md
+    assert "--existing-subnet" in default_md
+    assert "not required if the customer supplies an existing subnet" in default_md
+    out_def = tmp_path / "out-default"
+    write_prereqs_bundle(default_plan, out_def)
+    s01_def = (out_def / "stage01.suggested.tfvars").read_text(encoding="utf-8")
+    assert "existing_subnet_self_link" in s01_def and "create_custom_vpc      = true" in s01_def
+
+    # 2. --existing-subnet (and legacy --shared-vpc alias) skips Compute Network Admin and renders subnet checklist.
+    for flag in ("--existing-subnet", "--shared-vpc"):
+        out_ex = tmp_path / f"out-{flag.lstrip('-')}"
+        proc = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "scripts.lib.cli",
+                "prereqs",
+                "--profile",
+                str(prof_path),
+                "--enable-iap-proxy",
+                flag,
+                "--out-dir",
+                str(out_ex),
+            ],
+            capture_output=True,
+            text=True,
+            cwd=str(REPO_ROOT),
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stderr
+        ex_md = (out_ex / "gcp-access-request.md").read_text(encoding="utf-8")
+        assert ";" not in ex_md
+        assert "`Compute Network Admin` is not required" in ex_md
+        assert "Customer-Supplied Subnet & Shared VPC Checklist" in ex_md
+        assert "roles/compute.networkUser" in ex_md
+        assert "35.235.240.0/20" in ex_md and "TCP `8080`" in ex_md
+        s01_ex = (out_ex / "stage01.suggested.tfvars").read_text(encoding="utf-8")
+        assert "create_custom_vpc         = false" in s01_ex
+        assert 'existing_subnet_self_link = "<EXISTING_OR_SHARED_VPC_SUBNET_SELF_LINK>"' in s01_ex
+
+    # 3. --runtime ha-gke renders HA GKE network requirements and omits lite-vm-only stage02.suggested.tfvars.
+    out_gke = tmp_path / "out-gke"
+    write_prereqs_bundle(default_plan, out_gke)
+    assert (out_gke / "stage02.suggested.tfvars").is_file()
+    p_gke = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "scripts.lib.cli",
+            "prereqs",
+            "--profile",
+            str(prof_path),
+            "--runtime",
+            "ha-gke",
+            "--existing-subnet",
+            "--out-dir",
+            str(out_gke),
+        ],
+        capture_output=True,
+        text=True,
+        cwd=str(REPO_ROOT),
+        check=False,
+    )
+    assert p_gke.returncode == 0, p_gke.stderr
+    assert not (out_gke / "stage02.suggested.tfvars").exists()
+    gke_md = (out_gke / "gcp-access-request.md").read_text(encoding="utf-8")
+    assert ";" not in gke_md
+    for expected in (
+        "HA GKE Network Requirements",
+        "two secondary IP ranges (Pods and Services)",
+        "parameters.network",
+        "servicenetworking.googleapis.com",
+        "roles/container.hostServiceAgentUser",
+        "container.googleapis.com",
+        "file.googleapis.com",
+    ):
+        assert expected in gke_md, f"Missing HA GKE requirement '{expected}'"
+    assert "compute.trustedImageProjects" not in gke_md
+
+    # 4. doctor --mode pre-hub with create_custom_vpc=False omits compute.networks.create and compute.firewalls.create.
+    fake_scion = create_fake_scion(tmp_path / "bin", version="v0.4.0")
+    probed_perms: list[list[str]] = []
+
+    def fake_run(cmd: list[str]) -> tuple[int, str, str]:
+        if cmd[-1] == "version":
+            return 0, "scion v0.4.0", ""
+        if "auth" in cmd and "list" in cmd:
+            return 0, "ops@example.com\n", ""
+        if "print-access-token" in cmd:
+            return 0, "tok\n", ""
+        if "services" in cmd and "list" in cmd:
+            return 0, "serviceusage.googleapis.com\ncloudresourcemanager.googleapis.com\niam.googleapis.com\n", ""
+        if "org-policies" in cmd:
+            return 0, json.dumps({}), ""
+        return 0, "", ""
+
+    def fake_post(url: str, _headers: dict[str, str], payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        if ":testIamPermissions" in url:
+            probed_perms.append(list(payload.get("permissions") or []))
+            return 200, {"permissions": list(payload.get("permissions") or [])}
+        return 200, {}
+
+    rep_ex = run_doctor(
+        REPO_ROOT,
+        mode="pre-hub",
+        hub_project="hub-proj-01",
+        profile_path=prof_path,
+        create_custom_vpc=False,
+        runtime="ha-gke",
+        scion_bin=str(fake_scion),
+        run_fn=fake_run,
+        http_post_fn=fake_post,
+    )
+    assert rep_ex["ok"] is True
+    assert probed_perms, "Expected testIamPermissions call on Hub project"
+    assert "compute.networks.create" not in probed_perms[0]
+    assert "compute.firewalls.create" not in probed_perms[0]
+    assert "artifactregistry.repositories.create" in probed_perms[0]
+    assert not any("compute.trustedImageProjects" in c["name"] for c in rep_ex["checks"])
+
+    # 5. Agentic onboarding skill and compact Blueprint Summary surface existing-subnet and ha-gke options.
+    skill_txt = (REPO_ROOT / "core-gcp-fde" / "skills" / "factory-onboard" / "SKILL.md").read_text(encoding="utf-8")
+    assert "--existing-subnet" in skill_txt and "ha-gke" in skill_txt
+    summary_prereqs, warn = build_summary_gcp_prerequisites(REPO_ROOT, profile, False)
+    assert warn is None and summary_prereqs is not None
+    compact_txt = "\n".join(summary_prereqs["compact_lines"])
+    assert "--existing-subnet" in compact_txt and "ha-gke" in compact_txt
+
+
+

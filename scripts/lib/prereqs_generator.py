@@ -197,7 +197,9 @@ def generate_prereqs_plan(
 
     # Runtime, janitor, IAP proxy, and WIF overrides come from explicit CLI/API arguments rather than non-schema profile keys (P2-4).
     using_default_rt_jan = runtime is None and enable_scheduled_janitor is None
-    eff_runtime = str(runtime or "lite-vm")
+    eff_runtime = str(runtime or "lite-vm").strip().lower()
+    if eff_runtime not in ("lite-vm", "ha-gke"):
+        raise ValueError(f"Unsupported runtime {runtime!r}: expected 'lite-vm' or 'ha-gke'.")
     eff_janitor_req = bool(enable_scheduled_janitor) if enable_scheduled_janitor is not None else False
     eff_iap_proxy = bool(enable_iap_proxy) if enable_iap_proxy is not None else False
     clean_region, clean_zone = validate_region_and_zone(region, zone)
