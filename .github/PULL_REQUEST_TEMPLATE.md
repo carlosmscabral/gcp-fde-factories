@@ -11,4 +11,5 @@
 - [ ] `.venv/bin/python scripts/sanitize-public-check.py` returned `0` violations
 - [ ] `CLAUDE.md` and `GEMINI.md` inside `packs/*/repo-scaffold/` import `@AGENTS.md` (single source of truth)
 - [ ] Complete documentation, README, IAM/SA, and dry-run (`prereqs`/`doctor`) review finished for any major feature or flag change
+- [ ] Non-default / customer-supplied paths (`create_custom_vpc=false`, `ha-gke`, `existing_hub=true`, `no-sandbox`) verified across Terraform, `prereqs`, `doctor`, `factory-onboard/SKILL.md`, and CLI with negative least-privilege assertions
 - [ ] `docs-site` checked (`npm run check` + `npm run build` — generated `.md` pages stay gitignored) if docs changed
