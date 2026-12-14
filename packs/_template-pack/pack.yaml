@@ -11,7 +11,7 @@ pack:
 
 upstream:
   agent_team_repo: "scion-frontiers/agent-team"
-  agent_team_commit: "ed3296f9276a2c6285b9062f4ec3f6271daff680"
+  agent_team_commit: "fa07e578d7b79b25ef9b9edddaebc5f0228989d3"
   skills_lock: "skills.lock"
 
 specialist_templates:

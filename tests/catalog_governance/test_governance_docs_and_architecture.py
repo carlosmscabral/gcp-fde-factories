@@ -14,6 +14,7 @@ ADR_README = ADR_DIR / "README.md"
 INVARIANTS_MD = REPO_ROOT / "docs" / "INVARIANTS.md"
 
 LINK_RE = re.compile(r"(?<!!)\[[^\]]+\]\(([^)]+)\)")
+INLINE_CODE_RE = re.compile(r"`[^`\n]+`")
 ADR_FILE_RE = re.compile(r"\b(ADR-\d{3}-[a-z0-9-]+\.md)\b")
 BACKTICK_PATH_RE = re.compile(r"`((?:tests|scripts|schemas|canaries)/[A-Za-z0-9_./-]+\.(?:py|sh|json|yaml))`")
 
@@ -112,7 +113,8 @@ def test_all_tracked_markdown_relative_links_resolve() -> None:
         md_file = REPO_ROOT / rel_path
         if not md_file.is_file():
             continue
-        text = _strip_fenced_code_blocks(md_file.read_text(encoding="utf-8", errors="ignore"))
+        # Strip fenced blocks and inline code spans so Go generics such as RunNode[Out](ctx) do not match Markdown links.
+        text = INLINE_CODE_RE.sub("", _strip_fenced_code_blocks(md_file.read_text(encoding="utf-8", errors="ignore")))
         for match in LINK_RE.finditer(text):
             raw_target = match.group(1).strip().strip("<>")
             if not raw_target or raw_target.startswith(("#", "http://", "https://", "mailto:")):

@@ -18,14 +18,14 @@ scion:
     claude: ghcr.io/homebrew-scion/scion-claude@sha256:b4ab31da587dfde3f3f42667aaad1fdbf5b0393aba9738ba16cef191c9020555
 agent_team:
   repository: scion-frontiers/agent-team
-  commit: ed3296f9276a2c6285b9062f4ec3f6271daff680
+  commit: fa07e578d7b79b25ef9b9edddaebc5f0228989d3
   license: Apache-2.0
   skills_lock: skills.lock
 toolchain:
   cxas_scrapi:
     pip_version: 1.11.0
     repository: GoogleCloudPlatform/cxas-scrapi
-    skill_commit: 48a1597ba4e24bc66782ecb7b0758158bff84e23
+    skill_commit: 2a9d1cf555e6085b2b5cefd2cd7771a1dcac0c7e
     license: Apache-2.0
 images:
   core-gcp-fde-base: us-central1-docker.pkg.dev/REPLACE_HUB_PROJECT/factory-images/core-gcp-fde-base@sha256:a1cbe2bd7401cff34b6da924428f57646c66004c1024d26e6f38e8c0ecdf9333
@@ -59,7 +59,7 @@ packs:
       cxas_scrapi:
         pip_version: 1.11.0
         repository: GoogleCloudPlatform/cxas-scrapi
-        skill_commit: 48a1597ba4e24bc66782ecb7b0758158bff84e23
+        skill_commit: 2a9d1cf555e6085b2b5cefd2cd7771a1dcac0c7e
         license: Apache-2.0
     images:
       gecx-runtime: us-central1-docker.pkg.dev/REPLACE_HUB_PROJECT/factory-images/gecx-runtime@sha256:730282ce9892339455780aaefb68c7d53cc9daa7bb2e9ea0d146e1626510ec1b
@@ -71,14 +71,14 @@ packs:
     pack_version: 0.11.0
     toolchain:
       google_adk:
-        pip_version: 2.15.0
+        pip_version: 2.16.1
         repository: google/adk-python
-        skill_commit: 802db43abdc6344096967e8ad24ba5e4ae64836b
+        skill_commit: cac3311a4e3c4f7f496092a90d82aca65905cd07
         license: Apache-2.0
       google_agents_cli:
-        pip_version: 1.17.0
+        pip_version: 1.18.0
         repository: google/agents-cli
-        skill_commit: 75e3caa3ef729da3bcde6bf3cb8f572f2bd47f4d
+        skill_commit: 0a7dacd87a6785c8b842f3edf3110af2bccf256c
         license: Apache-2.0
     images:
       adk-runtime: us-central1-docker.pkg.dev/REPLACE_HUB_PROJECT/factory-images/adk-runtime@sha256:0000000000000000000000000000000000000000000000000000000000000000
@@ -92,7 +92,7 @@ packs:
       core_base:
         pip_version: 0.11.0
         repository: scion-frontiers/agent-team
-        skill_commit: ed3296f9276a2c6285b9062f4ec3f6271daff680
+        skill_commit: fa07e578d7b79b25ef9b9edddaebc5f0228989d3
         license: Apache-2.0
     images:
       generic-runtime: us-central1-docker.pkg.dev/REPLACE_HUB_PROJECT/factory-images/generic-runtime@sha256:0000000000000000000000000000000000000000000000000000000000000000

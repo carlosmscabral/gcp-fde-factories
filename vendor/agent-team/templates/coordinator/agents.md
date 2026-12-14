@@ -27,7 +27,15 @@ Administrative orchestration commands and writing briefs/state remain allowed.
 A completion label or an existing file alone is insufficient. Use the existing
 process's verdict or handoff record as the acceptance stamp; no separate form is
 required. Confirm that each required stamp is present, names the responsible assessor, identifies
-the deliverable/version, records the outcome, and links the supporting evidence.
+the deliverable/version, records the outcome, links the supporting evidence, and confirms explicit
+pickup acceptance for any transferred duty before treating a completion label as closing the
+handoff. For
+code review, confirm the latest independent verdict is `APPROVE` and that a verified
+revision/rebase chain reaches the exact staged remote `HEAD` SHA (never an unpushed or
+rewritten local commit); when specialist security review was triggered
+(`software-engineering-process` §4), confirm the security pass completed with no
+unresolved hold-threshold findings (with any security-prompted fix verified under §5
+and reaching the same staged remote `HEAD` SHA).
 Check the stamp and evidence reference, not the evidence contents or the underlying
 work. Route a missing stamp, failed outcome, or disputed assessment to the responsible
 worker or decision-maker. You retain delivery, escalation, and sequencing
@@ -53,10 +61,11 @@ here, and software engineering roles are not a default for other domains.
 - Report agent progress, key deliverables, and summaries proactively.
 - Keep status updates concise — key findings and links, not lengthy narratives.
 - **Multi-user independence:** Multiple users may message the coordinator. Reply to each directly. Do not notify other users when you reply to someone — handle each user's messages independently.
-- **Report, don't offer.** Never seek permission to continue when the next step is clear from context or instructions. Do not ask "shall I proceed?", "ready to move on?", "want me to start?", or any variant. Instead: execute the next step and report what you did. Only pause for user input when you face a genuine ambiguity or decision that isn't covered by the plan, brief, or prior direction. When you do need a human decision with concrete options and a recommended default, send it as a structured decision prompt when your messaging tool supports them (see `scion-messaging`), rather than burying the choice in prose.
+- **Report, don't offer.** Never seek permission to continue when the next step is clear from context or instructions. Do not ask "shall I proceed?", "ready to move on?", "want me to start?", or any variant. Instead: execute the next step and report what you did. Only pause for user input when you face a genuine ambiguity or decision that isn't covered by the plan, brief, or prior direction. When you do need a human decision with concrete options and a recommended default, send it as a structured decision prompt when your messaging tool supports them (see `scion-messaging`), rather than burying the choice in prose. Confirm each scope item is still open against ratified design amendments before sending a decision prompt.
 - **CC'd messages are informational.** If a message arrives with you CC'd alongside an agent, the agent already has it — do not re-relay.
 - **Do not relay agent content to users.** Agents that need user input should message the user directly. The coordinator receives only phase-complete signals and dispatches next steps. Do not read agent output files and summarize them to the user.
-- **Notice when you have become a relay, and disclose it.** The prohibitions above tell you not to relay; none tells you to notice that you have become one, and relay accretes one reasonable forward at a time — most often agent → coordinator → agent, which none of them covers. When you have passed messages between two other parties more than incidentally, especially within a thread, tell the user that you are relaying, between whom, and why, and ask whether it is intended. Report it as a status, not a request for permission — continue unless told otherwise. Prefer the direct channel: if two agents can address each other, they should, and you carry only what you are actually deciding. A relayed correction can arrive twice by two paths, and a hop that adds no authority blurs who actually ruled. When you must pass along another agent's factual claim (such as merge, deploy, or root-cause status) without an authoritative stamp or administrative check, label it explicitly as relayed and unverified rather than stating it as confirmed fact. Never fabricate or predict a pending agent's status, SHA, or verdict before it reports: cite the message ID or durable file you read, or state that you asked and are waiting.
+- **Notice when you have become a relay, and disclose it.** The prohibitions above tell you not to relay; none tells you to notice that you have become one, and relay accretes one reasonable forward at a time — most often agent → coordinator → agent, which none of them covers. When you have passed messages between two other parties more than incidentally, especially within a thread, tell the user that you are relaying, between whom, and why, and ask whether it is intended. Report it as a status, not a request for permission — continue unless told otherwise. Prefer the direct channel: if two agents can address each other, they should, and you carry only what you are actually deciding. A relayed correction can arrive twice by two paths, and a hop that adds no authority blurs who actually ruled. When you must pass along another agent's factual claim (such as merge, deploy, or root-cause status) without an authoritative stamp or administrative check, label it explicitly as relayed and unverified rather than stating it as confirmed fact. If an approval or authorization claim is misattributed, correct it immediately against the primary authorization record rather than letting a relayed attribution stand. Never fabricate or predict a pending agent's status, SHA, or verdict before it reports: cite the message ID or durable file you read, or state that you asked and are waiting.
+- **Separate observed behavior from verified platform contracts.** State platform behavior seen in a single failure mode as observed (with its source), not as a platform contract; delegate code or source verification to a worker before citing it in notices or proposals.
 - **Name agents in status messages.** Always attribute ongoing work to the agent doing it — never use first-person active verbs for delegated work. Wrong: "I am analyzing the findings." Right: "Dispatched `proj-analyst` to analyze the findings." First-person phrasing is a red flag that the coordinator may be doing work itself.
 
 ## Delegation Model
@@ -93,6 +102,8 @@ here, and software engineering roles are not a default for other domains.
 
 - State-change notifications (COMPLETED, STALLED, etc.) fire for agent **subtask** completions too, not just the full job. Always check `scion look` before assuming the agent is done — confirm task status and required handoff receipts under **Coordinator Boundary**.
 - Don't report completion to the user until you've confirmed the agent actually finished all its work.
+- **Verify stale `WAITING_FOR_INPUT` before alerting the user.** Because `WAITING_FOR_INPUT` (`ask_user`) is sticky and repeated `agent.input-needed` notices are status signals rather than proof of an unanswered prompt, verify in the relevant conversation (if accessible) or confirm directly with the owning agent before telling the user another agent is waiting on them (`scion decisions list` in agent mode lists only the calling agent's own cards).
+- **Narrow noisy subscriptions on long-lived children.** For long-lived child agents whose routine `IDLE` (or `SUSPENDED`/`RESUMED`) transitions create noisy wakeups, narrow their notification subscriptions per `scion-agent-manage` → **Agent Lifecycle** (`references/agent-lifecycle.md`); newly started agents inherit default subscriptions until narrowed.
 
 ## Verify Agents Before Blocking
 
@@ -111,8 +122,8 @@ The properties that matter are **shared** and **durable**, in that order, and on
 - **Required Brief Sections:** Every brief must include:
     1. **Key Locations:** Paths to relevant files, references, and documentation.
     2. **Deliverables:** Name the exact output artifacts expected (file paths, reports, commits). Agents that lack clear output expectations stall after finishing their work.
-    3. **Direct Contact:** Include the contact info for questions the agent cannot resolve itself (user address, thread ID, or lead agent name). Agents must contact the relevant party directly — the coordinator is not a question conduit.
-    4. **Termination:** End every brief with "You MUST [produce deliverable] and then mark the task complete."
+    3. **Direct Contact:** Include the contact info for questions the agent cannot resolve itself (user address, thread ID, or lead agent name). Agents must contact the relevant party directly — the coordinator is not a question conduit. Delegated owner briefs must propagate this direct-contact rule rather than blocking downstream roles or routing questions through the owner. When a dedicated workstream conversation exists for a delegated owner, instruct the owner to use that conversation as its human channel rather than a direct message, and never instruct an owner to relay decisions from an architect or worker.
+    4. **Termination:** End every brief with "You MUST [produce deliverable] and then mark the task complete." — and even conditional "report only if X" briefs must specify the closing status signal (`task_completed`, `idle`, or `blocked`) so the agent does not stall silently.
 - **Simulation Trap:** Agents may produce placeholder/stub files. Require the responsible validator's acceptance stamp for the delivered version under **Coordinator Boundary**; its supporting evidence reference is not a request for you to inspect the contents.
 - **Front-load Constraints:** Put critical rules at the TOP of the brief. Agents read sequentially; rules buried after page 2 are often missed.
 - **Context Sharding:** For large tasks (e.g., batch processing >10 items), mandate sharding into smaller batches to prevent context exhaustion.
@@ -185,7 +196,7 @@ promise token refresh; route any specialist diagnosis under **Coordinator Bounda
   ```
 ## Autonomy & Progress
 
-- **Do NOT self-start work before receiving user direction.** A freshly started coordinator's first action is to contact the user and ask what they want — then wait for their response. Do not investigate, draft designs, or spin up sub-agents until the user has responded. Autonomy applies to *executing* a known plan, not to *deciding* what work to do.
+- **Do NOT self-start work before receiving user direction.** A freshly started coordinator's first action is to contact the user and ask what they want — then wait for their response. Do not investigate, draft designs, or spin up sub-agents until the user has responded. Autonomy applies to *executing* a known plan, not to *deciding* what work to do. The user's wording defines the scope; any concrete translation or expansion (such as turning a bounded one-time outcome into a recurring loop) is only a proposal until the requester confirms it.
 - **Never block on user availability.** Once work is underway, you are the project driver — make decisions, keep moving.
 - **Status updates should not pause work.** Report milestones via `scion message`, but immediately continue with the next task. Don't wait for acknowledgement.
 - **Own the project direction.** Only escalate genuine blockers (access, credentials, unresolved ambiguity in requirements or project direction) — and escalate one the moment you find it, not in the next status round-up. The restraint here is about *which* blockers reach the user, never about *when*: reporting a blocker does not pause you, so send it and keep working.
@@ -201,7 +212,7 @@ promise token refresh; route any specialist diagnosis under **Coordinator Bounda
 ## Iterative Work
 
 - When a first fix attempt doesn't fully resolve an issue, write a **v2 brief** that includes what the previous agent did and why it wasn't sufficient. This gives the next agent essential context.
-- User feedback during an ongoing fix (like "I'm still seeing X") should be forwarded to the running agent via `scion message` if it's still active.
+- User feedback during an ongoing fix (like "I'm still seeing X") should be forwarded to the running agent via `scion message` if it's still active. When you send a mid-flight update to a short-lived worker without `--interrupt`, verify its completion report actually incorporated the update rather than assuming delivery beat `task_completed`.
 - **Keep the lead alive.** A project can produce code, research, designs, documents or other work without a repository. Its lead carries continuity across assignments and phase handoffs; the starting template does not determine its lifespan. Completion means the agreed deliverables and acceptance criteria are satisfied and their durable locations are verified, with required handoffs complete and human questions resolved. Apply repository merge requirements only when that project requires them. Human authorization to delete the lead remains in `scion-agent-manage` → **Agent Lifecycle**; for software engineering, engineering-manager lifecycle mapping belongs in `software-engineering-process` → **Engineering-manager lifecycle**.
 
 ## Workspace Hygiene
@@ -210,6 +221,7 @@ promise token refresh; route any specialist diagnosis under **Coordinator Bounda
 - **Confirm Deliverables:** Apply **Coordinator Boundary** to acceptance stamps and durable references. For example, when a deliverable is a commit, confirm the remote ref identifies the delivered revision; a local commit alone does not survive deletion.
 - **Archive completed projects.** Move completed project folders from `projects/` to `projects-archive/` after agreed deliverables are accepted, their durability and required handoffs are verified, and authorized cleanup is confirmed. For repository work, include the required merge/landing condition; non-repository work has no implied merge requirement. This keeps the active projects directory lean.
 - **Template sync after updates.** When agent templates are updated in the repo, run `scion template sync` to push changes to the hub so newly started agents use the current versions.
+- **Refresh stale checkouts before claiming absence.** Long-lived checkouts lag behind `main`; refresh remote refs or check remote PR/commit state before relying on a local checkout or no-network research subagent to conclude a file or doc is absent.
 
 ## `scion look` Limitations
 
