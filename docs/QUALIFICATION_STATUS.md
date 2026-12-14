@@ -4,25 +4,26 @@
 
 - **Pinned Scion Version:** `v0.4.0`
 - **Capability Freshness:** `6/6 FRESH`
-- **Ledger Campaigns (Schema v2):** `8` (`Q-2026-12-03-01` -> `Q-2026-12-10-08`)
+- **Ledger Campaigns (Schema v2):** `9` (`Q-2026-12-03-01` -> `Q-2026-12-14-09`)
 - **Teardown Integrity:** `$0.00 verified across all runs`
-- **Ledger SHA-256:** `37da78f1c8cdc2a1` (`docs/hillclimbing-runs.jsonl`)
+- **Ledger SHA-256:** `7c18d1a454b89f3a` (`docs/hillclimbing-runs.jsonl`)
 
 ## 1. Permanent Capability Freshness Matrix (`S1`–`S6`)
 
 | Suite | Capability Target | Freshness | Last Status | Last Verified Run | Date (BRT) | Scion Pin | Notes |
 | :--- | :--- | :---: | :---: | :--- | :--- | :--- | :--- |
-| **`S1`** | Generic / No-Sandbox | **FRESH** | `PASS_WITH_FRICTION` | `Q-2026-12-10-08` | 2026-12-10 | `v0.4.0` | Verified on v0.4.0 (0 round(s) ago). |
-| **`S2`** | ADK / Agent Engine | **FRESH** | `PASS_WITH_FRICTION` | `Q-2026-12-08-07` | 2026-12-08 | `v0.4.0` | Verified on v0.4.0 (1 round(s) ago). |
-| **`S3`** | GECX / CES | **FRESH** | `PASS` | `Q-2026-12-08-07` | 2026-12-08 | `v0.4.0` | Verified on v0.4.0 (1 round(s) ago). |
-| **`S4`** | HA GKE / WI | **FRESH** | `PASS` | `Q-2026-12-08-07` | 2026-12-08 | `v0.4.0` | Verified on v0.4.0 (1 round(s) ago). |
-| **`S5`** | Delta Watcher / Kaizen | **FRESH** | `PASS` | `Q-2026-12-10-08` | 2026-12-10 | `v0.4.0` | Verified on v0.4.0 (0 round(s) ago). |
-| **`S6`** | Security / 403 / PT | **FRESH** | `PASS` | `Q-2026-12-10-08` | 2026-12-10 | `v0.4.0` | Verified on v0.4.0 (0 round(s) ago). |
+| **`S1`** | Generic / No-Sandbox | **FRESH** | `PASS_WITH_FRICTION` | `Q-2026-12-14-09` | 2026-12-14 | `v0.4.0` | Verified on v0.4.0 (0 round(s) ago). |
+| **`S2`** | ADK / Agent Engine | **FRESH** | `PASS` | `Q-2026-12-14-09` | 2026-12-14 | `v0.4.0` | Verified on v0.4.0 (0 round(s) ago). |
+| **`S3`** | GECX / CES | **FRESH** | `PASS` | `Q-2026-12-14-09` | 2026-12-14 | `v0.4.0` | Verified on v0.4.0 (0 round(s) ago). |
+| **`S4`** | HA GKE / WI | **FRESH** | `PASS` | `Q-2026-12-14-09` | 2026-12-14 | `v0.4.0` | Verified on v0.4.0 (0 round(s) ago). |
+| **`S5`** | Delta Watcher / Kaizen | **FRESH** | `PASS` | `Q-2026-12-14-09` | 2026-12-14 | `v0.4.0` | Verified on v0.4.0 (0 round(s) ago). |
+| **`S6`** | Security / 403 / PT | **FRESH** | `PASS_WITH_FRICTION` | `Q-2026-12-14-09` | 2026-12-14 | `v0.4.0` | Verified on v0.4.0 (0 round(s) ago). |
 
 ## 2. Qualification Campaigns (Ledger Schema v2)
 
 | Run ID | Date (BRT) | Tier | Scion | Executed Suites | First-Pass | End-of-Round | Friction | Residual |
 | :--- | :--- | :--- | :--- | :--- | ---: | ---: | ---: | ---: |
+| `Q-2026-12-14-09` | 2026-12-14 | `L3_release_matrix` | `v0.4.0` | S1:PASS_WITH_FRICTION, S2:PASS, S3:PASS, S4:PASS, S5:PASS, S6:PASS_WITH_FRICTION | 67% | 100% | 2 (0S/2M) | `$0.00` |
 | `Q-2026-12-10-08` | 2026-12-10 | `L2_pr_merge` | `v0.4.0` | S1:PASS_WITH_FRICTION, S5:PASS, S6:PASS | 67% | 100% | 3 (0S/3M) | `$0.00` |
 | `Q-2026-12-08-07` | 2026-12-08 | `L3_release_matrix` | `v0.4.0` | S1:PASS_WITH_FRICTION, S2:PASS_WITH_FRICTION, S3:PASS, S4:PASS, S5:PASS, S6:PASS | 67% | 100% | 7 (7S/0M) | `$0.00` |
 | `Q-2026-12-04-06` | 2026-12-04 | `L2_pr_merge` | `v0.4.0-preview.5` | S1:PASS_WITH_FRICTION, S6:PASS | 50% | 100% | 1 (0S/1M) | `$0.00` |
@@ -36,6 +37,7 @@
 
 | Run ID | Task ID | Pass@1 | First-Pass Verdict | Review Rounds | Wall Clock | Verdict Level |
 | :--- | :--- | :---: | ---: | ---: | ---: | :--- |
+| `Q-2026-12-14-09` | `BM-ADK-01` | `PASS` | 100% | 1 | 15.10 min | `live-gcp-verified` |
 | `Q-2026-12-08-07` | `BM-GENERIC-01` | `PASS` | 100% | 1 | 11.50 min | `offline-verified` |
 | `Q-2026-12-04-05` | `BM-ADK-01` | `PASS` | 100% | 1 | 7.05 min | `live-gcp-verified` |
 | `Q-2026-12-03-04` | `BM-ADK-01` | `PASS` | 100% | 0 | 1.60 min | `live-gcp-verified` |

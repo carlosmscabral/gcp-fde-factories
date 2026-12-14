@@ -1,4 +1,4 @@
-# `packs/adk` — ADK 2.16 + Dockerfile-First + Gemini Enterprise App Factory Pack (`v0.11.0`)
+# `packs/adk` — ADK 2.16 + Dockerfile-First + Gemini Enterprise App Factory Pack (`v0.12.0`)
 
 Reusable autonomous software factory pack for **Google Cloud Agent Development Kit (`google-adk[eval,a2a]==2.16.1`)** built around an opinionated **container-first root `Dockerfile`** deployment contract (`agents-cli deploy`), **7 vendored upstream `google/agents-cli v1.18.0` skills**, and deterministic dual export into **Gemini Enterprise (`GE App`)**.
 
