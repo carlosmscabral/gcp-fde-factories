@@ -232,18 +232,28 @@ exit 0
 
 
 @pytest.mark.regression("Q04-B-F2")
-def test_q04_b_f2_coordinators_spawn_children_outside_git_checkout() -> None:
-    """Coordinators must run child scion start outside the Git checkout (WK-007).
+def test_q04_b_f2_base_dockerfile_preserves_scion_git_and_retires_wk007() -> None:
+    """Locks Q04-B-F2 root fix: base.Dockerfile preserves Scion's Chainguard git >= 2.48.0 and retires WK-007.
 
-    Scion v0.4.0-preview.5 runs a git >= 2.48.0 worktree preflight when scion start runs inside
-    /workspace. The Debian trixie runtime image ships git 2.47.3, so the first spawn failed live.
+    Installing Debian git-lfs via apt pulled distro git 2.47.3 and overwrote Scion's vendored
+    /usr/bin/git >= 2.55. Installing git-lfs from a SHA-256-verified tarball preserves upstream git.
     """
+    base_df = (REPO_ROOT / "core-gcp-fde/images/base.Dockerfile").read_text(encoding="utf-8")
+    assert "GIT_LFS_SHA256_AMD64=" in base_df
+    assert "GIT_LFS_SHA256_ARM64=" in base_df
+    assert "sha256sum -c -" in base_df
+    assert "/usr/local/bin/git-lfs" in base_df
+    assert "PRE_GIT_VER" in base_df
+    assert 'dpkg --compare-versions "${GIT_VER}" ge 2.48.0' in base_df
+    assert "command -v gh >/dev/null 2>&1 || EXTRA_PKGS=" in base_df
+    assert "command -v git >/dev/null 2>&1 || EXTRA_PKGS=" in base_df
+    # Ensure git-lfs is never passed to apt-get (which pulls Debian git 2.47.3 as a dependency).
+    apt_block = base_df.split("apt-get install", 1)[1].split("&& ARCH=", 1)[0]
+    assert "git-lfs" not in apt_block
+
     for pack in ("generic", "adk", "gecx", "_template-pack"):
         delta = (REPO_ROOT / f"packs/{pack}/templates/coordinator/delta.md").read_text(encoding="utf-8")
-        assert "(cd /tmp && scion start ...)" in delta, pack
-        assert "git >= 2.48.0" in delta, pack
-        assert "WK-007" in delta, pack
+        assert "(cd /tmp && scion start ...)" not in delta, pack
+        assert "WK-007" not in delta, pack
     wk = yaml.safe_load((REPO_ROOT / "WORKAROUNDS.yaml").read_text(encoding="utf-8"))
-    entry = next(item for item in wk["workarounds"] if item["id"] == "WK-007")
-    assert entry["component"].startswith("scion==")
-    assert "2.48.0" in entry["reason"] and "/tmp" in entry["mitigation"]
+    assert all(item["id"] != "WK-007" for item in wk["workarounds"])
