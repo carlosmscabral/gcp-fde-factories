@@ -9,6 +9,9 @@ FROM ${BASE_IMAGE}
 
 USER root
 ARG FINAL_USER=scion
+ARG GIT_LFS_VERSION=3.8.1
+ARG GIT_LFS_SHA256_AMD64=e72cf723a4a660438862282e8aecf3885fc8123e88bfcad534cf6b941a354b75
+ARG GIT_LFS_SHA256_ARM64=67895dd77b63329796bc5efdd47b57f218e1f7b98717ebaf936a8238dbcaec0f
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     HUSKY=0 \
@@ -18,18 +21,42 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     VIRTUAL_ENV=/opt/gcp-fde/.venv \
     PATH="/opt/gcp-fde/.venv/bin:${PATH}"
 
-# Install baseline CLI dependencies (gh for code-review/Kaizen, git-lfs for LFS smudge/clean checkout)
-# without overwriting an already newer git from a Scion base image. Neutralize repo-level Git hooks via
-# core.hooksPath=/dev/null (note: LFS smudge/clean filters remain active; run `git lfs push` before `git push`
-# when committing new LFS objects). Keep npm scripts enabled by default so pretest/prisma/esbuild builds succeed.
-RUN apt-get update && apt-get install -y --no-install-recommends \
+# Install minimal APT tools without overwriting pre-installed Scion binaries (Chainguard git >= 2.55 and gh).
+# Debian git-lfs depends on distro git (2.47.3 on Trixie), which overwrites Scion's vendored /usr/bin/git.
+# Install git-lfs from the pinned upstream tarball with SHA-256 verification and verify git version fail-closed.
+# Neutralize repo-level Git hooks via core.hooksPath=/dev/null while keeping LFS filters and npm scripts active.
+RUN set -eu; \
+    PRE_GIT_VER=""; \
+    if command -v git >/dev/null 2>&1; then PRE_GIT_VER="$(git --version)"; fi; \
+    EXTRA_PKGS=""; \
+    command -v gh >/dev/null 2>&1 || EXTRA_PKGS="${EXTRA_PKGS} gh"; \
+    command -v git >/dev/null 2>&1 || EXTRA_PKGS="${EXTRA_PKGS} git"; \
+    apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates \
       curl \
-      gh \
-      git-lfs \
       jq \
       python3-yaml \
-    && (command -v git >/dev/null 2>&1 || apt-get install -y --no-install-recommends git) \
+      ${EXTRA_PKGS} \
+    && ARCH="$(dpkg --print-architecture)" \
+    && case "${ARCH}" in \
+         amd64) LFS_SHA="${GIT_LFS_SHA256_AMD64}" ;; \
+         arm64) LFS_SHA="${GIT_LFS_SHA256_ARM64}" ;; \
+         *) echo "Unsupported architecture for git-lfs: ${ARCH}" >&2; exit 1 ;; \
+       esac \
+    && TMP_LFS="$(mktemp -d)" \
+    && curl -fsSL "https://github.com/git-lfs/git-lfs/releases/download/v${GIT_LFS_VERSION}/git-lfs-linux-${ARCH}-v${GIT_LFS_VERSION}.tar.gz" -o "${TMP_LFS}/git-lfs.tar.gz" \
+    && echo "${LFS_SHA}  ${TMP_LFS}/git-lfs.tar.gz" | sha256sum -c - \
+    && tar -xzf "${TMP_LFS}/git-lfs.tar.gz" -C "${TMP_LFS}" "git-lfs-${GIT_LFS_VERSION}/git-lfs" \
+    && install -o root -g root -m 0755 "${TMP_LFS}/git-lfs-${GIT_LFS_VERSION}/git-lfs" /usr/local/bin/git-lfs \
+    && rm -rf "${TMP_LFS}" \
+    && if [ -n "${PRE_GIT_VER}" ]; then \
+         CUR_GIT_VER="$(git --version)"; \
+         [ "${CUR_GIT_VER}" = "${PRE_GIT_VER}" ] || { echo "ERROR: apt overwrote pre-installed git (${PRE_GIT_VER} -> ${CUR_GIT_VER})" >&2; exit 1; }; \
+       fi \
+    && if command -v sciontool >/dev/null 2>&1; then \
+         GIT_VER="$(git --version | sed -n 's/^git version \([0-9][0-9.]*\).*/\1/p')"; \
+         [ -n "${GIT_VER}" ] && dpkg --compare-versions "${GIT_VER}" ge 2.48.0 || { echo "ERROR: Scion harness base requires git >= 2.48.0, found '${GIT_VER:-unknown}'" >&2; exit 1; }; \
+       fi \
     && git config --system core.hooksPath /dev/null \
     && git lfs install --system --skip-repo \
     && rm -rf /var/lib/apt/lists/*
