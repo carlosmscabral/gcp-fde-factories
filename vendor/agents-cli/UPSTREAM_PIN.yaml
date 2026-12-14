@@ -1,4 +1,4 @@
 repository: "google/agents-cli"
-tag: "v1.17.0"
-commit: "75e3caa3ef729da3bcde6bf3cb8f572f2bd47f4d"
+tag: "v1.18.0"
+commit: "0a7dacd87a6785c8b842f3edf3110af2bccf256c"
 license: "Apache-2.0"

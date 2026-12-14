@@ -52,13 +52,20 @@ Exactly three things survive your deletion:
 2. **Storage mounted from outside the container** — e.g. the shared scratchpad volume at
    `/scion-volumes/scratchpad/`, or a hosting bucket you have published to and verified.
    Durable because the deletion cannot reach it, not because of how the path is spelled.
+   A single broker's host bind mount (such as local `ext4`) survives container deletion on
+   that broker but does not prove cross-broker reachability; when a recipient runs on
+   another broker, verify shared visibility across brokers (for example via a remote
+   checksum) before relying on the path.
 3. **The body of a message you have already sent.** Content inline in the message, not a
    filepath pointing at storage only you can see.
 
 **Do not store or deliver agent briefs as published artifacts.** Write new agent briefs to a verified shared scratchpad volume; if no shared scratchpad volume is available, use the fallback ladder below or report a blocker rather than publishing briefs through an artifact system. This applies to new briefs going forward — existing historical artifacts do not need retroactive cleanup or migration.
 
 Everything else dies with you: the working tree, an unpushed commit, `/tmp`, a gitignored
-file, and `/workspace/.scratch/`.
+file, and `/workspace/.scratch/`. Note that `/tmp` is wiped across ordinary idle
+suspend/resume cycles as well as container deletion; keep multi-turn probe scripts,
+mutation diffs, and evidence logs on the shared scratchpad (or committed on a work
+branch).
 
 ## When only container-local storage is available
 

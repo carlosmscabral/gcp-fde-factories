@@ -12,7 +12,7 @@ pack:
 
 upstream:
   agent_team_repo: "scion-frontiers/agent-team"
-  agent_team_commit: "ed3296f9276a2c6285b9062f4ec3f6271daff680"
+  agent_team_commit: "fa07e578d7b79b25ef9b9edddaebc5f0228989d3"
   skills_lock: "skills.lock"
 
 specialist_templates:
@@ -232,7 +232,7 @@ vendored_image_assets:
   - name: "cxas-agent-foundry"
     target_path: "/opt/gecx-foundry"
     upstream_repo: "GoogleCloudPlatform/cxas-scrapi"
-    commit: "48a1597ba4e24bc66782ecb7b0758158bff84e23"
+    commit: "2a9d1cf555e6085b2b5cefd2cd7771a1dcac0c7e"
     license: "Apache-2.0"
 
 runtime_image:
