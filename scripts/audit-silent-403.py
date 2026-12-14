@@ -37,10 +37,10 @@ DEFAULT_INTENTIONAL_PROBE_EXCLUSIONS: tuple[str, ...] = (
 
 _STATUS_PERMISSION_DENIED = 7
 
-# GKE-managed control-plane identities retry RBAC calls while a new cluster bootstraps (Q04-A-F4).
+# GKE-managed control-plane identities retry RBAC calls while a new cluster bootstraps (Q04-A-F4, Q09-F2).
 # Workload namespaces such as scion stay outside this pattern so their RBAC denials remain unexpected.
 _GKE_MANAGED_PRINCIPAL_RE = re.compile(
-    r"^(?:kubelet-nodepool-bootstrap|system:node:\S+|system:kube-[a-z-]+|"
+    r"^(?:kubelet-nodepool-bootstrap|system:node:\S+|system:kube-[a-z-]+|system:cluster-autoscaler|"
     r"system:serviceaccount:(?:kube-system|kube-node-lease|gmp-system|gke-[a-z0-9-]+):\S+)$"
 )
 

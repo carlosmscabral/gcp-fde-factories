@@ -738,9 +738,26 @@ def run_doctor(
 
     statuses = {c["status"] for c in checks}
     overall = "fail" if "fail" in statuses else ("warn" if "warn" in statuses else "pass")
-    result: dict[str, Any] = {"ok": overall != "fail", "status": overall, "mode": resolved_mode, "checks": checks, "scion_doctor": native_doctor}
+    result: dict[str, Any] = {
+        "ok": overall != "fail",
+        "status": overall,
+        "mode": resolved_mode,
+        "checks": _redact_nested_secrets(checks),
+        "scion_doctor": _redact_nested_secrets(native_doctor),
+    }
     if tfvars_adjustments:
         result["tfvars_adjustments"] = tfvars_adjustments
     if shared_hub_delta is not None:
         result["shared_hub_delta"] = shared_hub_delta
     return result
+
+
+def _redact_nested_secrets(value: Any) -> Any:
+    """Recursively scrubs bearer tokens, JWTs, and loopback IAP session prefixes from doctor JSON payloads (Q09-F1)."""
+    if isinstance(value, str):
+        return redact_auth_secrets(value)
+    if isinstance(value, list):
+        return [_redact_nested_secrets(item) for item in value]
+    if isinstance(value, dict):
+        return {k: _redact_nested_secrets(v) for k, v in value.items()}
+    return value
