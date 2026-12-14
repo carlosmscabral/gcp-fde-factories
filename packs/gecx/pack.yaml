@@ -126,7 +126,7 @@ specialist_templates:
       - "artifact-durability"
     strip_hardcoded_model: true
 
-  # --- Supporting roles inherited cleanly from pinned agent-team@08faf48 ---
+  # --- Supporting roles inherited cleanly from pinned agent-team@fa07e578 ---
   - name: "qa-tester"
     base_role: "qa-tester"
     hub_role: "baseline"

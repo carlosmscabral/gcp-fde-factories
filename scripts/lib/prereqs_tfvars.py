@@ -20,6 +20,7 @@ _SAFE_PROJECT_RE = re.compile(r"^[a-z][a-z0-9:-]{0,62}$")
 _REGION_RE = re.compile(r"^[a-z]+-[a-z]+[0-9]$")
 _ZONE_RE = re.compile(r"^[a-z]+-[a-z]+[0-9]-[a-z]$")
 _GITHUB_SLUG_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
+_CUSTOM_ROLE_ID_RE = re.compile(r"^[a-zA-Z0-9_.]{3,64}$")
 _PLACEHOLDER_RE = re.compile(r"^<[A-Z0-9_]+>$")
 _SLUG_CLEAN_RE = re.compile(r"[^a-z0-9-]+")
 _VERIFIED_ZONE_BY_REGION = {"us-east1": "us-east1-b", "europe-west1": "europe-west1-b"}
@@ -123,6 +124,18 @@ def validate_github_repo(repo: str) -> str:
     return clean
 
 
+def validate_custom_role_id(role_id: str) -> str:
+    """Validates an optional GCP custom role ID against Stage 01 variables.tf constraints."""
+    clean = str(role_id or "").strip()
+    if not clean:
+        return ""
+    if not _CUSTOM_ROLE_ID_RE.fullmatch(clean):
+        raise ValueError(
+            f"Invalid existing_inference_predict_role_id {role_id!r}: expected 3-64 letters, digits, underscores, or periods."
+        )
+    return clean
+
+
 def render_stage01_delta_tfvars(plan: dict[str, Any]) -> str:
     """Renders non-destructive additive `tfvars` guidance for an `existing_hub: true` factory."""
     ident, flags = plan["identity"], plan["stage01_toggles"]
@@ -158,6 +171,11 @@ def render_stage01_tfvars(plan: dict[str, Any]) -> str:
         f'# Suggested Stage 01 Landing Zone variables for {sanitize_comment(ident["slug"])} ({ident["pack"]} / {ident["topology"]})',
         f'hub_project_id         = "{proj["hub"]}"',
         f'inference_project_id   = "{proj["inference"]}"',
+        *(
+            [f'existing_inference_predict_role_id = "{flags["existing_inference_predict_role_id"]}"']
+            if flags.get("existing_inference_predict_role_id")
+            else []
+        ),
         f'enable_sandbox_project = {_hcl_bool(flags["enable_sandbox_project"])}',
         *([f'sandbox_project_id     = "{proj["sandbox"]}"'] if flags["enable_sandbox_project"] else []),
         f'region                 = "{ident["region"]}"',

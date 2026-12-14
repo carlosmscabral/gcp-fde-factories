@@ -100,7 +100,7 @@ fde-factory prereqs --profile /tmp/factory-draft.yaml \
 Use `/tmp/prereqs/stage01.suggested.tfvars` (ou copie [deploy/01-landing-zone/example.tfvars](../deploy/01-landing-zone/example.tfvars) para `/tmp/stage01.tfvars`).
 
 > [!NOTE]
-> **Seleção explícita de packs (`var.packs`, `B-8`):** em `variables.tf`, `packs` **não tem valor default** — assim projetos `adk` ou `generic` nunca herdam 110 grants CES nem APIs CES/TTS por omissão.
+> **Seleção explícita de packs (`var.packs`, `B-8`):** em `variables.tf`, `packs` **não tem valor default** — assim projetos `adk` ou `generic` nunca herdam 110 permissões CES (3 Custom Roles) nem APIs CES/TTS por omissão.
 
 - **`packs/gecx`:** `packs = ["gecx"]`
 - **`packs/adk`:** `packs = ["adk"]` (cria também `<name_prefix>-adk-runtime@` no Sandbox — `ADR-003`)

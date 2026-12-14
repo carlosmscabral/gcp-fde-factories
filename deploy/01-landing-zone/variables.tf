@@ -74,8 +74,11 @@ variable "existing_subnet_self_link" {
   default     = ""
 
   validation {
-    condition     = var.create_custom_vpc || length(trimspace(var.existing_subnet_self_link)) > 0
-    error_message = "Set existing_subnet_self_link when create_custom_vpc is false."
+    condition = var.create_custom_vpc || (
+      can(regex("^(https://(www|compute)\\.googleapis\\.com/compute/(v1|beta)/)?projects/[^/\\s]+/regions/[^/\\s]+/subnetworks/[^/\\s]+$", trimspace(var.existing_subnet_self_link))) &&
+      try(regex("regions/([^/\\s]+)/subnetworks/", trimspace(var.existing_subnet_self_link))[0], "") == var.region
+    )
+    error_message = "When create_custom_vpc is false, set existing_subnet_self_link to a valid subnet self_link or relative path (projects/<project>/regions/<region>/subnetworks/<subnet>) whose region matches var.region."
   }
 }
 

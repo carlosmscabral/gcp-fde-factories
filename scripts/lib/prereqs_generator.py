@@ -19,6 +19,7 @@ from scripts.lib.prereqs_tfvars import (
     render_stage01_delta_tfvars,
     render_stage01_tfvars,
     render_stage02_tfvars,
+    validate_custom_role_id,
     validate_github_repo,
     validate_name_prefix,
     validate_project_id,
@@ -161,6 +162,7 @@ def generate_prereqs_plan(
     repo_root: pathlib.Path, profile: dict[str, Any], *, topology: str = "auto", runtime: str | None = None,
     hub_project_id: str = "", inference_project_id: str = "", sandbox_project_id: str = "",
     region: str = "", zone: str = "", name_prefix: str = "", create_custom_vpc: bool = True,
+    existing_inference_predict_role_id: str = "",
     enable_delta_watcher: bool | None = None, enable_scheduled_janitor: bool | None = None,
     enable_github_wif: bool | None = None, enable_iap_proxy: bool | None = None,
     github_repo: str = "", live_probe: dict[str, Any] | None = None,
@@ -205,6 +207,7 @@ def generate_prereqs_plan(
     clean_region, clean_zone = validate_region_and_zone(region, zone)
     eff_prefix = validate_name_prefix(name_prefix) if name_prefix else default_prefix(slug, pack)
     clean_gh_repo = validate_github_repo(github_repo)
+    clean_existing_inf_role = validate_custom_role_id(existing_inference_predict_role_id)
 
     enable_sandbox, resolved_topology, hub_p, inf_p, sbx_p, cross_project = _resolve_projects_and_topology(
         topology=topology, pack=pack, mode=mode, deploy_target=deploy_target,
@@ -233,6 +236,7 @@ def generate_prereqs_plan(
         "enable_github_wif": bool(wif_req and enable_sandbox), "enable_delta_watcher": dw_enabled,
         "enable_scheduled_janitor": bool(eff_janitor_req and enable_sandbox),
         "enable_agent_engine_re_ar_reader": False, "create_custom_vpc": create_custom_vpc,
+        "existing_inference_predict_role_id": clean_existing_inf_role,
         "staging_bucket_location": clean_region if probe["locations_enforced"] else "US",
         "staging_bucket_kms_key_name": "<KMS_KEY_NAME>" if probe["cmek_enforced"] else "",
         "delta_watcher_token_secret_id": "delta-watcher-github-token" if dw_enabled else "",

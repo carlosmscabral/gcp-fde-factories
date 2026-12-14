@@ -28,10 +28,13 @@ HUB_NETWORK_BOOTSTRAP_PERMS = (
     "compute.networks.create",
     "compute.firewalls.create",
 )
+HUB_DELTA_WATCHER_BOOTSTRAP_PERMS = (
+    "secretmanager.secrets.create",
+    "secretmanager.secrets.setIamPolicy",
+)
 HUB_BOOTSTRAP_PERMS = (
     "artifactregistry.repositories.create",
     "storage.buckets.create",
-    "secretmanager.secrets.setIamPolicy",
     # Stage 01 sets user_project_override = true with billing_project = hub, so every API call needs
     # serviceusage.services.use on the Hub. A new project can lag on this grant for minutes (Q03-F1).
     "serviceusage.services.use",
@@ -146,12 +149,18 @@ def bootstrap_perms_for_roles(
     wif_enabled: bool,
     *,
     create_custom_vpc: bool = True,
+    enable_delta_watcher: bool = False,
+    existing_inference_predict_role: bool = False,
 ) -> list[str]:
     """Selects role-specific Stage 01 bootstrap permissions for one project."""
     perms = list(BASE_BOOTSTRAP_PERMS)
+    if existing_inference_predict_role and roles == ["inference"]:
+        perms = [p for p in perms if p != "iam.roles.create"]
     if "hub" in roles:
         if create_custom_vpc:
             perms.extend(HUB_NETWORK_BOOTSTRAP_PERMS)
+        if enable_delta_watcher:
+            perms.extend(HUB_DELTA_WATCHER_BOOTSTRAP_PERMS)
         perms.extend(HUB_BOOTSTRAP_PERMS)
     if "sandbox" in roles:
         perms.append("artifactregistry.repositories.create")
@@ -171,6 +180,8 @@ def probe_project_apis_and_iam(
     wif_enabled: bool,
     *,
     create_custom_vpc: bool = True,
+    enable_delta_watcher: bool = False,
+    existing_inference_predict_role: bool = False,
 ) -> list[dict[str, Any]]:
     """Probes cold-start APIs via gcloud and caller Stage 01 IAM permissions via Resource Manager REST."""
     checks: list[dict[str, Any]] = []
@@ -184,7 +195,13 @@ def probe_project_apis_and_iam(
     if not token:
         checks.append(make_check(f"caller_bootstrap_iam{suffix}", "warn", f"Could not obtain gcloud access token for {pid}. Verify Stage 01 permissions before apply."))
         return checks
-    needed = bootstrap_perms_for_roles(roles, wif_enabled, create_custom_vpc=create_custom_vpc)
+    needed = bootstrap_perms_for_roles(
+        roles,
+        wif_enabled,
+        create_custom_vpc=create_custom_vpc,
+        enable_delta_watcher=enable_delta_watcher,
+        existing_inference_predict_role=existing_inference_predict_role,
+    )
     url = f"https://cloudresourcemanager.googleapis.com/v3/projects/{urllib.parse.quote(pid, safe='')}:testIamPermissions"
     status, body = http_post_fn(url, {"Authorization": f"Bearer {token}"}, {"permissions": needed})
     if status != 200:

@@ -11,7 +11,7 @@ deploy_target: "agent-engine"
 diversity_profile: "cross-model"
 autonomy: "supervised"
 git_support_tier: "native_github"
-mission: "Starter Google ADK 2.15 container-first factory with dual Gemini Enterprise export."
+mission: "Starter Google ADK 2.16 container-first factory with dual Gemini Enterprise export."
 non_goals:
   - "Direct production deployment without human approval."
 roster:

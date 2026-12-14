@@ -74,6 +74,16 @@ ENTERPRISE_ORG_POLICIES: tuple[OrgPolicySpec, ...] = (
         tfvars_hint="Compatible by design with customer-domain principals (no Billing Budget Pub/Sub topic in Stage 01).",
     ),
     OrgPolicySpec(
+        constraint="iam.managed.allowedPolicyMembers",
+        projects=("hub", "inference", "sandbox"),
+        trigger="always",
+        compatible_by_design=True,
+        impact="Blocks allUsers, allAuthenticatedUsers, or unapproved external identities on project IAM and Cloud Run bindings.",
+        min_exception="No exception needed. Stage 01/02 never grant allUsers or allAuthenticatedUsers and use private IAP, OIDC, and Split-SA IAM exclusively.",
+        zero_relaxation_alt="Compatible by design with organization-scoped principals in factory_operator_members and iap_proxy_members.",
+        tfvars_hint="Compatible by design (zero allUsers bindings across Stage 01/02).",
+    ),
+    OrgPolicySpec(
         constraint="iam.workloadIdentityPoolProviders",
         projects=("sandbox",),
         trigger="github_wif",
@@ -86,12 +96,12 @@ ENTERPRISE_ORG_POLICIES: tuple[OrgPolicySpec, ...] = (
     OrgPolicySpec(
         constraint="compute.trustedImageProjects",
         projects=("hub",),
-        trigger="lite_vm",
+        trigger="always",
         compatible_by_design=False,
-        impact="Blocks default ubuntu-os-cloud/ubuntu-2204-lts VM boot image in Stage 02 lite-vm.",
-        min_exception="Allow projects/ubuntu-os-cloud on the Hub project.",
-        zero_relaxation_alt="Pass a customer-approved corporate Golden Image via var.boot_image in Stage 02 lite-vm.",
-        tfvars_hint='boot_image = "<corporate-golden-image>" (Stage 02 lite-vm)',
+        impact="Blocks default ubuntu-os-cloud VM boot images in Stage 02 lite-vm or default GKE node images in HA GKE.",
+        min_exception="Allow projects/ubuntu-os-cloud (lite-vm) or projects/cos-cloud, projects/ubuntu-os-gke-cloud, and projects/gke-node-images (ha-gke) on the Hub project.",
+        zero_relaxation_alt="Pass a customer-approved corporate Golden Image via var.boot_image in Stage 02 lite-vm or configure approved GKE node images.",
+        tfvars_hint='boot_image = "<corporate-golden-image>" (lite-vm) or allowlist GKE node image projects (ha-gke)',
     ),
     OrgPolicySpec(
         constraint="cloudbuild.allowedWorkerPools",
@@ -137,12 +147,12 @@ ENTERPRISE_ORG_POLICIES: tuple[OrgPolicySpec, ...] = (
     OrgPolicySpec(
         constraint="compute.vmExternalIpAccess",
         projects=("hub",),
-        trigger="lite_vm",
+        trigger="always",
         compatible_by_design=True,
-        impact="Requires Hub VM to omit public external IP addresses.",
-        min_exception="No exception needed. Stage 02 lite-vm omits access_config by default.",
-        zero_relaxation_alt="Compatible by design via Cloud NAT and IAP TCP forwarding.",
-        tfvars_hint="Compatible by design (Lite VM omits external IP).",
+        impact="Requires Hub VM and GKE nodes to omit public external IP addresses.",
+        min_exception="No exception needed. Stage 02 lite-vm omits access_config and HA GKE uses private nodes.",
+        zero_relaxation_alt="Compatible by design via Cloud NAT, private GKE nodes, and IAP TCP forwarding.",
+        tfvars_hint="Compatible by design (Lite VM and HA GKE private nodes omit external IPs).",
     ),
     OrgPolicySpec(
         constraint="compute.requireShieldedVm",
@@ -205,7 +215,12 @@ def _extract_list_policy(pol: dict[str, Any]) -> dict[str, Any]:
     return {"allowedValues": allowed, "deniedValues": denied} if (allowed or denied) else {}
 
 
-def evaluate_effective_org_policy(constraint: str, raw_json: str) -> tuple[bool, str]:
+def evaluate_effective_org_policy(
+    constraint: str,
+    raw_json: str,
+    *,
+    runtime: str = "lite-vm",
+) -> tuple[bool, str]:
     """Evaluates effective Org Policy JSON against factory requirements, honoring permissive allowlists."""
     try:
         pol = json.loads(raw_json)
@@ -213,8 +228,10 @@ def evaluate_effective_org_policy(constraint: str, raw_json: str) -> tuple[bool,
         pol = {}
     if not isinstance(pol, dict):
         return False, ""
-    if bool((pol.get("booleanPolicy") or {}).get("enforced")):
-        return True, "Boolean constraint is enforced."
+    rules = (pol.get("spec") or {}).get("rules") if isinstance(pol.get("spec"), dict) else None
+    v2_enforced = isinstance(rules, list) and any(isinstance(r, dict) and bool(r.get("enforce")) for r in rules)
+    if bool((pol.get("booleanPolicy") or {}).get("enforced")) or v2_enforced:
+        return True, "Boolean or managed constraint is enforced."
     list_pol = _extract_list_policy(pol)
     all_vals = str(list_pol.get("allValues") or "").upper()
     restricted = all_vals == "DENY" or bool(list_pol.get("deniedValues")) or (bool(list_pol.get("allowedValues")) and all_vals != "ALLOW")
@@ -222,8 +239,12 @@ def evaluate_effective_org_policy(constraint: str, raw_json: str) -> tuple[bool,
         return False, ""
     if constraint == "gcp.resourceLocations" and _allowlist_permits_any(list_pol, {"in:us-locations", "global", "US"}):
         return False, "Allowlist already permits required US/global locations."
-    if constraint == "compute.trustedImageProjects" and _allowlist_permits_any(list_pol, {"projects/ubuntu-os-cloud"}):
-        return False, "Allowlist already permits projects/ubuntu-os-cloud."
+    if constraint == "compute.trustedImageProjects":
+        if str(runtime or "lite-vm").strip().lower() == "ha-gke":
+            if _allowlist_permits_any(list_pol, {"projects/cos-cloud", "projects/ubuntu-os-gke-cloud", "projects/gke-node-images"}):
+                return False, "Allowlist already permits GKE node image projects."
+        elif _allowlist_permits_any(list_pol, {"projects/ubuntu-os-cloud"}):
+            return False, "Allowlist already permits projects/ubuntu-os-cloud."
     if constraint == "vertexai.allowedModels":
         allowed = [str(v) for v in (list_pol.get("allowedValues") or [])]
         denied = [str(v) for v in (list_pol.get("deniedValues") or [])]

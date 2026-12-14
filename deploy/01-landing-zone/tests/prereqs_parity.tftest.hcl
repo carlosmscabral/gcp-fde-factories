@@ -227,3 +227,26 @@ run "existing_subnet_skips_vpc_router_nat_and_firewalls" {
     error_message = "create_custom_vpc=false must export null vpc_name/vpc_self_link and pass through existing_subnet_self_link."
   }
 }
+
+run "existing_subnet_rejects_malformed_bare_name" {
+  command = plan
+  variables {
+    enable_sandbox_project    = true
+    packs                     = ["generic"]
+    create_custom_vpc         = false
+    existing_subnet_self_link = "default"
+  }
+  expect_failures = [var.existing_subnet_self_link]
+}
+
+run "existing_subnet_rejects_cross_region_self_link" {
+  command = plan
+  variables {
+    enable_sandbox_project    = true
+    packs                     = ["generic"]
+    region                    = "us-central1"
+    create_custom_vpc         = false
+    existing_subnet_self_link = "https://compute.googleapis.com/compute/v1/projects/host-net-proj/regions/europe-west1/subnetworks/hub-sub"
+  }
+  expect_failures = [var.existing_subnet_self_link]
+}

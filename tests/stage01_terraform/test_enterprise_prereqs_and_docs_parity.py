@@ -950,15 +950,20 @@ def test_existing_subnet_and_ha_gke_network_prereqs_doctor_and_skill_parity(tmp_
         assert proc.returncode == 0, proc.stderr
         ex_md = (out_ex / "gcp-access-request.md").read_text(encoding="utf-8")
         assert ";" not in ex_md
-        assert "`Compute Network Admin` is not required" in ex_md
+        assert "`Compute Network Admin` and `Compute Security Admin` are not required" in ex_md
+        assert "`Secret Manager Admin`" in ex_md
+        assert "`Workload Identity Pool Admin`" in ex_md
         assert "Customer-Supplied Subnet & Shared VPC Checklist" in ex_md
+        assert "shared-vpc associated-projects add" in ex_md
+        assert "Stage 02 Terraform executor" in ex_md
+        assert "Host Project" in ex_md
         assert "roles/compute.networkUser" in ex_md
         assert "35.235.240.0/20" in ex_md and "TCP `8080`" in ex_md
         s01_ex = (out_ex / "stage01.suggested.tfvars").read_text(encoding="utf-8")
         assert "create_custom_vpc         = false" in s01_ex
         assert 'existing_subnet_self_link = "<EXISTING_OR_SHARED_VPC_SUBNET_SELF_LINK>"' in s01_ex
 
-    # 3. --runtime ha-gke renders HA GKE network requirements and omits lite-vm-only stage02.suggested.tfvars.
+    # 3. --runtime ha-gke renders HA GKE network requirements, includes trustedImageProjects + vmExternalIpAccess, and omits lite-vm-only stage02.suggested.tfvars.
     out_gke = tmp_path / "out-gke"
     write_prereqs_bundle(default_plan, out_gke)
     assert (out_gke / "stage02.suggested.tfvars").is_file()
@@ -993,11 +998,14 @@ def test_existing_subnet_and_ha_gke_network_prereqs_doctor_and_skill_parity(tmp_
         "roles/container.hostServiceAgentUser",
         "container.googleapis.com",
         "file.googleapis.com",
+        "compute.trustedImageProjects",
+        "compute.vmExternalIpAccess",
+        "shared-vpc associated-projects add",
     ):
         assert expected in gke_md, f"Missing HA GKE requirement '{expected}'"
-    assert "compute.trustedImageProjects" not in gke_md
 
-    # 4. doctor --mode pre-hub with create_custom_vpc=False omits compute.networks.create and compute.firewalls.create.
+    # 4. doctor --mode pre-hub with create_custom_vpc=False omits compute.networks.create and compute.firewalls.create,
+    # emits Shared VPC warn checklist, and probes trustedImageProjects against GKE node image projects on ha-gke.
     fake_scion = create_fake_scion(tmp_path / "bin", version="v0.4.0")
     probed_perms: list[list[str]] = []
 
@@ -1010,6 +1018,8 @@ def test_existing_subnet_and_ha_gke_network_prereqs_doctor_and_skill_parity(tmp_
             return 0, "tok\n", ""
         if "services" in cmd and "list" in cmd:
             return 0, "serviceusage.googleapis.com\ncloudresourcemanager.googleapis.com\niam.googleapis.com\n", ""
+        if "org-policies" in cmd and "compute.trustedImageProjects" in cmd:
+            return 0, json.dumps({"spec": {"rules": [{"values": {"allowedValues": ["projects/cos-cloud"]}}]}}), ""
         if "org-policies" in cmd:
             return 0, json.dumps({}), ""
         return 0, "", ""
@@ -1036,15 +1046,143 @@ def test_existing_subnet_and_ha_gke_network_prereqs_doctor_and_skill_parity(tmp_
     assert "compute.networks.create" not in probed_perms[0]
     assert "compute.firewalls.create" not in probed_perms[0]
     assert "artifactregistry.repositories.create" in probed_perms[0]
-    assert not any("compute.trustedImageProjects" in c["name"] for c in rep_ex["checks"])
+    by_ex = {c["name"]: c for c in rep_ex["checks"]}
+    assert by_ex["pre_hub_existing_subnet_shared_vpc_checklist"]["status"] == "warn"
+    assert by_ex["org_policy:compute.trustedImageProjects"]["status"] == "pass"
+    assert "GKE node image projects" in by_ex["org_policy:compute.trustedImageProjects"]["detail"]
 
-    # 5. Agentic onboarding skill and compact Blueprint Summary surface existing-subnet and ha-gke options.
+    # 5. Agentic onboarding skill and compact Blueprint Summary surface existing-subnet, ha-gke, and shared inference role options.
     skill_txt = (REPO_ROOT / "core-gcp-fde" / "skills" / "factory-onboard" / "SKILL.md").read_text(encoding="utf-8")
-    assert "--existing-subnet" in skill_txt and "ha-gke" in skill_txt
+    assert "--existing-subnet" in skill_txt and "ha-gke" in skill_txt and "--existing-inference-predict-role" in skill_txt
     summary_prereqs, warn = build_summary_gcp_prerequisites(REPO_ROOT, profile, False)
     assert warn is None and summary_prereqs is not None
     compact_txt = "\n".join(summary_prereqs["compact_lines"])
-    assert "--existing-subnet" in compact_txt and "ha-gke" in compact_txt
+    assert "--existing-subnet" in compact_txt and "ha-gke" in compact_txt and "--existing-inference-predict-role" in compact_txt
+    assert "--existing-subnet" in summary_prereqs["prereqs_cli_hint"]
+
+
+@pytest.mark.regression("Q09-H1")
+@pytest.mark.regression("Q09-H2")
+@pytest.mark.regression("Q09-M3")
+@pytest.mark.regression("Q09-M4")
+@pytest.mark.regression("Q09-M5")
+@pytest.mark.regression("Q09-M6")
+def test_q09_adversarial_brownfield_least_privilege_and_adk_mcp_parity(tmp_path: pathlib.Path) -> None:
+    """Locks Q09 adversarial findings H1/H2/M3/M4/M5/M6/L1 across prereqs, doctor, Org Policies, and Dockerfiles."""
+    from scripts.lib.doctor_probes import bootstrap_perms_for_roles
+    from scripts.lib.gcp_org_policies import evaluate_effective_org_policy
+
+    # H1 + M5: Every permission probed by doctor_probes maps to a role emitted by prereqs_renderer,
+    # and skipped resources (DW=off, VPC=off, existing inference role) are omitted from both.
+    perm_to_role_label = {
+        "resourcemanager.projects.setIamPolicy": "`Project IAM Admin`",
+        "iam.serviceAccounts.create": "`Service Account Admin`",
+        "iam.roles.create": "`Role Administrator`",
+        "serviceusage.services.enable": "`Service Usage Admin`",
+        "serviceusage.services.use": "`Service Usage Admin`",
+        "artifactregistry.repositories.create": "`Artifact Registry Admin`",
+        "storage.buckets.create": "`Storage Admin`",
+        "compute.networks.create": "`Compute Network Admin`",
+        "compute.firewalls.create": "`Compute Security Admin`",
+        "secretmanager.secrets.create": "`Secret Manager Admin`",
+        "secretmanager.secrets.setIamPolicy": "`Secret Manager Admin`",
+        "iam.workloadIdentityPools.create": "`Workload Identity Pool Admin`",
+    }
+    base_profile = {
+        "schema_version": "2",
+        "slug": "adv-parity",
+        "pack": "adk",
+        "mode": "sandbox-direct",
+        "deploy_target": "cloud-run",
+    }
+    for custom_vpc in (True, False):
+        for dw_on in (True, False):
+            for wif_on in (True, False):
+                plan = generate_prereqs_plan(
+                    REPO_ROOT,
+                    base_profile,
+                    create_custom_vpc=custom_vpc,
+                    enable_delta_watcher=dw_on,
+                    enable_github_wif=wif_on,
+                )
+                md = render_access_request_markdown(plan)
+                assert ";" not in md
+                hub_perms = bootstrap_perms_for_roles(
+                    ["hub"], wif_on, create_custom_vpc=custom_vpc, enable_delta_watcher=dw_on
+                )
+                sbx_perms = bootstrap_perms_for_roles(
+                    ["sandbox"], wif_on, create_custom_vpc=custom_vpc, enable_delta_watcher=dw_on
+                )
+                for perm in (*hub_perms, *sbx_perms):
+                    expected_role = perm_to_role_label[perm]
+                    assert expected_role in md, f"Parity gap: {perm} requires {expected_role} in prereqs markdown"
+                # Negative least-privilege checks (M5, H1).
+                if not dw_on:
+                    assert "secretmanager.secrets.create" not in hub_perms
+                    assert "secretmanager.secrets.setIamPolicy" not in hub_perms
+                    assert "`Secret Manager Admin`" not in md
+                if not wif_on:
+                    assert "iam.workloadIdentityPools.create" not in sbx_perms
+                    assert "`Workload Identity Pool Admin`" not in md
+
+    # M3: --existing-inference-predict-role omits vertexInferencePredict creation in prereqs and iam.roles.create on dedicated Inference in doctor.
+    prof_path = tmp_path / "adv.yaml"
+    prof_path.write_text(json.dumps(base_profile), encoding="utf-8")
+    out_inf = tmp_path / "prereqs-shared-inf"
+    p_inf = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "scripts.lib.cli",
+            "prereqs",
+            "--profile",
+            str(prof_path),
+            "--hub-project",
+            "hub-proj-01",
+            "--inference-project",
+            "shared-inf-01",
+            "--sandbox-project",
+            "sbx-proj-01",
+            "--existing-inference-predict-role",
+            "vertexInferencePredict",
+            "--out-dir",
+            str(out_inf),
+        ],
+        capture_output=True,
+        text=True,
+        cwd=str(REPO_ROOT),
+        check=False,
+    )
+    assert p_inf.returncode == 0, p_inf.stderr
+    inf_md = (out_inf / "gcp-access-request.md").read_text(encoding="utf-8")
+    inf_tf = (out_inf / "stage01.suggested.tfvars").read_text(encoding="utf-8")
+    assert 'existing_inference_predict_role_id = "vertexInferencePredict"' in inf_tf
+    assert "`vertexInferencePredict`" not in inf_md.split("### Bootstrap Executor Roles")[0]
+    assert "`Role Administrator` is not required on `inference_project_id`" in inf_md
+
+    inf_perms = bootstrap_perms_for_roles(["inference"], False, existing_inference_predict_role=True)
+    assert "iam.roles.create" not in inf_perms
+    combined_perms = bootstrap_perms_for_roles(["hub", "inference"], False, existing_inference_predict_role=True)
+    assert "iam.roles.create" in combined_perms
+
+    # M4: ha-gke with create_custom_vpc=True clarifies Stage 01 base /20 has zero secondary ranges.
+    gke_new_plan = generate_prereqs_plan(REPO_ROOT, base_profile, runtime="ha-gke", create_custom_vpc=True)
+    gke_new_md = render_access_request_markdown(gke_new_plan)
+    assert "zero GKE secondary ranges" in gke_new_md
+
+    # Managed DRS v2 (iam.managed.allowedPolicyMembers) evaluates v2 spec.rules[].enforce cleanly.
+    enforced, _ = evaluate_effective_org_policy(
+        "iam.managed.allowedPolicyMembers",
+        json.dumps({"spec": {"rules": [{"enforce": True}]}}),
+    )
+    assert enforced is True
+
+    # M6 + L1: ADK Dockerfile installs mcp extra + smoke-imports McpToolset, base pins PyYAML==6.0.4.
+    adk_df = (REPO_ROOT / "packs" / "adk" / "Dockerfile").read_text(encoding="utf-8")
+    base_df = (REPO_ROOT / "core-gcp-fde" / "images" / "base.Dockerfile").read_text(encoding="utf-8")
+    assert "google-adk[eval,a2a,mcp]==" in adk_df
+    assert "from google.adk.tools.mcp_tool import McpToolset" in adk_df
+    assert "PyYAML==6.0.4" in base_df
 
 
 

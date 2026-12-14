@@ -34,6 +34,15 @@ github_repository = ""
 # github_repositories = ["org/repo-a", "org/repo-b"]
 
 # Optional portable Cloud Run v2 Job External Delta Watcher (ADR-018) and hourly Scheduled Sandbox Janitor (ADR-005).
-# enable_delta_watcher            = false
-# enable_scheduled_janitor        = false
-# enable_agent_engine_re_ar_reader = false
+# enable_delta_watcher               = false
+# delta_watcher_token_secret_id      = "delta-watcher-github-token"
+# delta_watcher_bucket_force_destroy = true
+# enable_scheduled_janitor           = false
+# enable_agent_engine_re_ar_reader   = false
+
+# Optional enterprise CMEK and network observability toggles (when org policies require KMS or flow/NAT logs).
+# staging_bucket_location            = "US"
+# staging_bucket_kms_key_name        = "projects/<project>/locations/<region>/keyRings/<ring>/cryptoKeys/<key>"
+# delta_watcher_bucket_kms_key_name  = "projects/<project>/locations/<region>/keyRings/<ring>/cryptoKeys/<key>"
+# enable_vpc_flow_logs               = false
+# enable_nat_logging                 = false

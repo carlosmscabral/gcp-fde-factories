@@ -150,3 +150,19 @@ run "delta_watcher_wires_portable_cloud_run_v2_job_and_scheduler" {
     error_message = "Lite VM must instantiate the portable deploy/modules/delta-watcher Cloud Run v2 Job."
   }
 }
+
+run "iap_proxy_normalizes_compute_googleapis_subnet_prefix" {
+  command = plan
+  variables {
+    subnet_self_link   = "https://compute.googleapis.com/compute/v1/projects/host-proj/regions/us-central1/subnetworks/shared-sub"
+    enable_iap_proxy   = true
+    iap_proxy_image    = "us-central1-docker.pkg.dev/hub-proj-a/fac-images/proxy@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+    iap_proxy_sa_email = "fac-iap@hub-proj-a.iam.gserviceaccount.com"
+    iap_proxy_members  = ["group:ops@example.com"]
+  }
+
+  assert {
+    condition     = google_cloud_run_v2_service.iap_proxy[0].template[0].vpc_access[0].network_interfaces[0].subnetwork == "projects/host-proj/regions/us-central1/subnetworks/shared-sub"
+    error_message = "Q09-M1: Cloud Run IAP proxy must normalize compute.googleapis.com subnet self_links to relative paths."
+  }
+}

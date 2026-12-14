@@ -54,3 +54,15 @@ run "rejects_unpinned_image" {
   }
   expect_failures = [var.delta_watcher_image]
 }
+
+run "normalizes_compute_googleapis_subnet_prefix" {
+  command = plan
+  variables {
+    subnet_self_link = "https://compute.googleapis.com/compute/v1/projects/host-proj/regions/us-central1/subnetworks/shared-sub"
+  }
+
+  assert {
+    condition     = google_cloud_run_v2_job.delta_watcher.template[0].template[0].vpc_access[0].network_interfaces[0].subnetwork == "projects/host-proj/regions/us-central1/subnetworks/shared-sub"
+    error_message = "Q09-M1: Delta Watcher must normalize compute.googleapis.com subnet self_links to relative paths."
+  }
+}
