@@ -37,6 +37,7 @@ def _assert_readonly_gcloud_commands(commands: list[list[str]]) -> None:
         ("auth", "print-access-token"),
         ("services", "list"),
         ("resource-manager", "org-policies", "describe"),
+        ("org-policies", "describe"),
         ("iam", "service-accounts", "list"),
         ("iam", "roles", "list"),
     )
@@ -1008,8 +1009,10 @@ def test_existing_subnet_and_ha_gke_network_prereqs_doctor_and_skill_parity(tmp_
     # emits Shared VPC warn checklist, and probes trustedImageProjects against GKE node image projects on ha-gke.
     fake_scion = create_fake_scion(tmp_path / "bin", version="v0.4.0")
     probed_perms: list[list[str]] = []
+    recorded_cmds: list[list[str]] = []
 
     def fake_run(cmd: list[str]) -> tuple[int, str, str]:
+        recorded_cmds.append(cmd)
         if cmd[-1] == "version":
             return 0, "scion v0.4.0", ""
         if "auth" in cmd and "list" in cmd:
@@ -1018,8 +1021,11 @@ def test_existing_subnet_and_ha_gke_network_prereqs_doctor_and_skill_parity(tmp_
             return 0, "tok\n", ""
         if "services" in cmd and "list" in cmd:
             return 0, "serviceusage.googleapis.com\ncloudresourcemanager.googleapis.com\niam.googleapis.com\n", ""
+        if "org-policies" in cmd and "iam.managed.allowedPolicyMembers" in cmd:
+            assert "resource-manager" not in cmd, f"Managed constraint must use v2 gcloud org-policies: {cmd}"
+            return 0, json.dumps({"spec": {"rules": [{"enforce": True}]}}), ""
         if "org-policies" in cmd and "compute.trustedImageProjects" in cmd:
-            return 0, json.dumps({"spec": {"rules": [{"values": {"allowedValues": ["projects/cos-cloud"]}}]}}), ""
+            return 0, json.dumps({"spec": {"rules": [{"values": {"allowedValues": ["projects/gke-node-images"]}}]}}), ""
         if "org-policies" in cmd:
             return 0, json.dumps({}), ""
         return 0, "", ""
@@ -1041,6 +1047,7 @@ def test_existing_subnet_and_ha_gke_network_prereqs_doctor_and_skill_parity(tmp_
         run_fn=fake_run,
         http_post_fn=fake_post,
     )
+    _assert_readonly_gcloud_commands(recorded_cmds)
     assert rep_ex["ok"] is True
     assert probed_perms, "Expected testIamPermissions call on Hub project"
     assert "compute.networks.create" not in probed_perms[0]
@@ -1050,6 +1057,8 @@ def test_existing_subnet_and_ha_gke_network_prereqs_doctor_and_skill_parity(tmp_
     assert by_ex["pre_hub_existing_subnet_shared_vpc_checklist"]["status"] == "warn"
     assert by_ex["org_policy:compute.trustedImageProjects"]["status"] == "pass"
     assert "GKE node image projects" in by_ex["org_policy:compute.trustedImageProjects"]["detail"]
+    assert by_ex["org_policy:iam.managed.allowedPolicyMembers"]["status"] == "pass"
+    assert "compatible by design" in by_ex["org_policy:iam.managed.allowedPolicyMembers"]["detail"]
 
     # 5. Agentic onboarding skill and compact Blueprint Summary surface existing-subnet, ha-gke, and shared inference role options.
     skill_txt = (REPO_ROOT / "core-gcp-fde" / "skills" / "factory-onboard" / "SKILL.md").read_text(encoding="utf-8")
@@ -1176,6 +1185,19 @@ def test_q09_adversarial_brownfield_least_privilege_and_adk_mcp_parity(tmp_path:
         json.dumps({"spec": {"rules": [{"enforce": True}]}}),
     )
     assert enforced is True
+    # R2-L2: ha-gke trustedImageProjects requires projects/gke-node-images (cos-cloud alone is insufficient).
+    cos_only_restricted, _ = evaluate_effective_org_policy(
+        "compute.trustedImageProjects",
+        json.dumps({"spec": {"rules": [{"values": {"allowedValues": ["projects/cos-cloud"]}}]}}),
+        runtime="ha-gke",
+    )
+    assert cos_only_restricted is True
+    gke_nodes_restricted, _ = evaluate_effective_org_policy(
+        "compute.trustedImageProjects",
+        json.dumps({"spec": {"rules": [{"values": {"allowedValues": ["projects/gke-node-images"]}}]}}),
+        runtime="ha-gke",
+    )
+    assert gke_nodes_restricted is False
 
     # M6 + L1: ADK Dockerfile installs mcp extra + smoke-imports McpToolset, base pins PyYAML==6.0.4.
     adk_df = (REPO_ROOT / "packs" / "adk" / "Dockerfile").read_text(encoding="utf-8")

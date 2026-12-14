@@ -241,7 +241,8 @@ def evaluate_effective_org_policy(
         return False, "Allowlist already permits required US/global locations."
     if constraint == "compute.trustedImageProjects":
         if str(runtime or "lite-vm").strip().lower() == "ha-gke":
-            if _allowlist_permits_any(list_pol, {"projects/cos-cloud", "projects/ubuntu-os-gke-cloud", "projects/gke-node-images"}):
+            # Default GKE COS nodes pull images from projects/gke-node-images (projects/cos-cloud alone is insufficient, R2-L2).
+            if _allowlist_permits_any(list_pol, {"projects/gke-node-images", "projects/ubuntu-os-gke-cloud"}):
                 return False, "Allowlist already permits GKE node image projects."
         elif _allowlist_permits_any(list_pol, {"projects/ubuntu-os-cloud"}):
             return False, "Allowlist already permits projects/ubuntu-os-cloud."

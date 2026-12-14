@@ -1,5 +1,5 @@
 # Behavioral Terraform contract and prereqs.yaml parity tests for Stage 01 (01-landing-zone).
-# Uses mock_provider (Terraform >= 1.7.0) to verify real planned SAs, Custom Role permission counts,
+# Uses mock_provider (Terraform >= 1.9.0) to verify real planned SAs, Custom Role permission counts,
 # zero-PII boundaries, Split-SA isolation, WIF scoping, and prereqs.yaml parity without GCP quota.
 
 mock_provider "google" {}
@@ -207,7 +207,7 @@ run "existing_subnet_skips_vpc_router_nat_and_firewalls" {
     enable_sandbox_project    = true
     packs                     = ["generic"]
     create_custom_vpc         = false
-    existing_subnet_self_link = "projects/host-net-proj/regions/us-central1/subnetworks/hub-sub"
+    existing_subnet_self_link = " projects/host-net-proj/regions/us-central1/subnetworks/hub-sub "
   }
 
   assert {

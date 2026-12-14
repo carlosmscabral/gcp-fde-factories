@@ -237,7 +237,12 @@ def check_pre_hub_readiness(
                 continue
             seen_pairs.add((pid, constraint))
             chk_name = f"org_policy:{pid}:{constraint}" if multi_project else f"org_policy:{constraint}"
-            o_rc, o_out, _ = run_fn([*base, "resource-manager", "org-policies", "describe", constraint, f"--project={pid}", "--effective", "--format=json"])
+            # Managed constraints (for example iam.managed.*) exist only in Org Policy v2 (`gcloud org-policies`).
+            if ".managed." in constraint:
+                op_cmd = [*base, "org-policies", "describe", constraint, f"--project={pid}", "--effective", "--format=json"]
+            else:
+                op_cmd = [*base, "resource-manager", "org-policies", "describe", constraint, f"--project={pid}", "--effective", "--format=json"]
+            o_rc, o_out, _ = run_fn(op_cmd)
             if o_rc != 0:
                 checks.append(make_check(chk_name, "warn", f"Could not inspect effective policy {constraint} on {pid} (lacks orgpolicy viewer or API disabled)."))
             else:

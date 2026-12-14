@@ -45,7 +45,7 @@ Para inspecionar uma Hub VM já implantada via IAP SSH (**Step 6**):
 
 ### Etapa 0 — Pré-Requisitos Locais & Binário `scion` Pinado
 
-Garanta os binários locais antes de começar: `gcloud`, `terraform` (`>= 1.7.0`), `jq`, `uv`, `python3` com `PyYAML` e `jsonschema` instalados (usados pelo Stage 03), `crane` (apenas se usar `--mode mirror`) e o **CLI `scion` exato listado em `compat.yaml`** (`v0.4.0` — o `preflight` do Stage 03 aborta se a versão divergir):
+Garanta os binários locais antes de começar: `gcloud`, `terraform` (`>= 1.9.0`), `jq`, `uv`, `python3` com `PyYAML` e `jsonschema` instalados (usados pelo Stage 03), `crane` (apenas se usar `--mode mirror`) e o **CLI `scion` exato listado em `compat.yaml`** (`v0.4.0` — o `preflight` do Stage 03 aborta se a versão divergir):
 
 ```bash
 # Instale o scion v0.4.0 verificando o SHA-256 exato de compat.yaml
