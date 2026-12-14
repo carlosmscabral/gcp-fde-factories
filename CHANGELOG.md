@@ -5,6 +5,26 @@ Releases use semantic versioning paired with alphabetical Brazilian beef-cut cod
 
 ## [Unreleased]
 
+## [0.12.0] — 2026-12-14 (`granito`)
+
+### Upstream Non-Scion Toolchain Refresh & `WK-007` Retirement (PRs `#82`, `#83`)
+- **Retired `WK-007` (`git >= 2.48` preservation, PR `#82`):** Replaced `apt-get install git-lfs` (which overwrote Scion `v0.4.0`'s Chainguard `git 2.56` with Debian `git 2.47`) with the official SHA-256-verified static `git-lfs v3.8.1` binary and build-time fail-closed `git >= 2.48` guards in `core-gcp-fde/images/base.Dockerfile`. Removed `(cd /tmp && scion start ...)` across all coordinator deltas and verified live `git 2.56.1` + `git-lfs 3.8.1` and direct `/workspace` spawning during `Q-09`.
+- **Bumped non-Scion upstream pins (`ADK 2.16.1`, `agents-cli v1.18.0`, `agent-team@fa07e578`, PR `#83`):** Upgraded `google-adk` (`2.15.0 -> 2.16.1`), `google/agents-cli` (`v1.17.0 -> v1.18.0`), `agent-team` (`ed3296f9 -> fa07e578`), `cxas-scrapi` foundry skills (`2a9d1cf5`), and `playwright-cli` (`08f3db17`) while keeping `scion` pinned at `v0.4.0` GA for workshop stability. Added `mcp` extra and pinned `PyYAML==6.0.4` in `packs/adk/Dockerfile` (`McpToolset` verified in container).
+
+### Clean-Room Field Guardrails & Enterprise Brownfield Parity (PRs `#76`–`#81`, `#85`)
+- **Empirically verified ADK & GECX field guardrails (PRs `#78`, `#79`):** Distilled RED-to-GREEN verified production rules into `packs/adk` and `packs/gecx`, including Gemini 4 implicit prefix-caching static-to-dynamic ordering and CES Cloud DLP fail-open / persistence-only `RedactionConfig` guardrails.
+- **5-Surface Enterprise Brownfield & Hardened Org Policy Parity (PRs `#80`, `#81`, `#85`):** Hardened existing/Shared VPC reuse (`create_custom_vpc = false`, `existing_subnet_self_link` format/region validation + URL normalization + Host Project firewall/Service Project `networkUser` prereqs), wired `--existing-inference-predict-role` across all 5 surfaces (`Terraform`, `prereqs`, `doctor`, `CLI`, `factory-onboard/SKILL.md`), upgraded `scripts/lib/gcp_org_policies.py` to v2 `gcloud org-policies describe` for Managed DRS v2 (`iam.managed.allowedPolicyMembers`), required `projects/gke-node-images` on `ha-gke`, bumped Terraform `required_version >= 1.9.0`, and closed `INV-24` / STE lint / `pytest-xdist` parallelization (`#77`).
+
+### Live `Q-2026-12-14-09` Full `L3_release_matrix` Qualification (`6/6 FRESH`) & Adversarial Hardening (PR `#85`)
+- **Cross-vendor adversarial pre-live audit (`Gemini` author → `Claude Opus 5.5 High` reviewer):** 3 rounds to `APPROVE` (`0C / 2H / 8M / 9L` remediated pre-live) alongside a parallel docs/portal/brownfield parity audit.
+- **Full `L3_release_matrix` (`Q-2026-12-14-09`, `6/6` `S1`–`S6` PASS, `0` showstoppers, `$0.00` teardown):**
+  - Validated live against hardened Organization Policies (`iam.managed.allowedPolicyMembers`, `iam.disableCrossProjectServiceAccountUsage`, `compute.vmExternalIpAccess`, `compute.requireShieldedVm`, `compute.requireOsLogin`, `compute.vmCanIpForward`, `compute.trustedImageProjects`).
+  - Verified live brownfield `create_custom_vpc = false` plan (`0` VPC/subnet/router/NAT/firewall resources), Gate 0 Direct Cloud Run IAP + headless Stage 03 (`M2.6` backup/rollback, 2× idempotent `apply`), autonomous cross-vendor `BM-ADK-01` Pass@1 (`15.1 min`, `gemini-4-neon-high` → PR `#2` → `claude-opus-5-5` blind review killing `6/6` mutants, `449,640` Claude tokens, `$0.5820` PR cost comment), live `ADK 2.16.1` Cloud Run tool turn under same-project `adk-runtime` SA + Scheduled Janitor + 9-perm sweep to `0`, `S3` CES `v1beta` `runSession` + `GOLDEN` eval + Janitor `0`, `S4` Shielded HA GKE `1.36.6` + Filestore CSI + `4/4` Workload Identity STS, `S5` Delta Watcher Job + `INV-19` echo suppression (`2` bot comments skipped) + host/in-container Kaizen v2a (`rc=0` / `rc=3`), and `S6` `11/11` REST `403` + `7/7` Policy Troubleshooter + `--role baseline` `403` + `INV-18` `0` unexpected denials across all 3 projects.
+- **Locked 2 minor live escapes (`Q09-F1`, `Q09-F2`) in PR `#85`:** Recursively redacted loopback IAP session prefixes inside nested `fde-factory doctor --json` (`scion_doctor` + `checks`, `Q09-F1`) and classified GKE `1.36+` `system:cluster-autoscaler` bootstrap RBAC retries under `gke_platform_denials` in `scripts/audit-silent-403.py` (`Q09-F2`).
+- **Upgrade note for deployed Stage 01/02/03 installations:**
+  - Ensure Terraform `>= 1.9.0` before running Stage 01, Stage 02, or `deploy/modules/delta-watcher`.
+  - Rebuild or pull updated `adk` / `core-gcp-fde-base` images via Release Kit to pick up `git 2.56.1` + `git-lfs 3.8.1` (`WK-007` retired), `ADK 2.16.1`, `agents-cli v1.18.0`, and `mcp` (`McpToolset`).
+
 ## [0.11.0] — 2026-12-10 (`fraldinha`)
 
 ### Kaizen v2a — Quiet-Wake Gate, Sample-Size Floor & Standing Invariant Checks (PR `#68`, Closes `#58`, `#59`)

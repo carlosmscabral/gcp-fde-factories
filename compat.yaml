@@ -3,7 +3,7 @@
 # bootstrap-hub-project.sh rejects any local scion CLI whose version is not in scion.tested.
 schema_version: '1'
 pack: gecx
-pack_version: 0.11.0
+pack_version: 0.12.0
 scion:
   tested:
   - v0.4.0
@@ -49,12 +49,12 @@ models:
       large: claude-opus-5-5
       extra-large: claude-fable-5-1
 canary:
-  run_id: Q-2026-12-10-08
-  date_brt: '2026-12-10'
-  notes: Live GCP L2 qualification Q-08 (fraldinha v0.11.0, Scion v0.4.0 GA) verified Wave 2 surfaces + Kaizen v2a (portable Delta Watcher Job, 1-perm hubAdminJwtSigner, unified IAPLoopbackProxy, --exit-if-idle, PR cost auto-poster, B-11), empirical D-3 9-perm sandboxJanitor, Q08-F1..F3 fixed, 6/6 S1-S6 FRESH, and $0 teardown.
+  run_id: Q-2026-12-14-09
+  date_brt: '2026-12-14'
+  notes: Live GCP L3_release_matrix qualification Q-09 (granito v0.12.0, Scion v0.4.0 GA, ADK 2.16.1, agents-cli v1.18.0) verified 6/6 S1-S6 FRESH, WK-007 live removal (git 2.56.1 + git-lfs 3.8.1), hardened Managed DRS v2 + cross-project SA Org Policies, brownfield create_custom_vpc=false plan (0 net resources), cross-vendor BM-ADK-01 Pass@1 (6/6 mutants killed), live ADK 2.16.1 Cloud Run turn + Scheduled Janitor + 9-perm sweep, S3 CES v1beta, S4 Shielded HA GKE 1.36.6 WI 4/4, S5 DW Job + INV-19 + Kaizen v2a, S6 403/PT + INV-18 0 unexpected denials, Q09-F1/F2 fixed in PR #85, and $0 teardown.
 packs:
   gecx:
-    pack_version: 0.11.0
+    pack_version: 0.12.0
     toolchain:
       cxas_scrapi:
         pip_version: 1.11.0
@@ -64,11 +64,11 @@ packs:
     images:
       gecx-runtime: us-central1-docker.pkg.dev/REPLACE_HUB_PROJECT/factory-images/gecx-runtime@sha256:730282ce9892339455780aaefb68c7d53cc9daa7bb2e9ea0d146e1626510ec1b
     canary:
-      run_id: Q-2026-12-08-07
-      date_brt: '2026-12-08'
-      notes: Live GCP qualification Q-07 (Scion v0.4.0 GA) verified S3 CES v1beta runSession + GOLDEN evaluationRuns, Zero-PII 403 boundaries, verify-verdict, Janitor 0, and $0 teardown.
+      run_id: Q-2026-12-14-09
+      date_brt: '2026-12-14'
+      notes: Live GCP L3 qualification Q-09 (granito v0.12.0, Scion v0.4.0 GA) verified S3 CES v1beta runSession + GOLDEN evaluationRuns, Zero-PII 403 boundaries, verify-verdict (PASS + forged SHA reject), Janitor sweep to 0, and $0 teardown.
   adk:
-    pack_version: 0.11.0
+    pack_version: 0.12.0
     toolchain:
       google_adk:
         pip_version: 2.16.1
@@ -83,14 +83,14 @@ packs:
     images:
       adk-runtime: us-central1-docker.pkg.dev/REPLACE_HUB_PROJECT/factory-images/adk-runtime@sha256:0000000000000000000000000000000000000000000000000000000000000000
     canary:
-      run_id: Q-2026-12-10-08
-      date_brt: '2026-12-10'
-      notes: Live GCP qualification Q-08 (Scion v0.4.0 GA) verified ADK H3 Cloud Build, Cloud Run deploy, Scheduled Janitor Cloud Run Job + empirical D-3 9-perm delete-only sandboxJanitor, autonomous cross-vendor PR, Kaizen v2a, and $0 teardown (full S2 remote-smoke + Verdict Gate FRESH from Q-07).
+      run_id: Q-2026-12-14-09
+      date_brt: '2026-12-14'
+      notes: Live GCP L3 qualification Q-09 (granito v0.12.0, Scion v0.4.0 GA, ADK 2.16.1, agents-cli v1.18.0, mcp 2.3.0) verified WK-007 live removal, autonomous cross-vendor BM-ADK-01 Pass@1 (6/6 mutants killed, 449,640 Claude tokens), ADK 2.16.1 Cloud Run live tool turn under same-project adk-runtime SA, verify-verdict PASS + forged reject, Scheduled Janitor + 9-perm sweep to 0, Kaizen v2a + PR cost comments, and $0 teardown.
   generic:
-    pack_version: 0.11.0
+    pack_version: 0.12.0
     toolchain:
       core_base:
-        pip_version: 0.11.0
+        pip_version: 0.12.0
         repository: scion-frontiers/agent-team
         skill_commit: fa07e578d7b79b25ef9b9edddaebc5f0228989d3
         license: Apache-2.0
