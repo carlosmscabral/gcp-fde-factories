@@ -2,7 +2,7 @@
 # Consumed by Stage 02 lite-vm and HA GKE deployments without coupling to compute host types.
 
 terraform {
-  required_version = ">= 1.6.0"
+  required_version = ">= 1.9.0"
 
   required_providers {
     google = {

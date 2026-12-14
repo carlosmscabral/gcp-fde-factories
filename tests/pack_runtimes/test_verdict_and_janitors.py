@@ -743,6 +743,7 @@ def test_q04_a_f4_gke_bootstrap_rbac_denials_counted_separately_but_scion_namesp
         k8s_denial("kubelet-nodepool-bootstrap", "io.k8s.certificates.v1.certificatesigningrequests.create"),
         k8s_denial("system:serviceaccount:kube-system:replicaset-controller", "io.k8s.core.v1.pods.create"),
         k8s_denial("system:serviceaccount:gmp-system:operator", "io.k8s.admissionregistration.v1.validatingwebhookconfigurations.delete"),
+        k8s_denial("system:cluster-autoscaler", "io.k8s.core.v1.pods.create"),
     ]
     workload = k8s_denial("system:serviceaccount:scion:scion-hub", "io.k8s.core.v1.serviceaccounts.list")
     assert all(mod.is_gke_platform_denial(e) for e in platform)
@@ -755,7 +756,24 @@ def test_q04_a_f4_gke_bootstrap_rbac_denials_counted_separately_but_scion_namesp
     monkeypatch.setattr(mod, "fetch_project_denial_entries", lambda proj, since, tok: platform)
     assert mod.main(["--projects", "demo-hub"]) == 0
     report = json.loads(capsys.readouterr().out)
-    assert report["total_gke_platform_denials"] == 3 and report["projects"]["demo-hub"]["gke_platform_denials"] == 3
+    assert report["total_gke_platform_denials"] == 4 and report["projects"]["demo-hub"]["gke_platform_denials"] == 4
     monkeypatch.setattr(mod, "fetch_project_denial_entries", lambda proj, since, tok: [*platform, workload])
     assert mod.main(["--projects", "demo-hub"]) == 1
     assert json.loads(capsys.readouterr().out)["total_unexpected_denials"] == 1
+
+
+@pytest.mark.regression("Q09-F2")
+def test_q09_f2_gke_cluster_autoscaler_bootstrap_denial_classified_as_gke_platform() -> None:
+    """Locks Q09-F2: GKE 1.36+ system:cluster-autoscaler bootstrap denials classify as gke_platform_denials, not unexpected."""
+    mod = _load_script("audit_silent_403_q09", "scripts/audit-silent-403.py")
+    entry = {
+        "timestamp": "2026-12-14T14:26:57Z",
+        "resource": {"type": "k8s_cluster"},
+        "protoPayload": {
+            "methodName": "io.k8s.core.v1.pods.create",
+            "authenticationInfo": {"principalEmail": "system:cluster-autoscaler"},
+            "status": {"code": 7, "message": "serviceaccount container-watcher-pod-reader not found"},
+        },
+    }
+    assert mod.is_gke_platform_denial(entry)
+    assert mod.classify_log_entries([entry]) == []

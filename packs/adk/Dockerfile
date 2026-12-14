@@ -15,9 +15,9 @@ ARG PYTEST_VERSION=9.2.0
 
 ENV ADK_FACTORY_DIR=/opt/adk-factory
 
-# Install resolved ADK runtime with [eval,a2a] extras, google-agents-cli, Agent Platform adapter, Vertex AI SDK, and test tools.
+# Install resolved ADK runtime with [eval,a2a,mcp] extras, google-agents-cli, Agent Platform adapter, Vertex AI SDK, and test tools.
 RUN uv pip install --python "${VIRTUAL_ENV}/bin/python" --no-cache \
-      "google-adk[eval,a2a]==${ADK_VERSION}" \
+      "google-adk[eval,a2a,mcp]==${ADK_VERSION}" \
       "google-cloud-aiplatform==${AIPLATFORM_VERSION}" \
       "google-cloud-agentplatform[agent-engines]==${AIPLATFORM_VERSION}" \
       "fastapi==${FASTAPI_VERSION}" \
@@ -34,6 +34,6 @@ RUN chmod 0555 "${ADK_FACTORY_DIR}/ge_export.py" "${ADK_FACTORY_DIR}/adk_sandbox
     && chmod 0444 "${GCP_FDE_DIR}/adk-toolchain-manifest.json" "${ADK_FACTORY_DIR}/NOTICE" \
     && chown -R root:root "${GCP_FDE_DIR}" "${ADK_FACTORY_DIR}" \
     && chmod -R a+rX,go-w "${GCP_FDE_DIR}" "${ADK_FACTORY_DIR}" \
-    && su -s /bin/sh scion -c 'PATH="/opt/gcp-fde/.venv/bin:$PATH" adk --version >/dev/null && PATH="/opt/gcp-fde/.venv/bin:$PATH" adk eval --help >/dev/null && PATH="/opt/gcp-fde/.venv/bin:$PATH" agents-cli --version >/dev/null && PATH="/opt/gcp-fde/.venv/bin:$PATH" python3 /opt/adk-factory/ge_export.py --help >/dev/null && PATH="/opt/gcp-fde/.venv/bin:$PATH" python3 /opt/adk-factory/sandbox_janitor.py --help >/dev/null'
+    && su -s /bin/sh scion -c 'PATH="/opt/gcp-fde/.venv/bin:$PATH" adk --version >/dev/null && PATH="/opt/gcp-fde/.venv/bin:$PATH" adk eval --help >/dev/null && PATH="/opt/gcp-fde/.venv/bin:$PATH" python3 -c "import mcp; from google.adk.tools.mcp_tool import McpToolset" && PATH="/opt/gcp-fde/.venv/bin:$PATH" agents-cli --version >/dev/null && PATH="/opt/gcp-fde/.venv/bin:$PATH" python3 /opt/adk-factory/ge_export.py --help >/dev/null && PATH="/opt/gcp-fde/.venv/bin:$PATH" python3 /opt/adk-factory/sandbox_janitor.py --help >/dev/null'
 
 USER ${FINAL_USER}

@@ -24,7 +24,7 @@ resource "google_compute_instance" "scion_hub_vm" {
   }
 
   network_interface {
-    subnetwork = var.subnet_self_link
+    subnetwork = trimspace(var.subnet_self_link)
     # Omit access_config intentionally: enterprise VMs carry no public IP.
   }
 

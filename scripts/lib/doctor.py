@@ -564,6 +564,8 @@ def run_doctor(
     profile_path: pathlib.Path | None = None, landing_zone_path: pathlib.Path | None = None,
     stage02_outputs_path: pathlib.Path | None = None, existing_hub: bool = False,
     runtime: str | None = None, create_custom_vpc: bool = True,
+    existing_inference_predict_role_id: str = "",
+    enable_delta_watcher: bool | None = None,
     enable_github_wif: bool | None = None, enable_iap_proxy: bool | None = None,
     github_repo: str = "", gcloud_config: str = "", scion_bin: str = "",
     run_fn: RunFn = default_run, http_post_fn: HttpPostFn | None = None, http_get_fn: HttpGetFn | None = None,
@@ -644,9 +646,35 @@ def run_doctor(
                 checks.append(make_check("mode_input", "fail", "pre-hub mode requires --hub-project, --inference-project, or --sandbox-project."))
             else:
                 try:
-                    plan = generate_prereqs_plan(repo_root, profile, runtime=runtime, hub_project_id=eff_hub, inference_project_id=eff_inf, sandbox_project_id=eff_sbx, create_custom_vpc=create_custom_vpc, github_repo=github_repo, enable_github_wif=enable_github_wif, enable_iap_proxy=enable_iap_proxy, strict_project_ids=False) if profile else None
+                    plan = generate_prereqs_plan(
+                        repo_root,
+                        profile,
+                        runtime=runtime,
+                        hub_project_id=eff_hub,
+                        inference_project_id=eff_inf,
+                        sandbox_project_id=eff_sbx,
+                        create_custom_vpc=create_custom_vpc,
+                        existing_inference_predict_role_id=existing_inference_predict_role_id,
+                        enable_delta_watcher=enable_delta_watcher,
+                        github_repo=github_repo,
+                        enable_github_wif=enable_github_wif,
+                        enable_iap_proxy=enable_iap_proxy,
+                        strict_project_ids=False,
+                    ) if profile else None
                     post_kw = {"http_post_fn": http_post_fn} if http_post_fn is not None else {}
-                    gcp_checks, tfvars_adjustments = check_pre_hub_readiness(eff_hub, eff_inf, eff_sbx, plan=plan, create_custom_vpc=create_custom_vpc, runtime=runtime, gcloud_config=gcloud_config, run_fn=run_fn, **post_kw)
+                    gcp_checks, tfvars_adjustments = check_pre_hub_readiness(
+                        eff_hub,
+                        eff_inf,
+                        eff_sbx,
+                        plan=plan,
+                        create_custom_vpc=create_custom_vpc,
+                        enable_delta_watcher=enable_delta_watcher,
+                        existing_inference_predict_role_id=existing_inference_predict_role_id,
+                        runtime=runtime,
+                        gcloud_config=gcloud_config,
+                        run_fn=run_fn,
+                        **post_kw,
+                    )
                     checks.extend(gcp_checks)
                 except ValueError as exc:
                     checks.append(make_check("pre_hub_input", "fail", str(exc)))
@@ -710,9 +738,26 @@ def run_doctor(
 
     statuses = {c["status"] for c in checks}
     overall = "fail" if "fail" in statuses else ("warn" if "warn" in statuses else "pass")
-    result: dict[str, Any] = {"ok": overall != "fail", "status": overall, "mode": resolved_mode, "checks": checks, "scion_doctor": native_doctor}
+    result: dict[str, Any] = {
+        "ok": overall != "fail",
+        "status": overall,
+        "mode": resolved_mode,
+        "checks": _redact_nested_secrets(checks),
+        "scion_doctor": _redact_nested_secrets(native_doctor),
+    }
     if tfvars_adjustments:
         result["tfvars_adjustments"] = tfvars_adjustments
     if shared_hub_delta is not None:
         result["shared_hub_delta"] = shared_hub_delta
     return result
+
+
+def _redact_nested_secrets(value: Any) -> Any:
+    """Recursively scrubs bearer tokens, JWTs, and loopback IAP session prefixes from doctor JSON payloads (Q09-F1)."""
+    if isinstance(value, str):
+        return redact_auth_secrets(value)
+    if isinstance(value, list):
+        return [_redact_nested_secrets(item) for item in value]
+    if isinstance(value, dict):
+        return {k: _redact_nested_secrets(v) for k, v in value.items()}
+    return value

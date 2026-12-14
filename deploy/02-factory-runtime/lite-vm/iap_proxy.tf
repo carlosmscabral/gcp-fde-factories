@@ -41,8 +41,8 @@ resource "google_cloud_run_v2_service" "iap_proxy" {
     vpc_access {
       egress = "PRIVATE_RANGES_ONLY"
       network_interfaces {
-        # Cloud Run v2 requires a relative subnetwork path matching Stage 01 allow_proxy_hub firewall (HC13-F3).
-        subnetwork = replace(var.subnet_self_link, "https://www.googleapis.com/compute/v1/", "")
+        # Cloud Run v2 requires a relative subnetwork path regardless of www/compute self_link host prefix (HC13-F3, Q09-M1).
+        subnetwork = try(regex("projects/[^/\\s]+/regions/[^/\\s]+/subnetworks/[^/\\s]+$", trimspace(var.subnet_self_link)), trimspace(var.subnet_self_link))
       }
     }
 

@@ -147,6 +147,8 @@ def check_pre_hub_readiness(
     *,
     plan: dict[str, Any] | None = None,
     create_custom_vpc: bool | None = None,
+    enable_delta_watcher: bool | None = None,
+    existing_inference_predict_role_id: str = "",
     runtime: str | None = None,
     gcloud_config: str = "",
     run_fn: RunFn,
@@ -177,6 +179,17 @@ def check_pre_hub_readiness(
         eff_custom_vpc = bool((plan.get("stage01_toggles") or {}).get("create_custom_vpc", True)) if plan else True
     else:
         eff_custom_vpc = bool(create_custom_vpc)
+    if enable_delta_watcher is None:
+        eff_dw = bool((plan.get("stage01_toggles") or {}).get("enable_delta_watcher", False)) if plan else False
+    else:
+        eff_dw = bool(enable_delta_watcher)
+    eff_existing_inf_role = bool(
+        str(existing_inference_predict_role_id or "").strip()
+        or str((plan.get("stage01_toggles") or {}).get("existing_inference_predict_role_id") or "").strip()
+        if plan
+        else str(existing_inference_predict_role_id or "").strip()
+    )
+    eff_rt = str(runtime or (plan.get("identity") or {}).get("runtime") or "lite-vm").strip().lower() if plan else str(runtime or "lite-vm").strip().lower()
     adjustments: list[str] = []
 
     for pid, roles in grouped.items():
@@ -191,13 +204,24 @@ def check_pre_hub_readiness(
                 http_post_fn,
                 wif_enabled,
                 create_custom_vpc=eff_custom_vpc,
+                enable_delta_watcher=eff_dw,
+                existing_inference_predict_role=eff_existing_inf_role,
+            )
+        )
+
+    if not eff_custom_vpc and "hub" in role_to_project:
+        checks.append(
+            make_check(
+                "pre_hub_existing_subnet_shared_vpc_checklist",
+                "warn",
+                f"Existing/Shared VPC mode enabled for {role_to_project['hub']}. Confirm Shared VPC service-project attachment, roles/compute.networkUser (compute.subnetworks.use) on the host subnet for the Stage 02 executor and Hub service agents, and Host Project ingress firewalls.",
             )
         )
 
     if plan:
         policies = plan.get("org_policies") or []
     else:
-        rt_trigger = str(runtime or "lite-vm").strip().lower().replace("-", "_")
+        rt_trigger = eff_rt.replace("-", "_")
         triggers = {rt_trigger} | ({"cross_project"} if len(grouped) > 1 else set()) | ({"cross_vendor"} if "inference" in role_to_project else set())
         policies = filter_applicable_org_policies(triggers)
         checks.append(make_check("org_policy_profile_dependent", "skip", "Pass --profile to also inspect github_wif and pack-specific Org Policies."))
@@ -213,11 +237,16 @@ def check_pre_hub_readiness(
                 continue
             seen_pairs.add((pid, constraint))
             chk_name = f"org_policy:{pid}:{constraint}" if multi_project else f"org_policy:{constraint}"
-            o_rc, o_out, _ = run_fn([*base, "resource-manager", "org-policies", "describe", constraint, f"--project={pid}", "--effective", "--format=json"])
+            # Managed constraints (for example iam.managed.*) exist only in Org Policy v2 (`gcloud org-policies`).
+            if ".managed." in constraint:
+                op_cmd = [*base, "org-policies", "describe", constraint, f"--project={pid}", "--effective", "--format=json"]
+            else:
+                op_cmd = [*base, "resource-manager", "org-policies", "describe", constraint, f"--project={pid}", "--effective", "--format=json"]
+            o_rc, o_out, _ = run_fn(op_cmd)
             if o_rc != 0:
                 checks.append(make_check(chk_name, "warn", f"Could not inspect effective policy {constraint} on {pid} (lacks orgpolicy viewer or API disabled)."))
             else:
-                enforced, note = evaluate_effective_org_policy(constraint, o_out)
+                enforced, note = evaluate_effective_org_policy(constraint, o_out, runtime=eff_rt)
                 if enforced and compat_design:
                     checks.append(make_check(chk_name, "pass", f"Enforced on {pid} and compatible by design. {hint}"))
                 elif enforced:

@@ -71,7 +71,7 @@ COPY --from=uv_bin /uv /uvx /usr/local/bin/
 RUN mkdir -p "${GCP_FDE_DIR}" \
     && uv venv --python 3.12 "${VIRTUAL_ENV}" \
     && uv pip install --python "${VIRTUAL_ENV}/bin/python" --no-cache \
-       PyYAML==6.0.2 jsonschema==4.23.0 pytest==9.2.0
+       PyYAML==6.0.4 jsonschema==4.23.0 pytest==9.2.0
 
 # Package reusable Layer 1 0-token tools (Kaizen collector, brownfield scanner, interview bank, verifier, schemas).
 COPY core-gcp-fde/scripts/ "${GCP_FDE_DIR}/"

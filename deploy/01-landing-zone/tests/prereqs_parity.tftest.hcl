@@ -1,5 +1,5 @@
 # Behavioral Terraform contract and prereqs.yaml parity tests for Stage 01 (01-landing-zone).
-# Uses mock_provider (Terraform >= 1.7.0) to verify real planned SAs, Custom Role permission counts,
+# Uses mock_provider (Terraform >= 1.9.0) to verify real planned SAs, Custom Role permission counts,
 # zero-PII boundaries, Split-SA isolation, WIF scoping, and prereqs.yaml parity without GCP quota.
 
 mock_provider "google" {}
@@ -207,7 +207,7 @@ run "existing_subnet_skips_vpc_router_nat_and_firewalls" {
     enable_sandbox_project    = true
     packs                     = ["generic"]
     create_custom_vpc         = false
-    existing_subnet_self_link = "projects/host-net-proj/regions/us-central1/subnetworks/hub-sub"
+    existing_subnet_self_link = " projects/host-net-proj/regions/us-central1/subnetworks/hub-sub "
   }
 
   assert {
@@ -226,4 +226,27 @@ run "existing_subnet_skips_vpc_router_nat_and_firewalls" {
     condition     = output.vpc_name == null && output.vpc_self_link == null && output.subnet_self_link == "projects/host-net-proj/regions/us-central1/subnetworks/hub-sub"
     error_message = "create_custom_vpc=false must export null vpc_name/vpc_self_link and pass through existing_subnet_self_link."
   }
+}
+
+run "existing_subnet_rejects_malformed_bare_name" {
+  command = plan
+  variables {
+    enable_sandbox_project    = true
+    packs                     = ["generic"]
+    create_custom_vpc         = false
+    existing_subnet_self_link = "default"
+  }
+  expect_failures = [var.existing_subnet_self_link]
+}
+
+run "existing_subnet_rejects_cross_region_self_link" {
+  command = plan
+  variables {
+    enable_sandbox_project    = true
+    packs                     = ["generic"]
+    region                    = "us-central1"
+    create_custom_vpc         = false
+    existing_subnet_self_link = "https://compute.googleapis.com/compute/v1/projects/host-net-proj/regions/europe-west1/subnetworks/hub-sub"
+  }
+  expect_failures = [var.existing_subnet_self_link]
 }

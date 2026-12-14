@@ -996,3 +996,24 @@ def test_q08_f2_stage03_scion_wrapper_redacts_loopback_session_token_in_iap_mode
     assert "deadbeef0123456789abcdef01234567" not in res_fail.stderr
 
 
+@pytest.mark.regression("Q09-F1")
+def test_q09_f1_doctor_redacts_loopback_iap_session_prefix_in_nested_scion_doctor_json() -> None:
+    """Locks Q09-F1: doctor JSON output redacts loopback IAP session prefixes inside nested scion_doctor payloads."""
+    from scripts.lib.doctor import _redact_nested_secrets
+
+    secret_prefix = "a6e7d19338109dfaa2adf8bac1d15147"
+    sample = {
+        "hub": {
+            "endpoint": f"http://127.0.0.1:39633/{secret_prefix}",
+            "nested": [f"http://127.0.0.1:39633/{secret_prefix}/api/v1/health"],
+        },
+        "count": 1,
+    }
+    redacted = _redact_nested_secrets(sample)
+    serialized = json.dumps(redacted)
+    assert secret_prefix not in serialized
+    assert redacted["hub"]["endpoint"] == "http://127.0.0.1:39633/[REDACTED]"
+    assert redacted["hub"]["nested"] == ["http://127.0.0.1:39633/[REDACTED]/api/v1/health"]
+    assert redacted["count"] == 1
+
+

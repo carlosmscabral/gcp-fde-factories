@@ -100,6 +100,7 @@ def _handle_prereqs(repo_root: pathlib.Path, args: argparse.Namespace) -> int:
             zone=args.zone,
             name_prefix=args.name_prefix,
             create_custom_vpc=not args.existing_subnet,
+            existing_inference_predict_role_id=args.existing_inference_predict_role,
             enable_delta_watcher=args.enable_delta_watcher,
             enable_scheduled_janitor=args.enable_scheduled_janitor,
             enable_github_wif=args.enable_github_wif,
@@ -155,6 +156,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p_doc.add_argument("--stage02-outputs", type=pathlib.Path, default=None, help="Stage 02 terraform output -json (derives IAP proxy enablement, Hub URL, and hub_admin SA).")
     p_doc.add_argument("--existing-hub", action="store_true")
     p_doc.add_argument("--existing-subnet", "--shared-vpc", dest="existing_subnet", action="store_true", help="Reuse an existing Hub project or Shared VPC subnet (skips VPC/firewall creation checks in pre-hub).")
+    p_doc.add_argument("--existing-inference-predict-role", default="", help="Reuse an existing custom role ID on inference_project_id (skips iam.roles.create check on dedicated Inference project in pre-hub).")
+    p_doc.add_argument("--enable-delta-watcher", action=argparse.BooleanOptionalAction, default=None, help="Include Delta Watcher Secret Manager bootstrap permissions in pre-hub checks.")
     p_doc.add_argument("--runtime", choices=("lite-vm", "ha-gke"), default=None, help="Target Hub runtime profile for pre-hub/post-hub checks (default: lite-vm).")
     p_doc.add_argument("--github-repo", default="")
     p_doc.add_argument("--gcloud-config", default="")
@@ -174,6 +177,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_pre.add_argument("--github-repo", default="")
     p_pre.add_argument("--landing-zone", type=pathlib.Path, default=None)
     p_pre.add_argument("--existing-subnet", "--shared-vpc", dest="existing_subnet", action="store_true", help="Reuse an existing Hub project or Shared VPC subnet (sets create_custom_vpc = false).")
+    p_pre.add_argument("--existing-inference-predict-role", default="", help="Reuse an existing custom role ID on a shared/persistent inference_project_id (sets existing_inference_predict_role_id and omits vertexInferencePredict creation).")
     p_pre.add_argument("--enable-delta-watcher", action=argparse.BooleanOptionalAction, default=None)
     p_pre.add_argument("--enable-scheduled-janitor", action=argparse.BooleanOptionalAction, default=None)
     p_pre.add_argument("--enable-github-wif", action=argparse.BooleanOptionalAction, default=None)
@@ -241,6 +245,8 @@ def main(argv: list[str] | None = None) -> int:
             sandbox_project=args.sandbox_project, profile_path=args.profile, landing_zone_path=args.landing_zone,
             stage02_outputs_path=args.stage02_outputs,
             existing_hub=args.existing_hub, runtime=args.runtime, create_custom_vpc=not args.existing_subnet,
+            existing_inference_predict_role_id=args.existing_inference_predict_role,
+            enable_delta_watcher=args.enable_delta_watcher,
             enable_github_wif=args.enable_github_wif,
             github_repo=args.github_repo, gcloud_config=args.gcloud_config,
         )

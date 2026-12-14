@@ -37,7 +37,7 @@ output "vpc_self_link" {
 }
 
 output "subnet_self_link" {
-  value = var.create_custom_vpc ? google_compute_subnetwork.scion_subnet[0].self_link : var.existing_subnet_self_link
+  value = var.create_custom_vpc ? google_compute_subnetwork.scion_subnet[0].self_link : trimspace(var.existing_subnet_self_link)
 }
 
 output "artifact_registry_url" {

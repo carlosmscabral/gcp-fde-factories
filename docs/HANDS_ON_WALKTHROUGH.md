@@ -45,7 +45,7 @@ Para inspecionar uma Hub VM já implantada via IAP SSH (**Step 6**):
 
 ### Etapa 0 — Pré-Requisitos Locais & Binário `scion` Pinado
 
-Garanta os binários locais antes de começar: `gcloud`, `terraform` (`>= 1.7.0`), `jq`, `uv`, `python3` com `PyYAML` e `jsonschema` instalados (usados pelo Stage 03), `crane` (apenas se usar `--mode mirror`) e o **CLI `scion` exato listado em `compat.yaml`** (`v0.4.0` — o `preflight` do Stage 03 aborta se a versão divergir):
+Garanta os binários locais antes de começar: `gcloud`, `terraform` (`>= 1.9.0`), `jq`, `uv`, `python3` com `PyYAML` e `jsonschema` instalados (usados pelo Stage 03), `crane` (apenas se usar `--mode mirror`) e o **CLI `scion` exato listado em `compat.yaml`** (`v0.4.0` — o `preflight` do Stage 03 aborta se a versão divergir):
 
 ```bash
 # Instale o scion v0.4.0 verificando o SHA-256 exato de compat.yaml
@@ -100,7 +100,7 @@ fde-factory prereqs --profile /tmp/factory-draft.yaml \
 Use `/tmp/prereqs/stage01.suggested.tfvars` (ou copie [deploy/01-landing-zone/example.tfvars](../deploy/01-landing-zone/example.tfvars) para `/tmp/stage01.tfvars`).
 
 > [!NOTE]
-> **Seleção explícita de packs (`var.packs`, `B-8`):** em `variables.tf`, `packs` **não tem valor default** — assim projetos `adk` ou `generic` nunca herdam 110 grants CES nem APIs CES/TTS por omissão.
+> **Seleção explícita de packs (`var.packs`, `B-8`):** em `variables.tf`, `packs` **não tem valor default** — assim projetos `adk` ou `generic` nunca herdam 110 permissões CES (3 Custom Roles) nem APIs CES/TTS por omissão.
 
 - **`packs/gecx`:** `packs = ["gecx"]`
 - **`packs/adk`:** `packs = ["adk"]` (cria também `<name_prefix>-adk-runtime@` no Sandbox — `ADR-003`)

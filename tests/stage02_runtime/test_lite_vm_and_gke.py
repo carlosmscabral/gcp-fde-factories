@@ -74,13 +74,13 @@ def test_hc11_f1_ha_gke_declares_coordinator_and_kaizen_ksas_without_janitor() -
 
 
 @pytest.mark.regression("HC13-F3")
+@pytest.mark.regression("Q09-M1")
 def test_hc13_f3_cloud_run_v2_strips_compute_v1_prefix_from_subnet_self_link() -> None:
-    """Confirms the portable Delta Watcher Cloud Run v2 Job module passes a relative subnetwork path."""
-    dw_run_tf = strip_hcl_comments(
-        (REPO_ROOT / "deploy/modules/delta-watcher/main.tf").read_text(encoding="utf-8")
-    )
-    assert 'replace(var.subnet_self_link, "https://www.googleapis.com/compute/v1/", "")' in dw_run_tf
-    assert "subnetwork = var.subnet_self_link" not in dw_run_tf
+    """Confirms Cloud Run v2 Direct VPC Egress normalizes any compute self_link host prefix to a relative subnetwork path."""
+    for rel in ("deploy/modules/delta-watcher/main.tf", "deploy/02-factory-runtime/lite-vm/iap_proxy.tf"):
+        tf_text = strip_hcl_comments((REPO_ROOT / rel).read_text(encoding="utf-8"))
+        assert 'try(regex("projects/[^/\\\\s]+/regions/[^/\\\\s]+/subnetworks/[^/\\\\s]+$", trimspace(var.subnet_self_link))' in tf_text, rel
+        assert "subnetwork = var.subnet_self_link" not in tf_text, rel
 
 
 @pytest.mark.regression("Q04-B-F1")
