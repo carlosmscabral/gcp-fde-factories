@@ -30,6 +30,7 @@ RELEASE_KIT_LIB_ALLOWLIST: tuple[str, ...] = (
     "iap_sa_auth.py",
     "io_utils.py",
     "kaizen_collector.py",
+    "kaizen_feedback.py",
     "kaizen_repo_sources.py",
     "kaizen_sources.py",
     "kaizen_usage.py",

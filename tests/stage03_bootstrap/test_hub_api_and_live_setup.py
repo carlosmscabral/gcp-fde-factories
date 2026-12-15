@@ -1991,8 +1991,16 @@ exit 0
         '--history-dir "$HOME/.local/state/gcp-fde/kaizen/sw-coordinator/snapshots" '
         "--out /scion-volumes/scratchpad/kaizen-snapshot.json --exit-if-idle. "
         "If exit code is 3 (KAIZEN IDLE), log the quiet skip and stop without spawning sw-kaizen-analyst. "
-        "Otherwise run python3 /opt/gcp-fde/pr_unit_economics.py --snapshot /scion-volumes/scratchpad/kaizen-snapshot.json --repo . --post-pr-comments || true, "
-        "then spawn sw-kaizen-analyst (--role baseline, worker SA), publish report and Artifact, then retire it."
+        "Otherwise use the snapshot path printed by KAIZEN SNAPSHOT READY "
+        "(default /scion-volumes/scratchpad/kaizen-snapshot.json), "
+        "run python3 /opt/gcp-fde/pr_unit_economics.py --snapshot <snapshot_path> --repo . --post-pr-comments || true, "
+        "then spawn sw-kaizen-analyst (--role baseline, worker SA) reading <snapshot_path>, "
+        "publish report and Artifact, then retire it. "
+        "After sw-kaizen-analyst completes successfully, if KAIZEN SNAPSHOT READY printed (run_id=<run_id>), "
+        "run python3 /opt/gcp-fde/kaizen_collect.py "
+        '--history-dir "$HOME/.local/state/gcp-fde/kaizen/sw-coordinator/snapshots" '
+        "--ack-feedback --run-id <run_id> "
+        "(skip on failure so unreviewed directives retry)."
     )
 
     # 1. Real Scion v0.4.0 wire shape (schedules.schedules[] with JSON-string payload) carrying stale v0.10.0 message MUST upgrade.

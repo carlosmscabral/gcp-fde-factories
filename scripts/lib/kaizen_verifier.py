@@ -15,15 +15,17 @@ import pathlib
 import re
 import stat
 import subprocess
-import tempfile
 from typing import Any
 
+from scripts.lib.io_utils import safe_write_text_no_symlink
 from scripts.lib.schema_validator import validate_against_schema
 
 KAIZEN_REF_RE = re.compile(r"Kaizen-Ref:\s*(KZ-[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{2,})", re.I)
 VALID_OPERATORS = frozenset({"<=", ">=", "<", ">"})
 ANTI_HACK_MIN_VERDICTS = 2
 ANTI_HACK_TOLERANCE = 0.05
+# Prevent window_merged_prs=1 from bypassing the 2-verdict anti-reward-hacking guard on standing invariants.
+STANDING_ANTI_HACK_MIN_WINDOW = 5
 MAX_STANDING_FILE_BYTES = 2 * 1024 * 1024
 MAX_REASON_LEN = 240
 MAX_STANDING_PATH_LEN = 200
@@ -238,37 +240,178 @@ def load_latest_prior_snapshot(
     return data
 
 
-def load_proposal_state(state_path: pathlib.Path | None) -> dict[str, dict[str, Any]]:
-    """Loads persisted proposal verification states keyed by proposal_id for cross-cycle durability."""
-    if not (state_path and state_path.is_file()):
+def _clean_str_list(raw_items: Any) -> list[str]:
+    """Deduplicates non-empty string entries in insertion order while ignoring malformed values."""
+    if not isinstance(raw_items, list):
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for entry in raw_items:
+        if isinstance(entry, str):
+            val = entry.strip()
+            if val and val not in seen:
+                seen.add(val)
+                out.append(val)
+    return out
+
+
+def _clean_cursor_map(raw_map: Any) -> dict[str, str]:
+    """Validates a `{conversation_id: rfc3339_utc}` map and ignores malformed entries."""
+    if not isinstance(raw_map, dict):
         return {}
+    out: dict[str, str] = {}
+    for key, val in raw_map.items():
+        if isinstance(key, str) and key.strip():
+            iso = _valid_utc_iso(val)
+            if iso:
+                out[key.strip()] = iso
+    return out
+
+
+def _clean_failure_map(raw_map: Any) -> dict[str, dict[str, Any]]:
+    """Validates a `{conversation_id: {count, last_activity_utc}}` failure tracker."""
+    if not isinstance(raw_map, dict):
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    for key, val in raw_map.items():
+        if not (isinstance(key, str) and key.strip() and isinstance(val, dict)):
+            continue
+        cnt = _safe_int(val.get("count"), 0)
+        if cnt > 0:
+            out[key.strip()] = {
+                "count": cnt,
+                "last_activity_utc": _valid_utc_iso(val.get("last_activity_utc")),
+            }
+    return out
+
+
+def _clean_feedback_items(raw_items: Any) -> list[dict[str, Any]]:
+    """Returns shallow copies of well-formed Coordinator-private deferred feedback items."""
+    if not isinstance(raw_items, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for entry in raw_items:
+        if (
+            isinstance(entry, dict)
+            and isinstance(entry.get("id"), str)
+            and entry["id"].strip()
+            and isinstance(entry.get("excerpt"), str)
+            and entry["excerpt"].strip()
+        ):
+            out.append(dict(entry))
+    return out
+
+
+def load_kaizen_state(state_path: pathlib.Path | None) -> dict[str, Any]:
+    """Loads proposals and two-phase operator feedback cursor state from proposals.state.json."""
+    empty: dict[str, Any] = {
+        "proposals": {},
+        "feedback_cursor_utc": None,
+        "conversation_cursors": {},
+        "conversation_failures": {},
+        "decisions_cursor_utc": None,
+        "acked_directive_ids": [],
+        "deferred_directives": [],
+        "pending_run_id": None,
+        "pending_feedback_cursor_utc": None,
+        "pending_conversation_cursors": {},
+        "pending_decisions_cursor_utc": None,
+        "pending_directive_ids": [],
+        "pending_explicit_directives": [],
+    }
+    if not (state_path and state_path.is_file()) or (state_path and state_path.is_symlink()):
+        return empty
     try:
         raw = json.loads(state_path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-        return {}
-    items = raw.get("proposals") if isinstance(raw, dict) else None
-    if not isinstance(items, list):
-        return {}
+        return empty
+    if not isinstance(raw, dict):
+        return empty
     by_id: dict[str, dict[str, Any]] = {}
-    for entry in items:
-        if isinstance(entry, dict) and isinstance(entry.get("proposal_id"), str) and entry["proposal_id"].strip():
-            by_id[entry["proposal_id"].strip()] = entry
-    return by_id
+    items = raw.get("proposals")
+    if isinstance(items, list):
+        for entry in items:
+            if isinstance(entry, dict) and isinstance(entry.get("proposal_id"), str) and entry["proposal_id"].strip():
+                by_id[entry["proposal_id"].strip()] = entry
+    acked = _clean_str_list(raw.get("acked_directive_ids"))
+    if not acked and raw.get("seen_directive_ids"):
+        acked = _clean_str_list(raw.get("seen_directive_ids"))
+    raw_run_id = raw.get("pending_run_id")
+    pending_run_id = raw_run_id.strip() if isinstance(raw_run_id, str) and raw_run_id.strip() else None
+    return {
+        "proposals": by_id,
+        "feedback_cursor_utc": _valid_utc_iso(raw.get("feedback_cursor_utc")),
+        "conversation_cursors": _clean_cursor_map(raw.get("conversation_cursors")),
+        "conversation_failures": _clean_failure_map(raw.get("conversation_failures")),
+        "decisions_cursor_utc": _valid_utc_iso(raw.get("decisions_cursor_utc")),
+        "acked_directive_ids": acked,
+        "deferred_directives": _clean_feedback_items(raw.get("deferred_directives")),
+        "pending_run_id": pending_run_id,
+        "pending_feedback_cursor_utc": _valid_utc_iso(raw.get("pending_feedback_cursor_utc")),
+        "pending_conversation_cursors": _clean_cursor_map(raw.get("pending_conversation_cursors")),
+        "pending_decisions_cursor_utc": _valid_utc_iso(raw.get("pending_decisions_cursor_utc")),
+        "pending_directive_ids": _clean_str_list(raw.get("pending_directive_ids")),
+        "pending_explicit_directives": _clean_feedback_items(raw.get("pending_explicit_directives")),
+    }
 
 
-def write_proposal_state(state_path: pathlib.Path, verifications: list[dict[str, Any]]) -> None:
-    """Persists latest proposal verification states atomically via temp file and os.replace."""
-    state_path.parent.mkdir(parents=True, exist_ok=True)
-    payload = json.dumps({"schema_version": "1", "proposals": verifications}, indent=2) + "\n"
-    fd, tmp_name = tempfile.mkstemp(dir=str(state_path.parent), prefix=".proposals-state-", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(payload)
-        os.replace(tmp_name, state_path)
-    except Exception:
-        if os.path.exists(tmp_name):
-            os.unlink(tmp_name)
-        raise
+def load_proposal_state(state_path: pathlib.Path | None) -> dict[str, dict[str, Any]]:
+    """Loads persisted proposal verification states keyed by proposal_id for cross-cycle durability."""
+    return dict(load_kaizen_state(state_path)["proposals"])
+
+
+def load_seen_directive_ids(state_path: pathlib.Path | None) -> list[str]:
+    """Loads acknowledged operator feedback IDs from proposals.state.json."""
+    return list(load_kaizen_state(state_path)["acked_directive_ids"])
+
+
+def write_proposal_state(
+    state_path: pathlib.Path,
+    verifications: list[dict[str, Any]],
+    *,
+    feedback_cursor_utc: str | None = None,
+    conversation_cursors: dict[str, str] | None = None,
+    conversation_failures: dict[str, dict[str, Any]] | None = None,
+    decisions_cursor_utc: str | None = None,
+    acked_directive_ids: list[str] | None = None,
+    deferred_directives: list[dict[str, Any]] | None = None,
+    pending_run_id: str | None = None,
+    pending_feedback_cursor_utc: str | None = None,
+    pending_conversation_cursors: dict[str, str] | None = None,
+    pending_decisions_cursor_utc: str | None = None,
+    pending_directive_ids: list[str] | None = None,
+    pending_explicit_directives: list[dict[str, Any]] | None = None,
+    seen_directive_ids: list[str] | None = None,
+) -> None:
+    """Persists proposal verification and feedback cursor state atomically without following symlinks."""
+    body: dict[str, Any] = {"schema_version": "1", "proposals": verifications}
+    if feedback_cursor_utc:
+        body["feedback_cursor_utc"] = feedback_cursor_utc
+    if conversation_cursors:
+        body["conversation_cursors"] = dict(conversation_cursors)
+    if conversation_failures:
+        body["conversation_failures"] = dict(conversation_failures)
+    if decisions_cursor_utc:
+        body["decisions_cursor_utc"] = decisions_cursor_utc
+    effective_acked = acked_directive_ids if acked_directive_ids is not None else seen_directive_ids
+    if effective_acked:
+        body["acked_directive_ids"] = list(effective_acked)
+    if deferred_directives:
+        body["deferred_directives"] = list(deferred_directives)
+    if pending_run_id:
+        body["pending_run_id"] = pending_run_id
+    if pending_feedback_cursor_utc:
+        body["pending_feedback_cursor_utc"] = pending_feedback_cursor_utc
+    if pending_conversation_cursors:
+        body["pending_conversation_cursors"] = dict(pending_conversation_cursors)
+    if pending_decisions_cursor_utc:
+        body["pending_decisions_cursor_utc"] = pending_decisions_cursor_utc
+    if pending_directive_ids:
+        body["pending_directive_ids"] = list(pending_directive_ids)
+    if pending_explicit_directives:
+        body["pending_explicit_directives"] = list(pending_explicit_directives)
+    payload = json.dumps(body, indent=2) + "\n"
+    safe_write_text_no_symlink(state_path, payload)
 
 
 def _resolve_baseline_live_rate(prop: dict[str, Any], prior_snapshot: dict[str, Any] | None) -> float | None:
@@ -637,6 +780,7 @@ def verify_proposals(
         merge_sha = _valid_sha40(prop.get("merge_commit_sha"))
         merged_at_raw = prop.get("merged_at_utc")
         saved_prs_observed = 0
+        saved_status = ""
         if raw_status not in _HUMAN_TERMINAL_STATUSES and isinstance(saved, dict):
             saved_status = str(saved.get("status") or "")
             saved_impl_pr = saved.get("implemented_pr_number") if isinstance(saved.get("implemented_pr_number"), int) and saved["implemented_pr_number"] >= 1 else None
@@ -648,10 +792,11 @@ def verify_proposals(
                 merge_sha = _valid_sha40(saved.get("merge_commit_sha"))
             if not merged_at_raw and saved_merged_at:
                 merged_at_raw = saved_merged_at
+            window_satisfied = saved_prs_observed >= window_req or prop.get("target_metric") == "standing_invariant"
             aged_out_of_25_window = (
                 saved_impl_pr is not None
                 and saved_merged_at is not None
-                and saved_prs_observed >= window_req
+                and window_satisfied
                 and len(pr_by_num) >= 25
                 and saved_impl_pr not in pr_by_num
                 and saved_impl_pr < min(pr_by_num)
@@ -791,6 +936,95 @@ def verify_proposals(
                 post_prs_pairs.append((pr_dt, pr))
         post_prs_pairs.sort(key=lambda pair: pair[0])
         post_prs = [pair[1] for pair in post_prs_pairs]
+        metric_name = str(prop.get("target_metric") or "")
+        revert_cmd = f"git revert {merge_sha}" if merge_sha else f"git revert <commit-for-{revert_target}>"
+
+        # Verify behavioral operator-directive proposals directly against standing_check after merge
+        # without forcing a synthetic numeric metric window, while retaining the anti-reward-hacking guard.
+        if metric_name == "standing_invariant":
+            if not isinstance(standing_check, dict):
+                results.append({
+                    "proposal_id": pid,
+                    "status": "rejected",
+                    "implemented_pr_number": impl_pr,
+                    "merge_commit_sha": merge_sha,
+                    "merged_at_utc": merged_iso,
+                    "prs_observed": len(post_prs),
+                    "window_required": window_req,
+                    "measured_value": None,
+                    "revert_command": None,
+                    "reason": "Metric 'standing_invariant' requires a standing_check definition.",
+                })
+                continue
+            window_slice = post_prs[:max(window_req, STANDING_ANTI_HACK_MIN_WINDOW)]
+            if window_slice:
+                metrics, verdict_total = _compute_window_metrics(window_slice, verdicts_by_pr, hub_metrics, prior_snapshot)
+                base_live = _resolve_baseline_live_rate(prop, prior_snapshot)
+                curr_live = metrics.get("live_gcp_verified_rate")
+                if (
+                    base_live is not None
+                    and curr_live is not None
+                    and verdict_total >= ANTI_HACK_MIN_VERDICTS
+                    and curr_live < (base_live - ANTI_HACK_TOLERANCE)
+                ):
+                    results.append({
+                        "proposal_id": pid,
+                        "status": "invalidated_regression",
+                        "implemented_pr_number": impl_pr,
+                        "merge_commit_sha": merge_sha,
+                        "merged_at_utc": merged_iso,
+                        "prs_observed": len(window_slice),
+                        "window_required": window_req,
+                        "measured_value": None,
+                        "revert_command": revert_cmd,
+                        "reason": _cap_reason(
+                            f"Anti-reward-hacking guard triggered: live_gcp_verified_rate dropped {base_live} -> {curr_live}."
+                        ),
+                    })
+                    continue
+            sc_passed, sc_detail = evaluate_standing_check(standing_check, repo_dir, standing_ref=standing_ref)
+            if sc_passed is None:
+                preserved = saved_status if saved_status in ("verified_pass", "regressed_standing") else "measuring"
+                results.append({
+                    "proposal_id": pid,
+                    "status": preserved,
+                    "implemented_pr_number": impl_pr,
+                    "merge_commit_sha": merge_sha,
+                    "merged_at_utc": merged_iso,
+                    "prs_observed": len(post_prs),
+                    "window_required": window_req,
+                    "measured_value": None,
+                    "revert_command": revert_cmd if preserved == "regressed_standing" else None,
+                    "reason": _cap_reason(sc_detail),
+                })
+                continue
+            if sc_passed is False:
+                results.append({
+                    "proposal_id": pid,
+                    "status": "regressed_standing",
+                    "implemented_pr_number": impl_pr,
+                    "merge_commit_sha": merge_sha,
+                    "merged_at_utc": merged_iso,
+                    "prs_observed": len(post_prs),
+                    "window_required": window_req,
+                    "measured_value": 0.0,
+                    "revert_command": revert_cmd,
+                    "reason": _cap_reason(f"Standing invariant failed: {sc_detail}"),
+                })
+                continue
+            results.append({
+                "proposal_id": pid,
+                "status": "verified_pass",
+                "implemented_pr_number": impl_pr,
+                "merge_commit_sha": merge_sha,
+                "merged_at_utc": merged_iso,
+                "prs_observed": len(post_prs),
+                "window_required": window_req,
+                "measured_value": 1.0,
+                "revert_command": None,
+                "reason": _cap_reason(f"standing_invariant satisfied: {sc_detail}"),
+            })
+            continue
 
         if len(post_prs) < window_req:
             results.append({

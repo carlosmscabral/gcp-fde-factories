@@ -45,9 +45,25 @@
     },
     "ladder_step": { "type": "integer", "enum": [1, 2, 3, 4] },
     "upstream_candidate": { "type": "boolean", "default": false },
+    "origin": {
+      "type": "string",
+      "enum": ["telemetry", "regression", "operator_directive"],
+      "default": "telemetry"
+    },
+    "directive_refs": {
+      "type": "array",
+      "maxItems": 5,
+      "items": { "type": "string", "minLength": 3, "maxLength": 120 }
+    },
     "target_metric": {
       "type": "string",
-      "enum": ["avg_review_rounds", "avg_lead_time_hours", "live_gcp_verified_rate", "tool_error_rate"]
+      "enum": [
+        "avg_review_rounds",
+        "avg_lead_time_hours",
+        "live_gcp_verified_rate",
+        "tool_error_rate",
+        "standing_invariant"
+      ]
     },
     "baseline_value": { "type": "number" },
     "baseline_live_gcp_rate": { "type": ["number", "null"], "minimum": 0.0, "maximum": 1.0 },
@@ -174,6 +190,26 @@
         "properties": {
           "retirement_reason": { "type": "string", "minLength": 5, "maxLength": 240 }
         }
+      }
+    },
+    {
+      "if": {
+        "required": ["target_metric"],
+        "properties": { "target_metric": { "const": "standing_invariant" } }
+      },
+      "then": {
+        "required": ["standing_check"],
+        "properties": { "standing_check": { "type": "object" } }
+      }
+    },
+    {
+      "if": {
+        "required": ["origin"],
+        "properties": { "origin": { "const": "operator_directive" } }
+      },
+      "then": {
+        "required": ["directive_refs"],
+        "properties": { "directive_refs": { "type": "array", "minItems": 1 } }
       }
     }
   ]

@@ -16,13 +16,21 @@ from typing import Any
 
 import yaml
 
-# Keep Google OAuth prefix bracketed so clean-room and git-secrets scanners do not flag the regex itself.
+# Keep token prefixes bracketed so clean-room and git-secrets scanners do not flag the regex itself.
 _SECRET_REDACT_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)", re.DOTALL), "[REDACTED_PRIVATE_KEY]"),
+    (re.compile(r'(?i)("private_key(?:_id)?"\s*:\s*)"[^"]*"'), r'\1"[REDACTED]"'),
     (re.compile(r"(?i)((?:Bearer|Basic)\s+)[^\s\"'\\]+"), r"\1[REDACTED]"),
     (re.compile(r'(?i)(X-Scion-Agent-Token\s*:\s*)[^\s"\'\\]+'), r"\1[REDACTED]"),
     (re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b"), "[REDACTED_JWT]"),
     (re.compile(r"\b[y]a29\.[A-Za-z0-9._-]+\b"), "[REDACTED_TOKEN]"),
+    (re.compile(r"\bAI[z]a[0-9A-Za-z_-]{35}\b"), "[REDACTED_API_KEY]"),
+    (re.compile(r"\bAK[I]A[0-9A-Z]{16}\b"), "[REDACTED_AWS_KEY]"),
+    (re.compile(r"\bxo[x][abpr]-[A-Za-z0-9-]{10,}\b"), "[REDACTED_TOKEN]"),
+    (re.compile(r"\b(?:[sr]k)_(?:live|test)_[0-9A-Za-z]{16,}\b"), "[REDACTED_TOKEN]"),
+    (re.compile(r"\bglp[a]t-[0-9A-Za-z_-]{20,}\b"), "[REDACTED_TOKEN]"),
     (re.compile(r"\b(?:gh[pousr]|github_pat)_[A-Za-z0-9_]+\b"), "[REDACTED_TOKEN]"),
+    (re.compile(r"(?i)(\b(?:[A-Z0-9_]*_)?(?:PASSWORD|PASSWD|PASSPHRASE|PASS|SECRET|SECRET_KEY|SECRET_VALUE|SECRET_ACCESS_KEY|CLIENT_SECRET|TOKEN|API_KEY|ACCESS_KEY|PRIVATE_KEY)[\"']?\s*[=:]\s*)(?:\"[^\"]*\"|'[^']*'|[^\s,;}\]]+)"), r"\1[REDACTED]"),
     (re.compile(r"(http://(?:127\.0\.0\.1|localhost):\d+)/[0-9a-fA-F]{16,}"), r"\1/[REDACTED]"),
 )
 
@@ -88,7 +96,7 @@ def assert_read_path_inside_repo(repo: pathlib.Path, target: pathlib.Path) -> pa
     return resolved
 
 
-def atomic_write_bytes(path: pathlib.Path, data: bytes) -> None:
+def atomic_write_bytes(path: pathlib.Path, data: bytes, *, mode: int | None = None) -> None:
     """Writes bytes via a same-directory temporary file and os.replace to prevent truncated writes."""
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp")
@@ -96,6 +104,8 @@ def atomic_write_bytes(path: pathlib.Path, data: bytes) -> None:
     try:
         with os.fdopen(fd, "wb") as fh:
             fh.write(data)
+            if mode is not None:
+                os.fchmod(fh.fileno(), mode)
         os.replace(tmp_path, path)
     except Exception:
         tmp_path.unlink(missing_ok=True)

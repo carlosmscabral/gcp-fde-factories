@@ -498,12 +498,15 @@ def merge_factory_v2_config(
         kaizen_merged = _merge_section_preserving_day2(
             "kaizen", DEFAULT_FACTORY_KAIZEN, existing_kz, profile_kz, preserved_notes
         )
-    kaizen_cfg = {
+    kaizen_cfg: dict[str, Any] = {
         "enabled": bool(kaizen_merged["enabled"]),
         "schedule_cron": str(kaizen_merged["schedule_cron"]),
         "time_zone": str(kaizen_merged["time_zone"]),
         "coordinator_agent": coordinator_name,
     }
+    raw_ops = [str(s).strip() for s in (kaizen_merged.get("operator_senders") or []) if str(s).strip()]
+    if raw_ops:
+        kaizen_cfg["operator_senders"] = list(dict.fromkeys(raw_ops))
 
     profile_excl = list(profile.get("exclude_skills") or [])
     existing_excl = list(existing.get("exclude_skills") or [])

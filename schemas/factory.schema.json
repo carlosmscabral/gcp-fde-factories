@@ -323,7 +323,16 @@
         "enabled": { "type": "boolean", "default": true },
         "schedule_cron": { "type": "string", "default": "0 0 * * *" },
         "time_zone": { "type": "string", "default": "America/Sao_Paulo" },
-        "coordinator_agent": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,63}$", "default": "coordinator" }
+        "coordinator_agent": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,63}$", "default": "coordinator" },
+        "operator_senders": {
+          "type": "array",
+          "maxItems": 50,
+          "items": {
+            "type": "string",
+            "pattern": "^(?:[0-9a-f]{8}|user:[0-9a-f]{8}|[A-Za-z0-9][A-Za-z0-9_.@:-]{1,127})$"
+          },
+          "default": []
+        }
       }
     },
     "intake": {

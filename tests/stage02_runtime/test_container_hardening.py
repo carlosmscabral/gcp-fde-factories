@@ -174,6 +174,18 @@ def test_ci_l1_smoke_script_live_scion_and_containers_contract(tmp_path: pathlib
         '  "hub experiments list --format json"*) '
         'printf \'%s\\n\' \'{"revision":1,"experiments":[{"name":"lifecycle.never_suspend","enabled":true}]}\' ;;'
     )
+    cases.append(
+        '  "conversation list"*) '
+        'printf \'%s\\n\' \'{"conversations":[{"id":"c1a2b3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d"}],"total":1,"truncated":false}\' ;;'
+    )
+    cases.append(
+        '  "conversation messages"*) '
+        'printf \'%s\\n\' \'{"items":[{"id":"msg-probe-2","sender":"agent:sw-developer","msg":"ok"}],"totalCount":2,"nextCursor":"cur-2","truncated":true}\' ;;'
+    )
+    cases.append(
+        '  "decisions list --decided"*) '
+        'printf \'%s\\n\' \'{"items":[{"key":"rollout-order","version":1,"status":"decided","answer":{"label":"Other"}}]}\' ;;'
+    )
     cases.append('  *) ;;')
     cases.append("esac")
     bad_scion = bin_dir / "scion-bad"
