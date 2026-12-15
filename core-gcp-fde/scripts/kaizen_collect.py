@@ -18,8 +18,14 @@ REPO_ROOT = _CANDIDATE_ROOT if (_CANDIDATE_ROOT / "scripts" / "lib").exists() el
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from scripts.lib.kaizen_collector import EXIT_CODE_IDLE, build_kaizen_snapshot, write_validated_snapshot  # noqa: E402
+from scripts.lib.kaizen_collector import (  # noqa: E402
+    EXIT_CODE_IDLE,
+    ack_pending_feedback,
+    build_kaizen_snapshot,
+    write_validated_snapshot,
+)
 from scripts.lib.kaizen_sources import resolve_hub_auth_header  # noqa: E402
+from scripts.lib.kaizen_verifier import load_kaizen_state  # noqa: E402
 
 
 def _default_workarounds(repo: pathlib.Path) -> pathlib.Path | None:
@@ -45,7 +51,7 @@ def _default_toolchain_manifest() -> pathlib.Path | None:
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    """Parses the 8 core CLI flags for the zero-token Kaizen snapshot collector.
+    """Parses the core CLI flags for the zero-token Kaizen snapshot collector.
 
     Runtime endpoints and paths (SCION_HUB_ENDPOINT, SCION_PROJECT_ID, KAIZEN_SCRATCHPAD_DIR,
     KAIZEN_PROPOSALS_PATH, KAIZEN_TIME_ZONE, KAIZEN_TOOLCHAIN_MANIFEST) come from environment
@@ -53,7 +59,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     """
     p = argparse.ArgumentParser(description="Collect 0-token factory telemetry for Kaizen analysis.")
     p.add_argument("--repo", type=pathlib.Path, default=pathlib.Path("."))
-    p.add_argument("--out", type=pathlib.Path, required=True)
+    p.add_argument("--out", type=pathlib.Path, default=None)
+    p.add_argument(
+        "--ack-feedback",
+        action="store_true",
+        help="Promote pending operator feedback cursors and IDs in proposals.state.json after kaizen-analyst succeeds.",
+    )
+    p.add_argument(
+        "--run-id",
+        default=None,
+        help="Pending run_id printed by KAIZEN SNAPSHOT READY (required with --ack-feedback).",
+    )
     p.add_argument(
         "--standing-ref",
         default=None,
@@ -74,6 +90,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     """Collects telemetry, validates against schema, writes snapshot JSON, and persists proposal state."""
     args = parse_args(argv)
+    if not args.ack_feedback and args.out is None:
+        print("ERROR: --out is required unless --ack-feedback is set.", file=sys.stderr)
+        return 2
     hub_url = os.environ.get("SCION_HUB_ENDPOINT", "")
     project_id = os.environ.get("SCION_PROJECT_ID", "")
     scratchpad = pathlib.Path(os.environ.get("KAIZEN_SCRATCHPAD_DIR", "/scion-volumes/scratchpad"))
@@ -92,6 +111,31 @@ def main(argv: list[str] | None = None) -> int:
     else:
         state_path = args.repo / ".factory" / "kaizen" / "proposals.state.json"
 
+    if args.ack_feedback:
+        if not (args.run_id and args.run_id.strip()):
+            print("ERROR: --run-id is required when --ack-feedback is set.", file=sys.stderr)
+            return 2
+        if state_path is None:
+            print("ERROR: --ack-feedback requires a writable state path (omit --no-history).", file=sys.stderr)
+            return 2
+        try:
+            cursor_utc, ack_count, applied = ack_pending_feedback(state_path, run_id=args.run_id.strip())
+        except ValueError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 1
+        if not applied:
+            print("KAIZEN FEEDBACK ACK SKIPPED: no pending run")
+            return 0
+        print(f"KAIZEN FEEDBACK ACKED: cursor={cursor_utc or 'unchanged'} acked={ack_count}")
+        return 0
+
+    coord_slug = (
+        args.history_dir.parent.name
+        if args.history_dir is not None and args.history_dir.name == "snapshots"
+        else os.environ.get("SCION_AGENT_NAME", "").strip() or None
+    )
+    cursor_plan: dict[str, object] = {}
+    meta_out: dict[str, object] = {}
     snapshot = build_kaizen_snapshot(
         hub_url=hub_url, project_id=project_id, auth_headers=resolve_hub_auth_header(),
         repo_dir=args.repo, scratchpad_dir=scratchpad, verdicts_dir=None,
@@ -99,26 +143,45 @@ def main(argv: list[str] | None = None) -> int:
         proposal_state_path=state_path, standing_ref=args.standing_ref, history_dir=resolved_history, use_history=not args.no_history,
         toolchain_manifest=_default_toolchain_manifest(),
         include_drift=not args.skip_drift, time_zone=time_zone,
+        coordinator_slug=coord_slug,
+        cursor_plan_out=cursor_plan,
+        meta_out=meta_out,
         usage_since=args.usage_since, pricing_path=None,
     )
     delta = snapshot.get("activity_delta") if isinstance(snapshot.get("activity_delta"), dict) else {}
     idle_skip = bool(args.exit_if_idle and delta.get("has_new_activity") is False)
     # Avoid dirtying history or proposal state files when skipping an idle scheduled wake.
-    errors = write_validated_snapshot(
-        snapshot,
-        args.out,
-        schema_path,
-        history_dir=None if idle_skip else resolved_history,
-        proposal_state_path=(None if idle_skip else (state_path if snapshot.get("proposal_verifications") else None)),
-    )
+    actual_out: list[pathlib.Path] = []
+    try:
+        errors = write_validated_snapshot(
+            snapshot,
+            args.out,
+            schema_path,
+            history_dir=None if idle_skip else resolved_history,
+            proposal_state_path=None if idle_skip else state_path,
+            cursor_plan=cursor_plan,
+            trusted_proposal_refs=meta_out.get("deferred_eviction_refs") or (),  # type: ignore[arg-type]
+            prune_terminal_missing=bool(meta_out.get("proposals_loaded_cleanly")),
+            actual_out_path_out=actual_out,
+        )
+    except (ValueError, OSError) as exc:
+        print(f"SNAPSHOT WRITE ERROR: {exc}", file=sys.stderr)
+        return 1
     if errors:
         for err in errors:
             print(f"SNAPSHOT SCHEMA ERROR: {err}", file=sys.stderr)
         return 1
+    written_out = actual_out[0] if actual_out else args.out
+    if written_out != args.out:
+        print(f"WARNING: requested --out path {args.out} was blocked, wrote snapshot to {written_out}", file=sys.stderr)
     if idle_skip:
-        print(f"KAIZEN IDLE: no new activity since prior snapshot ({args.out})")
+        print(f"KAIZEN IDLE: no new activity since prior snapshot ({written_out})")
         return EXIT_CODE_IDLE
-    print(f"KAIZEN SNAPSHOT READY: {args.out}")
+    pending_run_id = load_kaizen_state(state_path)["pending_run_id"] if state_path is not None else None
+    if pending_run_id:
+        print(f"KAIZEN SNAPSHOT READY: {written_out} (run_id={pending_run_id})")
+    else:
+        print(f"KAIZEN SNAPSHOT READY: {written_out}")
     return 0
 
 

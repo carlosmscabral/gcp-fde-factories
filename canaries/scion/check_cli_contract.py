@@ -25,7 +25,9 @@ REQUIRED_FLAGS: dict[str, tuple[str, ...]] = {
     "start": ("-t", "--never-suspend", "--service-account", "--harness-config", "--image", "--model", "--role", "--label"),
     "list": ("--all", "--running", "--template", "--phase", "--deleted", "--label", "--count", "--sort", "--reverse"),
     "artifact list": ("--all", "--format"),
-    "decisions list": ("--all", "--json"),
+    "conversation list": ("--json", "--limit", "--project"),
+    "conversation messages": ("--after", "--before", "--json", "--limit"),
+    "decisions list": ("--all", "--decided", "--json"),
     "schedule list": ("--show",),
     "schedule create-recurring": ("--name", "--cron", "--time-zone", "--type", "--agent", "--wake", "--message"),
     "harness-config sync": ("--scope", "--global"),
@@ -368,6 +370,200 @@ def check_live_stage03_output_shapes(scion_bin: str) -> list[str]:
     return errors
 
 
+def check_live_operator_feedback_shapes(scion_bin: str) -> list[str]:
+    """Verifies live Scion v0.4.0 JSON shapes for conversation list, messages, and agent-mode decisions.
+
+    Uses a loopback HTTP stub matching upstream Scion v0.4.0 (commit 8333e761) endpoints and confirms
+    that omitting `--project` sends `include_project_groups` so direct messages stay visible.
+    """
+    import http.server
+    import tempfile
+    import threading
+    import urllib.parse
+
+    proj_uuid = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d"
+    conv_id = "c1a2b3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d"
+    list_queries: list[dict[str, list[str]]] = []
+
+    class _FeedbackStub(http.server.BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+            return
+
+        def do_GET(self) -> None:  # noqa: N802
+            parsed_url = urllib.parse.urlsplit(self.path)
+            path = parsed_url.path
+            if path == "/healthz":
+                body: object = {"status": "ok"}
+            elif path == "/api/v1/conversations":
+                list_queries.append(urllib.parse.parse_qs(parsed_url.query))
+                body = {
+                    "conversations": [{
+                        "id": conv_id,
+                        "projectId": proj_uuid,
+                        "kind": "group",
+                        "surface": "native",
+                        "displayName": "wave-2",
+                        "driftState": "active",
+                        "lastActivityAt": "2026-12-15T17:00:00Z",
+                        "createdAt": "2026-12-15T10:00:00Z",
+                    }],
+                    "total": 1,
+                    "truncated": False,
+                }
+            elif path == f"/api/v1/conversations/{conv_id}/messages":
+                # Upstream ListMessages orders by created_at DESC and applies limit server-side.
+                qs = urllib.parse.parse_qs(parsed_url.query)
+                all_items = [
+                    {
+                        "id": "msg-probe-2",
+                        "projectId": proj_uuid,
+                        "sender": "agent:sw-developer",
+                        "senderId": "ag-dev-1",
+                        "recipient": "agent:sw-coordinator",
+                        "recipientId": "ag-probe-1",
+                        "msg": "Progress update after PO guidance.",
+                        "type": "chat",
+                        "read": True,
+                        "agentId": "ag-probe-1",
+                        "conversationId": conv_id,
+                        "createdAt": "2026-12-15T17:02:00Z",
+                    },
+                    {
+                        "id": "msg-probe-1",
+                        "projectId": proj_uuid,
+                        "sender": "user:po@example.com",
+                        "senderId": "usr-probe-1",
+                        "recipient": "agent:sw-coordinator",
+                        "recipientId": "ag-probe-1",
+                        "msg": "Validate external prerequisites early in the wave.",
+                        "type": "instruction",
+                        "read": True,
+                        "agentId": "ag-probe-1",
+                        "conversationId": conv_id,
+                        "createdAt": "2026-12-15T17:00:00Z",
+                    },
+                ]
+                lim = int(qs.get("limit", [str(len(all_items))])[0])
+                sliced = all_items[:lim]
+                body = {"items": sliced, "totalCount": len(all_items), "nextCursor": "cur-2" if lim < len(all_items) else ""}
+            elif path == "/api/v1/agent/decisions":
+                body = {
+                    "items": [{
+                        "rowId": "row-probe-1",
+                        "key": "rollout-order",
+                        "ref": "D1",
+                        "version": 1,
+                        "status": "decided",
+                        "question": "Run checks in parallel?",
+                        "choices": [],
+                        "conversationId": conv_id,
+                        "promptMessageId": "msg-probe-0",
+                        "createdAt": "2026-12-15T16:50:00Z",
+                        "decidedAt": "2026-12-15T17:00:00Z",
+                        "answer": {
+                            "choiceId": "other",
+                            "label": "Other",
+                            "otherText": "Yes, alongside PR-1",
+                            "answeredByUserId": "usr-probe-1",
+                            "answeredByName": "PO",
+                            "provenance": "direct",
+                            "surface": "native",
+                            "responseMessageId": "msg-probe-1",
+                            "at": "2026-12-15T17:00:00Z",
+                        },
+                    }],
+                }
+            else:
+                body = {"id": proj_uuid, "slug": "contract-probe", "name": "contract-probe"}
+            payload = json.dumps(body).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(payload)
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _FeedbackStub)
+    port = srv.server_address[1]
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    hub = f"http://127.0.0.1:{port}"
+    errors: list[str] = []
+    try:
+        with tempfile.TemporaryDirectory(prefix="scion-feedback-contract-") as tmp:
+            work = pathlib.Path(tmp) / "work"
+            (work / ".scion").mkdir(parents=True)
+            (work / ".scion" / "settings.yaml").write_text(
+                f'schema_version: "1"\nhub:\n  linked: true\n  endpoint: {hub}\n  project_id: {proj_uuid}\n',
+                encoding="utf-8",
+            )
+            env = {
+                **os.environ,
+                "HOME": tmp,
+                "SCION_AUTH_TOKEN": "contract-probe-agent-token",
+                "SCION_CLI_MODE": "agent",
+            }
+            env.pop("SCION_HUB_TOKEN", None)
+
+            def _run_json(cmd_args: list[str], label: str) -> object | None:
+                proc = subprocess.run(
+                    [scion_bin, *cmd_args],
+                    cwd=work,
+                    env=env,
+                    stdin=subprocess.DEVNULL,
+                    text=True,
+                    capture_output=True,
+                    timeout=20,
+                    check=False,
+                )
+                if proc.returncode != 0:
+                    errors.append(f"Live '{label}' failed (rc={proc.returncode}): {proc.stderr.strip()[:120]}")
+                    return None
+                try:
+                    return json.loads(proc.stdout)
+                except json.JSONDecodeError as exc:
+                    errors.append(f"Live '{label}' emitted invalid JSON: {exc}")
+                    return None
+
+            convs = _run_json(["conversation", "list", "--limit", "10", "--json", "--hub", hub], "conversation list")
+            conv_items = convs.get("conversations") if isinstance(convs, dict) else None
+            if convs is not None and not (isinstance(conv_items, list) and conv_items and conv_items[0].get("id") == conv_id):
+                errors.append(f"Live 'conversation list' JSON shape drifted: {convs!r}")
+            if list_queries and list_queries[0].get("include_project_groups") != [proj_uuid]:
+                errors.append(f"Live 'conversation list' did not send include_project_groups: {list_queries[0]!r}")
+
+            msgs = _run_json(
+                [
+                    "conversation", "messages", conv_id,
+                    "--after", "2026-12-15T00:00:00Z",
+                    "--before", "2026-12-15T18:00:00Z",
+                    "--limit", "1", "--json", "--hub", hub,
+                ],
+                "conversation messages",
+            )
+            msg_items = msgs.get("items") if isinstance(msgs, dict) else None
+            if msgs is not None and not (
+                isinstance(msg_items, list)
+                and len(msg_items) == 1
+                and msg_items[0].get("id") == "msg-probe-2"
+                and msgs.get("truncated") is True
+                and msgs.get("nextCursor") == "cur-2"
+            ):
+                errors.append(f"Live 'conversation messages' JSON DESC/truncation shape drifted: {msgs!r}")
+
+            decs = _run_json(["decisions", "list", "--decided", "--json", "--hub", hub], "decisions list --decided")
+            dec_items = decs.get("items") if isinstance(decs, dict) else None
+            if decs is not None and not (
+                isinstance(dec_items, list)
+                and dec_items
+                and dec_items[0].get("key") == "rollout-order"
+                and isinstance(dec_items[0].get("answer"), dict)
+            ):
+                errors.append(f"Live 'decisions list --decided' JSON shape drifted: {decs!r}")
+    finally:
+        srv.shutdown()
+        srv.server_close()
+    return errors
+
+
 def main(argv: list[str] | None = None) -> int:
     """Runs snapshot validation and optional live scion binary contract validation."""
     base_dir = pathlib.Path(__file__).resolve().parent
@@ -391,6 +587,7 @@ def main(argv: list[str] | None = None) -> int:
         errors.extend(check_live_cli(args.live_scion))
         errors.extend(check_live_schedule_list_json(args.live_scion))
         errors.extend(check_live_stage03_output_shapes(args.live_scion))
+        errors.extend(check_live_operator_feedback_shapes(args.live_scion))
         live_aliases, alias_errors = read_live_model_aliases(args.live_scion)
         errors.extend(alias_errors)
         if not alias_errors:

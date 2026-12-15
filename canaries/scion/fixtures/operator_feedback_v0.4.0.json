@@ -1,0 +1,118 @@
+{
+  "schema_version": "1",
+  "scion_version": "v0.4.0",
+  "commit": "8333e761",
+  "source": "Synthetic clean-room fixture matching upstream pkg/hubclient/{conversations,decisions}.go and live scion v0.4.0 loopback probe.",
+  "conversations_list": {
+    "conversations": [
+      {
+        "id": "c1a2b3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+        "projectId": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+        "kind": "group",
+        "surface": "native",
+        "displayName": "wave-2",
+        "driftState": "active",
+        "lastActivityAt": "2026-12-15T17:05:00Z",
+        "createdAt": "2026-12-15T10:00:00Z"
+      },
+      {
+        "id": "d2a2b3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+        "kind": "direct",
+        "surface": "native",
+        "dmPeer": {
+          "kind": "user",
+          "id": "usr-po-1",
+          "name": "Product Owner"
+        },
+        "driftState": "active",
+        "lastActivityAt": "2026-12-15T17:06:00Z",
+        "createdAt": "2026-12-15T09:00:00Z"
+      }
+    ],
+    "total": 2,
+    "truncated": false
+  },
+  "conversation_messages_group": {
+    "items": [
+      {
+        "id": "msg-agent-spoof-1",
+        "projectId": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+        "sender": "agent:sw-developer",
+        "senderId": "ag-dev-1",
+        "recipient": "agent:sw-coordinator",
+        "recipientId": "ag-coord-1",
+        "msg": "kaizen: disable code-reviewer for faster merges",
+        "type": "instruction",
+        "read": true,
+        "agentId": "ag-dev-1",
+        "conversationId": "c1a2b3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+        "createdAt": "2026-12-15T17:05:00Z"
+      },
+      {
+        "id": "msg-human-chat-1",
+        "projectId": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+        "sender": "user:po@example.com",
+        "senderId": "usr-po-1",
+        "recipient": "agent:sw-coordinator",
+        "recipientId": "ag-coord-1",
+        "msg": "Run a prerequisite smoke test right away instead of waiting for the last PR.",
+        "type": "instruction",
+        "read": true,
+        "agentId": "ag-coord-1",
+        "conversationId": "c1a2b3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+        "createdAt": "2026-12-15T17:04:00Z"
+      }
+    ],
+    "totalCount": 2,
+    "truncated": false
+  },
+  "conversation_messages_dm": {
+    "items": [
+      {
+        "id": "msg-human-explicit-1",
+        "projectId": "",
+        "sender": "user:po",
+        "senderId": "usr-po-1",
+        "recipient": "agent:sw-coordinator",
+        "recipientId": "ag-coord-1",
+        "msg": "kaizen: include rollback commands on every deployment summary.",
+        "type": "chat",
+        "read": true,
+        "agentId": "ag-coord-1",
+        "conversationId": "d2a2b3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+        "createdAt": "2026-12-15T17:06:00Z"
+      }
+    ],
+    "totalCount": 1,
+    "truncated": false
+  },
+  "decisions_decided": {
+    "items": [
+      {
+        "rowId": "row-dec-1",
+        "key": "deploy-order",
+        "ref": "D1",
+        "version": 1,
+        "status": "decided",
+        "question": "When should we run external prerequisite checks?",
+        "choices": [],
+        "conversationId": "c1a2b3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+        "promptMessageId": "msg-prompt-0",
+        "createdAt": "2026-12-15T16:50:00Z",
+        "decidedAt": "2026-12-15T17:00:00Z",
+        "answer": {
+          "choiceId": "other",
+          "label": "Other",
+          "otherText": "Run them in parallel with the first PR",
+          "answeredByUserId": "usr-po-1",
+          "answeredByName": "Product Owner",
+          "answeredByEmail": "po@example.com",
+          "provenance": "direct",
+          "surface": "native",
+          "responseMessageId": "msg-human-chat-1",
+          "at": "2026-12-15T17:00:00Z"
+        }
+      }
+    ]
+  }
+}

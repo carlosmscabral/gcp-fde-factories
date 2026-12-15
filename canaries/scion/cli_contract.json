@@ -26,6 +26,37 @@
       "--json",
       "--hub"
     ],
+    "list_decided_decisions_json": [
+      "scion",
+      "decisions",
+      "list",
+      "--decided",
+      "--json",
+      "--hub"
+    ],
+    "list_conversations_json": [
+      "scion",
+      "conversation",
+      "list",
+      "--limit",
+      "50",
+      "--json",
+      "--hub"
+    ],
+    "list_conversation_messages_json": [
+      "scion",
+      "conversation",
+      "messages",
+      "<conversation-id>",
+      "--after",
+      "<rfc3339>",
+      "--before",
+      "<rfc3339>",
+      "--limit",
+      "500",
+      "--json",
+      "--hub"
+    ],
     "list_recurring_schedules_json": [
       "scion",
       "--format",

@@ -82,12 +82,16 @@ def default_http_get(url: str, headers: dict[str, str]) -> tuple[int, dict[str, 
 
 
 def default_run_cmd(cmd: list[str], cwd: pathlib.Path | None = None) -> tuple[int, str, str]:
-    """Runs an external CLI command and returns exit code, stdout, and stderr."""
+    """Runs an external CLI command and separates missing-binary (127), timeout (124), and OS error (126)."""
     try:
         res = subprocess.run(cmd, cwd=str(cwd) if cwd else None, text=True, capture_output=True, timeout=30)
         return res.returncode, res.stdout, res.stderr
-    except (FileNotFoundError, subprocess.TimeoutExpired, OSError) as exc:
-        return 127, "", clean_token_str(exc, 180)
+    except FileNotFoundError as exc:
+        return 127, "", redact_secrets(clean_token_str(exc, 180))
+    except subprocess.TimeoutExpired as exc:
+        return 124, "", redact_secrets(clean_token_str(exc, 180))
+    except OSError as exc:
+        return 126, "", redact_secrets(clean_token_str(exc, 180))
 
 
 def collect_github_ci(

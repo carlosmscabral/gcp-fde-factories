@@ -109,6 +109,28 @@
       "--shared",
       "-h"
     ],
+    "conversation list": [
+      "--all",
+      "--archived",
+      "--help",
+      "--include-archived",
+      "--json",
+      "--kind",
+      "--limit",
+      "--project",
+      "--surface",
+      "-h"
+    ],
+    "conversation messages": [
+      "--after",
+      "--all",
+      "--before",
+      "--full",
+      "--help",
+      "--json",
+      "--limit",
+      "-h"
+    ],
     "decisions list": [
       "--agent",
       "--all",
