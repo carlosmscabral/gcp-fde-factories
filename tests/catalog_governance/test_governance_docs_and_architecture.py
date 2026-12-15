@@ -208,13 +208,16 @@ def test_q04_b_f5_hillclimbing_skill_checks_real_kaizen_error_field() -> None:
 
 @pytest.mark.regression("STE-8.1")
 def test_governance_docs_have_zero_prose_semicolons() -> None:
-    """Enforces ASD-STE100 Rule 8.1 (zero semicolons in prose) across active ADRs, Invariants, Charter, and Prereqs."""
+    """Enforces ASD-STE100 Rule 8.1 (zero semicolons in prose) across governance docs, AGENTS.md, and core skills/templates."""
     inline_code_re = re.compile(r"`[^`]*`")
     targets = [
+        REPO_ROOT / "AGENTS.md",
         *sorted(ADR_DIR.glob("ADR-*.md")),
         INVARIANTS_MD,
         REPO_ROOT / "docs" / "HILLCLIMBING_CHARTER.md",
         REPO_ROOT / "deploy" / "ENTERPRISE_PREREQUISITES.md",
+        *sorted((REPO_ROOT / "core-gcp-fde" / "skills").glob("**/*.md")),
+        *sorted((REPO_ROOT / "core-gcp-fde" / "templates").glob("**/*.md")),
     ]
     violations: list[str] = []
     for doc_path in targets:
