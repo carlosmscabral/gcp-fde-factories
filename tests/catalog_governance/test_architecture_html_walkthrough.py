@@ -159,10 +159,16 @@ def test_architecture_html_dynamic_iac_parity_accessibility_and_offline_hygiene(
         "pr_unit_economics.py",
         "model-pricing.yaml",
         "kaizen_verifier.py",
+        "kaizen_feedback.py",
+        "standing_invariant",
+        "--ack-feedback",
         "limits.token_budgets",
+        "existing_inference_predict_role_id",
+        "iam.managed.allowedPolicyMembers",
+        "hubAdminJwtSigner",
         "ADR-026",
     ):
-        assert token in html, f"Expected Wave 1A FinOps/Kaizen token {token} in architecture HTML"
+        assert token in html, f"Expected FinOps/Kaizen/Brownfield token {token} in architecture HTML"
 
     # Guard against previously observed IaC drift, removed BigQuery/kaizen_viewer symbols, and external font leaks.
     for forbidden in (
@@ -170,6 +176,12 @@ def test_architecture_html_dynamic_iac_parity_accessibility_and_offline_hygiene(
         "10.42.0.0/24",
         "90% kill-sw.",
         "4 base (+2 if DW",
+        "5 base SAs (+1 IAP proxy",
+        ".factory/kaizen/{snapshots/,proposals.jsonl,proposals.state.json}",
+        "Grey dashed frame = features shipped in Stage 02 lite-vm TF only",
+        "10 native platform skills",
+        "harness images Uses an ephemeral",
+        "gke-node@",
         "standard-rwx scratchpad",
         "strictly to serviceaccounts:get,list,watch",
         "fonts.googleapis.com",
