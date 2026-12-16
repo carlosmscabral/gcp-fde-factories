@@ -6,6 +6,7 @@ policy evaluation and the container runtime stays strictly Python standard libra
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -39,8 +40,9 @@ MUTABLE_REPO_INTAKE_KEYS = frozenset({
 
 
 def sanitize_untrusted_text(text: str) -> str:
-    """Removes hidden HTML comments and invisible Unicode characters before prompt forwarding."""
-    cleaned = INVISIBLE_UNICODE_RE.sub("", HTML_COMMENT_RE.sub(" ", text or ""))
+    """Applies NFKC normalization before stripping invisible Unicode and hidden HTML comments."""
+    normalized = unicodedata.normalize("NFKC", text or "")
+    cleaned = HTML_COMMENT_RE.sub(" ", INVISIBLE_UNICODE_RE.sub("", normalized))
     return " ".join(cleaned.split())
 
 

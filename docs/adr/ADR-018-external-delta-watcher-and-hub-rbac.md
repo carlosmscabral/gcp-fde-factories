@@ -1,7 +1,7 @@
 # ADR-018: External Delta Watcher and Least-Privilege Hub RBAC
 
 - **Status:** Accepted
-- **Date:** 2026-11-28 (Updated: 2026-12-09)
+- **Date:** 2026-11-28 (Updated: 2026-12-16)
 - **Invariants:** [INV-19](../INVARIANTS.md#inv-19-external-delta-watcher-least-privilege-and-anti-echo)
 
 ## Context
@@ -22,7 +22,8 @@ Exposing an ingress path from untrusted GitHub issue text to an autonomous Coord
    - `delta_watcher` authenticates to the Hub using its GCP Service Account OIDC bearer token and holds zero `agent.create`, `secret`, or `template` permissions.
 3. **Enforce atomic cursor locking, explicit opt-in, sanitization, and active-slot preservation:**
    - `scripts/delta-watcher/runtime_io.py` writes cursor state to GCS using `ifGenerationMatch` optimistic concurrency so overlapping ticks never emit duplicate wakes.
-   - `scripts/delta-watcher/intake_filter.py` dispatches new issues only when the issue carries `factory:ready` and omits `factory:hold`, fails closed on empty `author_association`, strips HTML comments and invisible Unicode characters, and ignores any comment containing `<!-- scion-factory -->`.
+   - `scripts/delta-watcher/intake_filter.py` dispatches new issues only when the issue carries `factory:ready` and omits `factory:hold`, fails closed on empty `author_association`, applies NFKC normalization before stripping invisible Unicode characters and HTML comments, and suppresses any comment carrying `<!-- scion-factory -->` (including whitespace, case, NFKC, and HTML-escaped variants).
+   - Coordinators and Depth-3 issue owners post one deduplicated kickoff plan comment (`gh issue view <N> --json comments` before posting, owned exclusively by the delegated issue owner on Depth-3) and bounded milestone updates on tracked GitHub Issues by default on `native_github` repositories (`intake.post_issue_updates: true`, re-read live from `.factory/[<prefix>/]factory.yaml`, `core-gcp-fde/skills/gcp-fde-guardrails/SKILL.md` Rule 8, opt-out via `false`), including `<!-- scion-factory -->` on its own line so shared human PATs never trigger echo wakeups.
    - If an operator removes `factory:ready` from an already-dispatched open issue (`H2`), `scripts/delta-watcher/github.py` preserves that active slot via `get_open_items_by_numbers` so follow-up human comments still reach the Coordinator.
 
 ## Consequences
@@ -30,6 +31,7 @@ Exposing an ingress path from untrusted GitHub issue text to an autonomous Coord
 - GitHub issues and human replies wake the Coordinator inside a private VPC at zero LLM token cost while idle.
 - A compromised `delta_watcher` container cannot spawn agents, read Hub secrets, modify templates, or mutate Sandbox projects.
 - Hidden HTML prompt injections, bearer token leaks, and echo loops are blocked deterministically before reaching the Coordinator inbox.
+- Human comments that intentionally quote `<!-- scion-factory -->` (or its normalized spacing/HTML-escaped variants) are suppressed by design to keep anti-echo deterministic.
 
 ## Enforcement
 

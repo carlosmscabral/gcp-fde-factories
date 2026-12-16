@@ -18,6 +18,7 @@ from scripts.lib.onboard_factory_v2 import (
     DEFAULT_FACTORY_INTAKE,
     SEED_PROVENANCE_KEY,
     default_token_budgets,
+    effective_post_issue_updates,
 )
 from scripts.lib.onboard_roles import (
     default_pack_version,
@@ -58,8 +59,10 @@ def _sanitize_slug(raw_name: str) -> str:
     return cleaned[:33].rstrip("-") or "app-factory"
 
 
-def _default_intake_from_scan(scan_facts: dict[str, Any]) -> dict[str, Any]:
-    """Derives an opt-in External Delta Watcher default from detected repository CI/hosting signals."""
+def _default_intake_from_scan(
+    scan_facts: dict[str, Any], *, omit_best_effort_post_updates: bool = False
+) -> dict[str, Any]:
+    """Derives opt-in Delta Watcher and GitHub Issue commentary defaults from detected CI/hosting signals."""
     tier_a = scan_facts.get("tier_a") or {}
     remote_host = str(tier_a.get("remote_host") or "")
     ci_platform = str((scan_facts.get("git_flow") or {}).get("ci_platform") or "github-actions")
@@ -69,7 +72,16 @@ def _default_intake_from_scan(scan_facts: dict[str, Any]) -> dict[str, Any]:
         "gitlab-ci": "gitlab",
     }
     provider = remote_host if remote_host in ("github", "gitlab", "azure_devops") else provider_map.get(ci_platform, "github")
-    return {**DEFAULT_FACTORY_INTAKE, "provider": provider}
+    post_updates = effective_post_issue_updates(scan_facts)
+    intake = {
+        **DEFAULT_FACTORY_INTAKE,
+        "provider": provider,
+        "post_issue_updates": post_updates,
+    }
+    # Omit post_issue_updates from best_effort drafts so tier-derived false never masks human opt-out across migrations (R2-M1).
+    if omit_best_effort_post_updates and not post_updates:
+        intake.pop("post_issue_updates", None)
+    return intake
 
 
 def _prefill_for_field(field_path: str, scan_facts: dict[str, Any], pack: str, roster: dict[str, Any]) -> Any:
@@ -418,7 +430,7 @@ def build_draft_profile(
         },
         "wave_0": list(scan_facts.get("modernization_gaps") or []),
         "waves": [],
-        "intake": _default_intake_from_scan(scan_facts),
+        "intake": _default_intake_from_scan(scan_facts, omit_best_effort_post_updates=True),
     }
     if monorepo_info.get("detected") or monorepo_info.get("subdir"):
         # Leave agent_prefix empty so PO chooses a unique subproject prefix instead of colliding on pack_prefix (H3).

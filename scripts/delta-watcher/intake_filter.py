@@ -6,10 +6,12 @@ portfolio concurrency caps, and anti-echo comment/PR rules at zero LLM tokens.
 from __future__ import annotations
 
 import re
+import unicodedata
 from typing import Any
 
 from intake_models import (
     DEFAULT_BOT_LOGINS,
+    INVISIBLE_UNICODE_RE,
     MAX_SEEN_COMMENT_IDS,
     CommentEvent,
     IntakePolicy,
@@ -20,6 +22,9 @@ from intake_models import (
     WorkItem,
     sanitize_untrusted_text,
 )
+
+# Tolerates LLM spacing, casing, NFKC compatibility forms, and HTML-escaped brackets on the canonical marker (M4).
+_DEFAULT_ECHO_MARKER_RE = re.compile(r"(?:<|&lt;)!--\s*scion-factory\s*--(?:>|&gt;)", re.IGNORECASE)
 
 DEPENDS_ON_RE = re.compile(r"\bdepends\s+on\s+#(\d+)\b", re.IGNORECASE)
 WAVE_LABEL_RE = re.compile(r"^wave[-_:]?(\d+)$", re.IGNORECASE)
@@ -70,13 +75,21 @@ def _priority_sort_key(item: WorkItem) -> tuple[int, int, int]:
 
 
 def _is_echo_comment(comment: CommentEvent, policy: IntakePolicy) -> bool:
-    """Returns True when a comment originates from a bot or carries the anti-echo marker."""
+    """Returns True when a comment originates from a bot or carries the anti-echo marker (NFKC-tolerant, M4)."""
     author = comment.author.strip().lower()
     if not author or author.endswith("[bot]"):
         return True
     if author in {b.strip().lower() for b in policy.bot_logins}:
         return True
-    return bool(policy.echo_marker and policy.echo_marker in (comment.body or ""))
+    if not policy.echo_marker:
+        return False
+    raw_body = comment.body or ""
+    if policy.echo_marker in raw_body:
+        return True
+    normalized = INVISIBLE_UNICODE_RE.sub("", unicodedata.normalize("NFKC", raw_body))
+    if policy.echo_marker.strip().lower() == "<!-- scion-factory -->":
+        return bool(_DEFAULT_ECHO_MARKER_RE.search(normalized))
+    return policy.echo_marker in normalized
 
 
 def evaluate_tick(

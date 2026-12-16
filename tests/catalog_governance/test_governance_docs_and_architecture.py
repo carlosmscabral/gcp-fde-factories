@@ -228,3 +228,50 @@ def test_governance_docs_have_zero_prose_semicolons() -> None:
             if ";" in cleaned:
                 violations.append(f"{rel}:{lineno}")
     assert violations == [], f"ASD-STE100 Rule 8.1 prose semicolons found: {violations}"
+
+
+@pytest.mark.regression("ISSUE-COMMENTARY")
+def test_rule8_issue_commentary_contract_and_pack_budgets(tmp_path) -> None:
+    """Locks Rule 8 idempotency/Depth-3 ownership, coordinator delta parity, Release Kit skill attachment, and budgets (M1, M3)."""
+    import json
+    from scripts.lib.budget_engine import check_context_budget
+    from scripts.lib.release_kit import build_release_kit
+
+    guardrails = (REPO_ROOT / "core-gcp-fde" / "skills" / "gcp-fde-guardrails" / "SKILL.md").read_text(encoding="utf-8")
+    assert "## Rule 8" in guardrails
+    assert "Factory Kickoff — Issue #" in guardrails
+    assert "gh issue view <N> --json comments" in guardrails
+    assert "only the delegated issue owner posts the Kickoff" in guardrails
+    assert "PR Opened" in guardrails
+    assert "Review / Security Verdict" in guardrails
+    assert "Blocked / Human Decision Needed" in guardrails
+    assert "<!-- scion-factory -->" in guardrails
+    assert "intake.post_issue_updates" in guardrails
+    assert "best_effort" in guardrails
+
+    schema = json.loads((REPO_ROOT / "schemas" / "factory.schema.json").read_text(encoding="utf-8"))
+    post_updates_schema = schema["properties"]["intake"]["properties"]["post_issue_updates"]
+    assert post_updates_schema["type"] == "boolean"
+    assert post_updates_schema["default"] is True
+
+    for pack_name, prefix in (("generic", "sw"), ("adk", "adk"), ("gecx", "gecx"), ("_template-pack", "example")):
+        delta = (REPO_ROOT / "packs" / pack_name / "templates" / "coordinator" / "delta.md").read_text(encoding="utf-8")
+        assert "Rule 8" in delta, f"packs/{pack_name} coordinator delta must reference Rule 8."
+        assert "intake.post_issue_updates" in delta, f"packs/{pack_name} coordinator delta must enforce intake.post_issue_updates."
+        assert "gh issue view <N> --json comments" in delta, f"packs/{pack_name} coordinator delta must require Kickoff dedupe."
+        assert "only the delegated Depth-3 issue owner" in delta, f"packs/{pack_name} coordinator delta must scope Depth-3 Kickoff."
+        assert "<!-- scion-factory -->" in delta, f"packs/{pack_name} coordinator delta must require <!-- scion-factory -->."
+
+        errs, report = check_context_budget(REPO_ROOT, REPO_ROOT / "packs" / pack_name)
+        assert errs == [], f"Budget errors in packs/{pack_name}: {errs}"
+        for role_name, stats in report["roles"].items():
+            assert stats["delta_rules"] <= 15, f"{pack_name}:{role_name} exceeded max_delta_rules=15"
+            assert stats["total_lines"] <= 1800, f"{pack_name}:{role_name} exceeded max_total_lines_per_role=1800"
+
+        # Verify compiled Release Kits actually ship gcp-fde-guardrails alongside the coordinator prompt (M3).
+        kit_out = tmp_path / f"kit-{pack_name}"
+        manifest = build_release_kit(REPO_ROOT, REPO_ROOT / "packs" / pack_name, kit_out)
+        assert any(s["name"] == "gcp-fde-guardrails" for s in manifest["skills"]), f"{pack_name} Release Kit missing gcp-fde-guardrails"
+        assert (kit_out / "skills" / "gcp-fde-guardrails" / "SKILL.md").is_file()
+        compiled_coord = (kit_out / "templates" / f"{prefix}-coordinator" / "agents.md").read_text(encoding="utf-8")
+        assert "Rule 8" in compiled_coord and "gh issue view <N> --json comments" in compiled_coord

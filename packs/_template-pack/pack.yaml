@@ -22,7 +22,12 @@ specialist_templates:
     sandbox_sa_slot: "coordinator"
     strip_hardcoded_model: true
 
-project_skills: []
+project_skills:
+  - name: "gcp-fde-guardrails"
+    local_dir: "core-gcp-fde/skills/gcp-fde-guardrails"
+    version: "0.4.0"
+    scope: "global"
+    attach_to_project: true
 
 runtime_image:
   dockerfile: "packs/_template-pack/Dockerfile"

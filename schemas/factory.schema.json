@@ -348,7 +348,12 @@
         "hold_label": { "type": "string", "minLength": 1, "maxLength": 64, "default": "factory:hold" },
         "cadence_cron": { "type": "string", "minLength": 5, "maxLength": 64, "default": "*/5 * * * *" },
         "time_zone": { "type": "string", "minLength": 1, "maxLength": 64, "default": "America/Sao_Paulo" },
-        "paused": { "type": "boolean", "default": false }
+        "paused": { "type": "boolean", "default": false },
+        "post_issue_updates": {
+          "type": "boolean",
+          "default": true,
+          "description": "When true on native_github repos, Coordinators and Depth-3 issue owners post one kickoff plan comment and bounded milestone updates on the tracked GitHub Issue with <!-- scion-factory --> (INV-19)."
+        }
       }
     },
     "harnesses": {

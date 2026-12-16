@@ -92,7 +92,7 @@ Stage 01 Terraform (`deploy/01-landing-zone/iam_adk_bindings.tf`) must bind offi
 
 The Hub-side `delta-watcher-messenger` custom RBAC role created by `deploy/03-hub-bootstrap/bootstrap-hub-project.sh` must grant strictly `agent.message` and `agent.read`.
 The External Delta Watcher portable Cloud Run v2 Job (`deploy/modules/delta-watcher/main.tf`, instantiated by `deploy/02-factory-runtime/lite-vm/delta_watcher.tf` and reusable on HA GKE) must route Hub wakes through private VPC egress (`PRIVATE_RANGES_ONLY`), expose zero inbound HTTP listener, and run a digest-pinned `@sha256:` container image.
-`scripts/delta-watcher/intake_filter.py` must dispatch new issues only on explicit `factory:ready` opt-in, strip HTML comments and invisible Unicode characters, and suppress comments containing `<!-- scion-factory -->`.
+`scripts/delta-watcher/intake_filter.py` must dispatch new issues only on explicit `factory:ready` opt-in, normalize untrusted text with NFKC before stripping invisible Unicode characters and HTML comments, and suppress comments carrying `<!-- scion-factory -->` (including spacing, casing, NFKC, and HTML-escaped variants) at zero LLM tokens.
 
 ### INV-24: Vertex AI Default Routing, Zero-Hardcode Tiers, and Fail-Closed Cross-Model Gate
 
@@ -112,6 +112,7 @@ Stage 01 (`deploy/01-landing-zone/finops.tf`) must not provision `google_billing
 
 Items below are intentionally not cross-platform invariants. They remain supported conventions, pack contracts, or deferred roadmap records:
 
+- **Structured GitHub Issue Commentary (Default-On Convention, Opt-Out via `intake.post_issue_updates: false`):** On `native_github` repositories, Coordinators and delegated Depth-3 issue owners follow `core-gcp-fde/skills/gcp-fde-guardrails/SKILL.md` Rule 8 (1 deduplicated kickoff comment plus bounded milestone updates with `<!-- scion-factory -->`), re-reading `intake.post_issue_updates` from `.factory/[<prefix>/]factory.yaml` before posting and degrading silently on `false`, `best_effort`, Q&A-only turns, or denied `gh` scope ([ADR-018](adr/ADR-018-external-delta-watcher-and-hub-rbac.md)).
 - **Work-Item Anchoring & Per-PR Cost Breakdown (Optional Convention, formerly `INV-22`):** Teams that want per-Issue and per-PR token breakdowns can anchor code tasks to `issue-<N>`, `pr-<M>`, or `wave-<W>-<K>` and pass `--role baseline --label work_item=<id> --label work_phase=<phase>` on child spawns (`core-gcp-fde/skills/gcp-fde-guardrails/SKILL.md` Rule 7, `ADR-026`). Unlabeled agents roll cleanly into `unattributed_overhead`, optional `issue_number` fields in Verdicts never block passing PRs, and PR cost comments always carry `<!-- scion-factory -->` (`INV-19`).
 - **ADK Pack Packaging & Dual GE Export (Pack Contract, formerly `INV-13`):** Enforced specifically for `packs/adk` by [ADR-014](adr/ADR-014-agents-cli-native-adk-scaffold.md) and `tests/pack_runtimes/test_adk_pack_and_agent_engine.py` (non-root `agents-cli` Dockerfile layout, zero `cloudpickle`, Discovery Engine `v1alpha` dual export).
 - **BigQuery Analytical Plane (Deferred Roadmap, formerly `INV-23`):** Deferred to the future roadmap in Wave 1A. Guardrails are preserved in [ADR-026 §Deferred Roadmap](adr/ADR-026-native-scion-token-budgets-and-estimated-finops.md#deferred-roadmap-bigquery-analytical-plane-adr-024).

@@ -1679,4 +1679,185 @@ def test_p2_bundle2_and_bundle3_cli_scanner_gitops_routing_and_skill(tmp_path: p
     assert preserved_sha == wip_sha
 
 
+@pytest.mark.regression("ISSUE-COMMENTARY")
+def test_post_issue_updates_defaults_summary_brief_and_day2_preservation(tmp_path: pathlib.Path) -> None:
+    """Confirms intake.post_issue_updates defaults by git_support_tier, renders in summary/brief, and survives Day-2 merges."""
+    # 1. native_github repo defaults post_issue_updates=True in scan prefill, draft, summary, and bootstrap brief.
+    gh_repo = _make_sample_brownfield_repo(tmp_path / "gh-payments")
+    gh_facts = scan_repository_facts(gh_repo, pack="generic", roster_preset="lean")
+    gh_q = next(q for q in gh_facts["grill_questions"] if q["id"] == "autonomy_and_intake")
+    assert gh_q["prefilled_from_scan"]["post_issue_updates"] is True
+
+    gh_draft = build_draft_profile(gh_facts, pack="generic", roster_preset="lean", schema_version="2")
+    assert gh_draft["git_support_tier"] == "native_github"
+    assert gh_draft["intake"]["post_issue_updates"] is True
+    gh_draft.update({
+        "confirmed_by": "Ana Silva",
+        "mission": "Deliver verified Pix webhook endpoints with low-noise GitHub Issue commentary.",
+        "non_goals": ["No direct production deploys without human PR approval."],
+        "commands": {"build": "", "lint": "ruff check .", "test": "pytest -q", "e2e": ""},
+        "missing_binaries": [],
+        "heavy_test_binaries": [],
+    })
+    gh_sum = build_blueprint_summary(gh_draft, repo_dir=gh_repo)
+    assert gh_sum["cost_and_limits"]["intake"]["post_issue_updates"] is True
+    gh_md = render_blueprint_markdown(gh_sum)
+    assert "GitHub Issue Updates (`intake.post_issue_updates`):** `true`" in gh_md
+    assert "<!-- scion-factory -->" in gh_md
+
+    emit_layer3_overlay(gh_repo, gh_draft, PINNED_IMG, PROFILE_SCHEMA)
+    brief_on = (gh_repo / ".factory" / "coordinator-bootstrap-brief.md").read_text(encoding="utf-8")
+    assert "read `intake.post_issue_updates` from `.factory/factory.yaml` before posting" in brief_on
+    assert "intake.post_issue_updates=true" in brief_on
+    assert "<!-- scion-factory -->" in brief_on
+    assert validate_factory_repo(gh_repo)["ok"] is True
+
+    # 2. Legacy factory.yaml omitting intake entirely or omitting post_issue_updates validates, summarizes, and re-emits cleanly (L7e).
+    cfg_path = gh_repo / ".factory" / "factory.yaml"
+    legacy_no_intake = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+    legacy_no_intake.pop("intake", None)
+    cfg_path.write_text(yaml.safe_dump(legacy_no_intake, sort_keys=False), encoding="utf-8")
+    assert validate_factory_repo(gh_repo)["ok"] is True
+    legacy_sum = build_blueprint_summary(legacy_no_intake, repo_dir=gh_repo)
+    assert legacy_sum["cost_and_limits"]["intake"]["post_issue_updates"] is True
+    assert "GitHub Issue Updates (`intake.post_issue_updates`):** `true`" in render_blueprint_markdown(legacy_sum)
+    emit_layer3_overlay(gh_repo, legacy_no_intake, PINNED_IMG, PROFILE_SCHEMA)
+    assert "intake.post_issue_updates=true" in (gh_repo / ".factory" / "coordinator-bootstrap-brief.md").read_text(encoding="utf-8")
+
+    # 3. Manual Day-2 opt-out in factory.yaml stays valid without stale imperative contradiction in brief (M2)
+    # and survives an unseeded default re-emit.
+    opt_out_cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+    opt_out_cfg["intake"] = {**(opt_out_cfg.get("intake") or {}), "post_issue_updates": False}
+    cfg_path.write_text(yaml.safe_dump(opt_out_cfg, sort_keys=False), encoding="utf-8")
+    assert validate_factory_repo(gh_repo)["ok"] is True
+    stale_brief = (gh_repo / ".factory" / "coordinator-bootstrap-brief.md").read_text(encoding="utf-8")
+    assert "read `intake.post_issue_updates` from `.factory/factory.yaml` before posting" in stale_brief
+    assert "skip silently if set to `false`" in stale_brief
+
+    unseeded_sum = build_blueprint_summary(gh_draft, repo_dir=gh_repo)
+    assert unseeded_sum["cost_and_limits"]["intake"]["post_issue_updates"] is False
+    assert any("intake.post_issue_updates" in n for n in unseeded_sum["preserved_day2_overrides"])
+    assert "GitHub Issue Updates (`intake.post_issue_updates`):** `false`" in render_blueprint_markdown(unseeded_sum)
+
+    emit_layer3_overlay(gh_repo, gh_draft, PINNED_IMG, PROFILE_SCHEMA)
+    after_unseeded = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+    assert after_unseeded["intake"]["post_issue_updates"] is False
+    brief_off = (gh_repo / ".factory" / "coordinator-bootstrap-brief.md").read_text(encoding="utf-8")
+    assert "intake.post_issue_updates=false" in brief_off
+    assert "opt-out active" in brief_off
+
+    # 4. Seeded Day-2 draft honors toggling false -> true intentionally without --replace-existing.
+    seeded_path = tmp_path / "seeded-day2.yaml"
+    r_seed = subprocess.run(
+        [sys.executable, str(ONBOARD_CLI), "scan", "--repo", str(gh_repo), "--emit-draft", str(seeded_path)],
+        capture_output=True, text=True, check=True,
+    )
+    assert json.loads(r_seed.stdout)["seeded_from_existing_config"] == ".factory/factory.yaml"
+    seeded_draft = yaml.safe_load(seeded_path.read_text(encoding="utf-8"))
+    assert seeded_draft["intake"]["post_issue_updates"] is False
+    seeded_draft["intake"]["post_issue_updates"] = True
+    emit_layer3_overlay(gh_repo, seeded_draft, PINNED_IMG, PROFILE_SCHEMA)
+    assert yaml.safe_load(cfg_path.read_text(encoding="utf-8"))["intake"]["post_issue_updates"] is True
+
+    # 5. best_effort (GitLab) repo resolves post_issue_updates=False without writing a sticky literal false,
+    # so migrating origin to GitHub flips to True while an explicit human opt-out survives round-trips (L2, R2-M1).
+    gl_repo = tmp_path / "gl-payments"
+    gl_repo.mkdir()
+    (gl_repo / ".git").mkdir()
+    (gl_repo / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    (gl_repo / ".git" / "config").write_text(
+        '[remote "origin"]\n\turl = https://gitlab.com/example-org/gl-payments.git\n',
+        encoding="utf-8",
+    )
+    (gl_repo / "pyproject.toml").write_text('[project]\nname = "gl-payments"\n', encoding="utf-8")
+    gl_facts = scan_repository_facts(gl_repo, pack="generic", roster_preset="lean")
+    gl_q = next(q for q in gl_facts["grill_questions"] if q["id"] == "autonomy_and_intake")
+    assert gl_q["prefilled_from_scan"]["post_issue_updates"] is False
+
+    gl_draft = build_draft_profile(gl_facts, pack="generic", roster_preset="lean", schema_version="2")
+    assert gl_draft["git_support_tier"] == "best_effort"
+    assert "post_issue_updates" not in gl_draft["intake"]
+    gl_draft.update({
+        "confirmed_by": "Ana Silva",
+        "mission": "Deliver verified GitLab payment endpoints in best-effort mode.",
+        "non_goals": ["No direct production deploys."],
+        "commands": {"build": "", "lint": "ruff check .", "test": "pytest -q", "e2e": ""},
+        "missing_binaries": [],
+        "heavy_test_binaries": [],
+    })
+    gl_sum = build_blueprint_summary(gl_draft, repo_dir=gl_repo)
+    assert gl_sum["cost_and_limits"]["intake"]["post_issue_updates"] is False
+    assert "best_effort" in render_blueprint_markdown(gl_sum)
+    emit_layer3_overlay(gl_repo, gl_draft, PINNED_IMG, PROFILE_SCHEMA)
+    # Re-emitting unseeded on GitLab must keep post_issue_updates omitted (never materialize a sticky tier-default false).
+    emit_layer3_overlay(gl_repo, gl_draft, PINNED_IMG, PROFILE_SCHEMA)
+    gl_emitted = yaml.safe_load((gl_repo / ".factory" / "factory.yaml").read_text(encoding="utf-8"))
+    assert "post_issue_updates" not in gl_emitted["intake"]
+    gl_brief = (gl_repo / ".factory" / "coordinator-bootstrap-brief.md").read_text(encoding="utf-8")
+    assert "intake.post_issue_updates=false" in gl_brief
+    assert "best_effort" in gl_brief
+
+    # T1: migrate origin from GitLab to GitHub and re-emit unseeded -> automatically enables post_issue_updates=True.
+    (gl_repo / ".git" / "config").write_text(
+        '[remote "origin"]\n\turl = https://github.com/example-org/gl-payments.git\n',
+        encoding="utf-8",
+    )
+    migrated_facts = scan_repository_facts(gl_repo, pack="generic", roster_preset="lean")
+    migrated_draft = build_draft_profile(migrated_facts, pack="generic", roster_preset="lean", schema_version="2")
+    migrated_draft.update({
+        "confirmed_by": "Ana Silva",
+        "mission": "Deliver verified GitHub payment endpoints after migration.",
+        "non_goals": ["No direct production deploys."],
+        "commands": {"build": "", "lint": "ruff check .", "test": "pytest -q", "e2e": ""},
+        "missing_binaries": [],
+        "heavy_test_binaries": [],
+    })
+    emit_layer3_overlay(gl_repo, migrated_draft, PINNED_IMG, PROFILE_SCHEMA)
+    migrated_cfg = yaml.safe_load((gl_repo / ".factory" / "factory.yaml").read_text(encoding="utf-8"))
+    assert migrated_cfg["git_support_tier"] == "native_github"
+    assert migrated_cfg["intake"]["post_issue_updates"] is True
+
+    # T2b (R2-M1): explicit human opt-out on GitHub survives a round-trip GitHub -> GitLab -> GitHub unseeded re-emit.
+    migrated_cfg["intake"]["post_issue_updates"] = False
+    (gl_repo / ".factory" / "factory.yaml").write_text(yaml.safe_dump(migrated_cfg, sort_keys=False), encoding="utf-8")
+    (gl_repo / ".git" / "config").write_text(
+        '[remote "origin"]\n\turl = https://gitlab.com/example-org/gl-payments.git\n',
+        encoding="utf-8",
+    )
+    rt_gl_draft = build_draft_profile(scan_repository_facts(gl_repo, pack="generic", roster_preset="lean"), pack="generic", roster_preset="lean", schema_version="2")
+    rt_gl_draft.update({
+        "confirmed_by": "Ana Silva",
+        "mission": "Deliver verified GitLab payment endpoints after temporary move.",
+        "non_goals": ["No direct production deploys."],
+        "commands": {"build": "", "lint": "ruff check .", "test": "pytest -q", "e2e": ""},
+        "missing_binaries": [],
+        "heavy_test_binaries": [],
+    })
+    emit_layer3_overlay(gl_repo, rt_gl_draft, PINNED_IMG, PROFILE_SCHEMA)
+    mid_cfg = yaml.safe_load((gl_repo / ".factory" / "factory.yaml").read_text(encoding="utf-8"))
+    assert mid_cfg["git_support_tier"] == "best_effort"
+    assert mid_cfg["intake"]["post_issue_updates"] is False
+
+    (gl_repo / ".git" / "config").write_text(
+        '[remote "origin"]\n\turl = https://github.com/example-org/gl-payments.git\n',
+        encoding="utf-8",
+    )
+    rt_gh_draft = build_draft_profile(scan_repository_facts(gl_repo, pack="generic", roster_preset="lean"), pack="generic", roster_preset="lean", schema_version="2")
+    rt_gh_draft.update({
+        "confirmed_by": "Ana Silva",
+        "mission": "Deliver verified GitHub payment endpoints with preserved opt-out.",
+        "non_goals": ["No direct production deploys."],
+        "commands": {"build": "", "lint": "ruff check .", "test": "pytest -q", "e2e": ""},
+        "missing_binaries": [],
+        "heavy_test_binaries": [],
+    })
+    rt_gh_sum = build_blueprint_summary(rt_gh_draft, repo_dir=gl_repo)
+    assert rt_gh_sum["cost_and_limits"]["intake"]["post_issue_updates"] is False
+    assert any("intake.post_issue_updates" in n for n in rt_gh_sum["preserved_day2_overrides"])
+    emit_layer3_overlay(gl_repo, rt_gh_draft, PINNED_IMG, PROFILE_SCHEMA)
+    final_cfg = yaml.safe_load((gl_repo / ".factory" / "factory.yaml").read_text(encoding="utf-8"))
+    assert final_cfg["git_support_tier"] == "native_github"
+    assert final_cfg["intake"]["post_issue_updates"] is False
+
+
 
