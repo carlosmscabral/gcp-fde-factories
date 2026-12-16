@@ -79,12 +79,12 @@ print(data["scion"]["binary_url"], data["scion"]["binary_sha256"])
   fi
   [[ -x "$bin_path" ]] || { echo "Scion binary not executable: $bin_path" >&2; exit 1; }
 
-  "$PYTHON_BIN" "${REPO_ROOT}/canaries/scion/check_cli_contract.py" --live-scion "$bin_path"
   "$bin_path" version >/dev/null
   local help_out
   help_out="$("$bin_path" server start --help 2>&1)"
   grep -q -- "--enable-web" <<<"$help_out" || { echo "scion server start missing --enable-web" >&2; exit 1; }
   grep -qE -- '(^|[[:space:]])--host([[:space:]]|,|$)' <<<"$help_out" || { echo "scion server start missing --host" >&2; exit 1; }
+  "$PYTHON_BIN" "${REPO_ROOT}/canaries/scion/check_cli_contract.py" --live-scion "$bin_path"
   echo "L1 LIVE SCION PASS: ${bin_path}"
 }
 

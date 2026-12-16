@@ -41,7 +41,7 @@ def render_access_request_markdown(plan: dict[str, Any]) -> str:
     lines = [
         f"# Enterprise GCP Access & Prerequisites Request (`{clean_slug}`)",
         "",
-        f"- **Pack:** `{ident['pack']}` | **Mode:** `{ident['mode']}` | **Deploy Target:** `{ident['deploy_target']}` | **Diversity:** `{ident['diversity_profile']}`",
+        f"- **Pack:** `{ident['pack']}` | **Mode:** `{ident['mode']}` | **Deploy Target:** `{ident['deploy_target']}` | **CI Gate:** `{ident.get('resolved_ci_gate', 'verdict-gate')}` | **Diversity:** `{ident['diversity_profile']}`",
         f"- **Topology:** `{ident['topology']}` | **Runtime:** `{ident['runtime']}` | **Region:** `{ident['region']}` | **Zone:** `{ident['zone']}` | **Prefix:** `{ident['name_prefix']}`",
         f"- **Target Projects:** hub `{projects['hub']}` | inference `{projects['inference']}` | sandbox `{projects['sandbox'] or '(disabled)'}`",
     ]
@@ -255,6 +255,12 @@ def render_access_request_markdown(plan: dict[str, Any]) -> str:
             f"- **Required Repository Variables:** {', '.join(f'`{v}`' for v in gh_ci['required_variables'])}",
             *(["- **Optional Monorepo Variables:** " + ", ".join(f"`{v}`" for v in gh_ci["optional_variables"])] if gh_ci.get("optional_variables") else []),
             f"- **Required Labels & Rulesets:** labels {', '.join(f'`{l}`' for l in gh_ci['labels'])}. Branch protection on main requires CODEOWNERS human review on {', '.join(f'`{p}`' for p in gh_ci['protected_paths'])}.",
+        ])
+    elif ident.get("resolved_ci_gate") in ("l1-only", "none"):
+        lines.extend([
+            "",
+            "## 4. GitHub & CI (Lightweight / No WIF)",
+            f"- **Resolved CI Gate (`{ident.get('resolved_ci_gate')}`):** Zero GitHub Actions WIF pool, zero Evaluator/Janitor CI variables, and zero `Workload Identity Pool Admin` Stage 01 roles are required.",
         ])
 
     return "\n".join(lines) + "\n"

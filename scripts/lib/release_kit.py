@@ -18,13 +18,19 @@ from typing import Any
 import yaml
 
 from scripts.lib.compat_checks import CORE_VERSION, resolve_pack_compat
-from scripts.lib.io_utils import load_yaml, sha256_file, sha256_tree
+from scripts.lib.io_utils import (
+    SKILL_COPY_IGNORE_PATTERNS,
+    derive_content_skill_version,
+    load_yaml,
+    sha256_file,
+)
 from scripts.lib.lock_verifier import scan_for_floating_uris
 
 # Explicit runtime-only allowlist copied into offline Release Kits (W2-M).
 # Enforced against AST transitive imports by test_release_kit_lib_allowlist_closure.
 RELEASE_KIT_LIB_ALLOWLIST: tuple[str, ...] = (
     "__init__.py",
+    "ci_gate.py",
     "dockerfile_linter.py",
     "gcp_org_policies.py",
     "iap_sa_auth.py",
@@ -131,6 +137,8 @@ def compose_specialist_template(
     core_delta_md_path: pathlib.Path | None,
     delta_md_path: pathlib.Path | None,
     agent_team_commit: str,
+    *,
+    skill_versions: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Composes a deterministic offline Scion v0.4 template by merging upstream base, core delta, and pack delta."""
     out_tpl_dir.mkdir(parents=True, exist_ok=True)
@@ -140,18 +148,30 @@ def compose_specialist_template(
     sa_slot = str(tpl_spec["sandbox_sa_slot"])
     role_skills = [str(s) for s in tpl_spec.get("role_skills", [])]
 
+    # Pin role skills to exact content-derived prerelease versions when skill_versions is supplied (H3).
+    skill_refs: list[dict[str, str]] = []
+    for skill_name in role_skills:
+        if skill_versions is not None:
+            if skill_name not in skill_versions:
+                raise ValueError(
+                    f"Template '{full_name}' references role_skill '{skill_name}' missing from pack.yaml project_skills."
+                )
+            skill_refs.append({"uri": f"skill://scion/global/{skill_name}@{skill_versions[skill_name]}"})
+        else:
+            skill_refs.append({"uri": f"skill://scion/global/{skill_name}"})
+
     description = f"{full_name} specialist (base: {base_role}, hub role: {hub_role}, SA slot: {sa_slot})"
     agent_yaml: dict[str, Any] = {
         "schema_version": "1",
         "description": description,
         "agent_instructions": "agents.md",
         "system_prompt": "system-prompt.md",
-        "skills": [{"uri": f"skill://scion/global/{skill_name}"} for skill_name in role_skills],
+        "skills": skill_refs,
     }
-    # Coordinators orchestrate multi-PR waves and idle/wake across days.
-    # Use "0s" so the template satisfies Scion schema ^[0-9]+(s|m|h)$, overrides Hub 2h default,
-    # and disables sciontool wall-clock kill while max_turns/max_model_calls cap real token spend.
-    if base_role == "coordinator":
+    # Orchestrators (hub_role == 'full': coordinator and eng-manager) supervise multi-PR waves across days.
+    # Setting explicit max_* on every full-role template overrides Hub worker defaults and exempts them
+    # from shared-Hub worker template stamping (ADR-019, M-F2-c).
+    if hub_role == "full":
         agent_yaml["max_duration"] = "0s"
         agent_yaml["max_turns"] = 400
         agent_yaml["max_model_calls"] = 800
@@ -344,6 +364,27 @@ def build_release_kit(repo_root: pathlib.Path, pack_dir: pathlib.Path, out_dir: 
     prefix = str(pack_cfg["pack"]["prefix"])
     agent_team_commit = str(pack_cfg["upstream"]["agent_team_commit"])
 
+    # Copy and hash pack skills first so specialist templates can pin exact content-derived prerelease URIs (H3, LOW-F3-d).
+    skill_ignore = shutil.ignore_patterns(*SKILL_COPY_IGNORE_PATTERNS)
+    skills_meta: list[dict[str, Any]] = []
+    skill_versions: dict[str, str] = {}
+    for item in pack_cfg.get("project_skills", []):
+        src = repo_root / item["local_dir"]
+        dst = out_dir / "skills" / item["name"]
+        shutil.copytree(src, dst, ignore=skill_ignore)
+        base_ver = str(item["version"])
+        derived_ver, tree_hash = derive_content_skill_version(base_ver, dst)
+        skill_versions[str(item["name"])] = derived_ver
+        skills_meta.append({
+            "name": item["name"],
+            "base_version": base_ver,
+            "version": derived_ver,
+            "scope": item["scope"],
+            "attach_to_project": bool(item.get("attach_to_project", True)),
+            "sha256": sha256_file(dst / "SKILL.md"),
+            "tree_sha256": tree_hash,
+        })
+
     templates_meta: list[dict[str, Any]] = []
     for tpl in pack_cfg["specialist_templates"]:
         tpl_name = str(tpl["name"])
@@ -360,26 +401,25 @@ def build_release_kit(repo_root: pathlib.Path, pack_dir: pathlib.Path, out_dir: 
             core_delta_md,
             delta_md,
             agent_team_commit,
+            skill_versions=skill_versions,
         )
         templates_meta.append(meta)
-
-    skills_meta: list[dict[str, Any]] = []
-    for item in pack_cfg.get("project_skills", []):
-        src = repo_root / item["local_dir"]
-        dst = out_dir / "skills" / item["name"]
-        shutil.copytree(src, dst)
-        skills_meta.append({
-            "name": item["name"],
-            "version": item["version"],
-            "scope": item["scope"],
-            "attach_to_project": bool(item.get("attach_to_project", True)),
-            "sha256": sha256_file(dst / "SKILL.md"),
-            "tree_sha256": sha256_tree(dst),
-        })
 
     harness_configs_meta = _emit_harness_configs(repo_root, out_dir, pack_cfg, compat_cfg)
     toolchain_manifest_rel = _copy_build_and_deploy_assets(repo_root, pack_dir, out_dir, pack_cfg, compat_cfg)
     remaining_uris = scan_for_floating_uris(out_dir / "templates")
+
+    catalog_skill_names: set[str] = {str(s["name"]) for s in skills_meta if s.get("name")}
+    packs_root = repo_root / "packs"
+    if packs_root.is_dir():
+        for p_yaml in sorted(packs_root.glob("*/pack.yaml")):
+            try:
+                p_doc = load_yaml(p_yaml)
+            except (OSError, ValueError):
+                continue
+            for item in p_doc.get("project_skills") or []:
+                if isinstance(item, dict) and item.get("name"):
+                    catalog_skill_names.add(str(item["name"]))
 
     manifest: dict[str, Any] = {
         "schema_version": "1",
@@ -396,6 +436,7 @@ def build_release_kit(repo_root: pathlib.Path, pack_dir: pathlib.Path, out_dir: 
         "toolchain_manifest": toolchain_manifest_rel,
         "templates": templates_meta,
         "skills": skills_meta,
+        "catalog_skill_names": sorted(catalog_skill_names),
         "external_uris_remaining": len(remaining_uris),
     }
     (out_dir / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")

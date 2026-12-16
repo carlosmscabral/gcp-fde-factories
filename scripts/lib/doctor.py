@@ -19,6 +19,7 @@ from typing import Any
 
 import yaml
 
+from scripts.lib.ci_gate import resolve_effective_ci_gate
 from scripts.lib.doctor_gcp import HttpGetFn, HttpPostFn, RunFn, check_post_hub_readiness, check_pre_hub_readiness, lz_bool, lz_val, make_check
 from scripts.lib.doctor_probes import is_remote_hub_local_docker_only_fail
 from scripts.lib.iap_sa_auth import (
@@ -215,6 +216,102 @@ def check_hub_token_budgets_readiness(
             proxy.stop()
 
 
+def check_shared_hub_project_limit_clamps(
+    scion_bin: str,
+    hub_url: str,
+    *,
+    profile: dict[str, Any] | None = None,
+    target_repo: pathlib.Path | None = None,
+    run_fn: RunFn,
+    cli_hub_url: str = "",
+) -> list[dict[str, Any]]:
+    """Verifies Hub projects carry no stale defaultMax* settings that clamp orchestrator templates (ADR-019, M-F2-e, R2-L4)."""
+    if not hub_url or not scion_bin or not isinstance(profile, dict):
+        return []
+    proj_target = ""
+    mono_cfg = profile.get("monorepo") if isinstance(profile.get("monorepo"), dict) else {}
+    is_monorepo = bool(mono_cfg.get("enabled"))
+    if not is_monorepo and target_repo is not None and target_repo.is_dir():
+        settings_file = target_repo / ".scion" / "settings.yaml"
+        if settings_file.is_file() and not settings_file.is_symlink():
+            try:
+                loaded = load_yaml(settings_file)
+                hub_sec = loaded.get("hub") if isinstance(loaded.get("hub"), dict) else {}
+                proj_target = str(hub_sec.get("project_id") or "").strip()
+            except (OSError, ValueError):
+                proj_target = ""
+    if not proj_target:
+        proj_target = str(profile.get("slug") or "").strip()
+    if not proj_target:
+        return []
+
+    eff_hub = cli_hub_url or hub_url
+    rc, out, err = run_fn([scion_bin, "project", "settings", "get", "--project", proj_target, "--format", "json", "--hub", eff_hub])
+    if rc != 0:
+        return [
+            make_check(
+                "post_hub_shared_hub_project_limit_clamps",
+                "warn",
+                f"Could not inspect project settings on '{proj_target}' (rc={rc}): {redact_auth_secrets((err or out).strip())[:140]}",
+            )
+        ]
+    try:
+        parsed = json.loads(out) if out.strip() else {}
+    except json.JSONDecodeError:
+        return [
+            make_check(
+                "post_hub_shared_hub_project_limit_clamps",
+                "warn",
+                f"scion project settings get returned non-JSON output for '{proj_target}'.",
+            )
+        ]
+    if not isinstance(parsed, dict):
+        parsed = {}
+    if isinstance(parsed.get("settings"), dict):
+        parsed = parsed["settings"]
+    clamps: list[str] = []
+    unlimited_overrides: list[str] = []
+    for camel, snake in (
+        ("defaultMaxDuration", "default_max_duration"),
+        ("defaultMaxTurns", "default_max_turns"),
+        ("defaultMaxModelCalls", "default_max_model_calls"),
+    ):
+        val = parsed.get(camel) if parsed.get(camel) not in (None, "") else parsed.get(snake)
+        if val in (None, ""):
+            continue
+        if val in (0, "0", "0s"):
+            unlimited_overrides.append(f"{snake}={val}")
+        else:
+            clamps.append(f"{snake}={val}")
+    if clamps:
+        return [
+            make_check(
+                "post_hub_shared_hub_project_limit_clamps",
+                "fail",
+                f"Project '{proj_target}' has project-level defaultMax* clamp(s) ({', '.join(clamps)}) "
+                "which override coordinator and eng-manager template limits in Scion v0.4.0 (ADR-019). "
+                "Re-run Stage 03 apply or run `scion project settings unset`, then migrate pre-existing agents with `scion reincarnate`.",
+            )
+        ]
+    if unlimited_overrides:
+        return [
+            make_check(
+                "post_hub_shared_hub_project_limit_clamps",
+                "warn",
+                f"Project '{proj_target}' sets project-level Unlimited override(s) ({', '.join(unlimited_overrides)}) "
+                "which override per-template worker caps in Scion v0.4.0 (R3-L1). "
+                "Run `scion project settings unset` so worker limits are enforced by project templates.",
+            )
+        ]
+    return [
+        make_check(
+            "post_hub_shared_hub_project_limit_clamps",
+            "pass",
+            f"Project '{proj_target}' has no project-level defaultMax* overrides. Worker limits live on project templates.",
+        )
+    ]
+
+
 def _profile_has_dockerfile(profile: dict[str, Any]) -> bool:
     """Checks whether a factory profile builds custom container images in CI."""
     tc = profile.get("toolchain") if isinstance(profile.get("toolchain"), dict) else {}
@@ -304,11 +401,13 @@ def compute_shared_hub_delta(
         inference_project_id=inf_p,
         sandbox_project_id=sbx_p,
         github_repo=github_repo,
+        target_repo=target_repo,
         enable_github_wif=enable_github_wif,
         strict_project_ids=False,
     )
     req = plan["stage01_toggles"]
     ident = plan["identity"]
+    ci_gate_delta = resolve_effective_ci_gate(target_repo, new_profile)
 
     has_sandbox = bool(sbx_p)
     has_adk = bool(lz_val(landing_zone, "adk_runtime_sa_email"))
@@ -367,6 +466,16 @@ def compute_shared_hub_delta(
         elif repo_slug:
             tfvars_lines.append(f'# Ensure "{repo_slug}" is appended to github_repositories in Stage 01 tfvars')
             checks.append(make_check("delta_github_wif_repo", "warn", f"Verify '{repo_slug}' is included in Stage 01 var.github_repositories on the shared Hub WIF pool."))
+    if ci_gate_delta.get("inv07_manual_wiring_required"):
+        src_gate = str(ci_gate_delta.get("manual_verdict_gate_source") or "")
+        checks.append(
+            make_check(
+                "delta_inv07_manual_wiring",
+                "warn",
+                f"INV-07 Verdict Gate is inactive on this brownfield '{ident['pack']}' repository. "
+                f"Copy '{src_gate}' into .github/workflows/ or set git_flow.ci_gate=verdict-gate.",
+            )
+        )
 
     if req["enable_delta_watcher"] and not has_dw:
         missing_caps.append("delta_watcher")
@@ -657,6 +766,7 @@ def run_doctor(
                         existing_inference_predict_role_id=existing_inference_predict_role_id,
                         enable_delta_watcher=enable_delta_watcher,
                         github_repo=github_repo,
+                        target_repo=target_repo,
                         enable_github_wif=enable_github_wif,
                         enable_iap_proxy=enable_iap_proxy,
                         strict_project_ids=False,
@@ -689,7 +799,18 @@ def run_doctor(
                     # D-1 / D-2 / H3: derive IAP enablement from Stage 02 iap_proxy_service_uri (never Stage 01 iap_proxy_sa_email).
                     eff_jan = True if lz_bool(landing_zone, "scheduled_janitor_enabled") else None
                     eff_iap = enable_iap_proxy if enable_iap_proxy is not None else bool(s02_iap_uri)
-                    plan = generate_prereqs_plan(repo_root, profile, runtime=eff_rt, hub_project_id=lz_val(landing_zone, "hub_project_id"), inference_project_id=lz_val(landing_zone, "inference_project_id"), sandbox_project_id=lz_val(landing_zone, "sandbox_project_id"), enable_scheduled_janitor=eff_jan, enable_github_wif=enable_github_wif, enable_iap_proxy=eff_iap, github_repo=github_repo, strict_project_ids=False)
+                    plan = generate_prereqs_plan(repo_root, profile, runtime=eff_rt, hub_project_id=lz_val(landing_zone, "hub_project_id"), inference_project_id=lz_val(landing_zone, "inference_project_id"), sandbox_project_id=lz_val(landing_zone, "sandbox_project_id"), enable_scheduled_janitor=eff_jan, enable_github_wif=enable_github_wif, enable_iap_proxy=eff_iap, github_repo=github_repo, target_repo=target_repo, strict_project_ids=False)
+                    ci_gate_post = resolve_effective_ci_gate(target_repo, profile)
+                    if ci_gate_post.get("inv07_manual_wiring_required"):
+                        src_gate = str(ci_gate_post.get("manual_verdict_gate_source") or "")
+                        checks.append(
+                            make_check(
+                                "post_hub_inv07_manual_wiring",
+                                "warn",
+                                f"INV-07 Verdict Gate is inactive on this brownfield '{profile.get('pack', '')}' repository. "
+                                f"Copy '{src_gate}' into .github/workflows/ or set git_flow.ci_gate=verdict-gate.",
+                            )
+                        )
                     http_kw: dict[str, Any] = {}
                     if http_get_fn is not None:
                         http_kw["http_get_fn"] = http_get_fn
@@ -718,6 +839,16 @@ def run_doctor(
                                 hub_admin_sa=eff_hub_admin_sa,
                                 gcloud_config=gcloud_config,
                                 sign_fn=sign_fn,
+                                cli_hub_url=cli_hub_url,
+                            )
+                        )
+                        checks.extend(
+                            check_shared_hub_project_limit_clamps(
+                                resolved_scion,
+                                eff_hub_url,
+                                profile=profile,
+                                target_repo=target_repo,
+                                run_fn=run_fn,
                                 cli_hub_url=cli_hub_url,
                             )
                         )

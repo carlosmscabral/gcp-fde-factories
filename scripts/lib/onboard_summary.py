@@ -12,6 +12,7 @@ import re
 import unicodedata
 from typing import Any
 
+from scripts.lib.ci_gate import resolve_effective_ci_gate
 from scripts.lib.io_utils import load_yaml
 from scripts.lib.model_routing import build_default_harnesses_and_routing
 from scripts.lib.onboard_factory_v2 import (
@@ -24,7 +25,6 @@ from scripts.lib.onboard_factory_v2 import (
     merge_factory_v2_config,
     resolve_conventions_skill_dir,
     resolve_factory_dir_rel,
-    should_emit_verdict_gate_workflow,
 )
 from scripts.lib.onboard_parsers import detect_binaries_and_commands
 from scripts.lib.onboard_roles import PACK_PREFIXES, normalize_overlay_role
@@ -439,16 +439,61 @@ def build_blueprint_summary(
     for key, fname in (("requirements", "requirements.md"), ("decisions", "decisions.md"), ("glossary", "glossary.md")):
         if effective.get(key):
             planned_outputs.append(f"{factory_dir_rel}/knowledge/{fname}")
-    if should_emit_verdict_gate_workflow(repo_dir, effective):
-        planned_outputs.append(f".github/workflows/{pack}-verdict-gate.yml")
+    existing_listed_wfs: set[str] = set()
+    if repo_dir is not None and repo_dir.is_dir():
+        ex_cfg_path = repo_dir / f"{factory_dir_rel}/factory.yaml"
+        if ex_cfg_path.is_file() and not ex_cfg_path.is_symlink():
+            try:
+                ex_loaded = load_yaml(ex_cfg_path)
+            except (OSError, ValueError):
+                ex_loaded = {}
+            if isinstance(ex_loaded.get("git_flow"), dict):
+                existing_listed_wfs.update(
+                    str(w).strip() for w in (ex_loaded["git_flow"].get("workflows") or []) if str(w).strip()
+                )
+    ci_gate_plan = resolve_effective_ci_gate(
+        repo_dir.resolve() if (repo_dir and repo_dir.is_dir()) else None,
+        effective,
+        known_listed_workflows=existing_listed_wfs,
+    )
+    if ci_gate_plan["emit_workflow"] and ci_gate_plan["target_workflow"]:
+        planned_outputs.append(str(ci_gate_plan["target_workflow"]))
+    # Surface an explicit sign-off prompt when generic auto downgrades to l1-only despite a cloud deploy target (LOW-F1-f).
+    if ci_gate_plan["downgraded_with_deploy_target"]:
+        validation_warnings.append(
+            f"CI gate downgraded to 'l1-only' while deploy_target='{effective.get('deploy_target')}' because "
+            "'test-engineer' is disabled. Confirm fast L1-only CI (no live cloud verdict) or enable "
+            "'test-engineer' / set git_flow.ci_gate: verdict-gate."
+        )
+    if ci_gate_plan.get("inv07_manual_wiring_required"):
+        src_gate = str(ci_gate_plan.get("manual_verdict_gate_source") or "")
+        validation_warnings.append(
+            f"INV-07 Verdict Gate is inactive on this brownfield '{pack}' repository because existing "
+            f"unmanaged workflows were preserved (INV-12). Copy '{src_gate}' into .github/workflows/ or set "
+            "git_flow.ci_gate: verdict-gate."
+        )
+    for mod_wf in ci_gate_plan.get("modified_legacy_workflows") or []:
+        validation_warnings.append(
+            f"Human-modified legacy factory workflow '{mod_wf}' was preserved untouched (INV-12). "
+            "Migrate manually to the hardened onboarding bootstrap guard or git rm it before re-emitting."
+        )
+    l1_toolchain_caveat = ""
+    if ci_gate_plan["resolved_gate"] == "l1-only" and (has_custom_df or effective.get("missing_binaries")):
+        miss_str = ", ".join(str(b) for b in (effective.get("missing_binaries") or [])) or "custom Dockerfile tools"
+        l1_toolchain_caveat = (
+            f"generic-l1-ci.yml runs on stock ubuntu-latest without Layer-3 Dockerfile tools ({miss_str}). "
+            "Add stack setup-* actions or a container block if GitHub Actions lint/test needs those binaries."
+        )
 
     existing_hub = _safe_bool(effective.get("existing_hub"), default=False)
-    # Reflect Stage 03 per-project limit and token budget enforcement vs Hub-inherited auto_suspend_idle (L7, ADR-026).
+    # Reflect Stage 03 template-enforced worker limits vs Hub-inherited globals and orchestrator exemptions (ADR-019, ADR-026).
     shared_hub_warning = (
         "existing_hub=true preserves Hub-global settings so sibling factories stay intact. "
-        "Stage 03 enforces default_max_duration, default_max_turns, default_max_model_calls, and project-scoped "
-        "limits.token_budgets on this project only (fail-closed; requires SCION_HUB_TOKEN with quota:read/create/update "
-        "or --allow-missing-project-limits override). auto_suspend_idle and lifecycle.* experiments stay inherited from Phase A platform-init."
+        "Stage 03 stamps default_max_duration, default_max_turns, and default_max_model_calls onto project-scoped "
+        "worker templates (keeping orchestrator templates with hub_role='full' such as coordinator and eng-manager "
+        "exempt at 0s/400/800) and unsets project defaultMax* clamps. Project-scoped limits.token_budgets still "
+        "reconcile fail-closed (requires SCION_HUB_TOKEN with quota:read/create/update or --allow-missing-project-limits). "
+        "auto_suspend_idle and lifecycle.* experiments stay inherited from Phase A platform-init."
         if existing_hub
         else None
     )
@@ -545,6 +590,8 @@ def build_blueprint_summary(
         },
         "verification_and_toolchain": {
             "commands": effective.get("commands") or {},
+            "ci_gate": ci_gate_plan,
+            "l1_toolchain_caveat": l1_toolchain_caveat,
             "evaluation_pyramid": effective.get("evaluation_pyramid") or {},
             "toolchain": tc,
             "planned_dockerfile": planned_core_df,
@@ -797,10 +844,27 @@ def render_blueprint_markdown(summary: dict[str, Any]) -> str:
     )
     teardown_suffix = f" | teardown {_md_code(cmds['teardown'])}" if str(cmds.get("teardown") or "").strip() else ""
     not_verifiable = [str(item) for item in (vt.get("not_verifiable_in_sandbox") or []) if str(item).strip()]
+    ci_gate = vt.get("ci_gate") if isinstance(vt.get("ci_gate"), dict) else {}
+    ci_gate_lines: list[str] = []
+    if ci_gate:
+        req_g = _md_code(ci_gate.get("requested") or "auto")
+        res_g = _md_code(ci_gate.get("resolved_gate") or "none")
+        ci_gate_lines.append(
+            f"- **CI Gate (`git_flow.ci_gate`):** requested {req_g} -> resolved {res_g} ({_md_cell(ci_gate.get('reason') or '')})"
+        )
+        superseded_wfs = list(ci_gate.get("superseded_managed_workflows") or [])
+        if superseded_wfs:
+            rm_cmds = ", ".join(_md_code(item["command"]) for item in superseded_wfs if isinstance(item, dict) and item.get("command"))
+            if rm_cmds:
+                ci_gate_lines.append(f"- **Superseded Managed Workflows (remove manually):** {rm_cmds}")
+    l1_caveat = str(vt.get("l1_toolchain_caveat") or "").strip()
+    if l1_caveat:
+        ci_gate_lines.append(f"- **L1 CI Toolchain Note:** {_md_cell(l1_caveat)}")
     lines.extend([
         "",
         "## 6. Commands, Toolchain, Backlog, and Planned Outputs",
         f"- **Commands:** lint {_md_code(cmds.get('lint', ''))} | test {_md_code(cmds.get('test', ''))} | build {_md_code(cmds.get('build') or 'none')} | e2e {_md_code(cmds.get('e2e') or 'none')}{teardown_suffix}",
+        *ci_gate_lines,
         *(
             [f"- **Not Verifiable in Sandbox:** {', '.join(_md_cell(item) for item in not_verifiable)}"]
             if not_verifiable

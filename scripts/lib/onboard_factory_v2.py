@@ -13,6 +13,7 @@ from typing import Any
 
 import yaml
 
+from scripts.lib.ci_gate import resolve_effective_ci_gate
 from scripts.lib.io_utils import assert_no_symlink_escape
 from scripts.lib.model_routing import build_default_harnesses_and_routing, upgrade_legacy_reviewer_specs
 from scripts.lib.onboard_roles import PACK_PREFIXES
@@ -54,13 +55,14 @@ GENERATED_DOCKERFILE_HEADER = "# Conditional Layer 3 derived customer image"
 
 
 def ensure_scion_gitignore_bytes(existing: bytes | None) -> bytes | None:
-    """Appends Scion local runtime metadata paths to .gitignore idempotently while preserving CRLF/LF (HC-05 F5, P2-L5)."""
-    required_entries = (".scion/agents/", ".scion/harness-configs/")
+    """Appends Scion local runtime metadata paths to .gitignore idempotently while preserving CRLF/LF (HC-05 F5, P2-L5, R2-M1)."""
+    required_entries = (".scion/agents/", ".scion/harness-configs/", ".scion/managed-skills.json")
     if existing is None:
         return (
             "# Scion project-local agent runtime metadata\n"
             ".scion/agents/\n"
             ".scion/harness-configs/\n"
+            ".scion/managed-skills.json\n"
         ).encode("utf-8")
     text = existing.decode("utf-8", errors="replace")
     present = {ln.strip().rstrip("/") for ln in text.splitlines()}
@@ -233,21 +235,13 @@ def _merge_token_budgets_preserving_day2(
 def should_emit_verdict_gate_workflow(repo: pathlib.Path | None, cfg: dict[str, Any]) -> bool:
     """Returns True when emit should add the pack verdict-gate GitHub Actions workflow (P1-6, H2).
 
-    Targets native_github repositories with no existing .github/workflows/*.y*ml files so greenfield
-    repos (where scan sets ci_platform='none') receive the gate without breaking brownfield human PRs (INV-12).
+    Delegates to the single-source ci_gate resolver so greenfield, brownfield, and managed
+    Day-2 re-emit rules stay identical across emit, summary, prereqs, and doctor.
     """
     if repo is None or not repo.is_dir():
         return False
-    if str(cfg.get("git_support_tier") or "native_github") != "native_github":
-        return False
-    gf_cfg = cfg.get("git_flow") if isinstance(cfg.get("git_flow"), dict) else {}
-    ci_plat = str(gf_cfg.get("ci_platform") or "none").strip().lower()
-    if ci_plat not in ("", "none", "github-actions"):
-        return False
-    wf_dir = repo / ".github" / "workflows"
-    if wf_dir.is_dir() and any(wf_dir.glob("*.y*ml")):
-        return False
-    return True
+    plan = resolve_effective_ci_gate(repo, cfg)
+    return bool(plan["emit_workflow"] and plan["resolved_gate"] == "verdict-gate")
 
 
 def merge_factory_v2_config(
@@ -569,6 +563,15 @@ def merge_factory_v2_config(
             unified["commands"] = merged_cmds
         existing_gf = existing.get("git_flow") if isinstance(existing.get("git_flow"), dict) else {}
         profile_gf = unified.get("git_flow") if isinstance(unified.get("git_flow"), dict) else {}
+        if existing_gf:
+            existing_ci_gate = str(existing_gf.get("ci_gate") or "").strip().lower()
+            profile_ci_gate = str(profile_gf.get("ci_gate") or "").strip().lower()
+            if existing_ci_gate and existing_ci_gate != "auto" and (not profile_ci_gate or profile_ci_gate == "auto"):
+                profile_gf = {**profile_gf, "ci_gate": existing_ci_gate}
+                unified["git_flow"] = profile_gf
+                preserved_notes.append(
+                    f"git_flow.ci_gate: kept Day-2 '{existing_ci_gate}' over draft default '{profile_ci_gate or 'auto'}'"
+                )
         if existing_gf and existing_gf.get("workflows"):
             merged_wfs = list(profile_gf.get("workflows") or [])
             for wf in existing_gf.get("workflows") or []:

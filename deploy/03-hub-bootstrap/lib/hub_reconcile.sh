@@ -194,8 +194,17 @@ warn_adk_ge_license_preflight() {
 
 print_github_ci_variables() {
   # Prints copy-ready GitHub Actions variable commands matching the pack's Verdict Gate workflow (HC-10 F5, L5).
-  local pack_name="$1"
+  # Skips printing WIF/Sandbox variables when git_flow.ci_gate resolved to l1-only or none and no verdict-gate file exists.
+  # Keeps WIF/Sandbox variables and emits an explicit INV-07 wiring warning for brownfield gecx/adk (R2-M2).
+  local pack_name="$1" resolved_ci_gate="${2:-verdict-gate}"
   [[ -n "$LANDING_ZONE_JSON" && -f "$LANDING_ZONE_JSON" ]] || return 0
+  if [[ "$resolved_ci_gate" == "l1-only" || "$resolved_ci_gate" == "none" ]]; then
+    if [[ -z "${TARGET_REPO:-}" || ! -f "${TARGET_REPO}/.github/workflows/${pack_name}-verdict-gate.yml" ]]; then
+      echo "=== NEXT STEP: GitHub Actions CI (${pack_name}, ci_gate=${resolved_ci_gate}) ==="
+      echo "  No GitHub Actions WIF or Sandbox repository variables required for ci_gate=${resolved_ci_gate}."
+      return 0
+    fi
+  fi
   local LZ_GITHUB_WIF_PROVIDER_NAME="" LZ_SANDBOX_PROJECT_ID="" LZ_SANDBOX_PROJECT_NUMBER="" LZ_SANDBOX_EVALUATOR_SA_EMAIL="" LZ_SANDBOX_JANITOR_SA_EMAIL="" KIT_PACK_RUNTIME_IMAGE="" var_prefix=""
   eval "$(load_lz_env "$LANDING_ZONE_JSON" "LZ_GITHUB_WIF_PROVIDER_NAME,LZ_SANDBOX_PROJECT_ID,LZ_SANDBOX_PROJECT_NUMBER,LZ_SANDBOX_EVALUATOR_SA_EMAIL,LZ_SANDBOX_JANITOR_SA_EMAIL")"
   eval "$(load_manifest_env "$KIT_DIR/manifest.json" "KIT_PACK_RUNTIME_IMAGE")"
@@ -206,6 +215,10 @@ print_github_ci_variables() {
     *) return 0 ;;
   esac
   echo "=== NEXT STEP: GitHub Actions Verdict Gate Repository Variables (${pack_name}) ==="
+  if [[ "$resolved_ci_gate" == "verdict-gate-manual" ]]; then
+    echo "WARNING: INV-07 Verdict Gate is NOT active yet on this brownfield '${pack_name}' repository." >&2
+    echo "  Copy packs/${pack_name}/repo-scaffold/.github/workflows/${pack_name}-verdict-gate.yml into .github/workflows/ or set git_flow.ci_gate: verdict-gate and re-run emit." >&2
+  fi
   if [[ -n "$LZ_SANDBOX_PROJECT_ID" ]]; then echo "  gh variable set ${var_prefix}_SANDBOX_PROJECT_ID --body \"${LZ_SANDBOX_PROJECT_ID}\""; fi
   if [[ -n "$LZ_SANDBOX_PROJECT_NUMBER" ]]; then echo "  gh variable set ${var_prefix}_SANDBOX_PROJECT_NUMBER --body \"${LZ_SANDBOX_PROJECT_NUMBER}\""; fi
   if [[ -n "$LZ_SANDBOX_EVALUATOR_SA_EMAIL" ]]; then echo "  gh variable set ${var_prefix}_EVALUATOR_SA_EMAIL --body \"${LZ_SANDBOX_EVALUATOR_SA_EMAIL}\""; fi
@@ -441,7 +454,16 @@ ensure_coordinator_started() {
             or ($pslug != "" and (.projectSlug // .project_slug // .project // "") == $pslug)
           ))
         | (.phase // .status // .state // "")) // empty' <<< "$list_json" | head -n 1 | tr '[:upper:]' '[:lower:]' || true)"
-    if [[ "$existing_status" == "stopped" || "$existing_status" == "suspended" ]]; then
+    if [[ "${PROJECT_LIMIT_CLAMPS_CLEARED:-false}" == "true" ]]; then
+      local reinc_proj_flag=""
+      if [[ -n "${SCION_HUB_PROJECT_ID:-${PROJECT_SLUG:-}}" ]]; then
+        reinc_proj_flag=" --project ${SCION_HUB_PROJECT_ID:-$PROJECT_SLUG}"
+      fi
+      echo "EXISTING COORDINATOR (${existing_status:-active}): ${coord_name} — legacy project defaultMax* clamps were cleared. Resuming preserves the old creation-time InlineConfig clamp (ADR-019, R3-M1)."
+      echo "  Preview re-resolved config: scion reincarnate ${coord_name} --dry-run${reinc_proj_flag} --hub \"${CANONICAL_HUB_URL:-$HUB_URL}\""
+      echo "  Migrate Coordinator:        scion reincarnate ${coord_name}${reinc_proj_flag} --hub \"${CANONICAL_HUB_URL:-$HUB_URL}\""
+      echo "  Also reincarnate any pre-existing eng-manager or worker agents created under the old clamp."
+    elif [[ "$existing_status" == "stopped" || "$existing_status" == "suspended" ]]; then
       echo "EXISTING COORDINATOR (${existing_status}): ${coord_name} -> revive via 'scion resume ${coord_name} --hub \"${CANONICAL_HUB_URL:-$HUB_URL}\"' (Scion v0.4 returns 409 on start)."
     else
       echo "SKIP coordinator start: ${coord_name} already exists on Hub."

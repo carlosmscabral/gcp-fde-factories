@@ -138,15 +138,30 @@ def check_overlay_skill(
     return warnings
 
 
-def inject_template_overlay_skills(
+def _ensure_scripts_lib_on_path() -> None:
+    """Adds the catalog repo, Release Kit, or container scripts/lib parent to sys.path lazily."""
+    for base in (SCRIPT_DIR.parent, REPO_ROOT, pathlib.Path("/opt/gcp-fde")):
+        if (base / "scripts" / "lib").is_dir() and str(base) not in sys.path:
+            sys.path.insert(0, str(base))
+            return
+
+
+def render_project_template_dir(
     src_tpl_dir: pathlib.Path,
     dst_tpl_dir: pathlib.Path,
-    extra_skill_uris: list[str],
-) -> None:
-    """Stages a copy of a Release Kit template with project-scoped overlay skill URIs appended.
+    *,
+    extra_skill_uris: list[str] | tuple[str, ...] = (),
+    stamp_worker_limits: bool = False,
+    max_duration: str = "",
+    max_turns: int | None = None,
+    max_model_calls: int | None = None,
+    exempt_worker_limits: bool = False,
+) -> dict[str, Any]:
+    """Unified renderer staging one project-scoped Scion template for apply, overlay-sync, and rollback (H2).
 
-    Leaves the source Release Kit directory untouched so repeated runs and sibling projects
-    never leak role-scoped overlay skills across Hub projects.
+    Appends deduped role-scoped overlay skill URIs and, when stamp_worker_limits=True on a
+    non-exempt template, fills only unset max_duration, max_turns, and max_model_calls fields
+    so hub_role='full' orchestrators (coordinator and eng-manager) stay exempt (ADR-019).
     """
     if dst_tpl_dir.exists():
         shutil.rmtree(dst_tpl_dir)
@@ -155,6 +170,7 @@ def inject_template_overlay_skills(
     data = yaml.safe_load(agent_yaml_path.read_text(encoding="utf-8"))
     if not isinstance(data, dict):
         raise ValueError(f"Expected YAML mapping in {agent_yaml_path}")
+
     existing_skills = list(data.get("skills") or [])
     seen_uris = {
         str(item.get("uri") if isinstance(item, dict) else item)
@@ -166,7 +182,340 @@ def inject_template_overlay_skills(
             existing_skills.append({"uri": clean_uri})
             seen_uris.add(clean_uri)
     data["skills"] = existing_skills
+
+    # Stamp worker limits only on missing/empty keys so orchestrator templates stay exempt (M-F2-c).
+    if stamp_worker_limits and not exempt_worker_limits:
+        if max_duration and data.get("max_duration") in (None, ""):
+            data["max_duration"] = str(max_duration)
+        if max_turns is not None and data.get("max_turns") in (None, ""):
+            data["max_turns"] = int(max_turns)
+        if max_model_calls is not None and data.get("max_model_calls") in (None, ""):
+            data["max_model_calls"] = int(max_model_calls)
+
     agent_yaml_path.write_text(yaml.safe_dump(data, sort_keys=False, width=120), encoding="utf-8")
+    return {
+        "max_duration": data.get("max_duration"),
+        "max_turns": data.get("max_turns"),
+        "max_model_calls": data.get("max_model_calls"),
+        "exempt": bool(exempt_worker_limits),
+    }
+
+
+def inject_template_overlay_skills(
+    src_tpl_dir: pathlib.Path,
+    dst_tpl_dir: pathlib.Path,
+    extra_skill_uris: list[str],
+) -> None:
+    """Backward-compatible wrapper delegating template staging to render_project_template_dir."""
+    render_project_template_dir(
+        src_tpl_dir,
+        dst_tpl_dir,
+        extra_skill_uris=extra_skill_uris,
+        stamp_worker_limits=False,
+    )
+
+
+def describe_template_effective_limits(
+    tpl_dir: pathlib.Path,
+    *,
+    existing_hub: bool,
+    max_duration: str,
+    max_turns: int,
+    max_model_calls: int,
+    exempt_worker_limits: bool = False,
+) -> str:
+    """Formats the effective max_* limits label printed by Stage 03 `plan` for one template (M-F2-e)."""
+    agent_yaml_path = tpl_dir / "scion-agent.yaml"
+    data = yaml.safe_load(agent_yaml_path.read_text(encoding="utf-8")) if agent_yaml_path.is_file() else {}
+    if not isinstance(data, dict):
+        data = {}
+    tpl_dur = data.get("max_duration")
+    tpl_turns = data.get("max_turns")
+    tpl_calls = data.get("max_model_calls")
+    if exempt_worker_limits or (tpl_dur not in (None, "") and tpl_turns not in (None, "") and tpl_calls not in (None, "")):
+        dur = tpl_dur if tpl_dur not in (None, "") else "0s"
+        turns = tpl_turns if tpl_turns not in (None, "") else 400
+        calls = tpl_calls if tpl_calls not in (None, "") else 800
+        return f"max_duration={dur} max_turns={turns} max_model_calls={calls} (exempt: hub_role=full)"
+    if existing_hub:
+        dur = tpl_dur if tpl_dur not in (None, "") else max_duration
+        turns = tpl_turns if tpl_turns not in (None, "") else max_turns
+        calls = tpl_calls if tpl_calls not in (None, "") else max_model_calls
+        return f"max_duration={dur} max_turns={turns} max_model_calls={calls} (template-stamped)"
+    return f"max_duration={max_duration} max_turns={max_turns} max_model_calls={max_model_calls} (hub-global)"
+
+
+_DURATION_PART_RE = re.compile(r"([0-9]+)(h|m|s)")
+
+
+def _normalize_duration_seconds(raw: Any) -> int | None:
+    """Parses Go-style duration strings (for example '2h', '2h0m0s', '15m') into total seconds."""
+    text = str(raw or "").strip().lower()
+    if not text:
+        return None
+    pos = 0
+    total = 0
+    units = {"h": 3600, "m": 60, "s": 1}
+    for match in _DURATION_PART_RE.finditer(text):
+        if match.start() != pos:
+            return None
+        total += int(match.group(1)) * units[match.group(2)]
+        pos = match.end()
+    return total if pos == len(text) and pos > 0 else None
+
+
+def plan_legacy_project_limit_unset(
+    settings_json_text: str,
+    *,
+    factory_max_duration: str,
+    factory_max_turns: int,
+    factory_max_model_calls: int,
+    preserve_clamps: bool = False,
+) -> dict[str, Any]:
+    """Plans removal of legacy project-level defaultMax* clamps on a Scion Hub project (ADR-019, R2-H1).
+
+    Unsets every active defaultMax* clamp by default so legacy Stage 03 values never keep clamping
+    orchestrators after limits are raised in factory.yaml. Preserves active clamps only when
+    preserve_clamps is True (explicit --preserve-project-limit-clamps opt-in).
+    """
+    raw_text = (settings_json_text or "").strip()
+    if not raw_text:
+        return {"keys_to_unset": [], "cleared_mismatch_notes": [], "preserved_clamps": []}
+    parsed = json.loads(raw_text)
+    if not isinstance(parsed, dict):
+        raise ValueError("Expected JSON object from `scion project settings get --format json`.")
+    if isinstance(parsed.get("settings"), dict):
+        parsed = parsed["settings"]
+
+    def _read_setting(camel: str, snake: str) -> Any:
+        for k in (camel, snake):
+            if k in parsed and parsed[k] not in (None, ""):
+                return parsed[k]
+        return None
+
+    keys_to_unset: list[str] = []
+    cleared_mismatch_notes: list[dict[str, Any]] = []
+    preserved_clamps: list[dict[str, Any]] = []
+
+    cur_dur = _read_setting("defaultMaxDuration", "default_max_duration")
+    if cur_dur is not None:
+        if preserve_clamps:
+            preserved_clamps.append({
+                "key": "default_max_duration",
+                "current": cur_dur,
+                "factory": factory_max_duration,
+            })
+        else:
+            keys_to_unset.append("default_max_duration")
+            cur_sec = _normalize_duration_seconds(cur_dur)
+            exp_sec = _normalize_duration_seconds(factory_max_duration)
+            matches = str(cur_dur).strip() == str(factory_max_duration).strip() or (
+                cur_sec is not None and exp_sec is not None and cur_sec == exp_sec
+            )
+            if not matches:
+                cleared_mismatch_notes.append({
+                    "key": "default_max_duration",
+                    "current": cur_dur,
+                    "factory": factory_max_duration,
+                })
+
+    for camel, snake, expected in (
+        ("defaultMaxTurns", "default_max_turns", int(factory_max_turns)),
+        ("defaultMaxModelCalls", "default_max_model_calls", int(factory_max_model_calls)),
+    ):
+        cur_val = _read_setting(camel, snake)
+        if cur_val is not None:
+            if preserve_clamps:
+                preserved_clamps.append({
+                    "key": snake,
+                    "current": cur_val,
+                    "factory": expected,
+                })
+            else:
+                keys_to_unset.append(snake)
+                try:
+                    cur_int = int(cur_val)
+                except (TypeError, ValueError):
+                    cur_int = None
+                if cur_int != expected:
+                    cleared_mismatch_notes.append({
+                        "key": snake,
+                        "current": cur_val,
+                        "factory": expected,
+                    })
+
+    return {
+        "keys_to_unset": keys_to_unset,
+        "cleared_mismatch_notes": cleared_mismatch_notes,
+        "preserved_clamps": preserved_clamps,
+    }
+
+
+def resolve_external_managed_skills_path(hub_url: str, project_key: str) -> pathlib.Path:
+    """Computes the operator-local XDG state path outside the repo working tree (INV-17, R2-M1).
+
+    Keeping managed-skills state outside the git repository prevents untrusted agent PRs from
+    forging state entries that would drive removal of operator-added skills.
+    """
+    import hashlib
+    import os
+    import urllib.parse
+
+    xdg_state = os.environ.get("XDG_STATE_HOME", "").strip()
+    if xdg_state:
+        base_root = pathlib.Path(xdg_state)
+    else:
+        base_root = pathlib.Path(os.environ.get("HOME") or str(pathlib.Path.home())) / ".local" / "state"
+    norm_hub = str(hub_url or "default-hub").strip().rstrip("/")
+    parsed_hub = urllib.parse.urlparse(norm_hub)
+    host_slug = re.sub(r"[^a-zA-Z0-9._-]+", "_", (parsed_hub.netloc or norm_hub or "default")).strip("._-") or "hub"
+    hub_hash = hashlib.sha256(norm_hub.encode("utf-8")).hexdigest()[:8]
+    proj_slug = re.sub(r"[^a-zA-Z0-9._-]+", "_", str(project_key or "default").strip()).strip("._-") or "default"
+    target = base_root / "gcp-fde" / "managed-skills" / f"{host_slug[:40]}-{hub_hash}" / f"{proj_slug[:64]}.json"
+    for anc in (target, *target.parents):
+        if anc.is_symlink():
+            raise ValueError(f"Refusing symlinked managed-skills state path: {anc}")
+        if anc == anc.parent or anc.exists():
+            break
+    target.parent.mkdir(parents=True, exist_ok=True)
+    return target
+
+
+def _read_managed_skills_file(state_path: pathlib.Path | None) -> dict[str, Any]:
+    """Reads external managed-skills state JSON safely, refusing symlinked paths (INV-17)."""
+    if state_path is None:
+        return {"schema_version": "1", "projects": {}}
+    for anc in (state_path, *state_path.parents):
+        if anc.is_symlink():
+            raise ValueError(f"Refusing symlinked managed-skills state path: {anc}")
+        if anc == anc.parent or anc.exists():
+            break
+    if not state_path.is_file():
+        return {"schema_version": "1", "projects": {}}
+    try:
+        raw = json.loads(state_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"Unreadable managed-skills state file '{state_path}': {exc}") from exc
+    if not isinstance(raw, dict):
+        return {"schema_version": "1", "projects": {}}
+    projects = raw.get("projects") if isinstance(raw.get("projects"), dict) else {}
+    return {"schema_version": "1", "projects": projects}
+
+
+def save_managed_skills_state(
+    state_path: pathlib.Path,
+    project_key: str,
+    section: str,
+    uris: list[str],
+) -> None:
+    """Atomically persists Stage 03 managed project-attached skill URIs for one project and section (M-F3-b)."""
+    _ensure_scripts_lib_on_path()
+    from scripts.lib.io_utils import safe_write_text_no_symlink
+
+    if section not in ("pack_skills", "overlay_skills"):
+        raise ValueError(f"Unsupported managed-skills section '{section}'.")
+    state = _read_managed_skills_file(state_path)
+    projects = dict(state.get("projects") or {})
+    proj_entry = dict(projects.get(project_key) or {}) if isinstance(projects.get(project_key), dict) else {}
+    proj_entry[section] = list(dict.fromkeys(str(u).strip() for u in uris if str(u).strip()))
+    projects[project_key] = proj_entry
+    state["projects"] = projects
+    safe_write_text_no_symlink(state_path, json.dumps(state, indent=2, sort_keys=True) + "\n")
+
+
+def plan_project_skill_reconciliation(
+    existing_list_json: str,
+    desired_uris: list[str],
+    section: str,
+    *,
+    state_path: pathlib.Path | None = None,
+    project_key: str = "default",
+    known_managed_base_uris: list[str] | tuple[str, ...] = (),
+    allowed_removal_base_uris: list[str] | tuple[str, ...] = (),
+    allowed_project_prefix: str = "",
+) -> dict[str, Any]:
+    """Plans exact-URI add-before-remove reconciliation for project-attached Scion skills (M-F3-a, M-F3-b, R2-M1).
+
+    Matches exclusively by canonical SkillBaseURI (never substring or optional skillName),
+    removes stale versions by `entries[].id`, scope-constrains state-driven removals to known
+    catalog global skills (pack_skills) or this project's overlay URI prefix (overlay_skills),
+    and leaves operator-added project skills untouched.
+    """
+    _ensure_scripts_lib_on_path()
+    from scripts.lib.io_utils import skill_base_uri
+
+    if section not in ("pack_skills", "overlay_skills"):
+        raise ValueError(f"Unsupported managed-skills section '{section}'.")
+
+    raw_text = (existing_list_json or "").strip() or "[]"
+    parsed = json.loads(raw_text)
+    if isinstance(parsed, list):
+        entries = parsed
+    elif isinstance(parsed, dict):
+        entries = parsed.get("entries") or parsed.get("skills") or parsed.get("items") or []
+    else:
+        entries = []
+
+    live_entries: list[dict[str, str]] = []
+    live_uris: set[str] = set()
+    for item in entries:
+        if isinstance(item, dict):
+            uri = str(item.get("skillUri") or item.get("uri") or "").strip()
+            eid = str(item.get("id") or "").strip()
+            if uri:
+                live_entries.append({"id": eid, "skillUri": uri})
+                live_uris.add(uri)
+        elif isinstance(item, str) and item.strip():
+            live_entries.append({"id": "", "skillUri": item.strip()})
+            live_uris.add(item.strip())
+
+    clean_desired = list(dict.fromkeys(str(u).strip() for u in desired_uris if str(u).strip()))
+    desired_set = set(clean_desired)
+    desired_bases = {skill_base_uri(u) for u in clean_desired}
+
+    state = _read_managed_skills_file(state_path)
+    proj_state = state.get("projects", {}).get(project_key)
+    prev_uris = (
+        [str(u).strip() for u in (proj_state.get(section) or []) if str(u).strip()]
+        if isinstance(proj_state, dict)
+        else []
+    )
+    prev_set = set(prev_uris)
+    prev_bases = {skill_base_uri(u) for u in prev_uris}
+    known_bases = {skill_base_uri(u) for u in known_managed_base_uris if str(u).strip()}
+    allowed_bases = {skill_base_uri(u) for u in allowed_removal_base_uris if str(u).strip()}
+
+    def _is_within_section_scope(base_uri: str) -> bool:
+        if section == "pack_skills":
+            permitted = known_bases | allowed_bases | desired_bases
+            return base_uri.startswith("skill://scion/global/") and base_uri in permitted
+        proj_prefix = str(allowed_project_prefix or "").strip() or "skill://scion/project/"
+        return base_uri.startswith(proj_prefix)
+
+    to_add = [u for u in clean_desired if u not in live_uris]
+    to_remove: list[dict[str, str]] = []
+    seen_remove_keys: set[tuple[str, str]] = set()
+    for entry in live_entries:
+        uri = entry["skillUri"]
+        if uri in desired_set:
+            continue
+        base = skill_base_uri(uri)
+        if not _is_within_section_scope(base):
+            continue
+        if base in desired_bases or uri in prev_set or base in prev_bases or base in known_bases:
+            rem_target = entry["id"] or uri
+            dedup_key = (rem_target, uri)
+            if dedup_key not in seen_remove_keys:
+                seen_remove_keys.add(dedup_key)
+                to_remove.append({"id": entry["id"], "target": rem_target, "skillUri": uri})
+
+    post_add_uris = list(dict.fromkeys([*prev_uris, *clean_desired]))
+    return {
+        "to_add": to_add,
+        "to_remove": to_remove,
+        "post_add_uris": post_add_uris,
+        "final_uris": clean_desired,
+    }
 
 
 def _lint_dockerfile_cli(dockerfile_path: pathlib.Path, verify_binaries_json: str) -> int:

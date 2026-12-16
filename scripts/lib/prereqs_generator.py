@@ -10,6 +10,7 @@ import pathlib
 import re
 from typing import Any
 
+from scripts.lib.ci_gate import resolve_effective_ci_gate
 from scripts.lib.gcp_org_policies import filter_applicable_org_policies
 from scripts.lib.io_utils import load_yaml
 from scripts.lib.onboard_roles import PACK_PREFIXES
@@ -165,7 +166,7 @@ def generate_prereqs_plan(
     existing_inference_predict_role_id: str = "",
     enable_delta_watcher: bool | None = None, enable_scheduled_janitor: bool | None = None,
     enable_github_wif: bool | None = None, enable_iap_proxy: bool | None = None,
-    github_repo: str = "", live_probe: dict[str, Any] | None = None,
+    github_repo: str = "", target_repo: pathlib.Path | None = None, live_probe: dict[str, Any] | None = None,
     landing_zone: dict[str, Any] | None = None, strict_project_ids: bool = True,
 ) -> dict[str, Any]:
     """Builds a complete least-privilege GCP prerequisite plan from prereqs.yaml and a factory profile."""
@@ -215,7 +216,9 @@ def generate_prereqs_plan(
         sandbox_project_id=sandbox_project_id, strict_project_ids=strict_project_ids,
     )
     dw_enabled = enable_delta_watcher if enable_delta_watcher is not None else (bool(intake.get("enabled", False)) and str(intake.get("provider") or "github") == "github")
-    default_wif = enable_sandbox and git_tier == "native_github"
+    ci_gate_info = resolve_effective_ci_gate(target_repo, profile)
+    resolved_ci_gate = str(ci_gate_info["resolved_gate"])
+    default_wif = enable_sandbox and git_tier == "native_github" and bool(ci_gate_info["requires_wif_and_vars"])
     wif_req = enable_github_wif if enable_github_wif is not None else default_wif
 
     ignored_flags: list[str] = []
@@ -287,6 +290,7 @@ def generate_prereqs_plan(
             "slug": slug, "pack": pack, "mode": mode, "deploy_target": deploy_target,
             "existing_hub": existing_hub, "diversity_profile": diversity, "topology": resolved_topology,
             "runtime": eff_runtime, "region": clean_region, "zone": clean_zone, "name_prefix": eff_prefix,
+            "resolved_ci_gate": resolved_ci_gate,
             "projects": {"hub": hub_p, "inference": inf_p, "sandbox": sbx_p},
             "using_default_runtime_and_janitor": using_default_rt_jan,
         },

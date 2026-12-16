@@ -148,18 +148,58 @@ def sha256_file(path: pathlib.Path) -> str:
     return sha256_bytes(path.read_bytes())
 
 
-def sha256_tree(root: pathlib.Path) -> str:
-    """Computes a reproducible SHA-256 digest over all files inside root."""
+SKILL_TREE_IGNORE_NAMES: frozenset[str] = frozenset({"__pycache__", ".DS_Store"})
+SKILL_TREE_IGNORE_SUFFIXES: tuple[str, ...] = (".pyc", ".swp", ".swo", "~")
+SKILL_COPY_IGNORE_PATTERNS: tuple[str, ...] = ("__pycache__", "*.pyc", ".DS_Store", "*.swp", "*.swo", "*~")
+
+
+def is_ignored_skill_path(rel_path: pathlib.PurePath) -> bool:
+    """Returns True when a relative file path inside a skill tree is build/editor junk (LOW-F3-d)."""
+    for part in rel_path.parts:
+        if part in SKILL_TREE_IGNORE_NAMES:
+            return True
+        if any(part.endswith(suf) for suf in SKILL_TREE_IGNORE_SUFFIXES):
+            return True
+    return False
+
+
+def sha256_tree(root: pathlib.Path, *, ignore_junk: bool = True) -> str:
+    """Computes a reproducible SHA-256 digest over files inside root, skipping editor/cache junk."""
     h = hashlib.sha256()
     if not root.exists():
         return h.hexdigest()
     for path in sorted(p for p in root.rglob("*") if p.is_file()):
-        rel = path.relative_to(root).as_posix()
+        rel_path = path.relative_to(root)
+        if ignore_junk and is_ignored_skill_path(rel_path):
+            continue
+        rel = rel_path.as_posix()
         h.update(rel.encode("utf-8"))
         h.update(b"\0")
         h.update(path.read_bytes())
         h.update(b"\0")
     return h.hexdigest()
+
+
+def derive_content_skill_version(base_version: str, root: pathlib.Path) -> tuple[str, str]:
+    """Derives a deterministic SemVer prerelease version `<base>-c<tree_sha256[:12]>` from skill tree bytes.
+
+    Using a SemVer prerelease keeps upstream version traceability intact (for example 1.18.0-c...),
+    never hijacks unversioned `latest` resolution on pre-fix sibling factories, and eliminates
+    hash-collision risk across shared Hubs (H3, LOW-F3-e).
+    """
+    clean_base = str(base_version or "1.0.0").strip().split("-", 1)[0].split("+", 1)[0] or "1.0.0"
+    tree_hash = sha256_tree(root, ignore_junk=True)
+    return f"{clean_base}-c{tree_hash[:12]}", tree_hash
+
+
+def skill_base_uri(uri: str) -> str:
+    """Returns a Scion skill URI without its trailing `@version` pin (split at last '@' after last '/')."""
+    clean = str(uri or "").strip()
+    slash = clean.rfind("/")
+    at = clean.rfind("@")
+    if at > slash:
+        return clean[:at]
+    return clean
 
 
 def safe_nonneg_int(value: Any, default: int = 0) -> int:

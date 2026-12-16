@@ -14,6 +14,7 @@ from typing import Any
 
 import yaml
 
+from scripts.lib.ci_gate import validate_ci_gate_and_commands
 from scripts.lib.dockerfile_linter import validate_customer_dockerfile
 from scripts.lib.io_utils import assert_no_symlink_escape, assert_read_path_inside_repo
 from scripts.lib.model_routing import validate_factory_routing
@@ -171,6 +172,7 @@ def check_v2_readiness(profile: dict[str, Any], schema_path: pathlib.Path) -> di
         return {"ready": False, "missing_or_weak": issues, "warnings": warnings}
 
     issues.extend(validate_confirmed_by(profile))
+    issues.extend(validate_ci_gate_and_commands(profile))
 
     cmds = profile.get("commands") or {}
     if "configure lint command" in str(cmds.get("lint", "")):

@@ -38,8 +38,14 @@ try:
         _assert_real_container_image,
         _lint_dockerfile_cli,
         check_overlay_skill,
+        describe_template_effective_limits,
         inject_template_overlay_skills,
+        plan_legacy_project_limit_unset,
+        plan_project_skill_reconciliation,
         render_harness_config,
+        render_project_template_dir,
+        resolve_external_managed_skills_path,
+        save_managed_skills_state,
     )
 except ImportError:  # pragma: no cover - bare python3 invoked only with --defaults
     pass
@@ -81,6 +87,7 @@ def render_cfg_shell_env(cfg: dict[str, Any], pack_prefix: str = "", keys: list[
     tc = cfg.get("toolchain") if isinstance(cfg.get("toolchain"), dict) else {}
     kz = cfg.get("kaizen") if isinstance(cfg.get("kaizen"), dict) else {}
     intake = cfg.get("intake") if isinstance(cfg.get("intake"), dict) else {}
+    gf = cfg.get("git_flow") if isinstance(cfg.get("git_flow"), dict) else {}
     default_coord = f"{pack_prefix}-coordinator" if pack_prefix else "coordinator"
     default_harness = str(harnesses.get("default") or "antigravity-vertex")
     # Resolve compat.yaml lazily only when callers request Claude Model Garden metadata (INV-24).
@@ -136,6 +143,8 @@ def render_cfg_shell_env(cfg: dict[str, Any], pack_prefix: str = "", keys: list[
         "CFG_INTAKE_PAUSED": _sh_bool(intake.get("paused"), False),
         "CFG_DISABLED_ROLES_JSON": json.dumps(roster.get("disabled_roles") or [], separators=(",", ":")),
         "CFG_EXCLUDE_SKILLS_JSON": json.dumps(cfg.get("exclude_skills") or [], separators=(",", ":")),
+        "CFG_CI_GATE": str(gf.get("ci_gate") or "auto"),
+        "CFG_RESOLVED_CI_GATE": str(gf.get("resolved_ci_gate") or "verdict-gate"),
     }, keys=keys)
 
 
@@ -206,6 +215,12 @@ def render_manifest_shell_env(manifest_path: pathlib.Path, keys: list[str] | Non
     prefix = str(raw.get("pack_prefix") or pack)
     images = raw.get("images") if isinstance(raw.get("images"), dict) else {}
     skills = [str(s["name"]) for s in (raw.get("skills") or []) if isinstance(s, dict) and s.get("name")]
+    catalog_skills = [str(n) for n in (raw.get("catalog_skill_names") or []) if str(n).strip()] or list(skills)
+    full_role_templates = [
+        str(t["name"])
+        for t in (raw.get("templates") or [])
+        if isinstance(t, dict) and str(t.get("hub_role") or "").strip() == "full" and t.get("name")
+    ]
     tested = [str(v) for v in (raw.get("scion_tested") or []) if v]
     req_exps = [str(e) for e in (raw.get("scion_experiments_required") or []) if e]
     return _emit_sh_vars({
@@ -214,6 +229,8 @@ def render_manifest_shell_env(manifest_path: pathlib.Path, keys: list[str] | Non
         "KIT_PACK_RUNTIME_IMAGE": str(images.get(f"{pack}-runtime") or ""),
         "KIT_PACK_AGY_IMAGE": str(images.get(f"{pack}-antigravity-runtime") or ""),
         "KIT_PACK_SKILLS_JSON": json.dumps(skills, separators=(",", ":")),
+        "KIT_CATALOG_SKILLS_JSON": json.dumps(catalog_skills, separators=(",", ":")),
+        "KIT_FULL_ROLE_TEMPLATES_JSON": json.dumps(full_role_templates, separators=(",", ":")),
         "KIT_SCION_TESTED_NL": "\n".join(tested),
         "KIT_REQUIRED_EXPERIMENTS_NL": "\n".join(req_exps),
     }, keys=keys)
@@ -245,7 +262,31 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--pack", default="")
     parser.add_argument("--inject-template-src", type=pathlib.Path)
     parser.add_argument("--inject-template-dst", type=pathlib.Path)
+    parser.add_argument("--render-template-src", type=pathlib.Path)
+    parser.add_argument("--render-template-dst", type=pathlib.Path)
     parser.add_argument("--extra-skill-uris-json", default="[]")
+    parser.add_argument("--stamp-worker-limits", action="store_true")
+    parser.add_argument("--exempt-worker-limits", action="store_true")
+    parser.add_argument("--max-duration", default="")
+    parser.add_argument("--max-turns", type=int, default=None)
+    parser.add_argument("--max-model-calls", type=int, default=None)
+    parser.add_argument("--describe-template-limits", type=pathlib.Path, default=None)
+    parser.add_argument("--existing-hub", action="store_true")
+    parser.add_argument("--plan-limit-unset", action="store_true")
+    parser.add_argument("--preserve-project-limit-clamps", action="store_true")
+    parser.add_argument("--derive-skill-version", type=pathlib.Path, default=None)
+    parser.add_argument("--base-version", default="1.0.0")
+    parser.add_argument("--managed-skills-path", action="store_true")
+    parser.add_argument("--hub-url", default="")
+    parser.add_argument("--plan-skill-reconcile", action="store_true")
+    parser.add_argument("--save-managed-skills", action="store_true")
+    parser.add_argument("--desired-uris-json", default="[]")
+    parser.add_argument("--known-base-uris-json", default="[]")
+    parser.add_argument("--allowed-removal-bases-json", default="[]")
+    parser.add_argument("--allowed-project-prefix", default="")
+    parser.add_argument("--managed-skills-file", type=pathlib.Path, default=None)
+    parser.add_argument("--project-key", default="default")
+    parser.add_argument("--skills-section", default="pack_skills")
     parser.add_argument("--read-scion-project-id", type=pathlib.Path)
     parser.add_argument("--lint-dockerfile", type=pathlib.Path)
     parser.add_argument("--verify-binaries-json", default="[]")
@@ -274,6 +315,77 @@ def main(argv: list[str] | None = None) -> int:
             return _lint_dockerfile_cli(args.lint_dockerfile, args.verify_binaries_json)
         if args.read_scion_project_id:
             print(read_scion_project_id(args.read_scion_project_id))
+            return 0
+        if args.derive_skill_version is not None:
+            for base in (SCRIPT_DIR.parent, SCRIPT_DIR.parent.parent, pathlib.Path("/opt/gcp-fde")):
+                if (base / "scripts" / "lib" / "io_utils.py").is_file() and str(base) not in sys.path:
+                    sys.path.insert(0, str(base))
+                    break
+            from scripts.lib.io_utils import derive_content_skill_version
+
+            derived, _ = derive_content_skill_version(args.base_version, args.derive_skill_version)
+            print(derived)
+            return 0
+        if args.describe_template_limits is not None:
+            print(
+                describe_template_effective_limits(
+                    args.describe_template_limits,
+                    existing_hub=args.existing_hub,
+                    max_duration=args.max_duration or "2h",
+                    max_turns=args.max_turns if args.max_turns is not None else 60,
+                    max_model_calls=args.max_model_calls if args.max_model_calls is not None else 150,
+                    exempt_worker_limits=args.exempt_worker_limits,
+                )
+            )
+            return 0
+        if args.managed_skills_path:
+            print(str(resolve_external_managed_skills_path(args.hub_url, args.project_key)))
+            return 0
+        if args.plan_limit_unset:
+            plan = plan_legacy_project_limit_unset(
+                sys.stdin.read(),
+                factory_max_duration=args.max_duration or "2h",
+                factory_max_turns=args.max_turns if args.max_turns is not None else 60,
+                factory_max_model_calls=args.max_model_calls if args.max_model_calls is not None else 150,
+                preserve_clamps=args.preserve_project_limit_clamps,
+            )
+            print(json.dumps(plan))
+            return 0
+        if args.plan_skill_reconcile:
+            plan = plan_project_skill_reconciliation(
+                sys.stdin.read(),
+                [str(u) for u in json.loads(args.desired_uris_json)],
+                args.skills_section,
+                state_path=args.managed_skills_file,
+                project_key=args.project_key,
+                known_managed_base_uris=[str(u) for u in json.loads(args.known_base_uris_json)],
+                allowed_removal_base_uris=[str(u) for u in json.loads(args.allowed_removal_bases_json)],
+                allowed_project_prefix=args.allowed_project_prefix,
+            )
+            print(json.dumps(plan))
+            return 0
+        if args.save_managed_skills:
+            if args.managed_skills_file is None:
+                raise ValueError("--managed-skills-file is required with --save-managed-skills.")
+            save_managed_skills_state(
+                args.managed_skills_file,
+                args.project_key,
+                args.skills_section,
+                [str(u) for u in json.loads(args.desired_uris_json)],
+            )
+            return 0
+        if args.render_template_src and args.render_template_dst:
+            extra_uris = [str(u) for u in json.loads(args.extra_skill_uris_json)]
+            render_project_template_dir(
+                args.render_template_src,
+                args.render_template_dst,
+                extra_skill_uris=extra_uris,
+                stamp_worker_limits=args.stamp_worker_limits,
+                max_duration=args.max_duration,
+                max_turns=args.max_turns,
+                max_model_calls=args.max_model_calls,
+                exempt_worker_limits=args.exempt_worker_limits,
+            )
             return 0
         if args.inject_template_src and args.inject_template_dst:
             extra_uris = [str(u) for u in json.loads(args.extra_skill_uris_json)]
