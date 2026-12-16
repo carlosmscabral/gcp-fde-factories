@@ -94,15 +94,50 @@ def _v2_profile(
 
 
 def _write_minimal_kit(kit_dir: pathlib.Path) -> None:
-    """Creates a minimal offline Release Kit fixture for bootstrap-hub-project.sh tests."""
-    (kit_dir / "templates" / "sw-coordinator").mkdir(parents=True, exist_ok=True)
-    (kit_dir / "templates" / "sw-developer").mkdir(parents=True, exist_ok=True)
+    """Creates a minimal offline Release Kit fixture with realistic Scion v0.4 templates."""
+    coord_dir = kit_dir / "templates" / "sw-coordinator"
+    dev_dir = kit_dir / "templates" / "sw-developer"
+    coord_dir.mkdir(parents=True, exist_ok=True)
+    dev_dir.mkdir(parents=True, exist_ok=True)
+    (coord_dir / "scion-agent.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "schema_version": "1",
+                "description": "sw-coordinator specialist (base: coordinator, hub role: full, SA slot: coordinator)",
+                "agent_instructions": "agents.md",
+                "system_prompt": "system-prompt.md",
+                "skills": [],
+                "max_duration": "0s",
+                "max_turns": 400,
+                "max_model_calls": 800,
+            },
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+    (dev_dir / "scion-agent.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "schema_version": "1",
+                "description": "sw-developer specialist (base: developer, hub role: baseline, SA slot: worker)",
+                "agent_instructions": "agents.md",
+                "system_prompt": "system-prompt.md",
+                "skills": [],
+            },
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
     (kit_dir / "skills").mkdir(parents=True, exist_ok=True)
     manifest = {
         "pack": "generic",
         "pack_prefix": "sw",
         "pack_version": "0.6.0",
         "scion_tested": ["v0.4.0-preview.4"],
+        "templates": [
+            {"name": "sw-coordinator", "base_role": "coordinator", "hub_role": "full"},
+            {"name": "sw-developer", "base_role": "developer", "hub_role": "baseline"},
+        ],
         "skills": [],
         "images": {},
     }
@@ -117,12 +152,27 @@ def _write_scion_stub(
     experiments_rc: int = 0,
     allow_enable: bool = False,
     fail_project_settings: bool = False,
+    project_settings_json: str = "{}",
+    capture_templates_dir: pathlib.Path | None = None,
 ) -> None:
     """Writes a deterministic scion CLI stub simulating experiment payloads and project settings behavior."""
     bin_dir.mkdir(parents=True, exist_ok=True)
     stub = bin_dir / "scion"
     exp_file = bin_dir / "experiments.json"
     exp_file.write_text(experiments_json, encoding="utf-8")
+    ps_file = bin_dir / "project_settings.json"
+    ps_file.write_text(project_settings_json, encoding="utf-8")
+    capture_snippet = ""
+    if capture_templates_dir is not None:
+        capture_templates_dir.mkdir(parents=True, exist_ok=True)
+        capture_snippet = f"""
+  *"templates sync "*)
+    if [[ -f "$3/scion-agent.yaml" ]]; then
+      cp "$3/scion-agent.yaml" "{capture_templates_dir}/$5.yaml"
+    fi
+    exit 0
+    ;;
+"""
     stub.write_text(
         f"""#!/usr/bin/env bash
 set -euo pipefail
@@ -153,13 +203,21 @@ case "$*" in
     echo "Error: 403 forbidden" >&2
     exit 1
     ;;
-  *"project settings set"*)
+  *"project settings get"*)
+    if [[ "{str(fail_project_settings).lower()}" == "true" ]]; then
+      echo "Error: unauthorized project settings read" >&2
+      exit 1
+    fi
+    cat "{ps_file}"
+    exit 0
+    ;;
+  *"project settings set"*|*"project settings unset"*)
     if [[ "{str(fail_project_settings).lower()}" == "true" ]]; then
       echo "Error: unsupported project setting" >&2
       exit 1
     fi
     exit 0
-    ;;
+    ;;{capture_snippet}
   *"hub status"*)
     echo "Hub Status: healthy"
     exit 0
@@ -423,10 +481,13 @@ def test_apply_dockerless_link_pagination_limits_and_explicit_experiment_enable(
     try:
         bin_dir = tmp_path / "bin"
         log_path = tmp_path / "scion.log"
+        captured_tpls = tmp_path / "captured-tpls"
         _write_scion_stub(
             bin_dir, log_path,
             experiments_json='[{"name":"lifecycle.never_suspend","enabled":false}]',
             allow_enable=True,
+            project_settings_json='{"defaultMaxDuration":"15m","defaultMaxTurns":12,"defaultMaxModelCalls":20}',
+            capture_templates_dir=captured_tpls,
         )
         env = dict(
             os.environ,
@@ -463,9 +524,17 @@ def test_apply_dockerless_link_pagination_limits_and_explicit_experiment_enable(
     scion_calls = log_path.read_text(encoding="utf-8")
     assert "hub experiments enable lifecycle.never_suspend" in scion_calls
     assert "hub settings set default_max_duration" not in scion_calls
-    assert f"project settings set --project={project_uuid} default_max_duration 15m" in scion_calls
-    assert f"project settings set --project={project_uuid} default_max_turns 12" in scion_calls
-    assert f"project settings set --project={project_uuid} default_max_model_calls 20" in scion_calls
+    # ADR-019: shared Hubs never stamp project defaultMax* (which clamp orchestrators); they unset legacy clamps and stamp worker templates.
+    assert "project settings set" not in scion_calls or "default_max_" not in scion_calls
+    assert f"project settings unset --project={project_uuid} default_max_duration default_max_turns default_max_model_calls" in scion_calls
+    dev_tpl = yaml.safe_load((captured_tpls / "sw-developer.yaml").read_text(encoding="utf-8"))
+    assert dev_tpl["max_duration"] == "15m"
+    assert dev_tpl["max_turns"] == 12
+    assert dev_tpl["max_model_calls"] == 20
+    coord_tpl = yaml.safe_load((captured_tpls / "sw-coordinator.yaml").read_text(encoding="utf-8"))
+    assert coord_tpl["max_duration"] == "0s"
+    assert coord_tpl["max_turns"] == 400
+    assert coord_tpl["max_model_calls"] == 800
     assert "--never-suspend" in scion_calls
 
 
@@ -551,13 +620,15 @@ def test_apply_security_guards_symlink_ambiguous_broker_http_error_and_limits_fa
             capture_output=True, text=True, env=env_fail_lim,
         )
         assert res_lim_fail.returncode == 1
-        assert "Could not set project limit" in res_lim_fail.stderr
+        assert "legacy defaultMax* clamps" in res_lim_fail.stderr
 
-        res_lim_override = subprocess.run(
+        # M-F2-b: --allow-missing-project-limits MUST NOT bypass a failing project settings get/unset clamp guard.
+        res_lim_still_fail = subprocess.run(
             [str(BOOTSTRAP_SH), "apply", "--kit", str(kit_dir), "--hub", f"http://127.0.0.1:{port}", "--repo", str(repo_http), "--project", "demo-app", "--broker", "b-2", "--allow-missing-project-limits", "--allow-unpushed-factory", "--no-start-coordinator"],
             capture_output=True, text=True, env=env_fail_lim,
         )
-        assert res_lim_override.returncode == 0, res_lim_override.stdout + res_lim_override.stderr
+        assert res_lim_still_fail.returncode == 1
+        assert "legacy defaultMax* clamps" in res_lim_still_fail.stderr
     finally:
         server.shutdown()
         server.server_close()
@@ -833,6 +904,10 @@ def test_p0_2_monorepo_sibling_ignores_root_scion_settings_and_isolates_hub_proj
 
         bkp_legacy = tmp_path / "bkp-legacy"
         (bkp_legacy / "templates" / "sw-coordinator").mkdir(parents=True, exist_ok=True)
+        (bkp_legacy / "templates" / "sw-coordinator" / "scion-agent.yaml").write_text(
+            "name: sw-coordinator\nhub_role: full\nmax_duration: 0s\nmax_turns: 400\nmax_model_calls: 800\n",
+            encoding="utf-8",
+        )
         (bkp_legacy / "backup-manifest.json").write_text('{"templates_backed_up":1}', encoding="utf-8")
         log_path.write_text("", encoding="utf-8")
         res_rb_cwd = subprocess.run(
@@ -874,8 +949,12 @@ def test_p0_4_stage03_plan_and_apply_sync_kaizen_analyst_in_lean_preset(tmp_path
     """Locks P0-4 in Stage 03: lean syncs sw-kaizen-analyst when kaizen.enabled=true and skips when opted out."""
     kit_dir = tmp_path / "kit"
     _write_minimal_kit(kit_dir)
-    (kit_dir / "templates" / "sw-kaizen-analyst").mkdir(parents=True, exist_ok=True)
-    (kit_dir / "templates" / "sw-architect").mkdir(parents=True, exist_ok=True)
+    for extra_tpl in ("sw-kaizen-analyst", "sw-architect"):
+        (kit_dir / "templates" / extra_tpl).mkdir(parents=True, exist_ok=True)
+        (kit_dir / "templates" / extra_tpl / "scion-agent.yaml").write_text(
+            yaml.safe_dump({"schema_version": "1", "description": extra_tpl, "skills": []}, sort_keys=False),
+            encoding="utf-8",
+        )
 
     repo = tmp_path / "lean-stage03"
     _make_git_repo(repo)
@@ -900,7 +979,7 @@ def test_p0_4_stage03_plan_and_apply_sync_kaizen_analyst_in_lean_preset(tmp_path
     )
     assert plan_on.returncode == 0, plan_on.stdout + plan_on.stderr
     assert "sw-kaizen-analyst [SKIP - disabled in roster]" not in plan_on.stdout
-    assert "\nsw-kaizen-analyst\n" in plan_on.stdout
+    assert "\nsw-kaizen-analyst [" in plan_on.stdout
     assert "sw-architect [SKIP - disabled in roster]" in plan_on.stdout
 
     apply_on = subprocess.run(

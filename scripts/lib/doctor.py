@@ -215,6 +215,87 @@ def check_hub_token_budgets_readiness(
             proxy.stop()
 
 
+def check_shared_hub_project_limit_clamps(
+    scion_bin: str,
+    hub_url: str,
+    *,
+    profile: dict[str, Any] | None = None,
+    target_repo: pathlib.Path | None = None,
+    run_fn: RunFn,
+    cli_hub_url: str = "",
+) -> list[dict[str, Any]]:
+    """Verifies shared-Hub projects carry no stale defaultMax* settings that clamp orchestrator templates (ADR-019, M-F2-e)."""
+    if not hub_url or not scion_bin or not isinstance(profile, dict) or not bool(profile.get("existing_hub")):
+        return []
+    proj_target = ""
+    mono_cfg = profile.get("monorepo") if isinstance(profile.get("monorepo"), dict) else {}
+    is_monorepo = bool(mono_cfg.get("enabled"))
+    if not is_monorepo and target_repo is not None and target_repo.is_dir():
+        settings_file = target_repo / ".scion" / "settings.yaml"
+        if settings_file.is_file() and not settings_file.is_symlink():
+            try:
+                loaded = load_yaml(settings_file)
+                hub_sec = loaded.get("hub") if isinstance(loaded.get("hub"), dict) else {}
+                proj_target = str(hub_sec.get("project_id") or "").strip()
+            except (OSError, ValueError):
+                proj_target = ""
+    if not proj_target:
+        proj_target = str(profile.get("slug") or "").strip()
+    if not proj_target:
+        return []
+
+    eff_hub = cli_hub_url or hub_url
+    rc, out, err = run_fn([scion_bin, "project", "settings", "get", "--project", proj_target, "--format", "json", "--hub", eff_hub])
+    if rc != 0:
+        return [
+            make_check(
+                "post_hub_shared_hub_project_limit_clamps",
+                "warn",
+                f"Could not inspect project settings on '{proj_target}' (rc={rc}): {redact_auth_secrets((err or out).strip())[:140]}",
+            )
+        ]
+    try:
+        parsed = json.loads(out) if out.strip() else {}
+    except json.JSONDecodeError:
+        return [
+            make_check(
+                "post_hub_shared_hub_project_limit_clamps",
+                "warn",
+                f"scion project settings get returned non-JSON output for '{proj_target}'.",
+            )
+        ]
+    if not isinstance(parsed, dict):
+        parsed = {}
+    if isinstance(parsed.get("settings"), dict):
+        parsed = parsed["settings"]
+    clamps: list[str] = []
+    for camel, snake in (
+        ("defaultMaxDuration", "default_max_duration"),
+        ("defaultMaxTurns", "default_max_turns"),
+        ("defaultMaxModelCalls", "default_max_model_calls"),
+    ):
+        val = parsed.get(camel) if parsed.get(camel) not in (None, "") else parsed.get(snake)
+        if val not in (None, "", 0, "0", "0s"):
+            clamps.append(f"{snake}={val}")
+    if clamps:
+        return [
+            make_check(
+                "post_hub_shared_hub_project_limit_clamps",
+                "fail",
+                f"Shared-Hub project '{proj_target}' has project-level defaultMax* clamp(s) ({', '.join(clamps)}) "
+                "which override coordinator and eng-manager template limits in Scion v0.4.0 (ADR-019). "
+                "Re-run Stage 03 apply or run `scion project settings unset`.",
+            )
+        ]
+    return [
+        make_check(
+            "post_hub_shared_hub_project_limit_clamps",
+            "pass",
+            f"Shared-Hub project '{proj_target}' has no project-level defaultMax* clamps. Worker limits live on project templates.",
+        )
+    ]
+
+
 def _profile_has_dockerfile(profile: dict[str, Any]) -> bool:
     """Checks whether a factory profile builds custom container images in CI."""
     tc = profile.get("toolchain") if isinstance(profile.get("toolchain"), dict) else {}
@@ -718,6 +799,16 @@ def run_doctor(
                                 hub_admin_sa=eff_hub_admin_sa,
                                 gcloud_config=gcloud_config,
                                 sign_fn=sign_fn,
+                                cli_hub_url=cli_hub_url,
+                            )
+                        )
+                        checks.extend(
+                            check_shared_hub_project_limit_clamps(
+                                resolved_scion,
+                                eff_hub_url,
+                                profile=profile,
+                                target_repo=target_repo,
+                                run_fn=run_fn,
                                 cli_hub_url=cli_hub_url,
                             )
                         )

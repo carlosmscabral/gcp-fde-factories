@@ -906,34 +906,78 @@ set_project_default_harness_config() {
   fi
 }
 
-apply_project_scoped_limits() {
-  # Enforces factory-specific cost ceilings on shared Hubs (existing_hub=true) without mutating Hub globals (M1).
-  # Fails closed unless operator explicitly passes --allow-missing-project-limits.
-  local proj_target="$1" max_dur="$2" max_turns="$3" max_calls="$4" isolated_hc="${5:-}"
+clear_legacy_project_limit_clamps() {
+  # Inspects project settings and unsets legacy defaultMax* clamps matching factory.yaml on both
+  # existing_hub=true and existing_hub=false branches (ADR-019, M-F2-a, M-F2-b, LOW-F2-d).
+  # Preserves differing operator hand-set values with a loud warning and fails closed if unset fails.
+  local proj_target="$1" max_dur="$2" max_turns="$3" max_calls="$4" existing_hub="${5:-false}"
   if [[ -z "$proj_target" ]]; then
-    if [[ "${ALLOW_MISSING_PROJECT_LIMITS:-false}" == "true" ]]; then
-      echo "WARNING: Project ID unresolved; skipping per-project limits due to --allow-missing-project-limits." >&2
-      return 0
+    if [[ "$existing_hub" == "true" ]]; then
+      echo "APPLY FAILED: Cannot verify or clear legacy project defaultMax* clamps on shared Hub (existing_hub=true) because Hub project ID is unresolved." >&2
+      exit 1
     fi
-    echo "APPLY FAILED: Cannot apply per-project limits on shared Hub (existing_hub=true) because Hub project ID is unresolved." >&2
+    return 0
+  fi
+
+  local get_out="" get_rc=0 safe_err=""
+  get_out="$(scion project settings get --project="$proj_target" --format json --hub "$HUB_URL" 2>&1)" || get_rc=$?
+  if [[ "$get_rc" -ne 0 ]]; then
+    safe_err="$(redact_cli_err "$get_out")"
+    if [[ "$existing_hub" == "true" ]]; then
+      echo "APPLY FAILED: Could not inspect project settings on shared Hub project '${proj_target}' to verify or clear legacy defaultMax* clamps: ${safe_err}" >&2
+      exit 1
+    fi
+    echo "WARNING: Could not inspect project settings on dedicated Hub project '${proj_target}' for legacy defaultMax* clamps: ${safe_err}" >&2
+    return 0
+  fi
+
+  local plan_json="" plan_rc=0
+  plan_json="$("${FDE_PYTHON:-python3}" "$SCRIPT_DIR/parse_hub_project.py" \
+    --plan-limit-unset \
+    --max-duration "$max_dur" \
+    --max-turns "$max_turns" \
+    --max-model-calls "$max_calls" <<< "$get_out" 2>&1)" || plan_rc=$?
+  if [[ "$plan_rc" -ne 0 ]]; then
+    safe_err="$(redact_cli_err "$plan_json")"
+    if [[ "$existing_hub" == "true" ]]; then
+      echo "APPLY FAILED: Unreadable project settings JSON on shared Hub project '${proj_target}': ${safe_err}" >&2
+      exit 1
+    fi
+    echo "WARNING: Unreadable project settings JSON on dedicated Hub project '${proj_target}': ${safe_err}" >&2
+    return 0
+  fi
+
+  local warn_key warn_cur warn_fac
+  while IFS=$'\t' read -r warn_key warn_cur warn_fac; do
+    [[ -n "$warn_key" ]] || continue
+    echo "WARNING: Project '${proj_target}' has operator-set ${warn_key}=${warn_cur} (factory.yaml=${warn_fac}). Preserving it untouched; note Scion v0.4.0 project defaults override coordinator/eng-manager template limits. Run: scion project settings unset --project=${proj_target} ${warn_key} --hub \"${CANONICAL_HUB_URL:-$HUB_URL}\"" >&2
+  done < <(jq -r '(.hand_set_warnings // [])[] | [.key, (.current | tostring), (.factory | tostring)] | @tsv' <<< "$plan_json")
+
+  local unset_keys=()
+  while IFS= read -r k; do
+    [[ -n "$k" ]] && unset_keys+=("$k")
+  done < <(jq -r '(.keys_to_unset // [])[]' <<< "$plan_json")
+
+  if [[ "${#unset_keys[@]}" -eq 0 ]]; then
+    return 0
+  fi
+
+  local unset_out="" unset_rc=0
+  unset_out="$(scion project settings unset --project="$proj_target" "${unset_keys[@]}" --hub "$HUB_URL" 2>&1)" || unset_rc=$?
+  if [[ "$unset_rc" -ne 0 ]]; then
+    safe_err="$(redact_cli_err "$unset_out")"
+    echo "APPLY FAILED: Failed to unset legacy project limit clamp(s) (${unset_keys[*]}) on project '${proj_target}': ${safe_err}" >&2
+    echo "  Refusing to start Coordinator while project defaultMax* clamps remain active (ADR-019)." >&2
     exit 1
   fi
-  local kv k v err_out="" safe_err=""
-  for kv in "default_max_duration=${max_dur}" "default_max_turns=${max_turns}" "default_max_model_calls=${max_calls}"; do
-    k="${kv%%=*}"; v="${kv#*=}"
-    if err_out="$(scion project settings set --project="$proj_target" "$k" "$v" --hub "$HUB_URL" 2>&1)"; then
-      echo "SET PROJECT LIMIT: ${k}=${v} (project=${proj_target})"
-    else
-      safe_err="$(redact_cli_err "$err_out")"
-      if [[ "${ALLOW_MISSING_PROJECT_LIMITS:-false}" == "true" ]]; then
-        echo "WARNING: Could not set project limit ${k}=${v} (--allow-missing-project-limits active): ${safe_err}" >&2
-      else
-        echo "APPLY FAILED: Could not set project limit ${k}=${v} on shared Hub project '${proj_target}': ${safe_err}" >&2
-        echo "  Upgrade Hub CLI/server to Scion v0.4.0+ or pass --allow-missing-project-limits to override." >&2
-        exit 1
-      fi
-    fi
-  done
+  echo "UNSET LEGACY PROJECT LIMIT CLAMP(S): ${unset_keys[*]} (project=${proj_target}; worker limits enforced per project template)"
+}
+
+apply_project_scoped_limits() {
+  # Reconciles shared-Hub project settings: clears legacy defaultMax* clamps (worker limits live on
+  # project-scoped templates per ADR-019) and sets isolated default_harness_config when needed.
+  local proj_target="$1" max_dur="$2" max_turns="$3" max_calls="$4" isolated_hc="${5:-}"
+  clear_legacy_project_limit_clamps "$proj_target" "$max_dur" "$max_turns" "$max_calls" "true"
   if [[ -n "$isolated_hc" ]]; then
     set_project_default_harness_config "$proj_target" "$isolated_hc" "fail"
   fi

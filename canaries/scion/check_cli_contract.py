@@ -564,6 +564,150 @@ def check_live_operator_feedback_shapes(scion_bin: str) -> list[str]:
     return errors
 
 
+def check_live_prerelease_skills_and_settings_unset(scion_bin: str) -> list[str]:
+    """Starts an ephemeral local Hub to verify live prerelease skill isolation, add/remove, template sync, and project settings unset (H3, M-F2-b)."""
+    import socket
+    import tempfile
+    import time
+    import urllib.request
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    hub_url = f"http://127.0.0.1:{port}"
+    errors: list[str] = []
+
+    with tempfile.TemporaryDirectory(prefix="scion-live-skills-canary-") as td:
+        td_path = pathlib.Path(td)
+        home_dir, work_dir, storage_dir = td_path / "home", td_path / "work", td_path / "storage"
+        for d in (home_dir, work_dir, storage_dir):
+            d.mkdir()
+        env = {
+            **os.environ,
+            "HOME": str(home_dir),
+            "XDG_CONFIG_HOME": str(home_dir / ".config"),
+            "SCION_HUB_ENDPOINT": hub_url,
+        }
+        env.pop("SCION_HUB_PROJECT_ID", None)
+        env.pop("SCION_HUB_TOKEN", None)
+        log_path = td_path / "hub.log"
+        with log_path.open("w", encoding="utf-8") as log_fh:
+            srv = subprocess.Popen(
+                [
+                    scion_bin, "server", "start",
+                    "--enable-hub", "--enable-web=false", "--enable-runtime-broker=false", "--dev-auth",
+                    "--host", "127.0.0.1", "--port", str(port),
+                    "--db", str(td_path / "hub.db"),
+                    "--storage-dir", str(storage_dir),
+                    "--foreground",
+                ],
+                cwd=work_dir,
+                env=env,
+                stdout=log_fh,
+                stderr=subprocess.STDOUT,
+                text=True,
+            )
+        try:
+            ready = False
+            for _ in range(40):
+                if srv.poll() is not None:
+                    break
+                try:
+                    with urllib.request.urlopen(f"{hub_url}/healthz", timeout=2) as resp:
+                        if resp.status == 200:
+                            ready = True
+                            break
+                except Exception:
+                    time.sleep(0.25)
+            if not ready:
+                return [f"Ephemeral live Hub failed to boot: {log_path.read_text(encoding='utf-8', errors='ignore')[:200]}"]
+
+            tok = next((p.read_text(encoding="utf-8").strip() for p in home_dir.rglob("*token*") if p.is_file()), "")
+            if not tok:
+                m_tok = re.search(r"scion_dev_[A-Za-z0-9_-]+", log_path.read_text(encoding="utf-8", errors="ignore"))
+                tok = m_tok.group(0) if m_tok else ""
+            if not tok:
+                return ["Ephemeral live Hub started without a discoverable dev-auth token."]
+            env["SCION_HUB_TOKEN"] = tok
+
+            def _run(args: list[str], label: str) -> subprocess.CompletedProcess[str]:
+                proc = subprocess.run(
+                    [scion_bin, *args],
+                    cwd=work_dir,
+                    env=env,
+                    stdin=subprocess.DEVNULL,
+                    text=True,
+                    capture_output=True,
+                    timeout=20,
+                    check=False,
+                )
+                if proc.returncode != 0:
+                    errors.append(f"Live canary '{label}' failed (rc={proc.returncode}): {(proc.stderr or proc.stdout).strip()[:160]}")
+                return proc
+
+            sk = td_path / "canary-skill"
+            sk.mkdir()
+            (sk / "SKILL.md").write_text("---\nname: canary-skill\ndescription: v1\n---\n# v1\n", encoding="utf-8")
+            _run(["skills", "publish", str(sk), "--scope", "global", "--version", "1.0.0", "--hub", hub_url], "publish 1.0.0")
+            (sk / "SKILL.md").write_text("---\nname: canary-skill\ndescription: v2\n---\n# v2\n", encoding="utf-8")
+            _run(["skills", "publish", str(sk), "--scope", "global", "--version", "1.0.0-c1a2b3c4d5e6", "--hub", hub_url], "publish prerelease")
+
+            r_lat = _run(["skills", "resolve", "skill://scion/global/canary-skill", "--format", "json", "--hub", hub_url], "resolve latest")
+            r_pre = _run(["skills", "resolve", "skill://scion/global/canary-skill@1.0.0-c1a2b3c4d5e6", "--format", "json", "--hub", hub_url], "resolve prerelease")
+            if r_lat.returncode == 0:
+                lat_ver = json.loads(r_lat.stdout).get("resolvedVersion")
+                if lat_ver != "1.0.0":
+                    errors.append(f"Prerelease hijacked unversioned latest resolution: got '{lat_ver}', expected '1.0.0'.")
+            if r_pre.returncode == 0:
+                pre_ver = json.loads(r_pre.stdout).get("resolvedVersion")
+                if pre_ver != "1.0.0-c1a2b3c4d5e6":
+                    errors.append(f"Exact prerelease resolution failed: got '{pre_ver}'.")
+
+            req = urllib.request.Request(
+                f"{hub_url}/api/v1/projects",
+                data=json.dumps({"name": "canary-live-proj"}).encode("utf-8"),
+                headers={"Authorization": f"Bearer {tok}", "Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                proj_id = json.loads(resp.read().decode("utf-8"))["id"]
+
+            _run(["project", "skills", "add", "skill://scion/global/canary-skill@1.0.0", "--project", proj_id, "--hub", hub_url], "project skills add v1")
+            _run(["project", "skills", "add", "skill://scion/global/canary-skill@1.0.0-c1a2b3c4d5e6", "--project", proj_id, "--hub", hub_url], "project skills add prerelease")
+            r_ls = _run(["--format", "json", "project", "skills", "list", "--project", proj_id, "--hub", hub_url], "project skills list")
+            if r_ls.returncode == 0:
+                entries = json.loads(r_ls.stdout).get("entries") or []
+                old_ids = [e["id"] for e in entries if e.get("skillUri") == "skill://scion/global/canary-skill@1.0.0"]
+                if not old_ids:
+                    errors.append("Expected v1 entry in live project skills list before removal.")
+                for oid in old_ids:
+                    _run(["project", "skills", "remove", oid, "--project", proj_id, "--hub", hub_url], "project skills remove by id")
+
+            tpl = td_path / "tpl"
+            tpl.mkdir()
+            (tpl / "scion-agent.yaml").write_text(
+                "schema_version: '1'\ndescription: canary\nmax_duration: 2h\nmax_turns: 60\nmax_model_calls: 150\n"
+                "skills:\n  - uri: skill://scion/global/canary-skill@1.0.0-c1a2b3c4d5e6\n",
+                encoding="utf-8",
+            )
+            _run(["templates", "sync", str(tpl), "--name", "sw-canary", "--scope", "project", "--project", proj_id, "--hub", hub_url], "templates sync prerelease URI")
+
+            _run(["project", "settings", "set", "--project", proj_id, "default_max_turns", "20", "--hub", hub_url], "project settings set")
+            _run(["project", "settings", "unset", "--project", proj_id, "default_max_turns", "default_max_duration", "default_max_model_calls", "--hub", hub_url], "project settings unset")
+            r_get = _run(["project", "settings", "get", "--project", proj_id, "--format", "json", "--hub", hub_url], "project settings get after unset")
+            if r_get.returncode == 0:
+                after = json.loads(r_get.stdout)
+                if after.get("defaultMaxTurns") is not None:
+                    errors.append(f"project settings unset did not clear defaultMaxTurns: {after!r}")
+        finally:
+            srv.terminate()
+            try:
+                srv.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                srv.kill()
+    return errors
+
+
 def main(argv: list[str] | None = None) -> int:
     """Runs snapshot validation and optional live scion binary contract validation."""
     base_dir = pathlib.Path(__file__).resolve().parent
@@ -588,6 +732,7 @@ def main(argv: list[str] | None = None) -> int:
         errors.extend(check_live_schedule_list_json(args.live_scion))
         errors.extend(check_live_stage03_output_shapes(args.live_scion))
         errors.extend(check_live_operator_feedback_shapes(args.live_scion))
+        errors.extend(check_live_prerelease_skills_and_settings_unset(args.live_scion))
         live_aliases, alias_errors = read_live_model_aliases(args.live_scion)
         errors.extend(alias_errors)
         if not alias_errors:

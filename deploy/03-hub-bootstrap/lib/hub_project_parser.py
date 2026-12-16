@@ -149,6 +149,10 @@ def build_default_config() -> dict[str, Any]:
         "roster": roster,
         "toolchain": toolchain,
         "intake": dict(sdef["intake"]),
+        "git_flow": {
+            "ci_gate": str(sdef.get("git_flow", {}).get("ci_gate") or "auto"),
+            "resolved_ci_gate": "verdict-gate",
+        },
     }
 
 
@@ -271,6 +275,10 @@ def parse_hub_project(
     cb_errs = validate_confirmed_by(raw)
     if cb_errs:
         raise ValueError(f"{cfg_path}: " + " | ".join(cb_errs))
+    from scripts.lib.ci_gate import resolve_effective_ci_gate, validate_ci_gate_and_commands
+    ci_errs = validate_ci_gate_and_commands(raw)
+    if ci_errs:
+        raise ValueError(f"{cfg_path}: " + " | ".join(ci_errs))
 
     pack = str(raw.get("pack") or "")
     if expected_pack and pack and pack != expected_pack:
@@ -460,6 +468,8 @@ def parse_hub_project(
     cfg_rel = cfg_path.relative_to(repo).as_posix()
     brief_rel = (cfg_path.parent / "coordinator-bootstrap-brief.md").relative_to(repo).as_posix()
     existing_hub = bool(raw.get("existing_hub", False))
+    raw_gf = raw.get("git_flow") if isinstance(raw.get("git_flow"), dict) else {}
+    ci_gate_plan = resolve_effective_ci_gate(repo, raw)
     return {
         "schema_version": schema_ver,
         "slug": str(raw.get("slug") or ""),
@@ -480,5 +490,9 @@ def parse_hub_project(
         "roster": roster,
         "toolchain": toolchain,
         "intake": intake,
+        "git_flow": {
+            "ci_gate": str(raw_gf.get("ci_gate") or "auto"),
+            "resolved_ci_gate": str(ci_gate_plan["resolved_gate"]),
+        },
     }
 

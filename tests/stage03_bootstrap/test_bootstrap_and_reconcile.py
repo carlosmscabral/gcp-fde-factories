@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 import pathlib
+import re
 import shlex
 import stat
 import subprocess
@@ -98,11 +99,12 @@ def test_hc02_cross_project_quota_project_and_headless_sa_bootstrap(tmp_path: pa
 
 @pytest.mark.regression("HC03-F2")
 def test_bootstrap_overlay_sync_uses_project_uuid_and_idempotency_guard() -> None:
-    """Verifies HC03-F2: do_overlay_sync resolves project UUID into skill://scion/project/<id>/<name>@<ver>."""
+    """Verifies HC03-F2, H2, and M-F3-c: do_overlay_sync uses project UUID prerelease URIs, exact reconciliation, and unified template rendering."""
     script = _read_stage03_shell()
-    assert 'uri="skill://scion/project/${proj_id}/${sname}@${sver}"' in script
-    assert "SKIP overlay attach:" in script
-    assert 'scion templates sync "$tpl_dir" --name "$tname" --scope project "${PROJ_FLAGS[@]}"' in script
+    assert 'base_uri="skill://scion/project/${proj_id}/${sname}"' in script
+    assert 'uri="${base_uri}@${derived_ver}"' in script
+    assert "reconcile_project_skills_section" in script
+    assert 'scion templates sync "$staged_tpl" --name "$tname" --scope project "${PROJ_FLAGS[@]}"' in script
 
 
 @pytest.mark.regression("HC08-F2")
@@ -1258,7 +1260,7 @@ def test_dogfood_stage03_uuid_project_role_scoped_overlays_and_advisory_500_line
 echo "$*" >> "{log_file}"
 if [[ "$1" == "skills" && "$2" == "resolve" ]]; then exit 1; fi
 if [[ "$1" == "--format" && "$3" == "project" && "$4" == "skills" && "$5" == "list" ]]; then echo "[]"; exit 0; fi
-if [[ "$1" == "templates" && "$2" == "sync" ]]; then
+if [[ "$1" == "templates" && "$2" == "sync" && "$5" == "sw-qa-tester" ]]; then
   cp "$3/scion-agent.yaml" "{synced_yaml_copy}"
   exit 0
 fi
@@ -1293,13 +1295,19 @@ exit 0
     assert "advisory guideline: <= 500" in res.stderr
     assert "SKIP role-scoped overlay sync (disabled in roster): sw-web-builder" in res.stdout
     log_lines = log_file.read_text(encoding="utf-8").splitlines()
-    # Project-wide conventions skill is attached via `project skills add`, while role-scoped playwright-cli is NOT.
-    assert any(f"project skills add skill://scion/project/{proj_uuid}/demo-repo-conventions@1.0.0" in ln for ln in log_lines)
+    # Project-wide conventions skill is attached via `project skills add` with content-derived prerelease version, while role-scoped playwright-cli is NOT.
+    assert any(
+        re.search(rf"project skills add skill://scion/project/{proj_uuid}/demo-repo-conventions@1\.0\.0-c[0-9a-f]{{12}}", ln)
+        for ln in log_lines
+    )
     assert not any("project skills add" in ln and "playwright-cli" in ln for ln in log_lines)
     assert any("templates sync" in ln and "--name sw-qa-tester --scope project" in ln for ln in log_lines)
     synced_cfg = yaml.safe_load(synced_yaml_copy.read_text(encoding="utf-8"))
     uris = [s["uri"] for s in synced_cfg["skills"]]
-    assert f"skill://scion/project/{proj_uuid}/playwright-cli@1.0.0" in uris
+    assert any(
+        re.fullmatch(rf"skill://scion/project/{proj_uuid}/playwright-cli@1\.0\.0-c[0-9a-f]{{12}}", u)
+        for u in uris
+    ), uris
     # Source Release Kit template was NOT mutated.
     orig_cfg = yaml.safe_load((kit_dir / "templates" / "sw-qa-tester" / "scion-agent.yaml").read_text(encoding="utf-8"))
     assert all("playwright-cli" not in str(s) for s in orig_cfg["skills"])

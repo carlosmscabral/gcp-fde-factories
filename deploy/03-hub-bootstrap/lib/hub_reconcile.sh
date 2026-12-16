@@ -194,8 +194,16 @@ warn_adk_ge_license_preflight() {
 
 print_github_ci_variables() {
   # Prints copy-ready GitHub Actions variable commands matching the pack's Verdict Gate workflow (HC-10 F5, L5).
-  local pack_name="$1"
+  # Skips printing WIF/Sandbox variables when git_flow.ci_gate resolved to l1-only or none and no verdict-gate file exists.
+  local pack_name="$1" resolved_ci_gate="${2:-verdict-gate}"
   [[ -n "$LANDING_ZONE_JSON" && -f "$LANDING_ZONE_JSON" ]] || return 0
+  if [[ "$resolved_ci_gate" == "l1-only" || "$resolved_ci_gate" == "none" ]]; then
+    if [[ -z "${TARGET_REPO:-}" || ! -f "${TARGET_REPO}/.github/workflows/${pack_name}-verdict-gate.yml" ]]; then
+      echo "=== NEXT STEP: GitHub Actions CI (${pack_name}, ci_gate=${resolved_ci_gate}) ==="
+      echo "  No GitHub Actions WIF or Sandbox repository variables required for ci_gate=${resolved_ci_gate}."
+      return 0
+    fi
+  fi
   local LZ_GITHUB_WIF_PROVIDER_NAME="" LZ_SANDBOX_PROJECT_ID="" LZ_SANDBOX_PROJECT_NUMBER="" LZ_SANDBOX_EVALUATOR_SA_EMAIL="" LZ_SANDBOX_JANITOR_SA_EMAIL="" KIT_PACK_RUNTIME_IMAGE="" var_prefix=""
   eval "$(load_lz_env "$LANDING_ZONE_JSON" "LZ_GITHUB_WIF_PROVIDER_NAME,LZ_SANDBOX_PROJECT_ID,LZ_SANDBOX_PROJECT_NUMBER,LZ_SANDBOX_EVALUATOR_SA_EMAIL,LZ_SANDBOX_JANITOR_SA_EMAIL")"
   eval "$(load_manifest_env "$KIT_DIR/manifest.json" "KIT_PACK_RUNTIME_IMAGE")"
