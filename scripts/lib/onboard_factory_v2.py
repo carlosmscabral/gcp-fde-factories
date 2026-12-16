@@ -41,6 +41,7 @@ __all__ = [
     "compute_config_seed_provenance",
     "compute_harness_config_prefix",
     "default_token_budgets",
+    "effective_post_issue_updates",
     "ensure_scion_gitignore_bytes",
     "merge_factory_v2_config",
     "plan_optional_v2_knowledge_files",
@@ -117,6 +118,31 @@ DEFAULT_FACTORY_HARNESSES: dict[str, Any] = _load_factory_schema_section("harnes
 DEFAULT_FACTORY_INTAKE: dict[str, Any] = _load_factory_schema_section(
     "intake", exclude=("provider",)
 )
+
+
+def effective_post_issue_updates(cfg: dict[str, Any]) -> bool:
+    """Resolves intake.post_issue_updates consistently across onboarding, summary, brief, and Stage 03 (L1 SSOT).
+
+    Defaults to true on native_github repositories and false on best_effort repositories when omitted.
+    """
+    tier_a = cfg.get("tier_a") if isinstance(cfg.get("tier_a"), dict) else {}
+    git_support_tier = str(cfg.get("git_support_tier") or tier_a.get("git_support_tier") or "native_github")
+    default_val = git_support_tier == "native_github"
+    intake = cfg.get("intake") if isinstance(cfg.get("intake"), dict) else {}
+    raw_val = intake.get("post_issue_updates")
+    if raw_val is None:
+        return default_val
+    if isinstance(raw_val, bool):
+        return raw_val
+    if isinstance(raw_val, str):
+        low = raw_val.strip().lower()
+        if low in ("true", "yes", "1", "on"):
+            return True
+        if low in ("false", "no", "0", "off", ""):
+            return False
+    if isinstance(raw_val, (int, float)):
+        return bool(raw_val)
+    return default_val
 
 
 def resolve_factory_dir_rel(profile: dict[str, Any]) -> str:
@@ -544,8 +570,20 @@ def merge_factory_v2_config(
         existing_intake = existing.get("intake") if isinstance(existing.get("intake"), dict) else {}
         profile_intake = profile.get("intake") if isinstance(profile.get("intake"), dict) else {}
         if existing_intake:
+            target_tier = str(unified.get("git_support_tier") or "native_github")
+            intake_defaults = {
+                **DEFAULT_FACTORY_INTAKE,
+                "post_issue_updates": target_tier == "native_github",
+            }
+            # Keep post_issue_updates omitted on best_effort re-emits when neither config set it explicitly (R2-M1).
+            if (
+                target_tier == "best_effort"
+                and "post_issue_updates" not in existing_intake
+                and "post_issue_updates" not in profile_intake
+            ):
+                intake_defaults.pop("post_issue_updates", None)
             merged_intake = _merge_section_preserving_day2(
-                "intake", DEFAULT_FACTORY_INTAKE, existing_intake, profile_intake, preserved_notes
+                "intake", intake_defaults, existing_intake, profile_intake, preserved_notes
             )
             merged_intake["provider"] = str(profile_intake.get("provider") or existing_intake.get("provider") or "github")
             unified["intake"] = merged_intake
@@ -739,12 +777,34 @@ def plan_optional_v2_knowledge_files(
         if autonomy_mode == "supervised"
         else "`factory:ready` or direct chat requests authorize immediate Depth-1 and Depth-3 dispatch (Day-0 standby and human PR merge still apply)."
     )
+    git_support_tier = str(profile.get("git_support_tier") or "native_github")
+    post_issue_updates = effective_post_issue_updates(profile)
+    # Defer live opt-out resolution to factory.yaml so manual Day-2 edits never contradict this brief (M2).
+    if git_support_tier == "best_effort":
+        issue_updates_note = (
+            f"read `intake.post_issue_updates` from `{factory_dir_rel}/factory.yaml` before posting "
+            f"(value at emit time: `intake.post_issue_updates={str(post_issue_updates).lower()}`, "
+            "inactive on `best_effort` hosting — keep kickoff and milestone updates in Scion Web Chat)"
+        )
+    elif post_issue_updates:
+        issue_updates_note = (
+            f"read `intake.post_issue_updates` from `{factory_dir_rel}/factory.yaml` before posting "
+            "(value at emit time: `intake.post_issue_updates=true` — follow `gcp-fde-guardrails` Rule 8 "
+            "with `<!-- scion-factory -->` and skip silently if set to `false`)"
+        )
+    else:
+        issue_updates_note = (
+            f"read `intake.post_issue_updates` from `{factory_dir_rel}/factory.yaml` before posting "
+            "(value at emit time: `intake.post_issue_updates=false`, opt-out active — "
+            "keep kickoff and milestone updates in Scion Web Chat)"
+        )
     brief_lines = [
         f"# Coordinator Standby Brief (`{coordinator_name}`)",
         "",
         f"- Factory config: `{factory_dir_rel}/factory.yaml` (confirmed by `{profile['confirmed_by']}`)",
         f"- Pack: `{profile['pack']}@{profile['pack_version']}` | Preset: `{preset}` | Autonomy: `{autonomy_mode}` | Deploy: `{profile.get('deploy_target', 'default')}`",
         f"- Dispatch gate: {dispatch_gate_note}",
+        f"- Issue updates: {issue_updates_note}",
         f"- Harness config prefix for ALL spawned workers: `harness_config_prefix={hc_prefix}` (pass `--harness-config {hc_prefix}-<harness>` on every `scion start`)",
     ]
     if tc.get("tester_dockerfile"):

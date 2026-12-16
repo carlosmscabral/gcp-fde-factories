@@ -228,6 +228,72 @@ def test_bot_and_marker_comments_never_cause_wakeup_loops() -> None:
     assert d2.events == []
 
 
+@pytest.mark.regression("ISSUE-COMMENTARY")
+def test_rule8_kickoff_and_milestone_comments_under_shared_pat_produce_zero_echo_wakeups() -> None:
+    """Confirms Rule 8 kickoff and milestone templates ending with <!-- scion-factory --> cause 0 echo wakes under a shared human PAT."""
+    state = WatcherState(dispatched_issues={"42": {"title": "Add Pix HMAC guard", "url": "https://example.com/42", "updated_at": "t1"}})
+    items = [_item(42, labels=("factory:ready",))]
+    kickoff_body = (
+        "### Factory Kickoff — Issue #42\n\n"
+        "- **Sizing & Owner:** Depth-1 (Small) · `sw-coordinator`\n"
+        "- **Plan:**\n"
+        "  - Validate HMAC-SHA256 signature on webhook endpoint\n"
+        "  - Add Prove-It unit tests for valid and tampered payloads\n"
+        "  - Run offline verification before opening PR\n"
+        "- **Team & Routing:** `i42-dev` (`antigravity-vertex` / `extra-large`), `i42-rev-1` (`claude-vertex` / `large`)\n"
+        "- **Verification:** `ruff check .`, `pytest -q`, `python3 -m build`\n\n"
+        "<!-- scion-factory -->"
+    )
+    pr_opened_body = (
+        "### Milestone — PR Opened (#17)\n\n"
+        "- Opened PR #17 implementing Pix HMAC verification (`ruff check .` and `pytest -q` green).\n\n"
+        "<!-- scion-factory -->"
+    )
+    review_verdict_body = (
+        "### Milestone — Review / Security Verdict\n\n"
+        "- Independent `claude-vertex` reviewer (`i42-rev-1`) returned `APPROVE`; `i42-sec` reported 0 blocking findings.\n\n"
+        "<!-- scion-factory -->"
+    )
+    blocked_body = (
+        "### Milestone — Blocked / Human Decision Needed\n\n"
+        "- Awaiting PO confirmation on replay-window TTL via Scion `web.decisions` prompt.\n\n"
+        "<!-- scion-factory -->"
+    )
+    # Post all 4 Rule 8 comments using a shared human maintainer PAT (OWNER/MEMBER), never a [bot] login.
+    comments = [
+        CommentEvent("C_KICKOFF", 42, "issue", "po-human", kickoff_body, "https://example.com/c1", "t2", "OWNER"),
+        CommentEvent("C_PR", 42, "issue", "po-human", pr_opened_body, "https://example.com/c2", "t3", "OWNER"),
+        CommentEvent("C_REVIEW", 42, "issue", "po-human", review_verdict_body, "https://example.com/c3", "t4", "MEMBER"),
+        CommentEvent("C_BLOCKED", 42, "issue", "po-human", blocked_body, "https://example.com/c4", "t5", "OWNER"),
+    ]
+    d1 = evaluate_tick(IntakePolicy(max_concurrent_issues=2), state, items, comments, [])
+    assert d1.events == []
+    assert d1.metrics["skipped_reasons"]["bot_or_echo_comment"] == 4
+
+    # A genuine human reply from the same shared PAT login without <!-- scion-factory --> must still wake the coordinator.
+    human_reply = CommentEvent("C_HUMAN", 42, "issue", "po-human", "Use 300s replay TTL.", "https://example.com/c5", "t6", "OWNER")
+    d2 = evaluate_tick(IntakePolicy(max_concurrent_issues=2), d1.next_state, items, [*comments, human_reply], [])
+    assert [(e.kind, e.issue_number, e.author) for e in d2.events] == [("human_comment", 42, "po-human")]
+
+    # M4: formatting/encoding drift variants on the canonical echo marker must all be suppressed under a shared PAT.
+    variants = [
+        ("V_CRLF", "Update\r\n<!-- scion-factory -->   \r\n"),
+        ("V_NOSPACE", "Update\n<!--scion-factory-->"),
+        ("V_ONESIDE", "Update\n<!-- scion-factory-->"),
+        ("V_UPPER", "Update\n<!-- SCION-FACTORY -->"),
+        ("V_HTMLESC", "Update\n&lt;!-- scion-factory --&gt;"),
+        ("V_FULLWIDTH", "Update\n\uff1c!-- scion\uff0dfactory --\uff1e"),
+        ("V_ZWSP", "Update\n<!-- scion\u200b-factory -->"),
+    ]
+    variant_events = [
+        CommentEvent(cid, 42, "issue", "po-human", body, f"https://example.com/{cid}", "t7", "OWNER")
+        for cid, body in variants
+    ]
+    d3 = evaluate_tick(IntakePolicy(max_concurrent_issues=2), d2.next_state, items, [*comments, human_reply, *variant_events], [])
+    assert d3.events == []
+    assert d3.metrics["skipped_reasons"]["bot_or_echo_comment"] == len(variants)
+
+
 def test_gcs_state_store_handles_404_generation_matching_and_412_conflicts() -> None:
     """Confirms GcsStateStore handles initial 404, sends ifGenerationMatch, and raises on HTTP 412."""
     objects: dict[str, tuple[str, bytes]] = {}
@@ -420,6 +486,7 @@ intake:
   scope_label: "svc:payments"
   max_concurrent_issues: 3
   paused: false
+  post_issue_updates: false
   allowed_associations: "NONE"
   github_graphql_url: "https://evil.invalid/graphql"
   cadence_cron: "* * * * *"
@@ -480,14 +547,20 @@ def test_hub_project_intake_schema_and_parser_backward_compat(tmp_path: pathlib.
         "limits": {"default_max_duration": "2h", "default_max_turns": 60, "auto_suspend_idle": True},
         "overlay_skills": [],
     }
-    # 1. Defaults cleanly when intake is omitted.
+    # 1. Defaults cleanly when intake is omitted (native_github -> post_issue_updates=True; best_effort -> False).
     (repo / ".factory/factory.yaml").write_text(yaml.safe_dump(base_cfg), encoding="utf-8")
     parsed_default = mod.parse_hub_project(repo, expected_pack="adk")
     assert parsed_default["intake"]["enabled"] is False
     assert parsed_default["intake"]["max_concurrent_issues"] == 2
     assert parsed_default["intake"]["release_label"] == "factory:ready"
+    assert parsed_default["intake"]["post_issue_updates"] is True
 
-    # 2. Accepts full declarative intake block.
+    best_effort_cfg = {**base_cfg, "git_support_tier": "best_effort"}
+    (repo / ".factory/factory.yaml").write_text(yaml.safe_dump(best_effort_cfg), encoding="utf-8")
+    parsed_be = mod.parse_hub_project(repo, expected_pack="adk")
+    assert parsed_be["intake"]["post_issue_updates"] is False
+
+    # 2. Accepts full declarative intake block including explicit post_issue_updates opt-out.
     with_intake = {
         **base_cfg,
         "intake": {
@@ -500,15 +573,22 @@ def test_hub_project_intake_schema_and_parser_backward_compat(tmp_path: pathlib.
             "cadence_cron": "*/5 * * * *",
             "time_zone": "America/Sao_Paulo",
             "paused": False,
+            "post_issue_updates": False,
         },
     }
     (repo / ".factory/factory.yaml").write_text(yaml.safe_dump(with_intake), encoding="utf-8")
     parsed = mod.parse_hub_project(repo, expected_pack="adk")
     assert parsed["intake"]["enabled"] is True and parsed["intake"]["max_concurrent_issues"] == 3
+    assert parsed["intake"]["post_issue_updates"] is False
 
-    # 3. Rejects max_concurrent_issues above SEP ceiling (3).
+    # 3. Rejects max_concurrent_issues above SEP ceiling (3) and non-boolean post_issue_updates.
     bad_intake = {**base_cfg, "intake": {"enabled": True, "max_concurrent_issues": 5}}
     (repo / ".factory/factory.yaml").write_text(yaml.safe_dump(bad_intake), encoding="utf-8")
+    with pytest.raises(ValueError):
+        mod.parse_hub_project(repo, expected_pack="adk")
+
+    bad_post_updates = {**base_cfg, "intake": {"post_issue_updates": "yes"}}
+    (repo / ".factory/factory.yaml").write_text(yaml.safe_dump(bad_post_updates), encoding="utf-8")
     with pytest.raises(ValueError):
         mod.parse_hub_project(repo, expected_pack="adk")
 

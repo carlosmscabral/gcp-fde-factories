@@ -21,6 +21,7 @@ from scripts.lib.onboard_factory_v2 import (
     GENERATED_DOCKERFILE_HEADER,
     check_v2_readiness,
     compute_harness_config_prefix,
+    effective_post_issue_updates,
     ensure_scion_gitignore_bytes,
     merge_factory_v2_config,
     resolve_conventions_skill_dir,
@@ -497,7 +498,15 @@ def build_blueprint_summary(
         if existing_hub
         else None
     )
-    intake_cfg = effective.get("intake") if isinstance(effective.get("intake"), dict) else {"enabled": False}
+    raw_intake_cfg = effective.get("intake") if isinstance(effective.get("intake"), dict) else {}
+    # Delegate default resolution to the shared SSOT helper so summary, brief, and Stage 03 never diverge (L1).
+    post_issue_updates = effective_post_issue_updates(effective)
+    intake_cfg = {
+        "enabled": False,
+        **raw_intake_cfg,
+        "enabled": _safe_bool(raw_intake_cfg.get("enabled"), default=False),
+        "post_issue_updates": post_issue_updates,
+    }
     hub_experiments = [
         "web.decisions",
         "hub.artifacts",
@@ -820,6 +829,20 @@ def render_blueprint_markdown(summary: dict[str, Any]) -> str:
             )
     else:
         lines.append("- **External Delta Watcher:** `enabled=false` (manual trigger via Scion Hub Chat)")
+    post_issue_updates = effective_post_issue_updates({"git_support_tier": ident.get("git_support_tier"), "intake": intake})
+    if ident.get("git_support_tier") == "best_effort":
+        issue_note = (
+            "skipped automatically on `best_effort` non-GitHub hosting"
+            if post_issue_updates
+            else "disabled on `best_effort` hosting (updates stay in Scion Web Chat)"
+        )
+    elif post_issue_updates:
+        issue_note = "1 kickoff comment + bounded milestone updates with `<!-- scion-factory -->` (`INV-19`)"
+    else:
+        issue_note = "disabled (updates stay in Scion Web Chat)"
+    lines.append(
+        f"- **GitHub Issue Updates (`intake.post_issue_updates`):** `{str(post_issue_updates).lower()}` ({issue_note})"
+    )
 
     lines.extend([
         "",

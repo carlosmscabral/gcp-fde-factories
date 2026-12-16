@@ -453,6 +453,8 @@ def parse_hub_project(
     intake_cap = int(raw_intake.get("max_concurrent_issues") if raw_intake.get("max_concurrent_issues") is not None else 2)
     if intake_cap < 1 or intake_cap > 3:
         raise ValueError(f"Invalid intake.max_concurrent_issues {intake_cap} in {cfg_path}. Expected 1..3.")
+    from scripts.lib.onboard_factory_v2 import effective_post_issue_updates
+
     intake = {
         "enabled": bool(raw_intake.get("enabled", False)),
         "provider": intake_provider,
@@ -463,6 +465,7 @@ def parse_hub_project(
         "cadence_cron": str(raw_intake.get("cadence_cron") or "*/5 * * * *"),
         "time_zone": str(raw_intake.get("time_zone") or "America/Sao_Paulo"),
         "paused": bool(raw_intake.get("paused", False)),
+        "post_issue_updates": effective_post_issue_updates(raw),
     }
 
     cfg_rel = cfg_path.relative_to(repo).as_posix()
