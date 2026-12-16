@@ -912,6 +912,7 @@ clear_legacy_project_limit_clamps() {
   # --preserve-project-limit-clamps is passed explicitly (which then blocks Coordinator startup).
   local proj_target="$1" max_dur="$2" max_turns="$3" max_calls="$4" existing_hub="${5:-false}"
   PROJECT_LIMIT_CLAMPS_PRESERVED="false"
+  PROJECT_LIMIT_CLAMPS_CLEARED="false"
   if [[ -z "$proj_target" ]]; then
     if [[ "$existing_hub" == "true" ]]; then
       echo "APPLY FAILED: Cannot verify or clear legacy project defaultMax* clamps on shared Hub (existing_hub=true) because Hub project ID is unresolved." >&2
@@ -984,7 +985,9 @@ clear_legacy_project_limit_clamps() {
     echo "  Refusing to start Coordinator while project defaultMax* clamps remain active (ADR-019)." >&2
     exit 1
   fi
+  PROJECT_LIMIT_CLAMPS_CLEARED="true"
   echo "UNSET LEGACY PROJECT LIMIT CLAMP(S): ${unset_keys[*]} (project=${proj_target}; worker limits enforced per project template)"
+  echo "  NOTE: Any pre-existing agents created under the cleared clamps keep their creation-time InlineConfig until migrated with 'scion reincarnate <agent> --dry-run --hub \"${CANONICAL_HUB_URL:-$HUB_URL}\"'."
 }
 
 apply_project_scoped_limits() {

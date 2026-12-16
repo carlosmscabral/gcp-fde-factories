@@ -454,7 +454,16 @@ ensure_coordinator_started() {
             or ($pslug != "" and (.projectSlug // .project_slug // .project // "") == $pslug)
           ))
         | (.phase // .status // .state // "")) // empty' <<< "$list_json" | head -n 1 | tr '[:upper:]' '[:lower:]' || true)"
-    if [[ "$existing_status" == "stopped" || "$existing_status" == "suspended" ]]; then
+    if [[ "${PROJECT_LIMIT_CLAMPS_CLEARED:-false}" == "true" ]]; then
+      local reinc_proj_flag=""
+      if [[ -n "${SCION_HUB_PROJECT_ID:-${PROJECT_SLUG:-}}" ]]; then
+        reinc_proj_flag=" --project ${SCION_HUB_PROJECT_ID:-$PROJECT_SLUG}"
+      fi
+      echo "EXISTING COORDINATOR (${existing_status:-active}): ${coord_name} — legacy project defaultMax* clamps were cleared. Resuming preserves the old creation-time InlineConfig clamp (ADR-019, R3-M1)."
+      echo "  Preview re-resolved config: scion reincarnate ${coord_name} --dry-run${reinc_proj_flag} --hub \"${CANONICAL_HUB_URL:-$HUB_URL}\""
+      echo "  Migrate Coordinator:        scion reincarnate ${coord_name}${reinc_proj_flag} --hub \"${CANONICAL_HUB_URL:-$HUB_URL}\""
+      echo "  Also reincarnate any pre-existing eng-manager or worker agents created under the old clamp."
+    elif [[ "$existing_status" == "stopped" || "$existing_status" == "suspended" ]]; then
       echo "EXISTING COORDINATOR (${existing_status}): ${coord_name} -> revive via 'scion resume ${coord_name} --hub \"${CANONICAL_HUB_URL:-$HUB_URL}\"' (Scion v0.4 returns 409 on start)."
     else
       echo "SKIP coordinator start: ${coord_name} already exists on Hub."

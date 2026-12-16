@@ -289,7 +289,7 @@ def plan_legacy_project_limit_unset(
 
     def _read_setting(camel: str, snake: str) -> Any:
         for k in (camel, snake):
-            if k in parsed and parsed[k] not in (None, "", 0, "0", "0s"):
+            if k in parsed and parsed[k] not in (None, ""):
                 return parsed[k]
         return None
 

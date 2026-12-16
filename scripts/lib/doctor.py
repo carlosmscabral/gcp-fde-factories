@@ -270,29 +270,44 @@ def check_shared_hub_project_limit_clamps(
     if isinstance(parsed.get("settings"), dict):
         parsed = parsed["settings"]
     clamps: list[str] = []
+    unlimited_overrides: list[str] = []
     for camel, snake in (
         ("defaultMaxDuration", "default_max_duration"),
         ("defaultMaxTurns", "default_max_turns"),
         ("defaultMaxModelCalls", "default_max_model_calls"),
     ):
         val = parsed.get(camel) if parsed.get(camel) not in (None, "") else parsed.get(snake)
-        if val not in (None, "", 0, "0", "0s"):
+        if val in (None, ""):
+            continue
+        if val in (0, "0", "0s"):
+            unlimited_overrides.append(f"{snake}={val}")
+        else:
             clamps.append(f"{snake}={val}")
     if clamps:
         return [
             make_check(
                 "post_hub_shared_hub_project_limit_clamps",
                 "fail",
-                f"Shared-Hub project '{proj_target}' has project-level defaultMax* clamp(s) ({', '.join(clamps)}) "
+                f"Project '{proj_target}' has project-level defaultMax* clamp(s) ({', '.join(clamps)}) "
                 "which override coordinator and eng-manager template limits in Scion v0.4.0 (ADR-019). "
-                "Re-run Stage 03 apply or run `scion project settings unset`.",
+                "Re-run Stage 03 apply or run `scion project settings unset`, then migrate pre-existing agents with `scion reincarnate`.",
+            )
+        ]
+    if unlimited_overrides:
+        return [
+            make_check(
+                "post_hub_shared_hub_project_limit_clamps",
+                "warn",
+                f"Project '{proj_target}' sets project-level Unlimited override(s) ({', '.join(unlimited_overrides)}) "
+                "which override per-template worker caps in Scion v0.4.0 (R3-L1). "
+                "Run `scion project settings unset` so worker limits are enforced by project templates.",
             )
         ]
     return [
         make_check(
             "post_hub_shared_hub_project_limit_clamps",
             "pass",
-            f"Shared-Hub project '{proj_target}' has no project-level defaultMax* clamps. Worker limits live on project templates.",
+            f"Project '{proj_target}' has no project-level defaultMax* overrides. Worker limits live on project templates.",
         )
     ]
 

@@ -104,7 +104,10 @@ if args[:2] == ["templates", "pull"]:
         shutil.copytree(src, dst)
         raise SystemExit(0)
     raise SystemExit(1)
-if "project skills list" in joined or "--format json list" in joined or "schedule list" in joined or "service-accounts list" in joined:
+if "--format json list" in joined:
+    print(json.dumps(state.get("agents", [])))
+    raise SystemExit(0)
+if "project skills list" in joined or "schedule list" in joined or "service-accounts list" in joined:
     print("[]")
     raise SystemExit(0)
 if "skills resolve" in joined:
@@ -387,9 +390,42 @@ def test_h2_m_f2_multi_cycle_apply_overlay_sync_rollback_and_existing_hub_flip(t
     assert "Failed to unset legacy project limit clamp" in r_unset_fail.stderr
 
 
+    # 6. Cycle 6 (R3-M1): existing stopped Coordinator when legacy clamps are cleared prints `scion reincarnate`
+    # (never `scion resume`), because creation-time InlineConfig persists across resume in Scion v0.4.0.
+    st = json.loads(state_file.read_text(encoding="utf-8"))
+    st["fail_settings_unset"] = False
+    st["project_settings"] = {"defaultMaxDuration": "2h", "defaultMaxTurns": 60, "defaultMaxModelCalls": 150}
+    st["agents"] = [{"name": "sw-coordinator", "slug": "sw-coordinator", "projectId": proj_uuid, "phase": "stopped"}]
+    state_file.write_text(json.dumps(st), encoding="utf-8")
+    r_reinc = subprocess.run(
+        [
+            str(BOOTSTRAP_SH), "apply", "--kit", str(kit_dir), "--hub", "http://127.0.0.1:18080",
+            "--repo", str(repo), "--harness-image-antigravity", PINNED_AGY,
+            "--allow-unpushed-factory", "--start-coordinator", "--backup-dir", str(tmp_path / "bkp6"),
+        ],
+        env=env, text=True, capture_output=True, check=False,
+    )
+    assert r_reinc.returncode == 0, r_reinc.stdout + r_reinc.stderr
+    assert "scion reincarnate sw-coordinator --dry-run" in r_reinc.stdout
+    assert "scion reincarnate sw-coordinator" in r_reinc.stdout
+    assert "scion resume" not in r_reinc.stdout
+
+    # When no clamps were cleared on a subsequent apply, stopped Coordinator falls back to normal `scion resume`.
+    r_res = subprocess.run(
+        [
+            str(BOOTSTRAP_SH), "apply", "--kit", str(kit_dir), "--hub", "http://127.0.0.1:18080",
+            "--repo", str(repo), "--harness-image-antigravity", PINNED_AGY,
+            "--allow-unpushed-factory", "--start-coordinator", "--backup-dir", str(tmp_path / "bkp7"),
+        ],
+        env=env, text=True, capture_output=True, check=False,
+    )
+    assert r_res.returncode == 0, r_res.stdout + r_res.stderr
+    assert "scion resume sw-coordinator" in r_res.stdout
+
+
 @pytest.mark.regression("DOGFOOD-FIX2")
 def test_m_f2_e_doctor_post_hub_detects_stale_shared_hub_project_limit_clamps() -> None:
-    """Locks M-F2-e & R2-L4: doctor post-hub fails when any project (existing_hub true or false) has defaultMax* clamps."""
+    """Locks M-F2-e, R2-L4, and R3-L1: doctor post-hub fails on clamps, warns on 0/0s Unlimited, passes when unset."""
     for existing in (True, False):
         profile = {"slug": "demo-shared", "existing_hub": existing}
 
@@ -401,6 +437,15 @@ def test_m_f2_e_doctor_post_hub_detects_stale_shared_hub_project_limit_clamps() 
         )
         assert len(clamped) == 1 and clamped[0]["status"] == "fail"
         assert "default_max_turns=20" in clamped[0]["detail"]
+
+        unlimited = check_shared_hub_project_limit_clamps(
+            "scion",
+            "https://hub.example.test",
+            profile=profile,
+            run_fn=lambda _cmd: (0, json.dumps({"defaultMaxTurns": 0, "defaultMaxDuration": "0s", "revision": 2}), ""),
+        )
+        assert len(unlimited) == 1 and unlimited[0]["status"] == "warn"
+        assert "default_max_turns=0" in unlimited[0]["detail"]
 
         clean = check_shared_hub_project_limit_clamps(
             "scion",
