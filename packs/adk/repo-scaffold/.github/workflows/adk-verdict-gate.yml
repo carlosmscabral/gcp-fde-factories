@@ -54,12 +54,18 @@ jobs:
             echo "::error::vars.ADK_RUNTIME_IMAGE_DIGEST is empty and base/head commit history is unavailable. Failing closed."
             exit 1
           fi
-          if git ls-tree -r --name-only "$BASE_SHA" -- .factory | grep -Eq '(^|/)factory\.yaml$'; then
+          MERGE_BASE="$(git merge-base "$BASE_SHA" "$PR_HEAD_SHA" 2>/dev/null || true)"
+          if [[ -z "$MERGE_BASE" ]]; then
+            echo "::error::vars.ADK_RUNTIME_IMAGE_DIGEST is empty and merge-base between base and head is unavailable. Failing closed."
+            exit 1
+          fi
+          if git ls-tree -r --name-only "$BASE_SHA" -- .factory | grep -Eq '(^|/)factory\.yaml$' \
+            || git ls-tree -r --name-only "$MERGE_BASE" -- .factory | grep -Eq '(^|/)factory\.yaml$'; then
             echo "::error::vars.ADK_RUNTIME_IMAGE_DIGEST is empty on an already-onboarded repository. Configure Stage 03 GitHub Actions variables."
             exit 1
           fi
-          ADDED="$(git diff --no-renames --diff-filter=A --name-only "$BASE_SHA" "$PR_HEAD_SHA")"
-          CHANGED="$(git diff --no-renames --name-only "$BASE_SHA" "$PR_HEAD_SHA")"
+          ADDED="$(git diff --no-renames --diff-filter=A --name-only "$MERGE_BASE" "$PR_HEAD_SHA")"
+          CHANGED="$(git diff --no-renames --name-only "$MERGE_BASE" "$PR_HEAD_SHA")"
           if [[ -z "$CHANGED" ]]; then
             echo "::error::vars.ADK_RUNTIME_IMAGE_DIGEST is empty and PR contains no changed files."
             exit 1

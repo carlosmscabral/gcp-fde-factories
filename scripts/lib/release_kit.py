@@ -409,6 +409,18 @@ def build_release_kit(repo_root: pathlib.Path, pack_dir: pathlib.Path, out_dir: 
     toolchain_manifest_rel = _copy_build_and_deploy_assets(repo_root, pack_dir, out_dir, pack_cfg, compat_cfg)
     remaining_uris = scan_for_floating_uris(out_dir / "templates")
 
+    catalog_skill_names: set[str] = {str(s["name"]) for s in skills_meta if s.get("name")}
+    packs_root = repo_root / "packs"
+    if packs_root.is_dir():
+        for p_yaml in sorted(packs_root.glob("*/pack.yaml")):
+            try:
+                p_doc = load_yaml(p_yaml)
+            except (OSError, ValueError):
+                continue
+            for item in p_doc.get("project_skills") or []:
+                if isinstance(item, dict) and item.get("name"):
+                    catalog_skill_names.add(str(item["name"]))
+
     manifest: dict[str, Any] = {
         "schema_version": "1",
         "core_version": CORE_VERSION,
@@ -424,6 +436,7 @@ def build_release_kit(repo_root: pathlib.Path, pack_dir: pathlib.Path, out_dir: 
         "toolchain_manifest": toolchain_manifest_rel,
         "templates": templates_meta,
         "skills": skills_meta,
+        "catalog_skill_names": sorted(catalog_skill_names),
         "external_uris_remaining": len(remaining_uris),
     }
     (out_dir / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")

@@ -24,6 +24,49 @@ MANAGED_HEADER_RE = re.compile(
 ACTIONS_CHECKOUT_REF = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
 ACTIONS_EXPRESSION_RE = re.compile(r"\$\{\{")
 
+# Frozen CRLF-normalized SHA-256 digests of historical pre-marker verdict-gate scaffolds (R2-H2).
+# Allows Day-2 re-onboarding to upgrade or supersede unmodified legacy factory gates safely (INV-12).
+LEGACY_MANAGED_WORKFLOW_SHA256S: dict[str, frozenset[str]] = {
+    ".github/workflows/generic-verdict-gate.yml": frozenset({
+        "0fa5101329eeec64a909777fafb42eb8439cbc6ceb0e391a3b848b2343e7e808",
+        "a8c415620368fef46d25d24a509d2e18948f45c4f5ac2d28ae8b5861152af572",
+        "1cd51f503e73a5d11ba5bdaa2d6743705b24614c4aa129da70e88374927c1916",
+        "6b20e6fba92e229acbc4447c9c2e057e462f3726234c98132d8a56e6634afb81",
+        "0d0368aacfea06f5b88807630c4c3aa8b5dd7fae1214539731d2c9210fc84d53",
+        "c0058aa4863cd9442bb53f685e51d52ac068b734804d7289c5ca273e61b44d19",
+    }),
+    ".github/workflows/gecx-verdict-gate.yml": frozenset({
+        "df5a727d8c44f4c62e6c5fcf8b3dabed8bf7a92fe0d24266c62859a5cafc126b",
+        "ab42a44799a90309074da3ec8e87290180d2e8ad212023ae318feadebdedc8b4",
+        "fbaa3a268c043a59014f29fb42405a6181096150c7045f73ac1373cb41aafb30",
+        "98e202dc67301b0a9736c21bb60eeedfac772eaeb0f409cc4f3c1d271e305281",
+        "838c2bb6bed03d80d26763843d9c335f21f7691bf0b4c09f2873e584369d6112",
+        "7a6a145b4ab40f36254b0db5050cb261774b470f4f3891afa8abd969770902c9",
+        "5b7963b32cc1d28ea7f04b8cf68d859e90c1ad1f6a738fae0e9fa75fb6d0b8ea",
+        "83623b2a9c3591922845fdfa8481a687573a69e59e8a017213109aad77b962ba",
+    }),
+    ".github/workflows/adk-verdict-gate.yml": frozenset({
+        "effa5c8287635073f9f2189fa76b62312d167c6a48e97037a0668860dbd2b6c6",
+        "fc0a910bd61b9b11d3f33551036f9a7cdb9f30af787b81ce32eaf9df99925992",
+        "198f40081892b64e74786f59ed66664830a3625e99311a6766182b5b7b497a67",
+        "bdc53acf663d4bad723951a5637f265ca24a560e78e7b7c9c3aa4c64a60f1f70",
+        "49bb31309975f601da5388cbc9410d4155e1fdf2e39dee99f7c0f5107e80f46e",
+        "13af56845e1283711aae9a76229a3a8b6359412ad7f9e029b48c8fc2d3dc0e4e",
+        "6b7045c7910b21a58f8566e5cc91e4b8beef6d627e2d162fdb86ebd07f65b7f9",
+        "5bb617e2dbb91971cbfaffba211f0fe4f4fae7c2a2c6dc87817a7de0e60bb65c",
+        "6cc566f3ff8b22dc667fb41efa3a02f1495be60b65ee3c73ab0ecef7657a125b",
+        "787f30f3336482145c968438fbd2ac1b09d7457dc3814dfa31926c3d72a334fa",
+        "e96dc343c8e03e855ab067a26f55760f3c46cf93ccab8971f068428b35e5e303",
+        "0ce6905283ddd22a09cb5ed3cd9bc96ea4d720bd48906ff73d3b80ba3b1829f6",
+        "f787a29bec3ed7c1f67dd5c5dbcf036f2b461dbefa57dd062f5d897a79ec2235",
+    }),
+}
+LEGACY_WORKFLOW_PACKS: dict[str, str] = {
+    ".github/workflows/generic-verdict-gate.yml": "generic",
+    ".github/workflows/gecx-verdict-gate.yml": "gecx",
+    ".github/workflows/adk-verdict-gate.yml": "adk",
+}
+
 
 def wrap_managed_workflow(pack: str, gate_kind: str, body: bytes | str) -> bytes:
     """Prepends a deterministic managed header and SHA-256 hash over the workflow body.
@@ -51,13 +94,14 @@ def inspect_managed_workflow(
 ) -> dict[str, Any]:
     """Inspects a workflow file to verify whether it is an unmodified factory-managed workflow.
 
-    A file counts as factory-managed only when it carries a valid marker whose SHA-256 hash
-    matches the exact body below line 1, and when listed_workflows is supplied, its repo-relative
-    path appears in git_flow.workflows.
+    Recognizes both modern SHA-256 marker workflows and unmodified legacy pre-marker scaffolds
+    whose CRLF-normalized SHA-256 matches LEGACY_MANAGED_WORKFLOW_SHA256S (R2-H2).
     """
     result: dict[str, Any] = {
         "exists": False,
         "has_marker": False,
+        "is_legacy": False,
+        "is_legacy_modified": False,
         "unmodified": False,
         "listed": True if listed_workflows is None else (rel_path in listed_workflows),
         "is_managed": False,
@@ -72,26 +116,48 @@ def inspect_managed_workflow(
     except OSError:
         return result
     nl_idx = raw.find(b"\n")
-    if nl_idx == -1:
-        return result
-    first_line = raw[:nl_idx].decode("utf-8", errors="ignore").rstrip("\r")
+    first_line = (raw[:nl_idx] if nl_idx != -1 else raw).decode("utf-8", errors="ignore").rstrip("\r")
     match = MANAGED_HEADER_RE.match(first_line)
-    if not match:
+    if match and nl_idx != -1:
+        body = raw[nl_idx + 1 :]
+        expected_sha = match.group("sha")
+        actual_sha = hashlib.sha256(body).hexdigest()
+        result["has_marker"] = True
+        result["pack"] = match.group("pack")
+        result["gate_kind"] = match.group("gate")
+        result["unmodified"] = actual_sha == expected_sha
+        result["is_managed"] = bool(result["unmodified"])
         return result
-    body = raw[nl_idx + 1 :]
-    expected_sha = match.group("sha")
-    actual_sha = hashlib.sha256(body).hexdigest()
-    result["has_marker"] = True
-    result["pack"] = match.group("pack")
-    result["gate_kind"] = match.group("gate")
-    result["unmodified"] = actual_sha == expected_sha
-    result["is_managed"] = bool(result["unmodified"] and result["listed"])
+
+    legacy_digests = LEGACY_MANAGED_WORKFLOW_SHA256S.get(rel_path)
+    if legacy_digests is not None:
+        norm_sha = hashlib.sha256(raw.replace(b"\r\n", b"\n")).hexdigest()
+        if norm_sha in legacy_digests:
+            result["is_legacy"] = True
+            result["unmodified"] = True
+            result["is_managed"] = True
+            result["pack"] = LEGACY_WORKFLOW_PACKS[rel_path]
+            result["gate_kind"] = "verdict-gate"
+        else:
+            result["is_legacy_modified"] = True
+            result["pack"] = LEGACY_WORKFLOW_PACKS[rel_path]
+            result["gate_kind"] = "verdict-gate"
     return result
 
 
-def workflow_rel_path_for_gate(pack: str, gate_kind: str) -> str:
-    """Returns the canonical GitHub Actions workflow path for a pack and gate kind."""
+def workflow_rel_path_for_gate(
+    pack: str,
+    gate_kind: str,
+    *,
+    cfg: dict[str, Any] | None = None,
+) -> str:
+    """Returns the canonical GitHub Actions workflow path for a pack, gate kind, and monorepo prefix (R2-L5)."""
     if gate_kind == "l1-only":
+        mono = cfg.get("monorepo") if isinstance(cfg, dict) and isinstance(cfg.get("monorepo"), dict) else {}
+        if mono.get("enabled"):
+            prefix = str(mono.get("agent_prefix") or "").strip().lower()
+            if prefix:
+                return f".github/workflows/generic-{prefix}-l1-ci.yml"
         return ".github/workflows/generic-l1-ci.yml"
     if gate_kind == "verdict-gate":
         return f".github/workflows/{pack}-verdict-gate.yml"
@@ -143,15 +209,16 @@ def validate_ci_gate_and_commands(profile: dict[str, Any]) -> list[str]:
 def _scan_existing_workflows(
     repo: pathlib.Path | None,
     listed_workflows: set[str],
-) -> tuple[list[str], list[dict[str, Any]]]:
-    """Classifies existing .github/workflows/*.y*ml files into unmanaged and unmodified managed lists."""
+) -> tuple[list[str], list[dict[str, Any]], list[str]]:
+    """Classifies .github/workflows/*.y*ml files into unmanaged, unmodified managed, and modified legacy lists."""
     if repo is None or not repo.is_dir():
-        return [], []
+        return [], [], []
     wf_dir = repo / ".github" / "workflows"
     if not wf_dir.is_dir() or wf_dir.is_symlink():
-        return [], []
+        return [], [], []
     unmanaged: list[str] = []
     managed: list[dict[str, Any]] = []
+    modified_legacy: list[str] = []
     for path in sorted(wf_dir.glob("*.y*ml")):
         if path.suffix not in (".yml", ".yaml"):
             continue
@@ -161,7 +228,20 @@ def _scan_existing_workflows(
             managed.append({**info, "rel_path": rel})
         else:
             unmanaged.append(rel)
-    return unmanaged, managed
+            if info.get("is_legacy_modified"):
+                modified_legacy.append(rel)
+    return unmanaged, managed, modified_legacy
+
+
+def _owned_managed_workflow_paths(pack: str, cfg: dict[str, Any], target_wf: str) -> set[str]:
+    """Returns workflow paths owned by this factory so monorepo siblings never supersede each other (R2-L5)."""
+    owned: set[str] = {f".github/workflows/{pack}-verdict-gate.yml"}
+    if target_wf:
+        owned.add(target_wf)
+    l1_path = workflow_rel_path_for_gate(pack, "l1-only", cfg=cfg)
+    if l1_path:
+        owned.add(l1_path)
+    return owned
 
 
 def resolve_effective_ci_gate(
@@ -174,13 +254,16 @@ def resolve_effective_ci_gate(
 
     Returns a dictionary containing:
     - requested: raw git_flow.ci_gate ('auto' | 'l1-only' | 'verdict-gate' | 'none')
-    - resolved_gate: effective gate ('verdict-gate' | 'l1-only' | 'none')
+    - resolved_gate: effective gate ('verdict-gate' | 'verdict-gate-manual' | 'l1-only' | 'none')
     - emit_workflow: True when emit should write target_workflow
     - target_workflow: repo-relative path to write, or ''
     - reason: concise human explanation for Blueprint Summary and prereqs
-    - requires_wif_and_vars: True only when resolved_gate == 'verdict-gate'
+    - requires_wif_and_vars: True when resolved_gate is 'verdict-gate' or 'verdict-gate-manual'
+    - inv07_manual_wiring_required: True when brownfield gecx/adk lacks a verdict-gate workflow (R2-M2)
+    - manual_verdict_gate_source: scaffold path for manual INV-07 wiring when applicable
     - downgraded_with_deploy_target: True when generic auto chose l1-only despite cloud deploy_target
     - preserved_unmanaged_target: target workflow path left untouched because a human owns it
+    - modified_legacy_workflows: human-modified pre-marker verdict-gate workflows needing manual migration
     - superseded_managed_workflows: unmodified managed workflows to remove manually via git rm
     - unmanaged_workflows: brownfield human workflows detected under .github/workflows/
     """
@@ -201,7 +284,7 @@ def resolve_effective_ci_gate(
         if s:
             listed.add(s)
 
-    unmanaged, managed = _scan_existing_workflows(repo, listed)
+    unmanaged, managed, modified_legacy = _scan_existing_workflows(repo, listed)
     has_unmanaged = bool(unmanaged)
 
     if git_tier != "native_github" or ci_plat not in ("", "none", "github-actions"):
@@ -212,15 +295,21 @@ def resolve_effective_ci_gate(
             "target_workflow": "",
             "reason": f"Skipped GitHub Actions gate (git_support_tier={git_tier}, ci_platform={ci_plat}).",
             "requires_wif_and_vars": False,
+            "inv07_manual_wiring_required": False,
+            "manual_verdict_gate_source": "",
             "downgraded_with_deploy_target": False,
             "preserved_unmanaged_target": "",
+            "modified_legacy_workflows": modified_legacy,
             "superseded_managed_workflows": [],
             "unmanaged_workflows": unmanaged,
         }
 
     downgraded_with_deploy_target = False
+    inv07_manual_wiring_required = False
+    manual_verdict_gate_source = ""
     resolved_gate = "none"
     reason = ""
+    expected_pack_gate = f".github/workflows/{pack}-verdict-gate.yml"
 
     if requested == "none":
         resolved_gate = "none"
@@ -234,11 +323,21 @@ def resolve_effective_ci_gate(
     else:
         # Auto mode preserves unmanaged brownfield workflows when inspecting a repo on disk (INV-12).
         if has_unmanaged:
-            resolved_gate = "none"
-            reason = (
-                f"Preserved {len(unmanaged)} existing unmanaged workflow(s) in .github/workflows/ (INV-12). "
-                "Set git_flow.ci_gate explicitly to opt into a factory-managed workflow."
-            )
+            if pack in STRICT_VERDICT_PACKS:
+                resolved_gate = "verdict-gate-manual"
+                manual_verdict_gate_source = f"packs/{pack}/repo-scaffold/{expected_pack_gate}"
+                inv07_manual_wiring_required = expected_pack_gate not in unmanaged
+                reason = (
+                    f"Pack '{pack}' requires INV-07 Verdict Gate on native GitHub repositories, "
+                    f"but {len(unmanaged)} existing unmanaged workflow(s) were preserved (INV-12). "
+                    f"Wire {manual_verdict_gate_source} manually or set git_flow.ci_gate=verdict-gate."
+                )
+            else:
+                resolved_gate = "none"
+                reason = (
+                    f"Preserved {len(unmanaged)} existing unmanaged workflow(s) in .github/workflows/ (INV-12). "
+                    "Set git_flow.ci_gate explicitly to opt into a factory-managed workflow."
+                )
         elif pack in STRICT_VERDICT_PACKS:
             resolved_gate = "verdict-gate"
             reason = f"Pack '{pack}' enforces anti-forgery Verdict Gate on native GitHub repositories (INV-07)."
@@ -265,7 +364,7 @@ def resolve_effective_ci_gate(
                         "(zero cloud WIF variables needed)."
                     )
 
-    target_wf = workflow_rel_path_for_gate(pack, resolved_gate)
+    target_wf = workflow_rel_path_for_gate(pack, resolved_gate, cfg=cfg)
     emit_workflow = bool(target_wf)
     preserved_unmanaged_target = ""
 
@@ -281,10 +380,11 @@ def resolve_effective_ci_gate(
                     "Remove or migrate it manually if you want factory-managed updates."
                 )
 
+    owned_paths = _owned_managed_workflow_paths(pack, cfg, target_wf)
     superseded: list[dict[str, str]] = []
     for m_item in managed:
         m_rel = str(m_item["rel_path"])
-        if m_rel != target_wf:
+        if m_rel != target_wf and m_rel in owned_paths:
             superseded.append({
                 "path": m_rel,
                 "gate_kind": str(m_item["gate_kind"]),
@@ -297,9 +397,12 @@ def resolve_effective_ci_gate(
         "emit_workflow": emit_workflow,
         "target_workflow": target_wf,
         "reason": reason,
-        "requires_wif_and_vars": resolved_gate == "verdict-gate",
+        "requires_wif_and_vars": resolved_gate in ("verdict-gate", "verdict-gate-manual"),
+        "inv07_manual_wiring_required": inv07_manual_wiring_required,
+        "manual_verdict_gate_source": manual_verdict_gate_source,
         "downgraded_with_deploy_target": downgraded_with_deploy_target,
         "preserved_unmanaged_target": preserved_unmanaged_target,
+        "modified_legacy_workflows": modified_legacy,
         "superseded_managed_workflows": superseded,
         "unmanaged_workflows": unmanaged,
     }
@@ -370,6 +473,8 @@ def render_generic_l1_ci_workflow(cfg: dict[str, Any]) -> bytes:
 
 __all__ = [
     "ACTIONS_CHECKOUT_REF",
+    "LEGACY_MANAGED_WORKFLOW_SHA256S",
+    "LEGACY_WORKFLOW_PACKS",
     "MANAGED_HEADER_RE",
     "MANAGED_WORKFLOW_PREFIX",
     "PACK_PREFIXES",

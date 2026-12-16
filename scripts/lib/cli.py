@@ -106,6 +106,7 @@ def _handle_prereqs(repo_root: pathlib.Path, args: argparse.Namespace) -> int:
             enable_github_wif=args.enable_github_wif,
             enable_iap_proxy=args.enable_iap_proxy,
             github_repo=github_repo,
+            target_repo=args.repo.resolve() if (args.repo and args.repo.is_dir()) else None,
             live_probe=live_probe,
             landing_zone=landing_zone,
         )

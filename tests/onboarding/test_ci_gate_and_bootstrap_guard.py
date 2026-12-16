@@ -259,6 +259,29 @@ def test_h1_verdict_gate_bootstrap_guard_structural_and_five_cases(
     assert proc_f.returncode == 0, proc_f.stdout + proc_f.stderr
     assert "bootstrap=false" in out_f
 
+    # Case (g) (R2-L6): onboarding PR branched behind main still passes via merge-base diff.
+    repo_g = tmp_path / f"{pack}-case-g"
+    _init_git_repo_with_base(repo_g, {"README.md": "hello\n"})
+    head_g = _commit_pr_files(
+        repo_g,
+        {
+            ".factory/factory.yaml": "schema_version: '2'\n",
+            gate_rel: "name: gate\n",
+            "AGENTS.md": "# Agents\n",
+        },
+    )
+    subprocess.run(["git", "checkout", "main"], cwd=repo_g, check=True, capture_output=True)
+    (repo_g / "src").mkdir(parents=True, exist_ok=True)
+    (repo_g / "src" / "app.py").write_text("print('new commit on main')\n", encoding="utf-8")
+    subprocess.run(["git", "add", "-A"], cwd=repo_g, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "main-advance"], cwd=repo_g, check=True, capture_output=True)
+    base_g1 = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=repo_g, text=True, capture_output=True, check=True
+    ).stdout.strip()
+    proc_g, out_g = _run_detect(repo_g, base_sha=base_g1, head_sha=head_g, runtime_img="")
+    assert proc_g.returncode == 0, proc_g.stdout + proc_g.stderr
+    assert "bootstrap=true" in out_g
+
 
 @pytest.mark.regression("DOGFOOD-FIX1")
 @pytest.mark.parametrize("pack", ["gecx", "adk"])
@@ -460,3 +483,145 @@ def test_m_f1_d_five_surface_negative_least_privilege_for_l1_only(tmp_path: path
         run_fn=fake_run,
     )
     assert not any(c["name"] == "post_hub_wif" for c in rep["checks"])
+
+
+@pytest.mark.regression("DOGFOOD-FIX1-R2")
+def test_r2_h2_legacy_pre_marker_workflows_upgrade_and_monorepo_l1_isolation(tmp_path: pathlib.Path) -> None:
+    """Locks R2-H2 (pre-marker scaffold recognition + Day-2 migration) and R2-L5 (monorepo L1 prefix isolation)."""
+    import hashlib
+    from scripts.lib.ci_gate import LEGACY_MANAGED_WORKFLOW_SHA256S
+
+    # Verify frozen digest table covers the pre-fix origin/main scaffold when git ref is available.
+    for pack in ("generic", "gecx", "adk"):
+        src_rel = f"packs/{pack}/repo-scaffold/.github/workflows/{pack}-verdict-gate.yml"
+        dst_rel = f".github/workflows/{pack}-verdict-gate.yml"
+        assert LEGACY_MANAGED_WORKFLOW_SHA256S[dst_rel]
+        git_show = subprocess.run(
+            ["git", "show", f"origin/main:{src_rel}"],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            check=False,
+        )
+        if git_show.returncode == 0:
+            norm_sha = hashlib.sha256(git_show.stdout.replace(b"\r\n", b"\n")).hexdigest()
+            assert norm_sha in LEGACY_MANAGED_WORKFLOW_SHA256S[dst_rel]
+
+    # Dogfood upgrade path: repo carries unmodified origin/main generic-verdict-gate.yml with no marker.
+    dogfood_repo = tmp_path / "legacy-dogfood"
+    _init_git_repo_with_base(dogfood_repo, {"README.md": "demo\n"})
+    git_show = subprocess.run(
+        ["git", "show", "origin/main:packs/generic/repo-scaffold/.github/workflows/generic-verdict-gate.yml"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        check=False,
+    )
+    if git_show.returncode == 0:
+        legacy_bytes = git_show.stdout
+        (dogfood_repo / ".github" / "workflows").mkdir(parents=True, exist_ok=True)
+        (dogfood_repo / ".github" / "workflows" / "generic-verdict-gate.yml").write_bytes(legacy_bytes)
+
+        prof_auto = _base_profile(
+            pack="generic",
+            deploy_target="none",
+            ci_gate="auto",
+            disabled_roles=["test-engineer", "code-reviewer"],
+        )
+        prof_auto["git_flow"]["workflows"] = [".github/workflows/generic-verdict-gate.yml"]
+        res_auto = emit_layer3_overlay(dogfood_repo, prof_auto, PINNED_IMAGE, SCHEMA_PATH, replace_existing=True)
+        assert res_auto["resolved_ci_gate"] == "l1-only"
+        assert (dogfood_repo / ".github" / "workflows" / "generic-l1-ci.yml").is_file()
+        assert any(
+            item["command"] == "git rm .github/workflows/generic-verdict-gate.yml"
+            for item in res_auto["superseded_managed_workflows"]
+        )
+
+        # Human-edited legacy gate is preserved untouched and triggers a Blueprint Summary warning.
+        edited_repo = tmp_path / "edited-legacy"
+        _init_git_repo_with_base(edited_repo, {"README.md": "demo\n"})
+        (edited_repo / ".github" / "workflows").mkdir(parents=True, exist_ok=True)
+        (edited_repo / ".github" / "workflows" / "generic-verdict-gate.yml").write_bytes(
+            legacy_bytes + b"\n# custom team tweak\n"
+        )
+        summary_ed = build_blueprint_summary(prof_auto, repo_dir=edited_repo)
+        assert any("Human-modified legacy factory workflow" in w for w in summary_ed["validation_warnings"])
+
+    # R2-L5: two generic monorepo factories get prefix-isolated generic-<prefix>-l1-ci.yml workflows.
+    mono = tmp_path / "mono-generic"
+    _init_git_repo_with_base(mono, {"README.md": "mono\n"})
+    for slug, prefix, subdir in (("mono-web", "web", "apps/web"), ("mono-api", "api", "apps/api")):
+        (mono / subdir).mkdir(parents=True, exist_ok=True)
+        prof = _base_profile(pack="generic", deploy_target="none", ci_gate="auto")
+        prof["slug"] = slug
+        prof["monorepo"] = {"enabled": True, "subdir": subdir, "agent_prefix": prefix}
+        res_m = emit_layer3_overlay(mono, prof, PINNED_IMAGE, SCHEMA_PATH)
+        assert res_m["resolved_ci_gate"] == "l1-only"
+        assert (mono / ".github" / "workflows" / f"generic-{prefix}-l1-ci.yml").is_file()
+        assert res_m["superseded_managed_workflows"] == []
+
+
+@pytest.mark.regression("DOGFOOD-FIX1-R2")
+def test_r2_m2_brownfield_gecx_five_surface_parity_and_inv07_warning(tmp_path: pathlib.Path) -> None:
+    """Locks R2-M2: brownfield gecx with unmanaged ci.yml agrees across prereqs, emit, summary, doctor, and Stage 03."""
+    import json
+
+    bf = tmp_path / "bf-gecx"
+    _init_git_repo_with_base(bf, {"README.md": "gecx app\n"})
+    (bf / ".github" / "workflows").mkdir(parents=True, exist_ok=True)
+    (bf / ".github" / "workflows" / "ci.yml").write_text("name: Existing Team CI\n", encoding="utf-8")
+
+    prof = _base_profile(pack="gecx", deploy_target="ces", ci_gate="auto")
+    prof["slug"] = "bf-gecx-app"
+    # 1. Emit preserves ci.yml without writing gecx-verdict-gate.yml, resolving verdict-gate-manual.
+    res_emit = emit_layer3_overlay(bf, prof, PINNED_IMAGE, SCHEMA_PATH)
+    assert res_emit["resolved_ci_gate"] == "verdict-gate-manual"
+    assert not (bf / ".github" / "workflows" / "gecx-verdict-gate.yml").exists()
+
+    # 2. Blueprint Summary warns explicitly that INV-07 Verdict Gate is inactive.
+    summary = build_blueprint_summary(prof, repo_dir=bf)
+    assert any("INV-07 Verdict Gate is inactive" in w for w in summary["validation_warnings"])
+
+    # 3. prereqs (both with and without target_repo) requires WIF + GECX vars consistently.
+    for repo_arg in (None, bf):
+        plan = generate_prereqs_plan(
+            REPO_ROOT,
+            prof,
+            hub_project_id="demo-hub",
+            inference_project_id="demo-inf",
+            sandbox_project_id="demo-sbx",
+            github_repo="example-org/bf-gecx-app",
+            target_repo=repo_arg,
+        )
+        assert plan["stage01_toggles"]["enable_github_wif"] is True
+        assert plan["github_ci"] is not None
+
+    # 4. Stage 03 parse_hub_project resolves verdict-gate-manual (matching prereqs, never printing 'No WIF required').
+    parse_hub_py = REPO_ROOT / "deploy" / "03-hub-bootstrap" / "parse_hub_project.py"
+    parsed_s3 = subprocess.run(
+        [sys.executable, str(parse_hub_py), "--repo", str(bf), "--expected-pack", "gecx"],
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert parsed_s3.returncode == 0, parsed_s3.stderr
+    assert json.loads(parsed_s3.stdout)["git_flow"]["resolved_ci_gate"] == "verdict-gate-manual"
+
+    # 5. Doctor (delta + post-hub) surfaces the explicit INV-07 manual wiring warning.
+    lz = {
+        "hub_project_id": {"value": "demo-hub"},
+        "inference_project_id": {"value": "demo-inf"},
+        "sandbox_project_id": {"value": "demo-sbx"},
+        "gecx_sandbox_roles_enabled": {"value": True},
+        "github_wif_provider_name": {"value": "projects/123456/locations/global/workloadIdentityPools/p/providers/g"},
+    }
+    delta = compute_shared_hub_delta(REPO_ROOT, lz, prof, target_repo=bf)
+    assert any(c["name"] == "delta_inv07_manual_wiring" and c["status"] == "warn" for c in delta["checks"])
+    lz_path = tmp_path / "lz-bf.json"
+    lz_path.write_text(json.dumps(lz), encoding="utf-8")
+    rep = run_doctor(
+        REPO_ROOT,
+        mode="post-hub",
+        target_repo=bf,
+        landing_zone_path=lz_path,
+        run_fn=lambda _cmd: (0, "", ""),
+    )
+    assert any(c["name"] == "post_hub_inv07_manual_wiring" and c["status"] == "warn" for c in rep["checks"])

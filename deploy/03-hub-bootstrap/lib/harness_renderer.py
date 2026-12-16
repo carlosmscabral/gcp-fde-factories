@@ -270,43 +270,54 @@ def plan_legacy_project_limit_unset(
     factory_max_duration: str,
     factory_max_turns: int,
     factory_max_model_calls: int,
+    preserve_clamps: bool = False,
 ) -> dict[str, Any]:
-    """Compares live Scion project settings against factory.yaml limits for safe compare-and-unset (M-F2-b, LOW-F2-d).
+    """Plans removal of legacy project-level defaultMax* clamps on a Scion Hub project (ADR-019, R2-H1).
 
-    Keys matching factory.yaml are scheduled for `scion project settings unset`. Keys holding
-    different operator-supplied values are never silently erased and are returned as warnings.
+    Unsets every active defaultMax* clamp by default so legacy Stage 03 values never keep clamping
+    orchestrators after limits are raised in factory.yaml. Preserves active clamps only when
+    preserve_clamps is True (explicit --preserve-project-limit-clamps opt-in).
     """
     raw_text = (settings_json_text or "").strip()
     if not raw_text:
-        return {"keys_to_unset": [], "hand_set_warnings": []}
+        return {"keys_to_unset": [], "cleared_mismatch_notes": [], "preserved_clamps": []}
     parsed = json.loads(raw_text)
     if not isinstance(parsed, dict):
         raise ValueError("Expected JSON object from `scion project settings get --format json`.")
+    if isinstance(parsed.get("settings"), dict):
+        parsed = parsed["settings"]
 
     def _read_setting(camel: str, snake: str) -> Any:
-        if camel in parsed and parsed[camel] not in (None, ""):
-            return parsed[camel]
-        if snake in parsed and parsed[snake] not in (None, ""):
-            return parsed[snake]
+        for k in (camel, snake):
+            if k in parsed and parsed[k] not in (None, "", 0, "0", "0s"):
+                return parsed[k]
         return None
 
     keys_to_unset: list[str] = []
-    hand_set_warnings: list[dict[str, Any]] = []
+    cleared_mismatch_notes: list[dict[str, Any]] = []
+    preserved_clamps: list[dict[str, Any]] = []
 
     cur_dur = _read_setting("defaultMaxDuration", "default_max_duration")
     if cur_dur is not None:
-        cur_sec = _normalize_duration_seconds(cur_dur)
-        exp_sec = _normalize_duration_seconds(factory_max_duration)
-        if str(cur_dur).strip() == str(factory_max_duration).strip() or (
-            cur_sec is not None and exp_sec is not None and cur_sec == exp_sec
-        ):
-            keys_to_unset.append("default_max_duration")
-        else:
-            hand_set_warnings.append({
+        if preserve_clamps:
+            preserved_clamps.append({
                 "key": "default_max_duration",
                 "current": cur_dur,
                 "factory": factory_max_duration,
             })
+        else:
+            keys_to_unset.append("default_max_duration")
+            cur_sec = _normalize_duration_seconds(cur_dur)
+            exp_sec = _normalize_duration_seconds(factory_max_duration)
+            matches = str(cur_dur).strip() == str(factory_max_duration).strip() or (
+                cur_sec is not None and exp_sec is not None and cur_sec == exp_sec
+            )
+            if not matches:
+                cleared_mismatch_notes.append({
+                    "key": "default_max_duration",
+                    "current": cur_dur,
+                    "factory": factory_max_duration,
+                })
 
     for camel, snake, expected in (
         ("defaultMaxTurns", "default_max_turns", int(factory_max_turns)),
@@ -314,27 +325,64 @@ def plan_legacy_project_limit_unset(
     ):
         cur_val = _read_setting(camel, snake)
         if cur_val is not None:
-            try:
-                cur_int = int(cur_val)
-            except (TypeError, ValueError):
-                cur_int = None
-            if cur_int == expected:
-                keys_to_unset.append(snake)
-            else:
-                hand_set_warnings.append({
+            if preserve_clamps:
+                preserved_clamps.append({
                     "key": snake,
                     "current": cur_val,
                     "factory": expected,
                 })
+            else:
+                keys_to_unset.append(snake)
+                try:
+                    cur_int = int(cur_val)
+                except (TypeError, ValueError):
+                    cur_int = None
+                if cur_int != expected:
+                    cleared_mismatch_notes.append({
+                        "key": snake,
+                        "current": cur_val,
+                        "factory": expected,
+                    })
 
     return {
         "keys_to_unset": keys_to_unset,
-        "hand_set_warnings": hand_set_warnings,
+        "cleared_mismatch_notes": cleared_mismatch_notes,
+        "preserved_clamps": preserved_clamps,
     }
 
 
+def resolve_external_managed_skills_path(hub_url: str, project_key: str) -> pathlib.Path:
+    """Computes the operator-local XDG state path outside the repo working tree (INV-17, R2-M1).
+
+    Keeping managed-skills state outside the git repository prevents untrusted agent PRs from
+    forging state entries that would drive removal of operator-added skills.
+    """
+    import hashlib
+    import os
+    import urllib.parse
+
+    xdg_state = os.environ.get("XDG_STATE_HOME", "").strip()
+    if xdg_state:
+        base_root = pathlib.Path(xdg_state)
+    else:
+        base_root = pathlib.Path(os.environ.get("HOME") or str(pathlib.Path.home())) / ".local" / "state"
+    norm_hub = str(hub_url or "default-hub").strip().rstrip("/")
+    parsed_hub = urllib.parse.urlparse(norm_hub)
+    host_slug = re.sub(r"[^a-zA-Z0-9._-]+", "_", (parsed_hub.netloc or norm_hub or "default")).strip("._-") or "hub"
+    hub_hash = hashlib.sha256(norm_hub.encode("utf-8")).hexdigest()[:8]
+    proj_slug = re.sub(r"[^a-zA-Z0-9._-]+", "_", str(project_key or "default").strip()).strip("._-") or "default"
+    target = base_root / "gcp-fde" / "managed-skills" / f"{host_slug[:40]}-{hub_hash}" / f"{proj_slug[:64]}.json"
+    for anc in (target, *target.parents):
+        if anc.is_symlink():
+            raise ValueError(f"Refusing symlinked managed-skills state path: {anc}")
+        if anc == anc.parent or anc.exists():
+            break
+    target.parent.mkdir(parents=True, exist_ok=True)
+    return target
+
+
 def _read_managed_skills_file(state_path: pathlib.Path | None) -> dict[str, Any]:
-    """Reads `.scion/managed-skills.json` safely, refusing symlinked paths (INV-17)."""
+    """Reads external managed-skills state JSON safely, refusing symlinked paths (INV-17)."""
     if state_path is None:
         return {"schema_version": "1", "projects": {}}
     for anc in (state_path, *state_path.parents):
@@ -383,12 +431,15 @@ def plan_project_skill_reconciliation(
     state_path: pathlib.Path | None = None,
     project_key: str = "default",
     known_managed_base_uris: list[str] | tuple[str, ...] = (),
+    allowed_removal_base_uris: list[str] | tuple[str, ...] = (),
+    allowed_project_prefix: str = "",
 ) -> dict[str, Any]:
-    """Plans exact-URI add-before-remove reconciliation for project-attached Scion skills (M-F3-a, M-F3-b).
+    """Plans exact-URI add-before-remove reconciliation for project-attached Scion skills (M-F3-a, M-F3-b, R2-M1).
 
     Matches exclusively by canonical SkillBaseURI (never substring or optional skillName),
-    removes stale versions by `entries[].id`, reconciles `managed_prev - desired_now`, and
-    leaves operator-added project skills untouched.
+    removes stale versions by `entries[].id`, scope-constrains state-driven removals to known
+    catalog global skills (pack_skills) or this project's overlay URI prefix (overlay_skills),
+    and leaves operator-added project skills untouched.
     """
     _ensure_scripts_lib_on_path()
     from scripts.lib.io_utils import skill_base_uri
@@ -432,6 +483,14 @@ def plan_project_skill_reconciliation(
     prev_set = set(prev_uris)
     prev_bases = {skill_base_uri(u) for u in prev_uris}
     known_bases = {skill_base_uri(u) for u in known_managed_base_uris if str(u).strip()}
+    allowed_bases = {skill_base_uri(u) for u in allowed_removal_base_uris if str(u).strip()}
+
+    def _is_within_section_scope(base_uri: str) -> bool:
+        if section == "pack_skills":
+            permitted = known_bases | allowed_bases | desired_bases
+            return base_uri.startswith("skill://scion/global/") and base_uri in permitted
+        proj_prefix = str(allowed_project_prefix or "").strip() or "skill://scion/project/"
+        return base_uri.startswith(proj_prefix)
 
     to_add = [u for u in clean_desired if u not in live_uris]
     to_remove: list[dict[str, str]] = []
@@ -441,6 +500,8 @@ def plan_project_skill_reconciliation(
         if uri in desired_set:
             continue
         base = skill_base_uri(uri)
+        if not _is_within_section_scope(base):
+            continue
         if base in desired_bases or uri in prev_set or base in prev_bases or base in known_bases:
             rem_target = entry["id"] or uri
             dedup_key = (rem_target, uri)

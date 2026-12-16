@@ -55,13 +55,14 @@ GENERATED_DOCKERFILE_HEADER = "# Conditional Layer 3 derived customer image"
 
 
 def ensure_scion_gitignore_bytes(existing: bytes | None) -> bytes | None:
-    """Appends Scion local runtime metadata paths to .gitignore idempotently while preserving CRLF/LF (HC-05 F5, P2-L5)."""
-    required_entries = (".scion/agents/", ".scion/harness-configs/")
+    """Appends Scion local runtime metadata paths to .gitignore idempotently while preserving CRLF/LF (HC-05 F5, P2-L5, R2-M1)."""
+    required_entries = (".scion/agents/", ".scion/harness-configs/", ".scion/managed-skills.json")
     if existing is None:
         return (
             "# Scion project-local agent runtime metadata\n"
             ".scion/agents/\n"
             ".scion/harness-configs/\n"
+            ".scion/managed-skills.json\n"
         ).encode("utf-8")
     text = existing.decode("utf-8", errors="replace")
     present = {ln.strip().rstrip("/") for ln in text.splitlines()}

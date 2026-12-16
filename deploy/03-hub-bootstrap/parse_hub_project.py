@@ -44,6 +44,7 @@ try:
         plan_project_skill_reconciliation,
         render_harness_config,
         render_project_template_dir,
+        resolve_external_managed_skills_path,
         save_managed_skills_state,
     )
 except ImportError:  # pragma: no cover - bare python3 invoked only with --defaults
@@ -214,6 +215,7 @@ def render_manifest_shell_env(manifest_path: pathlib.Path, keys: list[str] | Non
     prefix = str(raw.get("pack_prefix") or pack)
     images = raw.get("images") if isinstance(raw.get("images"), dict) else {}
     skills = [str(s["name"]) for s in (raw.get("skills") or []) if isinstance(s, dict) and s.get("name")]
+    catalog_skills = [str(n) for n in (raw.get("catalog_skill_names") or []) if str(n).strip()] or list(skills)
     full_role_templates = [
         str(t["name"])
         for t in (raw.get("templates") or [])
@@ -227,6 +229,7 @@ def render_manifest_shell_env(manifest_path: pathlib.Path, keys: list[str] | Non
         "KIT_PACK_RUNTIME_IMAGE": str(images.get(f"{pack}-runtime") or ""),
         "KIT_PACK_AGY_IMAGE": str(images.get(f"{pack}-antigravity-runtime") or ""),
         "KIT_PACK_SKILLS_JSON": json.dumps(skills, separators=(",", ":")),
+        "KIT_CATALOG_SKILLS_JSON": json.dumps(catalog_skills, separators=(",", ":")),
         "KIT_FULL_ROLE_TEMPLATES_JSON": json.dumps(full_role_templates, separators=(",", ":")),
         "KIT_SCION_TESTED_NL": "\n".join(tested),
         "KIT_REQUIRED_EXPERIMENTS_NL": "\n".join(req_exps),
@@ -270,12 +273,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--describe-template-limits", type=pathlib.Path, default=None)
     parser.add_argument("--existing-hub", action="store_true")
     parser.add_argument("--plan-limit-unset", action="store_true")
+    parser.add_argument("--preserve-project-limit-clamps", action="store_true")
     parser.add_argument("--derive-skill-version", type=pathlib.Path, default=None)
     parser.add_argument("--base-version", default="1.0.0")
+    parser.add_argument("--managed-skills-path", action="store_true")
+    parser.add_argument("--hub-url", default="")
     parser.add_argument("--plan-skill-reconcile", action="store_true")
     parser.add_argument("--save-managed-skills", action="store_true")
     parser.add_argument("--desired-uris-json", default="[]")
     parser.add_argument("--known-base-uris-json", default="[]")
+    parser.add_argument("--allowed-removal-bases-json", default="[]")
+    parser.add_argument("--allowed-project-prefix", default="")
     parser.add_argument("--managed-skills-file", type=pathlib.Path, default=None)
     parser.add_argument("--project-key", default="default")
     parser.add_argument("--skills-section", default="pack_skills")
@@ -330,12 +338,16 @@ def main(argv: list[str] | None = None) -> int:
                 )
             )
             return 0
+        if args.managed_skills_path:
+            print(str(resolve_external_managed_skills_path(args.hub_url, args.project_key)))
+            return 0
         if args.plan_limit_unset:
             plan = plan_legacy_project_limit_unset(
                 sys.stdin.read(),
                 factory_max_duration=args.max_duration or "2h",
                 factory_max_turns=args.max_turns if args.max_turns is not None else 60,
                 factory_max_model_calls=args.max_model_calls if args.max_model_calls is not None else 150,
+                preserve_clamps=args.preserve_project_limit_clamps,
             )
             print(json.dumps(plan))
             return 0
@@ -347,6 +359,8 @@ def main(argv: list[str] | None = None) -> int:
                 state_path=args.managed_skills_file,
                 project_key=args.project_key,
                 known_managed_base_uris=[str(u) for u in json.loads(args.known_base_uris_json)],
+                allowed_removal_base_uris=[str(u) for u in json.loads(args.allowed_removal_bases_json)],
+                allowed_project_prefix=args.allowed_project_prefix,
             )
             print(json.dumps(plan))
             return 0

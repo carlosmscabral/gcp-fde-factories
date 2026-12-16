@@ -465,6 +465,18 @@ def build_blueprint_summary(
             "'test-engineer' is disabled. Confirm fast L1-only CI (no live cloud verdict) or enable "
             "'test-engineer' / set git_flow.ci_gate: verdict-gate."
         )
+    if ci_gate_plan.get("inv07_manual_wiring_required"):
+        src_gate = str(ci_gate_plan.get("manual_verdict_gate_source") or "")
+        validation_warnings.append(
+            f"INV-07 Verdict Gate is inactive on this brownfield '{pack}' repository because existing "
+            f"unmanaged workflows were preserved (INV-12). Copy '{src_gate}' into .github/workflows/ or set "
+            "git_flow.ci_gate: verdict-gate."
+        )
+    for mod_wf in ci_gate_plan.get("modified_legacy_workflows") or []:
+        validation_warnings.append(
+            f"Human-modified legacy factory workflow '{mod_wf}' was preserved untouched (INV-12). "
+            "Migrate manually to the hardened onboarding bootstrap guard or git rm it before re-emitting."
+        )
     l1_toolchain_caveat = ""
     if ci_gate_plan["resolved_gate"] == "l1-only" and (has_custom_df or effective.get("missing_binaries")):
         miss_str = ", ".join(str(b) for b in (effective.get("missing_binaries") or [])) or "custom Dockerfile tools"

@@ -362,8 +362,12 @@ def test_rule11_multi_cycle_skill_reconciliation_upgrades_failures_drops_and_pre
     assert r7.returncode == 0, r7.stdout + r7.stderr
     assert _live_uris() == {op_custom_uri, prefix_sibling_uri}
 
-    # Cycle 8 (Rule 11f): transient project skills list failure fails closed without wiping managed-skills.json.
-    ms_path = repo / ".scion" / "managed-skills.json"
+    # Cycle 8 (Rule 11f, R2-M1): managed-skills state lives strictly outside the repo under XDG state,
+    # and transient project skills list failure fails closed without wiping it.
+    assert not (repo / ".scion" / "managed-skills.json").exists()
+    state_files = list((fake_home / ".local" / "state" / "gcp-fde" / "managed-skills").rglob("*.json"))
+    assert len(state_files) == 1
+    ms_path = state_files[0]
     before_ms = ms_path.read_text(encoding="utf-8")
     st = json.loads(state_file.read_text(encoding="utf-8"))
     st["fail_skills_list"] = True
@@ -371,3 +375,22 @@ def test_rule11_multi_cycle_skill_reconciliation_upgrades_failures_drops_and_pre
     r8 = _run_apply("bkp8")
     assert r8.returncode != 0
     assert ms_path.read_text(encoding="utf-8") == before_ms
+
+    # Cycle 9 (R2-M1 defense-in-depth): even if the external state file is poisoned with an
+    # operator-added global skill or another project's overlay URI, apply refuses to remove them.
+    other_proj_uri = "skill://scion/project/deadbeef-cafe-4b00-8000-abcdef123456/other@1.0.0"
+    poisoned = json.loads(ms_path.read_text(encoding="utf-8"))
+    proj_bucket = next(iter(poisoned["projects"].values()))
+    proj_bucket["pack_skills"] = [op_custom_uri, prefix_sibling_uri]
+    proj_bucket["overlay_skills"] = [op_custom_uri, other_proj_uri]
+    ms_path.write_text(json.dumps(poisoned, indent=2), encoding="utf-8")
+    st = json.loads(state_file.read_text(encoding="utf-8"))
+    st["fail_skills_list"] = False
+    st["entries"].append({"id": "ent-other-proj", "skillUri": other_proj_uri})
+    state_file.write_text(json.dumps(st), encoding="utf-8")
+    r9 = _run_apply("bkp9")
+    assert r9.returncode == 0, r9.stdout + r9.stderr
+    uris9 = _live_uris()
+    assert op_custom_uri in uris9
+    assert prefix_sibling_uri in uris9
+    assert other_proj_uri in uris9

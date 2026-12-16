@@ -93,18 +93,12 @@ compute_effective_hc_prefix() {
 }
 
 resolve_managed_skills_file() {
-  # Resolves the per-repo (or fallback home) Stage 03 managed-skills state path while enforcing INV-17 symlink guards.
-  if [[ -n "${TARGET_REPO:-}" ]]; then
-    if [[ -L "${TARGET_REPO}/.scion" || -L "${TARGET_REPO}/.scion/managed-skills.json" ]]; then
-      echo "APPLY FAILED: refusing symlinked ${TARGET_REPO}/.scion/managed-skills.json metadata path (INV-17)." >&2
-      return 1
-    fi
-    mkdir -p "${TARGET_REPO}/.scion"
-    printf '%s\n' "${TARGET_REPO}/.scion/managed-skills.json"
-  else
-    mkdir -p "${HOME}/.scion"
-    printf '%s\n' "${HOME}/.scion/managed-skills.json"
-  fi
+  # Resolves operator-local XDG state outside the repo working tree with INV-17 symlink guards (R2-M1).
+  local proj_key="${1:-default}"
+  "${FDE_PYTHON:-python3}" "$SCRIPT_DIR/parse_hub_project.py" \
+    --managed-skills-path \
+    --hub-url "${CANONICAL_HUB_URL:-${HUB_URL:-default-hub}}" \
+    --project-key "$proj_key"
 }
 
 sync_project_template_rendered() {
@@ -138,20 +132,25 @@ sync_project_template_rendered() {
 
 reconcile_project_skills_section() {
   # Reconciles one managed section (pack_skills or overlay_skills) using exact SkillBaseURI matching,
-  # add-before-remove ordering, concurrent 409 tolerance, and two-phase managed-skills persistence (M-F3-a, M-F3-b).
-  local section="$1" desired_uris_json="$2" known_base_uris_json="$3" proj_key="$4" existing_skills_json="$5"
-  shift 5
+  # scope-constrained removals, add-before-remove ordering, concurrent 409 tolerance, and explicit
+  # error checking on every jq/python call (M-F3-a, M-F3-b, R2-M1, R2-L1).
+  local section="$1" desired_uris_json="$2" known_base_uris_json="$3" allowed_removal_bases_json="$4" allowed_proj_prefix="$5" proj_key="$6" existing_skills_json="$7"
+  shift 7
   local skill_flags=("$@")
   local state_file="" plan_json=""
-  state_file="$(resolve_managed_skills_file)" || return 1
+  state_file="$(resolve_managed_skills_file "$proj_key")" || return 1
   plan_json="$("${FDE_PYTHON:-python3}" "$SCRIPT_DIR/parse_hub_project.py" \
     --plan-skill-reconcile \
     --skills-section "$section" \
     --desired-uris-json "$desired_uris_json" \
     --known-base-uris-json "$known_base_uris_json" \
+    --allowed-removal-bases-json "$allowed_removal_bases_json" \
+    --allowed-project-prefix "$allowed_proj_prefix" \
     --managed-skills-file "$state_file" \
     --project-key "$proj_key" <<< "$existing_skills_json")" || return 1
 
+  local to_add_lines=""
+  to_add_lines="$(jq -r '(.to_add // [])[]' <<< "$plan_json")" || return 1
   local add_uri="" add_out="" add_rc=0 added_or_removed="false"
   while IFS= read -r add_uri; do
     [[ -n "$add_uri" ]] || continue
@@ -166,21 +165,23 @@ reconcile_project_skills_section() {
       printf '%s\n' "$add_out" >&2
       return "$add_rc"
     fi
-  done < <(jq -r '(.to_add // [])[]' <<< "$plan_json")
+  done <<< "$to_add_lines"
 
   local rem_count="0"
-  rem_count="$(jq '(.to_remove // []) | length' <<< "$plan_json")"
+  rem_count="$(jq '(.to_remove // []) | length' <<< "$plan_json")" || return 1
   if [[ "$added_or_removed" == "true" || "$rem_count" -gt 0 ]]; then
-    local post_add_json
-    post_add_json="$(jq -c '.post_add_uris // []' <<< "$plan_json")"
+    local post_add_json=""
+    post_add_json="$(jq -c '.post_add_uris // []' <<< "$plan_json")" || return 1
     "${FDE_PYTHON:-python3}" "$SCRIPT_DIR/parse_hub_project.py" \
       --save-managed-skills \
       --skills-section "$section" \
       --desired-uris-json "$post_add_json" \
       --managed-skills-file "$state_file" \
-      --project-key "$proj_key"
+      --project-key "$proj_key" || return 1
   fi
 
+  local to_remove_lines=""
+  to_remove_lines="$(jq -r '(.to_remove // [])[] | [.target, .skillUri] | @tsv' <<< "$plan_json")" || return 1
   local rem_target="" rem_uri="" rem_out="" rem_rc=0
   while IFS=$'\t' read -r rem_target rem_uri; do
     [[ -n "$rem_target" ]] || continue
@@ -192,16 +193,16 @@ reconcile_project_skills_section() {
       echo "APPLY FAILED: Failed to remove stale project skill '${rem_uri}' (${rem_target}) after attaching replacement: $(redact_cli_err "$rem_out")" >&2
       return "$rem_rc"
     fi
-  done < <(jq -r '(.to_remove // [])[] | [.target, .skillUri] | @tsv' <<< "$plan_json")
+  done <<< "$to_remove_lines"
 
-  local final_json
-  final_json="$(jq -c '.final_uris // []' <<< "$plan_json")"
+  local final_json=""
+  final_json="$(jq -c '.final_uris // []' <<< "$plan_json")" || return 1
   "${FDE_PYTHON:-python3}" "$SCRIPT_DIR/parse_hub_project.py" \
     --save-managed-skills \
     --skills-section "$section" \
     --desired-uris-json "$final_json" \
     --managed-skills-file "$state_file" \
-    --project-key "$proj_key"
+    --project-key "$proj_key" || return 1
 }
 
 do_plan() {
@@ -364,9 +365,9 @@ do_platform_init() {
 
 do_apply() {
   do_preflight
-  local KIT_PACK="" KIT_PACK_PREFIX="" KIT_FULL_ROLE_TEMPLATES_JSON="[]" repo_cfg
+  local KIT_PACK="" KIT_PACK_PREFIX="" KIT_CATALOG_SKILLS_JSON="[]" KIT_FULL_ROLE_TEMPLATES_JSON="[]" repo_cfg
   local CFG_MODE="" CFG_DEPLOY_TARGET="" CFG_EXISTING_HUB="false" CFG_MAX_DURATION="" CFG_MAX_TURNS="" CFG_MAX_MODEL_CALLS="" CFG_AUTO_SUSPEND="true" CFG_EXCLUDE_SKILLS_JSON="[]" CFG_DISABLED_ROLES_JSON="[]" CFG_DEFAULT_HARNESS="antigravity-vertex" CFG_CLAUDE_MG_ENABLED="false" CFG_CLAUDE_REVIEW_MODEL="" CFG_CLAUDE_MODEL_GARDEN_URL="" CFG_GEMINI_LOC="global" CFG_CLAUDE_REG="global" CFG_MONO_ENABLED="false" CFG_INTAKE_ENABLED="false" CFG_KZ_ENABLED="true" CFG_KZ_CRON="" CFG_KZ_TZ="" CFG_KZ_COORD="" CFG_RESOLVED_CI_GATE="verdict-gate"
-  eval "$(load_manifest_env "$KIT_DIR/manifest.json" "KIT_PACK,KIT_PACK_PREFIX,KIT_FULL_ROLE_TEMPLATES_JSON")"
+  eval "$(load_manifest_env "$KIT_DIR/manifest.json" "KIT_PACK,KIT_PACK_PREFIX,KIT_CATALOG_SKILLS_JSON,KIT_FULL_ROLE_TEMPLATES_JSON")"
   local pack_name="$KIT_PACK" pack_prefix="$KIT_PACK_PREFIX"
   repo_cfg="$(parse_repo_cfg "$pack_name")"
   eval "$(load_cfg_env "$repo_cfg" "$pack_prefix" "CFG_MODE,CFG_DEPLOY_TARGET,CFG_EXISTING_HUB,CFG_MAX_DURATION,CFG_MAX_TURNS,CFG_MAX_MODEL_CALLS,CFG_AUTO_SUSPEND,CFG_EXCLUDE_SKILLS_JSON,CFG_DISABLED_ROLES_JSON,CFG_DEFAULT_HARNESS,CFG_CLAUDE_MG_ENABLED,CFG_CLAUDE_REVIEW_MODEL,CFG_CLAUDE_MODEL_GARDEN_URL,CFG_GEMINI_LOC,CFG_CLAUDE_REG,CFG_MONO_ENABLED,CFG_INTAKE_ENABLED,CFG_KZ_ENABLED,CFG_KZ_CRON,CFG_KZ_TZ,CFG_KZ_COORD,CFG_RESOLVED_CI_GATE")"
@@ -436,16 +437,19 @@ do_apply() {
     fi
   done < <(jq -r '.skills[] | [.name, .version, ((if has("attach_to_project") then .attach_to_project else true end) | tostring)] | @tsv' "$KIT_DIR/manifest.json")
 
-  local desired_pack_uris_json known_pack_bases_json
+  local desired_pack_uris_json known_pack_bases_json allowed_pack_bases_json
   desired_pack_uris_json="$(jq -R -s -c 'split("\n") | map(select(length > 0))' <<< "$desired_pack_uris_list")"
   known_pack_bases_json="$(jq -R -s -c 'split("\n") | map(select(length > 0))' <<< "$known_pack_bases_list")"
+  allowed_pack_bases_json="$(jq -c 'map("skill://scion/global/" + .)' <<< "${KIT_CATALOG_SKILLS_JSON:-[]}")"
   reconcile_project_skills_section \
     "pack_skills" \
     "$desired_pack_uris_json" \
     "$known_pack_bases_json" \
+    "$allowed_pack_bases_json" \
+    "skill://scion/global/" \
     "$pack_skill_proj_key" \
     "$existing_skills_json" \
-    "${PROJ_FLAGS[@]}" || exit 1
+    "${PROJ_FLAGS[@]}"
 
   # 2. Lint, build, verify_binaries, and digest-pin custom .factory/[<prefix>/]Dockerfile.customer when declared,
   # then materialize Vertex AI project/region + real harness image and sync to Scion Hub.
@@ -556,30 +560,32 @@ do_apply() {
     fi
   fi
 
-  # 3. Sync local templates through the unified renderer (stamping worker limits on shared Hubs while
-  # keeping hub_role='full' orchestrators exempt, ADR-019, H2).
+  # 3. Sync templates directly when no --repo is provided. When --repo is set, defer to do_overlay_sync
+  # so every enabled template renders in a single atomic pass with role-scoped overlays and worker limits (R2-L2).
   local disabled_roles_json="$CFG_DISABLED_ROLES_JSON"
-  for tpl_dir in "$KIT_DIR"/templates/*; do
-    [[ -d "$tpl_dir" ]] || continue
-    local tname role_short is_disabled
-    tname="$(basename "$tpl_dir")"
-    role_short="${tname#"${pack_prefix}-"}"
-    is_disabled="$(jq -r --arg full "$tname" --arg short "$role_short" 'index($full) != null or index($short) != null' <<< "$disabled_roles_json")"
-    if [[ "$is_disabled" == "true" ]]; then
-      echo "SKIP template (disabled in roster): $tname"
-      continue
-    fi
-    # Sync explicitly into project scope so sibling factories on a shared Hub never overwrite global templates (P1-8).
-    sync_project_template_rendered \
-      "$tpl_dir" \
-      "$tname" \
-      "[]" \
-      "$existing_hub" \
-      "$max_dur" \
-      "$max_turns" \
-      "$max_calls" \
-      "$KIT_FULL_ROLE_TEMPLATES_JSON"
-  done
+  if [[ -z "$TARGET_REPO" ]]; then
+    for tpl_dir in "$KIT_DIR"/templates/*; do
+      [[ -d "$tpl_dir" ]] || continue
+      local tname role_short is_disabled
+      tname="$(basename "$tpl_dir")"
+      role_short="${tname#"${pack_prefix}-"}"
+      is_disabled="$(jq -r --arg full "$tname" --arg short "$role_short" 'index($full) != null or index($short) != null' <<< "$disabled_roles_json")"
+      if [[ "$is_disabled" == "true" ]]; then
+        echo "SKIP template (disabled in roster): $tname"
+        continue
+      fi
+      # Sync explicitly into project scope so sibling factories on a shared Hub never overwrite global templates (P1-8).
+      sync_project_template_rendered \
+        "$tpl_dir" \
+        "$tname" \
+        "[]" \
+        "$existing_hub" \
+        "$max_dur" \
+        "$max_turns" \
+        "$max_calls" \
+        "$KIT_FULL_ROLE_TEMPLATES_JSON"
+    done
+  fi
 
   # 4. Register and verify factory SAs idempotently (never register sandbox_janitor on the Hub).
   local resolved_proj_id coord_sa="" worker_sa="" deploy_target="$CFG_DEPLOY_TARGET"
@@ -685,6 +691,11 @@ do_apply() {
   if [[ -n "$TARGET_REPO" ]]; then
     do_overlay_sync
   fi
+  if [[ "${PROJECT_LIMIT_CLAMPS_PRESERVED:-false}" == "true" ]] && will_start_coordinator_for_cfg "$pack_prefix" "$repo_cfg"; then
+    echo "APPLY FAILED: Refusing to start Coordinator while --preserve-project-limit-clamps kept project defaultMax* clamps active on '${proj_limit_target}' (R2-H1)." >&2
+    echo "  Pass --no-start-coordinator or clear the clamps first: scion project settings unset --project=${proj_limit_target} default_max_duration default_max_turns default_max_model_calls --hub \"${CANONICAL_HUB_URL:-$HUB_URL}\"" >&2
+    exit 1
+  fi
   # Start Coordinator before scheduling recurring messages targeting it (Scion v0.4.0 validates agent existence, HC13-F4).
   ensure_coordinator_started "$pack_prefix" "$default_harness" "$repo_cfg" "${coord_sa:-$worker_sa}" "$hc_prefix"
 
@@ -785,6 +796,10 @@ do_overlay_sync() {
   done < <(jq -r '.overlay_skills[] | [.dir, .version, ((.roles // []) | tojson)] | @tsv' <<< "$repo_cfg")
 
   local ov_proj_key="${proj_id:-${PROJECT_SLUG:-default}}"
+  local ov_allowed_prefix="skill://scion/project/"
+  if [[ -n "$proj_id" ]]; then
+    ov_allowed_prefix="skill://scion/project/${proj_id}/"
+  fi
   local desired_overlay_uris_json known_overlay_bases_json
   desired_overlay_uris_json="$(jq -R -s -c 'split("\n") | map(select(length > 0))' <<< "$desired_overlay_uris_list")"
   known_overlay_bases_json="$(jq -R -s -c 'split("\n") | map(select(length > 0))' <<< "$known_overlay_bases_list")"
@@ -792,9 +807,11 @@ do_overlay_sync() {
     "overlay_skills" \
     "$desired_overlay_uris_json" \
     "$known_overlay_bases_json" \
+    "[]" \
+    "$ov_allowed_prefix" \
     "$ov_proj_key" \
     "$existing_skills_json" \
-    "${ov_proj_flags[@]}" || exit 1
+    "${ov_proj_flags[@]}"
 
   # Re-render ALL enabled templates via the unified renderer so standalone overlay-sync preserves
   # shared-Hub worker max_* limits and clears stale role-scoped overlay URIs on roles: [x] -> [] flips (H2).
@@ -826,6 +843,7 @@ PYEOF
     is_disabled="$(jq -r --arg full "$tname" --arg short "$role_short" 'index($full) != null or index($short) != null' <<< "$disabled_roles_json")"
     uris_json="$(jq -c --arg t "$tname" '.[$t] // []' <<< "$role_map_json")"
     if [[ "$is_disabled" == "true" ]]; then
+      echo "SKIP template (disabled in roster): $tname"
       if [[ "$uris_json" != "[]" ]]; then
         echo "SKIP role-scoped overlay sync (disabled in roster): $tname"
       fi
@@ -853,9 +871,10 @@ do_rollback() {
   local KIT_PACK="" KIT_PACK_PREFIX="" KIT_FULL_ROLE_TEMPLATES_JSON="[]"
   eval "$(load_manifest_env "$KIT_DIR/manifest.json" "KIT_PACK,KIT_PACK_PREFIX,KIT_FULL_ROLE_TEMPLATES_JSON")"
   local rb_proj_id="" manifest_pid="" effective_rb_pid=""
-  local rb_existing_hub="false" rb_max_dur="" rb_max_turns="" rb_max_calls=""
+  local rb_existing_hub="false" rb_has_existing_hub_field="false" rb_max_dur="" rb_max_turns="" rb_max_calls=""
   if [[ -f "$BACKUP_DIR/backup-manifest.json" ]]; then
     manifest_pid="$(jq -r '.project_id // empty' "$BACKUP_DIR/backup-manifest.json" 2>/dev/null || true)"
+    rb_has_existing_hub_field="$(jq -r 'has("existing_hub")' "$BACKUP_DIR/backup-manifest.json" 2>/dev/null || echo "false")"
     rb_existing_hub="$(jq -r 'if .existing_hub == true then "true" else "false" end' "$BACKUP_DIR/backup-manifest.json" 2>/dev/null || echo "false")"
     rb_max_dur="$(jq -r '.max_duration // empty' "$BACKUP_DIR/backup-manifest.json" 2>/dev/null || true)"
     rb_max_turns="$(jq -r '.max_turns // empty' "$BACKUP_DIR/backup-manifest.json" 2>/dev/null || true)"
@@ -870,12 +889,17 @@ do_rollback() {
     rb_max_turns="$CFG_MAX_TURNS"
     rb_max_calls="$CFG_MAX_MODEL_CALLS"
     rb_proj_id="$(resolve_project_id "$rb_cfg")"
-  elif [[ -n "$PROJECT_SLUG" ]]; then
-    # Never let cwd ./.scion override an explicit --project <slug> when running rollback without --repo (N-3).
-    if is_valid_uuid "$PROJECT_SLUG"; then
-      rb_proj_id="$PROJECT_SLUG"
-    elif has_hub_api_auth; then
-      rb_proj_id="$(SIBLING_ROOT_SETTINGS_IGNORED="true" resolve_project_id)"
+  else
+    if [[ "$rb_has_existing_hub_field" != "true" ]]; then
+      echo "WARNING: Legacy backup-manifest.json lacks 'existing_hub' metadata (R2-L3). On shared Hubs, re-run rollback with --repo <target-repo-dir> so worker limits are re-stamped onto restored templates." >&2
+    fi
+    if [[ -n "$PROJECT_SLUG" ]]; then
+      # Never let cwd ./.scion override an explicit --project <slug> when running rollback without --repo (N-3).
+      if is_valid_uuid "$PROJECT_SLUG"; then
+        rb_proj_id="$PROJECT_SLUG"
+      elif has_hub_api_auth; then
+        rb_proj_id="$(SIBLING_ROOT_SETTINGS_IGNORED="true" resolve_project_id)"
+      fi
     fi
   fi
   # Refuse cross-factory rollback when backup-manifest.json belongs to a different Hub project UUID (M-3).

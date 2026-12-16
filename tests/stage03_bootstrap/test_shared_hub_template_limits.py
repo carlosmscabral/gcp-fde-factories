@@ -248,7 +248,8 @@ def test_h2_m_f2_multi_cycle_apply_overlay_sync_rollback_and_existing_hub_flip(t
     assert "sw-eng-manager [max_duration=0s max_turns=400 max_model_calls=800 (exempt: hub_role=full)]" in r_plan.stdout
     assert "sw-developer [max_duration=45m max_turns=35 max_model_calls=90 (template-stamped)]" in r_plan.stdout
 
-    # 1. Cycle 1 (apply on existing_hub=true): stamps workers, exempts orchestrators, unsets matching clamps, warns on hand-set 999.
+    # 1. Cycle 1 (R2-H1): apply on existing_hub=true unsets ALL present defaultMax* clamps by default
+    # (even when live values differ from factory.yaml after operator limit tuning!) and prints audit notes.
     r_apply = subprocess.run(
         [
             str(BOOTSTRAP_SH), "apply", "--kit", str(kit_dir), "--hub", "http://127.0.0.1:18080",
@@ -258,10 +259,9 @@ def test_h2_m_f2_multi_cycle_apply_overlay_sync_rollback_and_existing_hub_flip(t
         env=env, text=True, capture_output=True, check=False,
     )
     assert r_apply.returncode == 0, r_apply.stdout + r_apply.stderr
-    assert "WARNING: Project" in r_apply.stderr and "default_max_model_calls=999" in r_apply.stderr
+    assert "NOTE: Clearing legacy project clamp default_max_model_calls=999" in r_apply.stdout
     after_ps = json.loads(state_file.read_text(encoding="utf-8"))["project_settings"]
-    assert "defaultMaxDuration" not in after_ps and "defaultMaxTurns" not in after_ps
-    assert after_ps["defaultMaxModelCalls"] == 999  # Operator hand-set value preserved, not silently erased!
+    assert after_ps == {}
 
     for worker in ("sw-developer", "sw-qa-tester"):
         wcfg = yaml.safe_load((captured_tpls / worker / "scion-agent.yaml").read_text(encoding="utf-8"))
@@ -271,6 +271,48 @@ def test_h2_m_f2_multi_cycle_apply_overlay_sync_rollback_and_existing_hub_flip(t
         assert (ocfg["max_duration"], ocfg["max_turns"], ocfg["max_model_calls"]) == ("0s", 400, 800)
     qa_uris_1 = [s["uri"] for s in yaml.safe_load((captured_tpls / "sw-qa-tester" / "scion-agent.yaml").read_text(encoding="utf-8"))["skills"]]
     assert any("qa-extra@1.0.0-c" in u for u in qa_uris_1)
+
+    # 1b. Cycle 1b (R2-H1 opt-in preservation): --preserve-project-limit-clamps preserves active clamps,
+    # refuses to start Coordinator when --start-coordinator is active, and succeeds with --no-start-coordinator.
+    st = json.loads(state_file.read_text(encoding="utf-8"))
+    st["project_settings"] = {"defaultMaxDuration": "2h", "defaultMaxTurns": 60, "defaultMaxModelCalls": 150}
+    state_file.write_text(json.dumps(st), encoding="utf-8")
+    r_pres_block = subprocess.run(
+        [
+            str(BOOTSTRAP_SH), "apply", "--kit", str(kit_dir), "--hub", "http://127.0.0.1:18080",
+            "--repo", str(repo), "--harness-image-antigravity", PINNED_AGY,
+            "--allow-unpushed-factory", "--preserve-project-limit-clamps", "--start-coordinator",
+            "--backup-dir", str(tmp_path / "bkp1b"),
+        ],
+        env=env, text=True, capture_output=True, check=False,
+    )
+    assert r_pres_block.returncode != 0
+    assert "Refusing to start Coordinator while --preserve-project-limit-clamps" in r_pres_block.stderr
+    assert json.loads(state_file.read_text(encoding="utf-8"))["project_settings"]["defaultMaxTurns"] == 60
+
+    r_pres_nostart = subprocess.run(
+        [
+            str(BOOTSTRAP_SH), "apply", "--kit", str(kit_dir), "--hub", "http://127.0.0.1:18080",
+            "--repo", str(repo), "--harness-image-antigravity", PINNED_AGY,
+            "--allow-unpushed-factory", "--preserve-project-limit-clamps", "--no-start-coordinator",
+            "--backup-dir", str(tmp_path / "bkp1c"),
+        ],
+        env=env, text=True, capture_output=True, check=False,
+    )
+    assert r_pres_nostart.returncode == 0, r_pres_nostart.stdout + r_pres_nostart.stderr
+    assert json.loads(state_file.read_text(encoding="utf-8"))["project_settings"]["defaultMaxTurns"] == 60
+
+    # Clear back via default apply (live 2h/60/150 vs factory.yaml 45m/35/90 -> all 3 unset cleanly!).
+    r_clear_all = subprocess.run(
+        [
+            str(BOOTSTRAP_SH), "apply", "--kit", str(kit_dir), "--hub", "http://127.0.0.1:18080",
+            "--repo", str(repo), "--harness-image-antigravity", PINNED_AGY,
+            "--allow-unpushed-factory", "--no-start-coordinator", "--backup-dir", str(tmp_path / "bkp1d"),
+        ],
+        env=env, text=True, capture_output=True, check=False,
+    )
+    assert r_clear_all.returncode == 0, r_clear_all.stdout + r_clear_all.stderr
+    assert json.loads(state_file.read_text(encoding="utf-8"))["project_settings"] == {}
 
     # 2. Cycle 2 (standalone overlay-sync): roles: [qa-tester] -> [] clears stale role URI AND keeps stamped worker limits (H2).
     _write_factory_yaml(existing_hub=True, ov_roles=[])
@@ -347,22 +389,23 @@ def test_h2_m_f2_multi_cycle_apply_overlay_sync_rollback_and_existing_hub_flip(t
 
 @pytest.mark.regression("DOGFOOD-FIX2")
 def test_m_f2_e_doctor_post_hub_detects_stale_shared_hub_project_limit_clamps() -> None:
-    """Locks M-F2-e: doctor post-hub fails when shared-Hub project has defaultMax* clamps and passes when unset."""
-    profile = {"slug": "demo-shared", "existing_hub": True}
+    """Locks M-F2-e & R2-L4: doctor post-hub fails when any project (existing_hub true or false) has defaultMax* clamps."""
+    for existing in (True, False):
+        profile = {"slug": "demo-shared", "existing_hub": existing}
 
-    clamped = check_shared_hub_project_limit_clamps(
-        "scion",
-        "https://hub.example.test",
-        profile=profile,
-        run_fn=lambda _cmd: (0, json.dumps({"defaultMaxTurns": 20, "revision": 2}), ""),
-    )
-    assert len(clamped) == 1 and clamped[0]["status"] == "fail"
-    assert "default_max_turns=20" in clamped[0]["detail"]
+        clamped = check_shared_hub_project_limit_clamps(
+            "scion",
+            "https://hub.example.test",
+            profile=profile,
+            run_fn=lambda _cmd: (0, json.dumps({"defaultMaxTurns": 20, "revision": 2}), ""),
+        )
+        assert len(clamped) == 1 and clamped[0]["status"] == "fail"
+        assert "default_max_turns=20" in clamped[0]["detail"]
 
-    clean = check_shared_hub_project_limit_clamps(
-        "scion",
-        "https://hub.example.test",
-        profile=profile,
-        run_fn=lambda _cmd: (0, json.dumps({"revision": 3}), ""),
-    )
-    assert len(clean) == 1 and clean[0]["status"] == "pass"
+        clean = check_shared_hub_project_limit_clamps(
+            "scion",
+            "https://hub.example.test",
+            profile=profile,
+            run_fn=lambda _cmd: (0, json.dumps({"revision": 3}), ""),
+        )
+        assert len(clean) == 1 and clean[0]["status"] == "pass"

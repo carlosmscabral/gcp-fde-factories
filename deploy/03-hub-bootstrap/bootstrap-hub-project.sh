@@ -70,6 +70,8 @@ SKIP_CUSTOMER_IMAGE_BUILD="false"
 ALLOW_HUB_CUSTOMER_IMAGE_BUILD="false"
 ALLOW_HUB_EXPERIMENT_ENABLE="false"
 ALLOW_MISSING_PROJECT_LIMITS="false"
+PRESERVE_PROJECT_LIMIT_CLAMPS="false"
+PROJECT_LIMIT_CLAMPS_PRESERVED="false"
 HARNESS_IMAGE_TESTER=""
 BACKUP_DIR=""
 HARNESS_IMAGE_ANTIGRAVITY=""
@@ -109,7 +111,7 @@ Usage: bootstrap-hub-project.sh <platform-init|preflight|plan|backup|apply|rollb
   [--auth-mode <token|iap-sa>] [--hub-admin-sa <sa-email>] \
   [--landing-zone <landing-zone-outputs.json>] [--stage02-outputs <stage02-outputs.json>] [--repo <target-repo-dir>] [--config <.factory/[<prefix>/]factory.yaml>] \
   [--project <slug>] [--broker <broker-id>] [--backup-dir <dir>] [--gcloud-config <name>] \
-  [--skip-customer-image-build] [--allow-hub-customer-image-build] [--allow-hub-experiment-enable] [--allow-missing-project-limits] \
+  [--skip-customer-image-build] [--allow-hub-customer-image-build] [--allow-hub-experiment-enable] [--allow-missing-project-limits] [--preserve-project-limit-clamps] \
   [--harness-image-antigravity <digest-or-registry-ref>] [--harness-image-claude <digest-or-registry-ref>] \
   [--start-coordinator | --no-start-coordinator] [--allow-unpushed-factory]
 EOF
@@ -142,6 +144,7 @@ while [[ $# -gt 0 ]]; do
     --allow-hub-customer-image-build) ALLOW_HUB_CUSTOMER_IMAGE_BUILD="true"; shift ;;
     --allow-hub-experiment-enable) ALLOW_HUB_EXPERIMENT_ENABLE="true"; shift ;;
     --allow-missing-project-limits) ALLOW_MISSING_PROJECT_LIMITS="true"; shift ;;
+    --preserve-project-limit-clamps) PRESERVE_PROJECT_LIMIT_CLAMPS="true"; shift ;;
     --start-coordinator) START_COORDINATOR="true"; shift ;;
     --no-start-coordinator) START_COORDINATOR="false"; shift ;;
     --allow-unpushed-factory) ALLOW_UNPUSHED_FACTORY="true"; shift ;;

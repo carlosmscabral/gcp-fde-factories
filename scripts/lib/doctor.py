@@ -19,6 +19,7 @@ from typing import Any
 
 import yaml
 
+from scripts.lib.ci_gate import resolve_effective_ci_gate
 from scripts.lib.doctor_gcp import HttpGetFn, HttpPostFn, RunFn, check_post_hub_readiness, check_pre_hub_readiness, lz_bool, lz_val, make_check
 from scripts.lib.doctor_probes import is_remote_hub_local_docker_only_fail
 from scripts.lib.iap_sa_auth import (
@@ -224,8 +225,8 @@ def check_shared_hub_project_limit_clamps(
     run_fn: RunFn,
     cli_hub_url: str = "",
 ) -> list[dict[str, Any]]:
-    """Verifies shared-Hub projects carry no stale defaultMax* settings that clamp orchestrator templates (ADR-019, M-F2-e)."""
-    if not hub_url or not scion_bin or not isinstance(profile, dict) or not bool(profile.get("existing_hub")):
+    """Verifies Hub projects carry no stale defaultMax* settings that clamp orchestrator templates (ADR-019, M-F2-e, R2-L4)."""
+    if not hub_url or not scion_bin or not isinstance(profile, dict):
         return []
     proj_target = ""
     mono_cfg = profile.get("monorepo") if isinstance(profile.get("monorepo"), dict) else {}
@@ -385,11 +386,13 @@ def compute_shared_hub_delta(
         inference_project_id=inf_p,
         sandbox_project_id=sbx_p,
         github_repo=github_repo,
+        target_repo=target_repo,
         enable_github_wif=enable_github_wif,
         strict_project_ids=False,
     )
     req = plan["stage01_toggles"]
     ident = plan["identity"]
+    ci_gate_delta = resolve_effective_ci_gate(target_repo, new_profile)
 
     has_sandbox = bool(sbx_p)
     has_adk = bool(lz_val(landing_zone, "adk_runtime_sa_email"))
@@ -448,6 +451,16 @@ def compute_shared_hub_delta(
         elif repo_slug:
             tfvars_lines.append(f'# Ensure "{repo_slug}" is appended to github_repositories in Stage 01 tfvars')
             checks.append(make_check("delta_github_wif_repo", "warn", f"Verify '{repo_slug}' is included in Stage 01 var.github_repositories on the shared Hub WIF pool."))
+    if ci_gate_delta.get("inv07_manual_wiring_required"):
+        src_gate = str(ci_gate_delta.get("manual_verdict_gate_source") or "")
+        checks.append(
+            make_check(
+                "delta_inv07_manual_wiring",
+                "warn",
+                f"INV-07 Verdict Gate is inactive on this brownfield '{ident['pack']}' repository. "
+                f"Copy '{src_gate}' into .github/workflows/ or set git_flow.ci_gate=verdict-gate.",
+            )
+        )
 
     if req["enable_delta_watcher"] and not has_dw:
         missing_caps.append("delta_watcher")
@@ -738,6 +751,7 @@ def run_doctor(
                         existing_inference_predict_role_id=existing_inference_predict_role_id,
                         enable_delta_watcher=enable_delta_watcher,
                         github_repo=github_repo,
+                        target_repo=target_repo,
                         enable_github_wif=enable_github_wif,
                         enable_iap_proxy=enable_iap_proxy,
                         strict_project_ids=False,
@@ -770,7 +784,18 @@ def run_doctor(
                     # D-1 / D-2 / H3: derive IAP enablement from Stage 02 iap_proxy_service_uri (never Stage 01 iap_proxy_sa_email).
                     eff_jan = True if lz_bool(landing_zone, "scheduled_janitor_enabled") else None
                     eff_iap = enable_iap_proxy if enable_iap_proxy is not None else bool(s02_iap_uri)
-                    plan = generate_prereqs_plan(repo_root, profile, runtime=eff_rt, hub_project_id=lz_val(landing_zone, "hub_project_id"), inference_project_id=lz_val(landing_zone, "inference_project_id"), sandbox_project_id=lz_val(landing_zone, "sandbox_project_id"), enable_scheduled_janitor=eff_jan, enable_github_wif=enable_github_wif, enable_iap_proxy=eff_iap, github_repo=github_repo, strict_project_ids=False)
+                    plan = generate_prereqs_plan(repo_root, profile, runtime=eff_rt, hub_project_id=lz_val(landing_zone, "hub_project_id"), inference_project_id=lz_val(landing_zone, "inference_project_id"), sandbox_project_id=lz_val(landing_zone, "sandbox_project_id"), enable_scheduled_janitor=eff_jan, enable_github_wif=enable_github_wif, enable_iap_proxy=eff_iap, github_repo=github_repo, target_repo=target_repo, strict_project_ids=False)
+                    ci_gate_post = resolve_effective_ci_gate(target_repo, profile)
+                    if ci_gate_post.get("inv07_manual_wiring_required"):
+                        src_gate = str(ci_gate_post.get("manual_verdict_gate_source") or "")
+                        checks.append(
+                            make_check(
+                                "post_hub_inv07_manual_wiring",
+                                "warn",
+                                f"INV-07 Verdict Gate is inactive on this brownfield '{profile.get('pack', '')}' repository. "
+                                f"Copy '{src_gate}' into .github/workflows/ or set git_flow.ci_gate=verdict-gate.",
+                            )
+                        )
                     http_kw: dict[str, Any] = {}
                     if http_get_fn is not None:
                         http_kw["http_get_fn"] = http_get_fn
