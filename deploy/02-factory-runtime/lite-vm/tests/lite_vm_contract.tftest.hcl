@@ -46,6 +46,10 @@ run "vm_defaults_are_private_shielded_and_iap_off" {
     error_message = "auth.mode proxy must stay absent when IAP proxy is disabled."
   }
   assert {
+    condition     = strcontains(google_compute_instance.scion_hub_vm.metadata["user-data"], "SCION_CLOUD_LOGGING=true") && strcontains(google_compute_instance.scion_hub_vm.metadata["user-data"], "cloud_logging: true")
+    error_message = "HUB-CLOUD-LOGS: Hub VM cloud-init must enable direct Cloud Logging at startup in both hub.env and settings.yaml."
+  }
+  assert {
     condition     = length(google_cloud_run_v2_service.iap_proxy) == 0 && terraform_data.iap_mode.input == false
     error_message = "IAP proxy must stay absent and iap_mode trigger must record false."
   }

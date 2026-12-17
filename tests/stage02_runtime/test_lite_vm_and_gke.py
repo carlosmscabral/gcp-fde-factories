@@ -223,3 +223,21 @@ def test_dogfood_stage02_iap_proxy_and_delta_watcher_cloudbuild() -> None:
 
     dw_cb = yaml.safe_load((REPO_ROOT / "scripts" / "delta-watcher" / "cloudbuild.yaml").read_text(encoding="utf-8"))
     assert dw_cb["options"]["logging"] == "CLOUD_LOGGING_ONLY"
+
+
+@pytest.mark.regression("HUB-CLOUD-LOGS")
+def test_hub_cloud_logging_startup_wiring_and_api_guard() -> None:
+    """Locks HUB-CLOUD-LOGS: startup SCION_CLOUD_LOGGING in cloud-init, HA GKE docs, Day-2 guide, and zero API writes."""
+    cloud_init = (REPO_ROOT / "deploy/02-factory-runtime/lite-vm/cloud-init.tftpl").read_text(encoding="utf-8")
+    assert "SCION_CLOUD_LOGGING=true" in cloud_init
+    assert "cloud_logging: true" in cloud_init
+
+    reconcile = (REPO_ROOT / "deploy/03-hub-bootstrap/lib/hub_reconcile.sh").read_text(encoding="utf-8")
+    assert "scion hub settings set telemetry.cloud.cloud_logging" not in reconcile
+
+    deploy_readme = (REPO_ROOT / "deploy/README.md").read_text(encoding="utf-8")
+    assert "SCION_CLOUD_LOGGING=true" in deploy_readme
+
+    upgrade_doc = (REPO_ROOT / "docs/UPGRADE_AND_MAINTENANCE.md").read_text(encoding="utf-8")
+    assert "SCION_CLOUD_LOGGING=true" in upgrade_doc
+    assert "systemctl restart scion-hub" in upgrade_doc
