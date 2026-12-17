@@ -406,11 +406,6 @@ def load_proposal_state(state_path: pathlib.Path | None) -> dict[str, dict[str, 
     return dict(load_kaizen_state(state_path)["proposals"])
 
 
-def load_seen_directive_ids(state_path: pathlib.Path | None) -> list[str]:
-    """Loads acknowledged operator feedback IDs from proposals.state.json."""
-    return list(load_kaizen_state(state_path)["acked_directive_ids"])
-
-
 def write_proposal_state(
     state_path: pathlib.Path,
     verifications: list[dict[str, Any]],
