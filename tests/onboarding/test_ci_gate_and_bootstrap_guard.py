@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
 from typing import Any
@@ -132,9 +133,9 @@ def _commit_pr_files(repo: pathlib.Path, files: dict[str, str]) -> str:
 @pytest.mark.parametrize(
     ("pack", "job_key", "runtime_env_var", "wf_rel"),
     [
-        ("generic", "l1-offline-gate", "GENERIC_RUNTIME_IMAGE", "packs/generic/repo-scaffold/.github/workflows/generic-verdict-gate.yml"),
-        ("gecx", "verify-pr-verdict", "GECX_RUNTIME_IMAGE", "packs/gecx/repo-scaffold/.github/workflows/gecx-verdict-gate.yml"),
-        ("adk", "verify-adk-verdict-and-ge-export", "ADK_RUNTIME_IMAGE", "packs/adk/repo-scaffold/.github/workflows/adk-verdict-gate.yml"),
+        ("generic", "verify-verdict", "GENERIC_RUNTIME_IMAGE", "packs/generic/repo-scaffold/.github/workflows/generic-verdict-gate.yml"),
+        ("gecx", "l2-ces-eval", "GECX_RUNTIME_IMAGE", "packs/gecx/repo-scaffold/.github/workflows/gecx-verdict-gate.yml"),
+        ("adk", "l2-adk-eval", "ADK_RUNTIME_IMAGE", "packs/adk/repo-scaffold/.github/workflows/adk-verdict-gate.yml"),
     ],
 )
 def test_h1_verdict_gate_bootstrap_guard_structural_and_five_cases(
@@ -144,10 +145,15 @@ def test_h1_verdict_gate_bootstrap_guard_structural_and_five_cases(
     runtime_env_var: str,
     wf_rel: str,
 ) -> None:
-    """Verifies H1 cases (a)-(e) and M-F1-c always() gating on generic, gecx, and adk verdict workflows."""
+    """Verifies H1 cases (a)-(e), M5 independent Job 2 detect-bootstrap, and M-F1-c always() gating."""
     wf_path = REPO_ROOT / wf_rel
     doc = yaml.safe_load(wf_path.read_text(encoding="utf-8"))
+    # Job 1 (l1-ci) must hold zero WIF permissions and Job 2 must evaluate detect-bootstrap independently (M5).
+    l1_job = doc["jobs"]["l1-ci"]
+    assert l1_job["permissions"] == {"contents": "read"}
+    assert "outputs" not in l1_job
     job = doc["jobs"][job_key]
+    assert job["needs"] == "l1-ci"
     steps = job["steps"]
     detect_step = next(s for s in steps if s.get("id") == "detect-bootstrap")
     bash_script = str(detect_step["run"])
@@ -159,14 +165,6 @@ def test_h1_verdict_gate_bootstrap_guard_structural_and_five_cases(
         assert "steps.detect-bootstrap.outputs.bootstrap != 'true'" in cond, (pack, later_step.get("name"), cond)
         if "always()" in cond:
             assert "steps.detect-bootstrap.outcome == 'success'" in cond, (pack, later_step.get("name"), cond)
-
-    if pack == "generic":
-        assert job["outputs"]["bootstrap"] == "${{ steps.detect-bootstrap.outputs.bootstrap }}"
-        vjob = doc["jobs"]["verify-verdict"]
-        assert "needs.l1-offline-gate.outputs.bootstrap != 'true'" in str(vjob.get("if") or "")
-        for vstep in vjob["steps"]:
-            if "always()" in str(vstep.get("if") or ""):
-                assert "needs.l1-offline-gate.outputs.bootstrap != 'true'" in str(vstep["if"])
 
     gate_rel = f".github/workflows/{pack}-verdict-gate.yml"
 
@@ -237,6 +235,7 @@ def test_h1_verdict_gate_bootstrap_guard_structural_and_five_cases(
             ".factory/factory.yaml": "schema_version: '2'\n",
             ".factory/coordinator-bootstrap-brief.md": "# Standby\n",
             gate_rel: "name: gate\n",
+            ".github/CODEOWNERS": "/.github/ @acme\n",
             "AGENTS.md": "# Agents\n",
             "CLAUDE.md": "@AGENTS.md\n",
             ".gitignore": ".scion/agents/\n",
@@ -284,24 +283,32 @@ def test_h1_verdict_gate_bootstrap_guard_structural_and_five_cases(
 
 
 @pytest.mark.regression("DOGFOOD-FIX1")
-@pytest.mark.parametrize("pack", ["gecx", "adk"])
-@pytest.mark.parametrize("mode", ["sandbox-direct", "ci-only"])
-@pytest.mark.parametrize("bad_gate", ["l1-only", "none"])
+@pytest.mark.parametrize(
+    ("pack", "mode", "gate_choice"),
+    [
+        ("gecx", "sandbox-direct", "l1-only"),
+        ("gecx", "sandbox-direct", "none"),
+        ("gecx", "ci-only", "l1-only"),
+        ("gecx", "ci-only", "none"),
+        ("adk", "sandbox-direct", "l1-only"),
+        ("adk", "sandbox-direct", "none"),
+        ("adk", "ci-only", "none"),
+    ],
+)
 def test_m_f1_a_gecx_and_adk_reject_l1_only_and_none_in_validator_and_stage03(
     tmp_path: pathlib.Path,
     pack: str,
     mode: str,
-    bad_gate: str,
+    gate_choice: str,
 ) -> None:
-    """Locks M-F1-a: gecx and adk fail closed on ci_gate l1-only or none in both validator and Stage 03 parser."""
+    """Locks ADR-005 light-first policy: gecx and adk accept l1-only and none freely while invalid gates still fail closed."""
     deploy_target = "ces" if pack == "gecx" else "agent-engine"
-    prof = _base_profile(pack=pack, mode=mode, deploy_target=deploy_target, ci_gate=bad_gate)
+    prof = _base_profile(pack=pack, mode=mode, deploy_target=deploy_target, ci_gate=gate_choice)
 
     gate = check_v2_readiness(prof, SCHEMA_PATH)
-    assert gate["ready"] is False
-    assert any("INV-07" in msg for msg in gate["missing_or_weak"])
+    assert gate["ready"] is True, gate["missing_or_weak"]
 
-    repo = tmp_path / f"{pack}-{mode}-{bad_gate}"
+    repo = tmp_path / f"{pack}-{mode}-{gate_choice}"
     (repo / ".factory").mkdir(parents=True)
     (repo / ".factory" / "factory.yaml").write_text(yaml.safe_dump(prof, sort_keys=False), encoding="utf-8")
     parse_cli = REPO_ROOT / "deploy" / "03-hub-bootstrap" / "parse_hub_project.py"
@@ -311,8 +318,11 @@ def test_m_f1_a_gecx_and_adk_reject_l1_only_and_none_in_validator_and_stage03(
         capture_output=True,
         check=False,
     )
-    assert proc.returncode == 1
-    assert "INV-07" in proc.stderr
+    assert proc.returncode == 0, proc.stderr
+
+    # Invalid ci_gate values still fail closed.
+    bad_prof = _base_profile(pack=pack, mode=mode, deploy_target=deploy_target, ci_gate="invalid-gate")
+    assert validate_ci_gate_and_commands(bad_prof) != []
 
 
 @pytest.mark.regression("DOGFOOD-FIX1")
@@ -373,7 +383,6 @@ def test_h4_ci_gate_matrix_day2_transitions_human_edit_preservation_and_downgrad
     xgh_prof["missing_binaries"] = ["node"]
     summary = build_blueprint_summary(xgh_prof, repo_dir=repo_xgh)
     assert summary["verification_and_toolchain"]["ci_gate"]["resolved_gate"] == "l1-only"
-    assert any("downgraded to 'l1-only'" in w for w in summary["validation_warnings"])
     md = render_blueprint_markdown(summary)
     assert "L1 CI Toolchain Note" in md
     assert "generic-l1-ci.yml" in summary["planned_outputs"][-1]
@@ -585,7 +594,7 @@ def test_r2_h2_legacy_pre_marker_workflows_upgrade_and_monorepo_l1_isolation(
 
 @pytest.mark.regression("DOGFOOD-FIX1-R2")
 def test_r2_m2_brownfield_gecx_five_surface_parity_and_inv07_warning(tmp_path: pathlib.Path) -> None:
-    """Locks R2-M2: brownfield gecx with unmanaged ci.yml agrees across prereqs, emit, summary, doctor, and Stage 03."""
+    """Locks light-first 5-surface parity: brownfield gecx preserves unmanaged ci.yml cleanly, and explicit verdict-gate wires WIF."""
     import json
 
     bf = tmp_path / "bf-gecx"
@@ -593,59 +602,199 @@ def test_r2_m2_brownfield_gecx_five_surface_parity_and_inv07_warning(tmp_path: p
     (bf / ".github" / "workflows").mkdir(parents=True, exist_ok=True)
     (bf / ".github" / "workflows" / "ci.yml").write_text("name: Existing Team CI\n", encoding="utf-8")
 
-    prof = _base_profile(pack="gecx", deploy_target="ces", ci_gate="auto")
-    prof["slug"] = "bf-gecx-app"
-    # 1. Emit preserves ci.yml without writing gecx-verdict-gate.yml, resolving verdict-gate-manual.
-    res_emit = emit_layer3_overlay(bf, prof, PINNED_IMAGE, SCHEMA_PATH)
-    assert res_emit["resolved_ci_gate"] == "verdict-gate-manual"
+    # 1. Auto mode preserves existing unmanaged ci.yml cleanly across all 5 surfaces (zero WIF required).
+    prof_auto = _base_profile(pack="gecx", deploy_target="ces", ci_gate="auto")
+    prof_auto["slug"] = "bf-gecx-app"
+    res_emit = emit_layer3_overlay(bf, prof_auto, PINNED_IMAGE, SCHEMA_PATH)
+    assert res_emit["resolved_ci_gate"] == "none"
     assert not (bf / ".github" / "workflows" / "gecx-verdict-gate.yml").exists()
 
-    # 2. Blueprint Summary warns explicitly that INV-07 Verdict Gate is inactive.
-    summary = build_blueprint_summary(prof, repo_dir=bf)
-    assert any("INV-07 Verdict Gate is inactive" in w for w in summary["validation_warnings"])
+    plan_auto = generate_prereqs_plan(
+        REPO_ROOT, prof_auto, hub_project_id="demo-hub", inference_project_id="demo-inf",
+        sandbox_project_id="demo-sbx", github_repo="example-org/bf-gecx-app", target_repo=bf,
+    )
+    assert plan_auto["stage01_toggles"]["enable_github_wif"] is False
 
-    # 3. prereqs (both with and without target_repo) requires WIF + GECX vars consistently.
+    # 2. Explicit opt-in ci_gate=verdict-gate agrees across emit, prereqs, and Stage 03 parser.
+    prof_vg = _base_profile(pack="gecx", deploy_target="ces", ci_gate="verdict-gate")
+    prof_vg["slug"] = "bf-gecx-app"
+    res_vg = emit_layer3_overlay(bf, prof_vg, PINNED_IMAGE, SCHEMA_PATH, replace_existing=True)
+    assert res_vg["resolved_ci_gate"] == "verdict-gate"
+    assert (bf / ".github" / "workflows" / "gecx-verdict-gate.yml").is_file()
+
     for repo_arg in (None, bf):
-        plan = generate_prereqs_plan(
-            REPO_ROOT,
-            prof,
-            hub_project_id="demo-hub",
-            inference_project_id="demo-inf",
-            sandbox_project_id="demo-sbx",
-            github_repo="example-org/bf-gecx-app",
-            target_repo=repo_arg,
+        plan_vg = generate_prereqs_plan(
+            REPO_ROOT, prof_vg, hub_project_id="demo-hub", inference_project_id="demo-inf",
+            sandbox_project_id="demo-sbx", github_repo="example-org/bf-gecx-app", target_repo=repo_arg,
         )
-        assert plan["stage01_toggles"]["enable_github_wif"] is True
-        assert plan["github_ci"] is not None
+        assert plan_vg["stage01_toggles"]["enable_github_wif"] is True
+        assert plan_vg["github_ci"] is not None
 
-    # 4. Stage 03 parse_hub_project resolves verdict-gate-manual (matching prereqs, never printing 'No WIF required').
     parse_hub_py = REPO_ROOT / "deploy" / "03-hub-bootstrap" / "parse_hub_project.py"
     parsed_s3 = subprocess.run(
         [sys.executable, str(parse_hub_py), "--repo", str(bf), "--expected-pack", "gecx"],
-        text=True,
-        capture_output=True,
-        check=False,
+        text=True, capture_output=True, check=False,
     )
     assert parsed_s3.returncode == 0, parsed_s3.stderr
-    assert json.loads(parsed_s3.stdout)["git_flow"]["resolved_ci_gate"] == "verdict-gate-manual"
+    assert json.loads(parsed_s3.stdout)["git_flow"]["resolved_ci_gate"] == "verdict-gate"
 
-    # 5. Doctor (delta + post-hub) surfaces the explicit INV-07 manual wiring warning.
-    lz = {
-        "hub_project_id": {"value": "demo-hub"},
-        "inference_project_id": {"value": "demo-inf"},
-        "sandbox_project_id": {"value": "demo-sbx"},
-        "gecx_sandbox_roles_enabled": {"value": True},
-        "github_wif_provider_name": {"value": "projects/123456/locations/global/workloadIdentityPools/p/providers/g"},
-    }
-    delta = compute_shared_hub_delta(REPO_ROOT, lz, prof, target_repo=bf)
-    assert any(c["name"] == "delta_inv07_manual_wiring" and c["status"] == "warn" for c in delta["checks"])
-    lz_path = tmp_path / "lz-bf.json"
-    lz_path.write_text(json.dumps(lz), encoding="utf-8")
-    rep = run_doctor(
-        REPO_ROOT,
-        mode="post-hub",
-        target_repo=bf,
-        landing_zone_path=lz_path,
-        run_fn=lambda _cmd: (0, "", ""),
+    # 3. Greenfield gecx auto defaults to gecx-l1-ci.yml with zero-WIF JSON/symlink checks and guarded cxas steps.
+    gf_gecx = tmp_path / "gf-gecx-spike"
+    _init_git_repo_with_base(gf_gecx, {"README.md": "cx spike\n"})
+    gecx_prof = _base_profile(
+        pack="gecx", deploy_target="ces", ci_gate="auto",
+        commands={"lint": "cxas lint --app-dir app", "test": "cxas test-callbacks --app-dir app", "build": "cxas lint --app-dir app"},
     )
-    assert any(c["name"] == "post_hub_inv07_manual_wiring" and c["status"] == "warn" for c in rep["checks"])
+    assert resolve_effective_ci_gate(gf_gecx, gecx_prof)["resolved_gate"] == "l1-only"
+    gecx_l1_txt = render_generic_l1_ci_workflow(gecx_prof, repo_dir=gf_gecx).decode("utf-8")
+    assert "python3 -I" in gecx_l1_txt
+    assert "command -v cxas" in gecx_l1_txt
+    assert "Skipping optional CI CES evaluation" in (REPO_ROOT / "packs/gecx/repo-scaffold/.github/workflows/gecx-verdict-gate.yml").read_text(encoding="utf-8")
+    assert "HAS_GECX_EVALS" in (REPO_ROOT / "packs/gecx/repo-scaffold/.github/workflows/gecx-verdict-gate.yml").read_text(encoding="utf-8")
+
+
+@pytest.mark.regression("ADR005-REDESIGN")
+def test_adr005_doctor_github_c2_codeowners_and_l1_toolchain_install(tmp_path: pathlib.Path) -> None:
+    """Locks C2 doctor_github.py App/PAT workflow-scope checks, CODEOWNERS emission, ADK no-sandbox l1-only, and lockfile install."""
+    from scripts.lib.doctor_github import check_github_control_plane
+
+    # 1. Generic auto defaults to l1-only with Node/Python setup and npm ci when package-lock.json exists.
+    node_repo = tmp_path / "node-app"
+    node_repo.mkdir()
+    (node_repo / "package.json").write_text('{"name":"demo","scripts":{"lint":"eslint .","test":"vitest run"}}\n', encoding="utf-8")
+    (node_repo / "package-lock.json").write_text('{"lockfileVersion":3}\n', encoding="utf-8")
+    prof = _base_profile(pack="generic", deploy_target="cloud-run", ci_gate="auto", commands={"lint": "npm run lint", "test": "npm test", "build": "npm run build"})
+    plan = resolve_effective_ci_gate(node_repo, prof)
+    assert plan["resolved_gate"] == "l1-only"
+    l1_doc = yaml.safe_load(render_generic_l1_ci_workflow(prof, repo_dir=node_repo).decode("utf-8"))
+    step_uses = [s.get("uses", "") for s in l1_doc["jobs"]["l1-ci"]["steps"]]
+    assert any(u.startswith("actions/setup-node@") for u in step_uses)
+    step_envs = {k: v for s in l1_doc["jobs"]["l1-ci"]["steps"] for k, v in (s.get("env") or {}).items()}
+    assert step_envs["CMD_INSTALL"] == "npm ci"
+
+    # 2. ADK without sandbox (deploy_target=none or mode=ci-only) cleanly resolves to l1-only.
+    adk_no_sbx = _base_profile(pack="adk", mode="ci-only", deploy_target="none", ci_gate="auto")
+    assert validate_ci_gate_and_commands(adk_no_sbx) == []
+    assert resolve_effective_ci_gate(tmp_path / "adk-nosbx", adk_no_sbx)["resolved_gate"] == "l1-only"
+
+    # 3. doctor_github C2: PAT with workflow scope fails closed, App with workflows:write fails closed, clean App passes.
+    repo_co = tmp_path / "co-repo"
+    (repo_co / ".github").mkdir(parents=True)
+    (repo_co / ".github" / "CODEOWNERS").write_text(
+        "/.github/ @acme-lead\n/.github/CODEOWNERS @acme-lead\n/.factory/ @acme-lead\n/evals/ @acme-lead\n",
+        encoding="utf-8",
+    )
+
+    def fake_bad_pat(url: str, _hdrs: dict[str, str]) -> tuple[int, dict[str, str], Any]:
+        if url.endswith("/installation"):
+            return 403, {}, {"message": "Must have admin rights to Repository."}
+        if url.endswith("/user"):
+            return 200, {"X-OAuth-Scopes": "repo, workflow"}, {"login": "solo-owner"}
+        if "/rules/branches/" in url:
+            return 200, {}, [
+                {"type": "pull_request", "parameters": {
+                    "dismiss_stale_reviews_on_push": True,
+                    "require_last_push_approval": True,
+                    "require_code_owner_review": True,
+                }}
+            ]
+        return 404, {}, {}
+
+    checks_bad = check_github_control_plane(
+        target_repo=repo_co, profile=prof, ci_gate_plan=plan,
+        github_repo="acme/demo", github_token="ghp_test", github_get_fn=fake_bad_pat,
+    )
+    by_bad = {c["name"]: c for c in checks_bad}
+    assert by_bad["github_codeowners"]["status"] == "pass"
+    assert by_bad["github_token_workflow_scope"]["status"] == "fail"
+    assert by_bad["github_branch_ruleset_sha_binding"]["status"] == "pass"
+
+    def fake_bad_app(url: str, _hdrs: dict[str, str]) -> tuple[int, dict[str, str], Any]:
+        if url.endswith("/installation"):
+            return 200, {}, {"permissions": {"workflows": "write"}}
+        if "/rules/branches/" in url:
+            return 200, {}, []
+        return 404, {}, {}
+
+    checks_app_bad = check_github_control_plane(
+        target_repo=repo_co, profile=prof, ci_gate_plan=plan,
+        github_repo="acme/demo", github_token="ghs_inst", github_get_fn=fake_bad_app,
+    )
+    by_app_bad = {c["name"]: c for c in checks_app_bad}
+    assert by_app_bad["github_token_workflow_scope"]["status"] == "fail"
+    assert by_app_bad["github_branch_ruleset_sha_binding"]["status"] == "warn"
+
+    # N3: Missing token/JWT emits explicit warn instead of silent silence; App JWT authenticates GET /repos/{slug}/installation.
+    checks_notok = check_github_control_plane(
+        target_repo=repo_co, profile=prof, ci_gate_plan=plan,
+        github_repo="acme/demo", github_token="", github_app_jwt="",
+    )
+    by_notok = {c["name"]: c for c in checks_notok}
+    assert by_notok["github_token_workflow_scope"]["status"] == "warn"
+    assert "not verified" in by_notok["github_token_workflow_scope"]["detail"]
+
+    seen_auth_headers: list[str] = []
+
+    def fake_jwt_and_extras(url: str, hdrs: dict[str, str]) -> tuple[int, dict[str, str], Any]:
+        seen_auth_headers.append(hdrs.get("Authorization", ""))
+        if url.endswith("/installation"):
+            return (200, {}, {"permissions": {"contents": "write"}}) if hdrs.get("Authorization") == "Bearer eyJ.app.jwt" else (403, {}, {})
+        if url.endswith("/codeowners/errors"):
+            return 200, {}, {"errors": [{"line": 3, "kind": "Unknown owner", "message": "@acme is an organization"}]}
+        if url.endswith("/variables/VERDICT_ALLOW_SELF_LABEL"):
+            return 200, {}, {"name": "VERDICT_ALLOW_SELF_LABEL", "value": "true"}
+        return 404, {}, {}
+
+    checks_jwt = check_github_control_plane(
+        target_repo=repo_co, profile=prof, ci_gate_plan=plan,
+        github_repo="acme/demo", github_token="ghs_repo_tok", github_app_jwt="eyJ.app.jwt",
+        github_get_fn=fake_jwt_and_extras,
+    )
+    by_jwt = {c["name"]: c for c in checks_jwt}
+    assert by_jwt["github_token_workflow_scope"]["status"] == "pass"
+    assert by_jwt["github_codeowners_errors"]["status"] == "fail"
+    assert by_jwt["github_self_label_opt_in"]["status"] == "warn"
+    assert "Bearer eyJ.app.jwt" in seen_auth_headers
+
+    # N7 + N18: ADK l1-only infers Python uv install + .venv/bin PATH export, scaffold lint/build work without /opt/adk-factory,
+    # and monorepo l1-ci sets a disambiguated display name.
+    adk_scaffold_cfg = yaml.safe_load((REPO_ROOT / "packs/adk/repo-scaffold/.factory/factory.yaml").read_text(encoding="utf-8"))
+    adk_l1_cfg = {**adk_scaffold_cfg, "mode": "ci-only", "deploy_target": "none", "git_flow": {**adk_scaffold_cfg["git_flow"], "ci_gate": "l1-only"}}
+    adk_l1_doc = yaml.safe_load(render_generic_l1_ci_workflow(adk_l1_cfg, repo_dir=REPO_ROOT / "packs/adk/repo-scaffold").decode("utf-8"))
+    adk_step_envs = {k: v for s in adk_l1_doc["jobs"]["l1-ci"]["steps"] for k, v in (s.get("env") or {}).items()}
+    assert "uv sync" in adk_step_envs["CMD_INSTALL"]
+    assert "/opt/adk-factory/ge_export.py ]" in adk_step_envs["CMD_LINT"]
+    assert "compileall" in adk_step_envs["CMD_BUILD"]
+    assert any("GITHUB_PATH" in str(s.get("run") or "") for s in adk_l1_doc["jobs"]["l1-ci"]["steps"])
+
+    mono_prof = {**prof, "monorepo": {"enabled": True, "subdir": "apps/web", "agent_prefix": "web"}}
+    mono_doc = yaml.safe_load(render_generic_l1_ci_workflow(mono_prof).decode("utf-8"))
+    assert mono_doc["jobs"]["l1-ci"]["name"] == "l1-ci (web)"
+
+    # R3-1: PEP 621 project using optional-dependencies.dev (no dependency-groups) gets --extra dev instead of --group dev.
+    opt_py = tmp_path / "pep621-extra"
+    opt_py.mkdir()
+    (opt_py / "pyproject.toml").write_text('[project]\nname = "demo"\n[project.optional-dependencies]\ndev = ["pytest"]\n', encoding="utf-8")
+    opt_doc = yaml.safe_load(render_generic_l1_ci_workflow(prof, repo_dir=opt_py).decode("utf-8"))
+    opt_envs = {k: v for s in opt_doc["jobs"]["l1-ci"]["steps"] for k, v in (s.get("env") or {}).items()}
+    assert "--extra dev" in opt_envs["CMD_INSTALL"] and "--group dev" not in opt_envs["CMD_INSTALL"]
+
+    # N8: Emitted CODEOWNERS uses @<owner>/factory-maintainers placeholder so org repos never write invalid bare @org.
+    from scripts.lib.doctor_github import check_local_codeowners, sign_github_app_jwt
+    from scripts.lib.onboard_emitter import _render_codeowners_scaffold
+    org_repo = tmp_path / "org-repo"
+    (org_repo / ".git").mkdir(parents=True)
+    (org_repo / ".git" / "config").write_text('[remote "origin"]\n\turl = https://github.com/acme-org/svc.git\n', encoding="utf-8")
+    co_bytes, is_real = _render_codeowners_scaffold(org_repo)
+    assert is_real is False
+    assert b"@acme-org/factory-maintainers" in co_bytes
+    (org_repo / ".github").mkdir(parents=True)
+    (org_repo / ".github" / "CODEOWNERS").write_bytes(co_bytes)
+    assert check_local_codeowners(org_repo)["status"] == "warn"
+
+    # N3 RS256 signing probe: sign_github_app_jwt produces a valid 3-part RS256 JWT with openssl.
+    if shutil.which("openssl"):
+        key_pem = tmp_path / "app.pem"
+        subprocess.run(["openssl", "genrsa", "-out", str(key_pem), "2048"], check=True, capture_output=True)
+        jwt_tok, jwt_err = sign_github_app_jwt("123456", key_pem, now_epoch=1700000000)
+        assert jwt_err is None and jwt_tok.count(".") == 2

@@ -127,7 +127,7 @@ def test_workflows_dockerfiles_cloud_init_and_oss_disclaimer_hardening() -> None
 
     gen_wf = workflow_paths[4].read_text(encoding="utf-8")
     assert "DEPLOY_TARGET=" in gen_wf
-    assert '"custom"' in gen_wf
+    assert "^(none|cloud-run|custom|gke)$" in gen_wf
     assert "--teardown" in gen_wf
 
     for df_rel in ("packs/adk/Dockerfile", "packs/gecx/Dockerfile", "scripts/delta-watcher/Dockerfile"):

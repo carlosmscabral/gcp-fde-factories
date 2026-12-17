@@ -71,3 +71,21 @@ resource "google_service_account_iam_member" "wif_janitor_impersonation_extra" {
   role               = "roles/iam.workloadIdentityUser"
   member             = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.github_actions[0].name}/attribute.repository/${each.value}"
 }
+
+# Scoped exclusively to GECX repositories so CI-executed CES L2 can push declarative JSON/YAML apps
+# without running arbitrary PR code on the runner, while preserving INV-04 Split-SA separation (ADR-005).
+resource "google_service_account_iam_member" "wif_gecx_deployer_impersonation" {
+  count = var.enable_sandbox_project && var.enable_github_wif && local.enable_gecx_sandbox_roles && local.wif_primary_repository != "" ? 1 : 0
+
+  service_account_id = google_service_account.sandbox_deployer[0].name
+  role               = "roles/iam.workloadIdentityUser"
+  member             = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.github_actions[0].name}/attribute.repository/${local.wif_primary_repository}"
+}
+
+resource "google_service_account_iam_member" "wif_gecx_deployer_impersonation_extra" {
+  for_each = var.enable_sandbox_project && var.enable_github_wif && local.enable_gecx_sandbox_roles ? toset(local.wif_extra_repositories) : toset([])
+
+  service_account_id = google_service_account.sandbox_deployer[0].name
+  role               = "roles/iam.workloadIdentityUser"
+  member             = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.github_actions[0].name}/attribute.repository/${each.value}"
+}

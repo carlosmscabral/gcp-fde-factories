@@ -53,32 +53,30 @@ flowchart TD
 
 ---
 
-## 2. Split-SA Verification Sequence (Zero-PII Anti-Forgery)
+## 2. Light-First CI (`l1-only`) & Optional CI-Executed CES Evals (`ADR-005`)
 
-Every PR touching `cxas_app/` runs two strictly separated Service Accounts in the disposable Sandbox project. Neither SA inherits the 79 `contactcenterinsights.*` or `ces.conversations.*` permissions present in predefined `roles/ces.*`.
+By default (`git_flow.ci_gate: auto`), GECX repositories use lightweight zero-WIF `gecx-l1-ci.yml` (JSON and symlink hygiene with zero WIF variables required on early spikes). Opting into `git_flow.ci_gate: verdict-gate` adds `l2-ces-eval` using two strictly separated Service Accounts in the disposable Sandbox project (`gecx-deployer` and `gecx-evaluator`, neither inheriting the 79 `contactcenterinsights.*` or `ces.conversations.*` permissions in predefined `roles/ces.*`). When `evals/goldens/` or `evals/tool_tests/` exist and `vars.GECX_DEPLOYER_SA_EMAIL` is configured, CI deploys `[CI] PR-<N>-<commit_sha>-ci` and executes `cxas run` directly with zero Verdict JSON commits required (skipping L2 cleanly with a notice on early spikes that have no eval files yet, and keeping hardened `verify-verdict.py` readback as a Day-2 fallback when evals exist without `GECX_DEPLOYER_SA_EMAIL`).
 
 ```mermaid
 sequenceDiagram
     autonumber
-    participant Runner as gecx-eval-runner.sh
+    participant L1 as l1-ci (Zero WIF)
+    participant CI as l2-ces-eval (WIF)
     participant Dep as gecx-deployer SA
     participant Eval as gecx-evaluator SA
     participant CES as CES Sandbox API
-    participant CI as gecx-verdict-gate.yml
     participant Jan as gecx-janitor SA
 
-    Runner->>Runner: Level 1 offline lint + sync-callbacks + test-callbacks
-    Runner->>Dep: cxas push + push-eval (PR-N-sha7)
-    Dep->>CES: Import ephemeral [CI] PR-N-sha7 app
+    L1->>L1: Static JSON/YAML & symlink hygiene (0 cloud creds)
+    CI->>CI: Offline cxas lint, callbacks, PII & duplicate-eval check (--network none)
+    CI->>Dep: cxas push + push-eval from trusted base_ref (PR-N-sha40)
+    Dep->>CES: Import ephemeral [CI] PR-N-sha40-ci app
     CES-->>Dep: Return app resource name
-    Runner->>Eval: Run cxas test-tools and cxas run eval-type all wait
+    CI->>Eval: Run cxas test-tools and cxas run --eval-type all --wait
     Eval->>CES: Execute tool tests, goldens, and synthetic audio
-    Eval->>CES: GET /v1beta/app/evaluationRuns
+    Eval->>CES: GET /v1beta/app/evaluationRuns (all runs verified)
     CES-->>Eval: Confirm totalCount > 0, failedCount == 0, and errorCount == 0
-    Eval-->>Runner: Write validated .factory/verdicts/pr-N.json
-    CI->>CES: Independent GET app + evaluationRuns (inside pinned image)
-    CES-->>CI: Confirm [CI] PR-N-sha7 binding & initiatedBy == Evaluator SA
-    CI->>Jan: if: always() DELETE ?force=true
+    CI->>Jan: if: always() DELETE ?force=true + sweep expired [CI] apps
     Jan->>CES: Delete ephemeral [CI] app
 ```
 

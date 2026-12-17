@@ -206,8 +206,8 @@ def test_adk_sandbox_gate_level1_honesty_and_dual_janitor(tmp_path: pathlib.Path
 
     def fake_live_get(url: str, token: str, proj: str) -> tuple[int, dict]:
         if "reasoningEngines/re-123" in url:
-            return 200, {"name": "projects/sbx/locations/us-central1/reasoningEngines/re-123", "displayName": f"[CI] PR-12 {commit[:7]}"}
-        return 200, {"name": ge_res, "displayName": f"[CI] PR-12 {commit[:7]}"}
+            return 200, {"name": "projects/sbx/locations/us-central1/reasoningEngines/re-123", "displayName": f"[CI] PR-12 {commit}"}
+        return 200, {"name": ge_res, "displayName": f"[CI] PR-12 {commit}"}
 
     assert verify_verdict(live_verdict, VERDICT_SCHEMA, commit, repo / "evals", sandbox_project="sbx", expected_evaluator_sa="adk-eval@sbx.iam.gserviceaccount.com", access_token="tok", fetch_fn=fake_live_get) == []
 
@@ -599,3 +599,99 @@ def test_ge_license_preflight_classifies_states_and_keeps_zero_pii_iam(
     )
     assert proc.returncode == 0, f"Standalone container import failed: {proc.stderr}"
     assert "--project" in proc.stdout
+
+
+@pytest.mark.regression("ADR005-ADK-OPTIONAL-GE-RE")
+def test_adk_optional_ge_and_optional_reasoning_engine_standalone_eval(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Confirms ADK runs adk eval standalone without ge_manifest.json or ReasoningEngine and skips GE license warnings."""
+    import os
+    from scripts.lib.prereqs_generator import generate_prereqs_plan
+
+    repo = tmp_path / "adk-standalone"
+    (repo / "app").mkdir(parents=True)
+    (repo / "app" / "__init__.py").write_text("", encoding="utf-8")
+    (repo / "evals" / "synthetic").mkdir(parents=True)
+    (repo / "evals" / "synthetic" / "smoke.evalset.json").write_text('{"eval_cases": []}\n', encoding="utf-8")
+    (repo / "Dockerfile").write_text((REPO_ROOT / "packs/adk/repo-scaffold/Dockerfile").read_text(encoding="utf-8"), encoding="utf-8")
+    # Confirm Dockerfile uses wildcard ge_manifest.json* and does not COPY README.md.
+    df_txt = (repo / "Dockerfile").read_text(encoding="utf-8")
+    assert "ge_manifest.json*" in df_txt and "README.md" not in df_txt
+
+    # Fake `adk` binary reporting passing evals without any ReasoningEngine or GE registration.
+    fake_bin = tmp_path / "fake-bin"
+    fake_bin.mkdir()
+    adk_bin = fake_bin / "adk"
+    adk_bin.write_text("#!/usr/bin/env bash\necho 'Tests passed: 3'\necho 'Tests failed: 0'\nexit 0\n", encoding="utf-8")
+    adk_bin.chmod(0o755)
+
+    verdict_out = tmp_path / "verdict.json"
+    commit = "d" * 40
+    env = {
+        **os.environ,
+        "PATH": f"{fake_bin}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+        "ADK_EVALUATOR_OAUTH_TOKEN": "tok-eval",
+    }
+    res = subprocess.run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "packs/adk/scripts/adk_sandbox_gate.py"),
+            "--repo-dir", str(repo),
+            "--pr-number", "19",
+            "--commit-sha", commit,
+            "--mode", "sandbox-live",
+            "--phase", "evaluate",
+            "--sandbox-project", "demo-sbx",
+            "--expected-evaluator-sa", "adk-eval@demo-sbx.iam.gserviceaccount.com",
+            "--verdict-out", str(verdict_out),
+        ],
+        env=env, capture_output=True, text=True, check=False,
+    )
+    assert res.returncode == 0, res.stdout + res.stderr
+    payload = json.loads(verdict_out.read_text(encoding="utf-8"))
+    assert payload["verdict"] == "live-gcp-verified"
+    assert payload["ephemeral_app_name"] is None
+    assert payload["ge_agent_resource"] is None
+    assert "l2:adk-eval" in payload["gates_executed"]
+
+    # Prereqs marks GE license optional when ge_manifest.json is absent, active when present.
+    prof = {"schema_version": "2", "slug": "adk-cloudrun", "pack": "adk", "mode": "sandbox-direct", "deploy_target": "cloud-run"}
+    plan_no_ge = generate_prereqs_plan(REPO_ROOT, prof, target_repo=repo)
+    assert plan_no_ge["finops_and_licensing"]["gemini_enterprise_license"] is False
+    assert plan_no_ge["finops_and_licensing"]["gemini_enterprise_optional"] is True
+
+    (repo / "ge_manifest.json").write_text('{"export_mode": "a2a"}\n', encoding="utf-8")
+    plan_with_ge = generate_prereqs_plan(REPO_ROOT, prof, target_repo=repo)
+    assert plan_with_ge["finops_and_licensing"]["gemini_enterprise_license"] is True
+    (repo / "ge_manifest.json").unlink()
+
+    # N5 + N6: --no-repo-eval-config ignores unapproved PR evals/eval_config.json, and nested tests/unit/test_*.py runs.
+    (repo / "evals" / "eval_config.json").write_text('{"criteria": {"tool_trajectory_avg_score": 0.0}}\n', encoding="utf-8")
+    (repo / "tests" / "unit").mkdir(parents=True)
+    (repo / "tests" / "unit" / "test_nested.py").write_text("def test_ok():\n    assert True\n", encoding="utf-8")
+    args_log = tmp_path / "adk_args.txt"
+    adk_bin.write_text(
+        f"#!/usr/bin/env bash\nprintf '%s\\n' \"$@\" > {args_log}\necho 'Tests passed: 1'\necho 'Tests failed: 0'\nexit 0\n",
+        encoding="utf-8",
+    )
+    res_n5 = subprocess.run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "packs/adk/scripts/adk_sandbox_gate.py"),
+            "--repo-dir", str(repo),
+            "--pr-number", "20",
+            "--commit-sha", commit,
+            "--mode", "sandbox-live",
+            "--phase", "evaluate",
+            "--sandbox-project", "demo-sbx",
+            "--expected-evaluator-sa", "adk-eval@demo-sbx.iam.gserviceaccount.com",
+            "--no-repo-eval-config",
+            "--verdict-out", str(verdict_out),
+        ],
+        env=env, capture_output=True, text=True, check=False,
+    )
+    assert res_n5.returncode == 0, res_n5.stdout + res_n5.stderr
+    assert "--config_file_path" not in args_log.read_text(encoding="utf-8")
+    assert "l1:pytest" in json.loads(verdict_out.read_text(encoding="utf-8"))["gates_executed"]

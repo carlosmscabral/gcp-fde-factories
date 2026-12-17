@@ -157,7 +157,7 @@ def test_contrasting_prereqs_and_existing_hub_protection(tmp_path: pathlib.Path)
         assert 'Ensure "adk" is included in Stage 01 packs' in txt
 
     summary = build_blueprint_summary(full_profile)
-    assert "(defaults: runtime=lite-vm, janitor=off)" in "\n".join(summary["gcp_prerequisites"]["compact_lines"])
+    assert "(defaults: runtime=lite-vm, janitor=on-with-sandbox)" in "\n".join(summary["gcp_prerequisites"]["compact_lines"])
     assert "GCP Landing Zone & Access Delta" in render_blueprint_markdown(summary)
 
 
@@ -358,6 +358,7 @@ def test_error_paths_cli_h1_m1_m8_m10_m11_m12_l2_l4_l6(tmp_path: pathlib.Path) -
         "subnet_self_link": {"value": "https://www.googleapis.com/compute/v1/projects/hub-proj-01/regions/us-central1/subnetworks/scion"},
         "hub_sa_email": {"value": "acme-fac-hub@hub-proj-01.iam.gserviceaccount.com"},
         "artifact_registry_url": {"value": "us-central1-docker.pkg.dev/hub-proj-01/acme-fac-images"},
+        "sandbox_janitor_sa_email": {"value": "acme-fac-janitor@sbx-proj-01.iam.gserviceaccount.com"},
         "iap_proxy_sa_email": {"value": "acme-fac-iap@hub-proj-01.iam.gserviceaccount.com"},
         "hub_admin_sa_email": {"value": "acme-fac-hub-admin@hub-proj-01.iam.gserviceaccount.com"},
     }), encoding="utf-8")
@@ -378,7 +379,11 @@ def test_error_paths_cli_h1_m1_m8_m10_m11_m12_l2_l4_l6(tmp_path: pathlib.Path) -
     assert parse_github_slug("ssh://git@github.com:22/acme/repo.GIT") == "acme/repo"
     assert parse_github_slug("https://notgithub.com/a/b") == ""
     assert parse_github_slug("https://github.com.evil.com/a/b") == ""
-    p_east = generate_prereqs_plan(REPO_ROOT, {"slug": "svc-east", "pack": "generic", "mode": "sandbox-direct", "deploy_target": "cloud-run"}, region="us-east1")
+    p_east = generate_prereqs_plan(
+        REPO_ROOT,
+        {"slug": "svc-east", "pack": "generic", "mode": "sandbox-direct", "deploy_target": "cloud-run", "git_flow": {"ci_gate": "verdict-gate"}},
+        region="us-east1",
+    )
     assert p_east["identity"]["zone"] == "us-east1-b"
     assert "GENERIC_SANDBOX_REGION" in p_east["github_ci"]["required_variables"]
     p_nosbx = generate_prereqs_plan(REPO_ROOT, {"slug": "nosbx", "pack": "generic"}, topology="no-sandbox", enable_github_wif=True, enable_scheduled_janitor=True)
@@ -493,6 +498,7 @@ def test_post_hub_doctor_producer_consumer_contract_with_all_optional_stage01_ou
         full_profile,
         runtime="lite-vm",
         github_repo="acme/full-adk-cv",
+        enable_github_wif=True,
         enable_scheduled_janitor=True,
     )
     prefix = plan["identity"]["name_prefix"]
@@ -748,14 +754,17 @@ def test_p2_prereqs_estimate_stale_cleanup_stage02_oidc_and_audit_json(tmp_path:
         "mode": "sandbox-direct",
         "deploy_target": "agent-engine",
         "existing_hub": False,
+        "git_flow": {"base_branch": "main", "ci_platform": "github-actions", "ci_gate": "verdict-gate"},
         # Non-schema keys ignored cleanly (P2-4).
         "hub": {"runtime": "gke", "enable_iap_proxy": True},
-        "finops": {"scheduled_janitor": True},
+        "finops": {"scheduled_janitor": False},
         "ci": {"provider": "self-hosted", "enable_github_wif": False},
     }
     plan = generate_prereqs_plan(REPO_ROOT, base_profile, github_repo="acme/oidc-demo")
     assert plan["identity"]["runtime"] == "lite-vm"
-    assert plan["stage01_toggles"]["enable_scheduled_janitor"] is False
+    # Scheduled janitor defaults to ON with sandbox; non-schema finops.scheduled_janitor is ignored.
+    assert plan["stage01_toggles"]["enable_scheduled_janitor"] is True
+    assert generate_prereqs_plan(REPO_ROOT, base_profile, enable_scheduled_janitor=False, github_repo="acme/oidc-demo")["stage01_toggles"]["enable_scheduled_janitor"] is False
     assert plan["iap_proxy"]["enabled"] is False
     assert plan["stage01_toggles"]["enable_github_wif"] is True
 
@@ -836,7 +845,7 @@ def test_q08_doctor_pre_hub_uses_landing_zone_and_post_hub_wif_opt_out_warns(tmp
                 "pack": "adk",
                 "mode": "sandbox-direct",
                 "deploy_target": "agent-engine",
-                "git_flow": {"ci_platform": "github-actions"},
+                "git_flow": {"ci_platform": "github-actions", "ci_gate": "verdict-gate"},
             }
         ),
         encoding="utf-8",
@@ -953,7 +962,8 @@ def test_existing_subnet_and_ha_gke_network_prereqs_doctor_and_skill_parity(tmp_
         assert ";" not in ex_md
         assert "`Compute Network Admin` and `Compute Security Admin` are not required" in ex_md
         assert "`Secret Manager Admin`" in ex_md
-        assert "`Workload Identity Pool Admin`" in ex_md
+        # Light-first l1-only omits GitHub WIF, so Workload Identity Pool Admin is not required.
+        assert "`Workload Identity Pool Admin`" not in ex_md
         assert "Customer-Supplied Subnet & Shared VPC Checklist" in ex_md
         assert "shared-vpc associated-projects add" in ex_md
         assert "Stage 02 Terraform executor" in ex_md

@@ -1,12 +1,12 @@
-# `packs/adk` — ADK 2.16 + Dockerfile-First + Gemini Enterprise App Factory Pack (`v0.12.0`)
+# `packs/adk` — ADK 2.16 + Dockerfile-First Factory Pack (`v0.12.0`)
 
-Reusable autonomous software factory pack for **Google Cloud Agent Development Kit (`google-adk[eval,a2a]==2.16.1`)** built around an opinionated **container-first root `Dockerfile`** deployment contract (`agents-cli deploy`), **7 vendored upstream `google/agents-cli v1.18.0` skills**, and deterministic dual export into **Gemini Enterprise (`GE App`)**.
+Reusable autonomous software factory pack for **Google Cloud Agent Development Kit (`google-adk[eval,a2a]==2.16.1`)** built around an opinionated **container-first root `Dockerfile`** deployment contract (`agents-cli deploy`), **7 vendored upstream `google/agents-cli v1.18.0` skills**, CI-executed `adk eval` (`ADR-005`), and **100% optional** deployment to **Vertex AI Agent Engine** or **Gemini Enterprise (`GE App`)**.
 
 ---
 
-## 1. Deployment & Dual Gemini Enterprise (`GE App`) Export Topology
+## 1. Deployment & Optional Gemini Enterprise (`GE App`) Export Topology
 
-Every ADK agent repository follows the native **`google-agents-cli` (`adk_python`)** layout (ADR-014) with a non-root `Dockerfile` running `uvicorn app.fast_api_app:app` so one container serves **ADK HTTP** (`/apps/app/...`, `/run_sse`), **dynamic A2A** (`/a2a/app/.well-known/agent-card.json` + `/a2a/app` JSON-RPC v0.3/v1.0), and **Agent Engine Playground** (`/api/reasoning_engine`, `/api/stream_reasoning_engine`) across **Vertex AI Agent Engine Runtime**, **Cloud Run**, and **GKE**, then exports cleanly to **Gemini Enterprise** via Discovery Engine `v1alpha`.
+Every ADK agent repository follows the native **`google-agents-cli` (`adk_python`)** layout (ADR-014) with a non-root `Dockerfile` running `uvicorn app.fast_api_app:app` so one container serves **ADK HTTP** (`/apps/app/...`, `/run_sse`), **dynamic A2A** (`/a2a/app/.well-known/agent-card.json` + `/a2a/app` JSON-RPC v0.3/v1.0), and **Agent Engine Playground** (`/api/reasoning_engine`, `/api/stream_reasoning_engine`) across **Cloud Run**, **GKE**, or optional **Vertex AI Agent Engine Runtime**, with optional export to **Gemini Enterprise** via Discovery Engine `v1alpha` whenever `ge_manifest.json` is present.
 
 ```mermaid
 flowchart LR
@@ -48,29 +48,25 @@ flowchart LR
 
 ---
 
-## 2. Split-SA Anti-Forgery Sequence & Dual Janitor
+## 2. Light-First CI (`l1-only`) & Optional CI-Executed `adk eval` (`ADR-005`)
+
+By default (`git_flow.ci_gate: auto`), ADK repositories use zero-WIF `adk-l1-ci.yml` (Dockerfile non-root check + `pytest`, skipping gracefully on early spikes with zero tests). Opting into `git_flow.ci_gate: verdict-gate` adds `l2-adk-eval`, which executes `adk eval` directly under `adk-evaluator` SA via WIF whenever `evals/synthetic/*.evalset.json` files exist (skipping L2 cleanly on spikes without evalsets). Both `ReasoningEngine` and `ge_manifest.json` are optional, and `.factory/verdicts/pr-N.json` is informational only (never blocking merge).
 
 ```mermaid
 sequenceDiagram
     autonumber
-    participant Gate as adk_sandbox_gate.py
-    participant Dep as adk-deployer SA
+    participant L1 as l1-ci (Zero WIF)
+    participant CI as l2-adk-eval (WIF)
     participant Eval as adk-evaluator SA
-    participant GCP as Vertex AI & Discovery Engine
-    participant CI as adk-verdict-gate.yml
+    participant GCP as Vertex AI Sandbox
     participant Jan as adk-janitor SA
 
-    Gate->>Gate: Level 1 scrubbed env (pytest, Dockerfile, ge_export)
-    Gate->>Dep: Phase A deploy (POST or PATCH sandbox GE agent)
-    Dep->>GCP: Register [CI] PR-N-sha7 GE agent & write state handoff
-    GCP-->>Dep: Return ge_agent_resource
-    Gate->>Eval: Phase B evaluate (scrubbed env, CLOUDSDK_AUTH_ACCESS_TOKEN)
-    Eval->>GCP: Run adk eval (sandboxEvaluatorPredict only)
+    L1->>L1: pytest tests/ + Dockerfile non-root contract (0 cloud creds)
+    CI->>CI: Independent detect-bootstrap + SHA-bound review guard + PII/optional GE check
+    CI->>Eval: Authenticate via WIF (sandboxEvaluatorPredict only)
+    Eval->>GCP: Execute adk eval inside pinned runtime image
     GCP-->>Eval: Tests passed > 0 and failed == 0
-    Eval-->>Gate: Write validated .factory/verdicts/pr-N.json
-    CI->>GCP: Independent GET reasoningEngine + GE agent (pinned image)
-    GCP-->>CI: Verify [CI] PR-N-sha7 binding and ACTIVE state
-    CI->>Jan: if: always() DELETE ephemeral engine & non-reused GE agent
+    CI->>Jan: if: always() DELETE optional PR-bound & expired [CI] resources
 ```
 
 ---

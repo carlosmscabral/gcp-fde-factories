@@ -32,7 +32,9 @@ from scripts.lib.onboard_factory_v2 import (
 from scripts.lib.onboard_git_ops import compute_unified_diffs
 from scripts.lib.onboard_security import compute_hazard_digests, detect_hooks_and_ai_divergence
 from scripts.lib.onboard_summary import build_blueprint_summary
+from scripts.lib.onboard_tier_a import read_git_origin_url
 from scripts.lib.onboard_validator import check_monorepo_sibling_collisions
+from scripts.lib.prereqs_tfvars import parse_github_slug
 
 START_MARKER = "<!-- gcp-fde-factory:start -->"
 END_MARKER = "<!-- gcp-fde-factory:end -->"
@@ -128,6 +130,44 @@ def _content_semver(skill_text: str) -> str:
 
 
 _ensure_scion_gitignore_bytes = ensure_scion_gitignore_bytes
+
+
+def _render_codeowners_scaffold(repo: pathlib.Path) -> tuple[bytes, bool]:
+    """Builds a starter .github/CODEOWNERS protecting factory control-plane and evals paths (C2, N8).
+
+    Emits a placeholder team handle (`@<owner>/factory-maintainers` or `@ORG/factory-maintainers`)
+    because git remote URLs do not distinguish GitHub users from organizations where bare `@org`
+    is rejected by GitHub CODEOWNERS. Returns uses_real_owner=False so operators replace it explicitly.
+    """
+    slug = parse_github_slug(read_git_origin_url(repo))
+    if slug and "/" in slug:
+        owner_prefix = slug.split("/", 1)[0]
+        owner = f"@{owner_prefix}/factory-maintainers"
+        note = (
+            f"# Replace {owner} with your human GitHub handle (for example @{owner_prefix}) "
+            "or a real organization team slug.\n"
+        )
+    else:
+        owner = "@ORG/factory-maintainers"
+        note = "# Replace @ORG/factory-maintainers with your human maintainers team or GitHub handle.\n"
+    body = (
+        "# Factory control-plane and evaluation governance (ADR-005, INV-07).\n"
+        + note
+        + f"/.github/ {owner}\n"
+        + f"/.github/CODEOWNERS {owner}\n"
+        + f"/.factory/ {owner}\n"
+        + f"/evals/ {owner}\n"
+    )
+    return body.encode("utf-8"), False
+
+
+def _has_existing_codeowners(repo: pathlib.Path) -> bool:
+    """Returns True when any standard CODEOWNERS file already exists in the repository (INV-12)."""
+    for rel in (".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS"):
+        cand = repo / rel
+        if cand.exists() or cand.is_symlink():
+            return True
+    return False
 
 
 def emit_layer3_overlay(
@@ -272,7 +312,7 @@ def emit_layer3_overlay(
         resolved_gate = str(ci_gate_plan["resolved_gate"])
         wf_rel = str(ci_gate_plan["target_workflow"])
         if resolved_gate == "l1-only":
-            wf_bytes = render_generic_l1_ci_workflow(unified_cfg)
+            wf_bytes = render_generic_l1_ci_workflow(unified_cfg, repo_dir=repo)
             ci_wf_write = (assert_no_symlink_escape(repo, repo / wf_rel), wf_bytes, wf_rel)
         elif resolved_gate == "verdict-gate":
             wf_name = f"{pack_name}-verdict-gate.yml"
@@ -302,6 +342,21 @@ def emit_layer3_overlay(
                     for g in unified_cfg["wave_0"]
                 ]
     superseded_managed_workflows: list[dict[str, str]] = list(ci_gate_plan["superseded_managed_workflows"])
+
+    # Emit starter .github/CODEOWNERS on native GitHub repos when no CODEOWNERS exists yet (C2, INV-12).
+    codeowners_write: tuple[pathlib.Path, bytes, str] | None = None
+    if str(unified_cfg.get("git_support_tier") or "native_github") == "native_github" and not _has_existing_codeowners(repo):
+        co_bytes, co_real_owner = _render_codeowners_scaffold(repo)
+        codeowners_write = (assert_no_symlink_escape(repo, repo / ".github" / "CODEOWNERS"), co_bytes, ".github/CODEOWNERS")
+        if co_real_owner:
+            gf_co = dict(unified_cfg.get("git_flow") or {}) if isinstance(unified_cfg.get("git_flow"), dict) else {}
+            gf_co["has_codeowners"] = True
+            unified_cfg["git_flow"] = gf_co
+            if isinstance(unified_cfg.get("wave_0"), list):
+                unified_cfg["wave_0"] = [
+                    {**g, "status": "done"} if isinstance(g, dict) and g.get("id") == "GAP-CODEOWNERS" else g
+                    for g in unified_cfg["wave_0"]
+                ]
 
     kp_plan = plan_optional_v2_knowledge_files(
         repo,
@@ -361,6 +416,8 @@ def emit_layer3_overlay(
     skill_path = assert_no_symlink_escape(repo, repo / conv_dir_rel / "SKILL.md")
     writes.append((skill_path, skill_text.encode("utf-8"), f"{conv_dir_rel}/SKILL.md"))
     writes.extend(kp_plan["writes"])
+    if codeowners_write is not None:
+        writes.append(codeowners_write)
     if ci_wf_write is not None:
         writes.append(ci_wf_write)
 

@@ -996,6 +996,7 @@ def test_stage03_github_app_object_status_pre_mutation_remote_gate_and_phase_res
                 slug="customer-repo",
                 mode="sandbox-direct",
                 deploy_target="cloud-run",
+                git_flow={"base_branch": "main", "branch_pattern": "feat/<issue>-<slug>", "commit_convention": "conventional-commits", "ci_platform": "github-actions", "ci_gate": "verdict-gate"},
                 kaizen={"enabled": True, "schedule_cron": "0 0 * * *", "time_zone": "America/Sao_Paulo", "coordinator_agent": "sw-coordinator"},
                 intake={"enabled": True, "provider": "github", "max_concurrent_issues": 2, "release_label": "factory:ready", "hold_label": "factory:hold", "paused": False},
             )

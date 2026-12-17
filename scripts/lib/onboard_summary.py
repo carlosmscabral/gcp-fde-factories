@@ -32,6 +32,7 @@ from scripts.lib.onboard_roles import PACK_PREFIXES, normalize_overlay_role
 from scripts.lib.onboard_tier_a import read_git_origin_url, scan_tier_a_signals
 from scripts.lib.onboard_validator import check_monorepo_sibling_collisions
 from scripts.lib.prereqs_renderer import build_summary_gcp_prerequisites
+from scripts.lib.prereqs_tfvars import parse_github_slug
 
 _BACKTICK_RUN_RE = re.compile(r"`+")
 
@@ -440,6 +441,14 @@ def build_blueprint_summary(
     for key, fname in (("requirements", "requirements.md"), ("decisions", "decisions.md"), ("glossary", "glossary.md")):
         if effective.get(key):
             planned_outputs.append(f"{factory_dir_rel}/knowledge/{fname}")
+    # Include .github/CODEOWNERS before the CI workflow when native_github has no existing CODEOWNERS (C2).
+    has_existing_co = bool(
+        repo_dir is not None
+        and repo_dir.is_dir()
+        and any((repo_dir / p).exists() or (repo_dir / p).is_symlink() for p in (".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS"))
+    )
+    if str(effective.get("git_support_tier") or "native_github") == "native_github" and not has_existing_co:
+        planned_outputs.append(".github/CODEOWNERS")
     existing_listed_wfs: set[str] = set()
     if repo_dir is not None and repo_dir.is_dir():
         ex_cfg_path = repo_dir / f"{factory_dir_rel}/factory.yaml"
@@ -481,12 +490,19 @@ def build_blueprint_summary(
             f"Human-modified legacy factory workflow '{mod_wf}' was preserved untouched (INV-12). "
             "Migrate manually to the hardened onboarding bootstrap guard or git rm it before re-emitting."
         )
+    req_delta = ci_gate_plan.get("required_check_delta") if isinstance(ci_gate_plan.get("required_check_delta"), dict) else {}
+    if req_delta.get("remove") or req_delta.get("add"):
+        rem = ", ".join(str(x) for x in (req_delta.get("remove") or [])) or "none"
+        add = ", ".join(str(x) for x in (req_delta.get("add") or [])) or "none"
+        validation_warnings.append(
+            f"Day-2 CI gate transition: update GitHub ruleset required checks (remove: [{rem}], add: [{add}])."
+        )
     l1_toolchain_caveat = ""
     if ci_gate_plan["resolved_gate"] == "l1-only" and (has_custom_df or effective.get("missing_binaries")):
         miss_str = ", ".join(str(b) for b in (effective.get("missing_binaries") or [])) or "custom Dockerfile tools"
         l1_toolchain_caveat = (
-            f"generic-l1-ci.yml runs on stock ubuntu-latest without Layer-3 Dockerfile tools ({miss_str}). "
-            "Add stack setup-* actions or a container block if GitHub Actions lint/test needs those binaries."
+            f"{ci_gate_plan.get('target_workflow') or 'l1-ci.yml'} runs on stock ubuntu-latest without Layer-3 Dockerfile tools ({miss_str}). "
+            "Add commands.install or stack setup-* actions if GitHub Actions lint/test needs those binaries."
         )
 
     existing_hub = _safe_bool(effective.get("existing_hub"), default=False)
@@ -556,6 +572,8 @@ def build_blueprint_summary(
     if prereq_warn:
         validation_warnings.append(prereq_warn)
 
+    # Starter CODEOWNERS emits a placeholder team handle (@<owner>/factory-maintainers), so keep GAP-CODEOWNERS open until confirmed (N8).
+    will_resolve_codeowners = False
     return {
         "identity": {
             "slug": slug,
@@ -619,6 +637,7 @@ def build_blueprint_summary(
                 if isinstance(g, dict)
                 and g.get("status", "open") != "done"
                 and not (will_emit_verdict_wf and g.get("id") == "GAP-VERDICT-CI")
+                and not (will_resolve_codeowners and g.get("id") == "GAP-CODEOWNERS")
             ]),
             "wave_1_tasks": len(effective.get("waves") or []),
             "invariants": list(effective.get("invariants") or []),

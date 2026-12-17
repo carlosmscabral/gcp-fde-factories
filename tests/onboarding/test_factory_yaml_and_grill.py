@@ -471,7 +471,7 @@ def test_wave2_adversarial_hardening_regressions(tmp_path: pathlib.Path) -> None
 
     wf_txt = (REPO_ROOT / "packs" / "generic" / "repo-scaffold" / ".github" / "workflows" / "generic-verdict-gate.yml").read_text(encoding="utf-8")
     assert "Dockerfile\\.customer" in wf_txt
-    assert '--config "$CFG_PATH"' in wf_txt
+    assert '--config "$1"' in wf_txt and "RESOLVED_CFG_PATH" in wf_txt
     assert "/opt/gcp-fde/ci_verdict_checks.py read-deploy-target" in wf_txt
 
     coord_delta = (REPO_ROOT / "packs" / "generic" / "templates" / "coordinator" / "delta.md").read_text(encoding="utf-8")
@@ -590,12 +590,13 @@ def test_dogfood_greenfield_scan_emit_routing_and_overlay_role_parity(tmp_path: 
     pw_lines.extend(f"- rule {idx}" for idx in range(492))
     (pw_skill / "SKILL.md").write_text("\n".join(pw_lines) + "\n", encoding="utf-8")
 
-    # Even with pre-filled default dockerfile paths, emit generates both Dockerfiles, CLAUDE.md, .gitignore, and verdict gate.
+    # Generic auto defaults to hardened zero-WIF l1-only CI plus CODEOWNERS, Dockerfiles, CLAUDE.md, and .gitignore.
     res = emit_layer3_overlay(repo, draft, PINNED_IMG, PROFILE_SCHEMA)
     assert ".factory/Dockerfile.customer" in res["emitted_files"]
     assert ".factory/Dockerfile.customer-tester" in res["emitted_files"]
     assert "CLAUDE.md" in res["emitted_files"]
-    assert ".github/workflows/generic-verdict-gate.yml" in res["emitted_files"]
+    assert ".github/CODEOWNERS" in res["emitted_files"]
+    assert ".github/workflows/generic-l1-ci.yml" in res["emitted_files"]
     assert (repo / "CLAUDE.md").read_text(encoding="utf-8") == "@AGENTS.md\n"
     gi_txt = (repo / ".gitignore").read_text(encoding="utf-8")
     assert ".scion/agents/" in gi_txt and ".scion/harness-configs/" in gi_txt
@@ -1261,6 +1262,7 @@ def test_p1_6_verdict_gate_emitted_on_greenfield_native_github_with_zero_drift(t
     draft.update({
         "confirmed_by": "Ana Silva",
         "mission": "Deliver a greenfield ADK enterprise assistant.",
+        "git_flow": {**draft["git_flow"], "ci_gate": "verdict-gate"},
         "commands": {"build": "", "lint": "ruff check .", "test": "pytest -q", "e2e": ""},
         "missing_binaries": [],
         "heavy_test_binaries": [],

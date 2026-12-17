@@ -92,17 +92,7 @@
             "properties": {
               "pack": { "const": "adk" },
               "gates_executed": { "type": "array", "contains": { "const": "l2:adk-eval" } }
-            },
-            "anyOf": [
-              {
-                "required": ["ephemeral_app_name"],
-                "properties": { "ephemeral_app_name": { "type": "string", "pattern": "/(reasoningEngines|services)/" } }
-              },
-              {
-                "required": ["ge_agent_resource"],
-                "properties": { "ge_agent_resource": { "type": "string" } }
-              }
-            ]
+            }
           },
           {
             "required": ["pack", "ephemeral_app_name", "gates_executed"],

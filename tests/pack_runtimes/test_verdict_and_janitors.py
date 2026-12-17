@@ -76,7 +76,7 @@ def test_forged_verdict_rejected_when_ces_run_missing_or_failed(tmp_path: pathli
                     "initiatedBy": "gecx-eval@sbx.iam.gserviceaccount.com",
                 }]
             }
-        return 200, {"name": "projects/sbx/locations/us/apps/app-123", "displayName": f"[CI] PR-42-{'a' * 7} DemoApp"}
+        return 200, {"name": "projects/sbx/locations/us/apps/app-123", "displayName": f"[CI] PR-42-{'a' * 40} DemoApp"}
 
     def fake_fetch_cross_pr_reuse(url: str, token: str, proj: str) -> tuple[int, dict]:
         if url.endswith("/evaluationRuns"):
@@ -86,7 +86,7 @@ def test_forged_verdict_rejected_when_ces_run_missing_or_failed(tmp_path: pathli
     def fake_fetch_forged(url: str, token: str, proj: str) -> tuple[int, dict]:
         if url.endswith("/evaluationRuns"):
             return 200, {"evaluationRuns": []}
-        return 200, {"name": "projects/sbx/locations/us/apps/app-123", "displayName": f"[CI] PR-42-{'a' * 7} DemoApp"}
+        return 200, {"name": "projects/sbx/locations/us/apps/app-123", "displayName": f"[CI] PR-42-{'a' * 40} DemoApp"}
 
     assert verify_verdict(verdict_path, VERDICT_SCHEMA, "a" * 40, evals, "sbx", "gecx-eval@sbx.iam.gserviceaccount.com", "tok", fake_fetch_pass) == []
     errs = verify_verdict(verdict_path, VERDICT_SCHEMA, "a" * 40, evals, "sbx", "gecx-eval@sbx.iam.gserviceaccount.com", "tok", fake_fetch_forged)
@@ -253,7 +253,7 @@ def test_verdict_checker_supports_live_cloud_run_a2a_service_provenance(tmp_path
             "latestReadyRevision": f"{svc_res}/revisions/hc03-adk-pr-1-00001",
             "latestCreatedRevision": f"{svc_res}/revisions/hc03-adk-pr-1-00001",
             "template": {"containers": [{"image": "us-central1-docker.pkg.dev/test-sbx/sandbox-images/adk@sha256:" + "a" * 64}]},
-            "labels": {"factory_ci": "true", "pr": "pr-1", "commit": commit_sha[:7]},
+            "labels": {"factory_ci": "true", "pr": "pr-1", "commit": commit_sha},
         }
 
     assert verify_verdict(
@@ -319,8 +319,8 @@ def test_hc10_f8_verdict_checker_supports_numeric_project_number_and_workflow_wi
 
     def fake_live_get(url: str, token: str, proj: str) -> tuple[int, dict[str, str]]:
         if "reasoningEngines" in url:
-            return 200, {"name": numeric_re, "displayName": f"[CI] PR-1-{commit[:7]} Starter"}
-        return 200, {"name": numeric_ge, "displayName": f"[CI] PR-1-{commit[:7]} Starter"}
+            return 200, {"name": numeric_re, "displayName": f"[CI] PR-1-{commit} Starter"}
+        return 200, {"name": numeric_ge, "displayName": f"[CI] PR-1-{commit} Starter"}
 
     assert verify_verdict(write_verdict(numeric_re, numeric_ge), VERDICT_SCHEMA, commit, evals_dir, sandbox_project="sbx-proj", sandbox_project_number="111111111111", expected_evaluator_sa="hc10-eval@sbx-proj.iam.gserviceaccount.com", access_token="tok", fetch_fn=fake_live_get, require_live=True) == []
     assert verify_verdict(write_verdict(id_re, numeric_ge), VERDICT_SCHEMA, commit, evals_dir, sandbox_project="sbx-proj", sandbox_project_number="111111111111", expected_evaluator_sa="hc10-eval@sbx-proj.iam.gserviceaccount.com", access_token="tok", fetch_fn=fake_live_get, require_live=True) == []
@@ -332,11 +332,11 @@ def test_hc10_f8_verdict_checker_supports_numeric_project_number_and_workflow_wi
 
 
 def test_adk_verdict_gate_matches_both_root_and_monorepo_subagent_paths() -> None:
-    """Confirms adk-verdict-gate.yml protects evals/ and triggers REQUIRE_LIVE for both root and agents/<slug>/ layouts."""
+    """Confirms adk-verdict-gate.yml protects evals/ and uses BASE_SHA:.gcloudignore-gated NON_RUNTIME diff."""
     wf = (REPO_ROOT / "packs/adk/repo-scaffold/.github/workflows/adk-verdict-gate.yml").read_text(encoding="utf-8")
     assert "(^|.*/)evals/" in wf
     assert "git diff --no-renames --name-only" in wf
-    assert "grep -Ev '^(README\\.md|CHANGELOG\\.md|docs/.*|\\.factory/verdicts/.*)$'" in wf
+    assert r'grep -Ev "^(README\.md|CHANGELOG\.md|LICENSE|NOTICE|knowledge-plane/.*|AGENTS\.md|CLAUDE\.md|GEMINI\.md|\.factory/verdicts/.*${EXTRA_NON_RT})$"' in wf
 
     eval_pat = re.compile(r"(^|.*/)evals/")
     live_pat = re.compile(r"(^|.*/)(app/|agent/|Dockerfile$)")
@@ -349,13 +349,13 @@ def test_adk_verdict_gate_matches_both_root_and_monorepo_subagent_paths() -> Non
 
 @pytest.mark.regression("ADV-v0.7.0-H2")
 def test_h2_m5_l7_workflow_blocks_eval_rename_inverted_live_and_exact_labels() -> None:
-    """Confirms adk-verdict-gate.yml uses --no-renames, inverted docs-only live check, and exact labels (H2/M5/L7)."""
+    """Confirms adk-verdict-gate.yml uses --no-renames, SHA-bound review guard, and packaging-derived NON_RUNTIME (H2/M5/L7)."""
     wf = (REPO_ROOT / "packs/adk/repo-scaffold/.github/workflows/adk-verdict-gate.yml").read_text(encoding="utf-8")
     assert "git diff --no-renames --name-only" in wf
+    assert 'verify-review --head-sha "$PR_HEAD_SHA"' in wf
     assert "grep -qx 'eval-change-approved'" in wf
-    assert "grep -qx 'no-verdict-approved'" in wf
     assert "grep -qw 'eval-change-approved'" not in wf
-    assert "grep -Ev '^(README\\.md|CHANGELOG\\.md|docs/.*|\\.factory/verdicts/.*)$'" in wf
+    assert r'grep -Ev "^(README\.md|CHANGELOG\.md|LICENSE|NOTICE|knowledge-plane/.*|AGENTS\.md|CLAUDE\.md|GEMINI\.md|\.factory/verdicts/.*${EXTRA_NON_RT})$"' in wf
     assert "=~ ^[0-9]+$" in wf
 
 
@@ -506,11 +506,13 @@ def test_adv_h1_m4_m5_workflows_enforce_label_provenance_docs_only_and_no_creds(
         txt = (REPO_ROOT / rel).read_text(encoding="utf-8")
         non_comment = "\n".join(ln for ln in txt.splitlines() if not ln.lstrip().startswith("#"))
         assert non_comment.count("actions/checkout@") == non_comment.count("persist-credentials: false"), rel
-        assert "/opt/gcp-fde/ci_verdict_checks.py verify-label --label eval-change-approved" in txt, rel
-        assert "/opt/gcp-fde/ci_verdict_checks.py verify-label --label no-verdict-approved" in txt, rel
+        assert '/opt/gcp-fde/ci_verdict_checks.py verify-review --head-sha "$PR_HEAD_SHA"' in txt, rel
+        assert "/opt/gcp-fde/ci_verdict_checks.py verify-label" in txt and "--label eval-change-approved" in txt, rel
         assert "bq_export.py" not in txt and "FACTORY_BQ_" not in txt, rel
-        assert "permitted strictly for docs-only PRs" in txt, rel
-        assert r"^(README\.md|CHANGELOG\.md|docs/.*|\.factory/verdicts/.*)$" in txt, rel
+        if rel.endswith("adk-verdict-gate.yml"):
+            assert r'^(README\.md|CHANGELOG\.md|LICENSE|NOTICE|knowledge-plane/.*|AGENTS\.md|CLAUDE\.md|GEMINI\.md|\.factory/verdicts/.*${EXTRA_NON_RT})$' in txt, rel
+        else:
+            assert r"^(README\.md|CHANGELOG\.md|LICENSE|NOTICE|docs/.*|skills/.*|knowledge-plane/.*|AGENTS\.md|CLAUDE\.md|GEMINI\.md|\.factory/verdicts/.*)$" in txt, rel
         assert "--expected-pr" in txt and "--expected-commit" in txt, rel
 
     gen_wf = (REPO_ROOT / "packs/generic/repo-scaffold/.github/workflows/generic-verdict-gate.yml").read_text(encoding="utf-8")
@@ -576,12 +578,12 @@ def test_verdict_gate_allows_new_evals_and_opt_in_solo_admin_label(tmp_path: pat
         assert 'git diff --no-renames --name-only "$BASE_SHA" "$PR_HEAD_SHA"' not in txt, rel
         assert 'git diff --no-renames --diff-filter=MDT --name-only "$BASE_SHA" "$PR_HEAD_SHA"' not in txt, rel
         assert 'VERDICT_ALLOW_SELF_LABEL: "${{ vars.VERDICT_ALLOW_SELF_LABEL }}"' in txt, rel
-        assert "LABEL_ARGS+=(--allow-same-author-admin)" in txt, rel
-        assert '"${LABEL_ARGS[@]}"' in txt, rel
+        assert '--head-sha "$PR_HEAD_SHA" --allow-same-author-admin' in txt, rel
+        assert 'verify-review --head-sha "$PR_HEAD_SHA"' in txt, rel
 
     # Trusted policy loading in generic-verdict-gate.yml still uses BASE_SHA (never stale MERGE_BASE).
     gen_txt = (REPO_ROOT / "packs/generic/repo-scaffold/.github/workflows/generic-verdict-gate.yml").read_text(encoding="utf-8")
-    assert 'BASE_REF_ARGS=(--base-ref "$BASE_SHA")' in gen_txt
+    assert 'git show "${BASE_SHA}:${CFG_PATH}"' in gen_txt
     assert 'PROFILE_REF="$BASE_SHA"' in gen_txt
 
     mod = _load_script("ci_verdict_checks_solo_mod", "core-gcp-fde/scripts/ci_verdict_checks.py")
@@ -851,7 +853,7 @@ def test_q04_a_f1_ces_errored_golden_run_fails_closed_in_gate_and_verifier() -> 
         def _fetch(url: str, tok: str, proj: str) -> tuple[int, dict]:
             if url.endswith("/evaluationRuns"):
                 return 200, {"evaluationRuns": [run]}
-            return 200, {"name": "projects/sbx/locations/us/apps/app-1", "displayName": f"[CI] PR-3-{'c' * 7}-gecx-eval-tester"}
+            return 200, {"name": "projects/sbx/locations/us/apps/app-1", "displayName": f"[CI] PR-3-{'c' * 40}-gecx-eval-tester"}
         return _fetch
 
     errs = verify_ces_runs(verdict_ces, "sbx", "ci-eval@sbx.iam.gserviceaccount.com", "tok", fetch_for(errored_run))
@@ -917,3 +919,184 @@ def test_q09_f2_gke_cluster_autoscaler_bootstrap_denial_classified_as_gke_platfo
     }
     assert mod.is_gke_platform_denial(entry)
     assert mod.classify_log_entries([entry]) == []
+
+
+@pytest.mark.regression("ADR005-REDESIGN")
+def test_adr005_redesign_probes_p1_p2_p4_h4_m6_l1_l2_and_h5_packaging_parity(tmp_path: pathlib.Path) -> None:
+    """Locks Opus adversarial probes P1/P2/P4 plus H4, M6, L1, L2, and H5 packaging-derived NON_RUNTIME parity."""
+    mod = _load_script("ci_verdict_checks_adr005", "core-gcp-fde/scripts/ci_verdict_checks.py")
+    sha_a = "1" * 40
+    sha_b = "2" * 40
+
+    # P1: approve-then-swap blocked when APPROVED review commit_id != head_sha.
+    def fake_gh_p1(url: str, _tok: str) -> Any:
+        if "/events" in url:
+            return [{"event": "labeled", "label": {"name": "eval-change-approved"}, "actor": {"login": "lead-eng", "type": "User"}}]
+        if "/reviews" in url:
+            return [{"state": "APPROVED", "commit_id": sha_a, "user": {"login": "lead-eng", "type": "User"}}]
+        if "/collaborators/lead-eng/permission" in url:
+            return {"permission": "maintain"}
+        return {}
+
+    ok_a, _ = mod.verify_label_provenance(
+        label="eval-change-approved", repo="acme/app", pr_num="9", pr_author="dev-a", token="ghs_tok", head_sha=sha_a, fetch_fn=fake_gh_p1
+    )
+    ok_b, msg_b = mod.verify_label_provenance(
+        label="eval-change-approved", repo="acme/app", pr_num="9", pr_author="dev-a", token="ghs_tok", head_sha=sha_b, fetch_fn=fake_gh_p1
+    )
+    assert ok_a is True
+    assert ok_b is False and "SHA-bound" in msg_b
+
+    # verify-review directly binds to head_sha and rejects stale or self-authored approvals.
+    assert mod.verify_sha_approval(repo="acme/app", pr_num="9", head_sha=sha_a, pr_author="dev-a", token="ghs_tok", fetch_fn=fake_gh_p1)[0] is True
+    assert mod.verify_sha_approval(repo="acme/app", pr_num="9", head_sha=sha_b, pr_author="dev-a", token="ghs_tok", fetch_fn=fake_gh_p1)[0] is False
+
+    # P2: break-glass label unconditionally refuses --allow-same-author-admin.
+    ok_bg, msg_bg = mod.verify_label_provenance(
+        label="no-verdict-approved", repo="acme/app", pr_num="9", pr_author="solo-admin", token="ghs_tok",
+        allow_same_author_admin=True, fetch_fn=fake_gh_p1,
+    )
+    assert ok_bg is False and "refuses --allow-same-author-admin" in msg_bg
+
+    # L1: >30 pages (3,000 events) fails closed instead of silently trusting truncated history.
+    def fake_gh_huge(url: str, _tok: str) -> Any:
+        if "/events" in url:
+            return [{"event": "commented", "actor": {"login": "bot[bot]", "type": "Bot"}}] * 100
+        return {}
+
+    ok_trunc, msg_trunc = mod.verify_label_provenance(
+        label="eval-change-approved", repo="acme/app", pr_num="9", pr_author="dev-a", token="ghs_tok", fetch_fn=fake_gh_huge
+    )
+    assert ok_trunc is False and "exceeded 3000 events" in msg_trunc
+
+    # L2: scan_pii allows RFC 2606 synthetic domains while still catching real emails.
+    pii_dir = tmp_path / "pii-evals"
+    pii_dir.mkdir()
+    (pii_dir / "synthetic.json").write_text('{"email": "user@example.com", "alt": "qa@tenant.test"}\n', encoding="utf-8")
+    assert mod.scan_pii([pii_dir]) == []
+    (pii_dir / "real.json").write_text('{"email": "real.person@acme-corp.io"}\n', encoding="utf-8")  # sanitizer: allow-negative-test
+    assert len(mod.scan_pii([pii_dir])) == 1
+
+    # M6: check_duplicate_eval_names rejects duplicate displayName shadowing and hidden app_dir/evaluations/.
+    m6_evals = tmp_path / "m6-evals"
+    (m6_evals / "goldens").mkdir(parents=True)
+    (m6_evals / "goldens" / "base.yaml").write_text("displayName: Checkout Flow\n", encoding="utf-8")
+    (m6_evals / "goldens" / "shadow.yaml").write_text("displayName: checkout flow\n", encoding="utf-8")
+    m6_app = tmp_path / "cxas_app" / "Demo"
+    (m6_app / "evaluations").mkdir(parents=True)
+    (m6_app / "evaluations" / "hidden.yaml").write_text("displayName: Hidden\n", encoding="utf-8")
+    m6_errs = mod.check_duplicate_eval_names(m6_evals, app_dir=m6_app)
+    assert any("Duplicate evaluation name" in e for e in m6_errs)
+    assert any("Disallowed hidden evaluations directory" in e for e in m6_errs)
+
+    # P4 + H4: short sha7 prefix rejected (40-char required) and CES cherry-picking unclaimed failed runs rejected.
+    verdict_ces = {
+        "pack": "gecx", "pr_number": 7, "commit_sha": sha_a,
+        "ephemeral_app_name": "projects/sbx/locations/us/apps/app-7",
+        "evaluation_run_ids": ["projects/sbx/locations/us/apps/app-7/evaluationRuns/r-pass"],
+        "expected_evaluator_sa": "eval@sbx.iam.gserviceaccount.com",
+    }
+
+    def fake_ces_cherrypick(url: str, _tok: str, _proj: str) -> tuple[int, dict[str, Any]]:
+        if url.endswith("/evaluationRuns"):
+            return 200, {
+                "evaluationRuns": [
+                    {"name": "projects/sbx/locations/us/apps/app-7/evaluationRuns/r-pass", "state": "SUCCEEDED", "progress": {"totalCount": 1, "failedCount": 0, "passedCount": 1}, "initiatedBy": "eval@sbx.iam.gserviceaccount.com"},
+                    {"name": "projects/sbx/locations/us/apps/app-7/evaluationRuns/r-fail", "state": "SUCCEEDED", "progress": {"totalCount": 1, "failedCount": 1, "passedCount": 0}, "initiatedBy": "eval@sbx.iam.gserviceaccount.com"},
+                ]
+            }
+        return 200, {"name": "projects/sbx/locations/us/apps/app-7", "displayName": f"[CI] PR-7-{sha_a}-ci"}
+
+    cp_errs = verify_ces_runs(verdict_ces, "sbx", "eval@sbx.iam.gserviceaccount.com", "tok", fake_ces_cherrypick)
+    assert any("unclaimed evaluationRun" in e for e in cp_errs)
+    assert any("failed case" in e for e in cp_errs)
+
+    # H5 + N9: Packaging-derived NON_RUNTIME parity — every excluded ADK path is anchored top-level in .gcloudignore and absent from Dockerfile.
+    gcloudignore_lines = {
+        ln.strip() for ln in (REPO_ROOT / "packs/adk/repo-scaffold/.gcloudignore").read_text(encoding="utf-8").splitlines()
+        if ln.strip() and not ln.strip().startswith("#")
+    }
+    adk_df = (REPO_ROOT / "packs/adk/repo-scaffold/Dockerfile").read_text(encoding="utf-8")
+    for non_rt_entry in ("README.md", "CHANGELOG.md", "LICENSE", "NOTICE", "docs/", "skills/", "knowledge-plane/", "AGENTS.md", "CLAUDE.md", "GEMINI.md"):
+        assert f"/{non_rt_entry}" in gcloudignore_lines, f"Missing anchored /{non_rt_entry} in packs/adk/.gcloudignore"
+        assert non_rt_entry not in gcloudignore_lines, f"Unanchored {non_rt_entry} in packs/adk/.gcloudignore risks excluding app/{non_rt_entry} (N9)"
+        assert non_rt_entry.rstrip("/") not in adk_df, f"NON_RUNTIME entry {non_rt_entry} must not be COPY'd in ADK Dockerfile"
+    for wf_rel in (
+        "packs/generic/repo-scaffold/.github/workflows/generic-verdict-gate.yml",
+        "packs/adk/repo-scaffold/.github/workflows/adk-verdict-gate.yml",
+        "packs/gecx/repo-scaffold/.github/workflows/gecx-verdict-gate.yml",
+    ):
+        wf_txt = (REPO_ROOT / wf_rel).read_text(encoding="utf-8")
+        non_rt_line = next(ln for ln in wf_txt.splitlines() if "NON_RUNTIME=" in ln)
+        for must_trigger_ci in ("CODEOWNERS", ".gitignore", ".gcloudignore", "factory.yaml"):
+            assert must_trigger_ci not in non_rt_line, (wf_rel, must_trigger_ci)
+
+
+@pytest.mark.regression("ADR005-R2-HARDENING")
+def test_adr005_r2_host_python_isolation_wif_triggers_role_name_and_workflow_guards(tmp_path: pathlib.Path) -> None:
+    """Locks Round 2 fixes N1, N2/N11, N5, N6, N9, N12, N13, N14, N15, and N17."""
+    import re
+    mod = _load_script("ci_verdict_checks_r2", "core-gcp-fde/scripts/ci_verdict_checks.py")
+
+    # N1: read-e2e-flag parses commands.e2e safely and zero host-side python3 calls omit -I across all 3 pack workflows.
+    assert mod.read_e2e_flag("commands:\n  e2e: pytest e2e/\n") == "true"
+    assert mod.read_e2e_flag("commands:\n  test: pytest\n") == "false"
+    with pytest.raises(ValueError, match="CR or LF"):
+        mod.read_allowed_surfaces("not_verifiable_in_sandbox:\n  - \"ok\\nBASH_ENV=evil\"\n")
+
+    for wf_rel in (
+        "packs/generic/repo-scaffold/.github/workflows/generic-verdict-gate.yml",
+        "packs/adk/repo-scaffold/.github/workflows/adk-verdict-gate.yml",
+        "packs/gecx/repo-scaffold/.github/workflows/gecx-verdict-gate.yml",
+    ):
+        wf_txt = (REPO_ROOT / wf_rel).read_text(encoding="utf-8")
+        # N2/N11: pull_request_review and unlabeled must stay absent so Stage 01 WIF event_name=='pull_request' never fails.
+        assert "pull_request_review" not in wf_txt, wf_rel
+        assert "unlabeled" not in wf_txt, wf_rel
+        # N1: every host-side python3 command invocation (excluding container /opt/... and quoted string literals) must pass -I.
+        for lineno, line in enumerate(wf_txt.splitlines(), 1):
+            if "/opt/" in line or line.lstrip().startswith("#"):
+                continue
+            if not re.search(r'(?<!["\'])\bpython3\b(?!["\'])', line):
+                continue
+            assert re.search(r"python3\s+-I\b", line), f"Unisolated host python3 without -I at {wf_rel}:{lineno}: {line.strip()}"
+
+    # N5 + N6 + N9: ADK workflow protects added evals/*config*.json, passes --no-repo-eval-config, finds nested tests, gates docs/skills on BASE .gcloudignore.
+    adk_wf = (REPO_ROOT / "packs/adk/repo-scaffold/.github/workflows/adk-verdict-gate.yml").read_text(encoding="utf-8")
+    assert "[^/]*config[^/]*\\.json$" in adk_wf
+    assert "--no-repo-eval-config" in adk_wf
+    assert "find tests -type f -name 'test_*.py'" in adk_wf
+    assert "PR removed all unit tests under tests/" in adk_wf
+    assert 'BASE_GI="$(git show "${BASE_SHA}:.gcloudignore"' in adk_wf
+
+    # N14 + N15 + N17: GECX workflow validates CR/LF, copies added evals via git show after mode check, and warns on fallback.
+    gecx_wf = (REPO_ROOT / "packs/gecx/repo-scaffold/.github/workflows/gecx-verdict-gate.yml").read_text(encoding="utf-8")
+    assert 'cp "$added_file"' not in gecx_wf
+    assert 'git show "${PR_HEAD_SHA}:${added_file}"' in gecx_wf
+    assert "Refusing non-regular git object" in gecx_wf
+    assert "Disallowed CR/LF characters in gecx-config.json" in gecx_wf
+    assert "::warning::vars.GECX_DEPLOYER_SA_EMAIL is unset" in gecx_wf
+
+    # N12: GitHub collaborator API returns legacy permission='write' + role_name='maintain' for maintainers.
+    sha = "a" * 40
+    def fake_maintain_gh(url: str, _tok: str) -> Any:
+        if "/reviews" in url:
+            return [{"state": "APPROVED", "commit_id": sha, "user": {"login": "repo-maint", "type": "User"}}]
+        if "/events" in url:
+            return [{"event": "labeled", "label": {"name": "eval-change-approved"}, "actor": {"login": "repo-maint", "type": "User"}}]
+        if "/collaborators/repo-maint/permission" in url:
+            return {"permission": "write", "role_name": "maintain"}
+        return {}
+
+    assert mod.verify_sha_approval(repo="acme/app", pr_num="3", head_sha=sha, pr_author="dev-a", token="tok", fetch_fn=fake_maintain_gh)[0] is True
+    assert mod.verify_label_provenance(
+        label="eval-change-approved", repo="acme/app", pr_num="3", pr_author="dev-a", token="tok", head_sha=sha, fetch_fn=fake_maintain_gh
+    )[0] is True
+
+    # N13: check_duplicate_eval_names catches duplicate evaluationName keys.
+    n13_dir = tmp_path / "n13-evals"
+    (n13_dir / "goldens").mkdir(parents=True)
+    (n13_dir / "goldens" / "a.yaml").write_text("evaluationName: Refund Flow\n", encoding="utf-8")
+    (n13_dir / "goldens" / "b.yaml").write_text("evaluation_name: refund flow\n", encoding="utf-8")
+    n13_errs = mod.check_duplicate_eval_names(n13_dir)
+    assert any("Duplicate evaluation name" in e for e in n13_errs)

@@ -2,7 +2,6 @@
 name = "starter-adk-agent"
 version = "0.1.0"
 description = "Modular Google Cloud ADK starter agent following the native google-agents-cli (adk_python) layout."
-readme = "README.md"
 requires-python = ">=3.11,<3.14"
 
 dependencies = [

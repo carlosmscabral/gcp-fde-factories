@@ -162,6 +162,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--expected-evaluator-sa", default="")
     p.add_argument("--verdict-out", required=True, type=pathlib.Path)
     p.add_argument("--verdict-schema", type=pathlib.Path, default=_default_verdict_schema())
+    p.add_argument("--evals-dir", type=pathlib.Path, default=None, help="Optional trusted evals directory override (defaults to <repo-dir>/evals).")
     p.add_argument("--cxas-bin", default="cxas")
     return p.parse_args(argv)
 
@@ -214,7 +215,7 @@ def main(argv: list[str] | None = None) -> int:
     repo = args.repo_dir.resolve()
     diversity = args.diversity_profile or _read_diversity_default(repo)
     app_dir = (repo / args.app_rel_dir).resolve()
-    evals_dir = repo / "evals"
+    evals_dir = args.evals_dir.resolve() if args.evals_dir else (repo / "evals")
     foundry_dir = pathlib.Path(os.environ.get("GECX_FOUNDRY_DIR", "/opt/gecx-foundry"))
     gates_executed: list[str] = []
 
@@ -261,7 +262,7 @@ def main(argv: list[str] | None = None) -> int:
         "GOOGLE_CLOUD_QUOTA_PROJECT": args.sandbox_project,
         "GOOGLE_CLOUD_PROJECT": args.sandbox_project,
     }
-    display_name = f"[CI] PR-{args.pr_number}-{args.commit_sha[:7]}-{args.agent_name}"
+    display_name = f"[CI] PR-{args.pr_number}-{args.commit_sha}-{args.agent_name}"[:120]
     app_resource: str | None = None
     passed = False
 

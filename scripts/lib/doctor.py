@@ -21,6 +21,7 @@ import yaml
 
 from scripts.lib.ci_gate import resolve_effective_ci_gate
 from scripts.lib.doctor_gcp import HttpGetFn, HttpPostFn, RunFn, check_post_hub_readiness, check_pre_hub_readiness, lz_bool, lz_val, make_check
+from scripts.lib.doctor_github import GithubGetFn, check_github_control_plane
 from scripts.lib.doctor_probes import is_remote_hub_local_docker_only_fail
 from scripts.lib.iap_sa_auth import (
     IAPLoopbackProxy,
@@ -476,6 +477,14 @@ def compute_shared_hub_delta(
                 f"Copy '{src_gate}' into .github/workflows/ or set git_flow.ci_gate=verdict-gate.",
             )
         )
+    checks.extend(
+        check_github_control_plane(
+            target_repo=target_repo,
+            profile=new_profile,
+            ci_gate_plan=ci_gate_delta,
+            github_repo=github_repo,
+        )
+    )
 
     if req["enable_delta_watcher"] and not has_dw:
         missing_caps.append("delta_watcher")
@@ -678,7 +687,7 @@ def run_doctor(
     enable_github_wif: bool | None = None, enable_iap_proxy: bool | None = None,
     github_repo: str = "", gcloud_config: str = "", scion_bin: str = "",
     run_fn: RunFn = default_run, http_post_fn: HttpPostFn | None = None, http_get_fn: HttpGetFn | None = None,
-    sign_fn: SignFn | None = None,
+    sign_fn: SignFn | None = None, github_get_fn: GithubGetFn | None = None, github_token: str | None = None,
 ) -> dict[str, Any]:
     """Executes customer factory diagnostics in `pre-hub`, `post-hub`, `delta`, or `local` mode."""
     checks: list[dict[str, Any]] = []
@@ -797,7 +806,9 @@ def run_doctor(
                 try:
                     eff_rt = runtime or "lite-vm"
                     # D-1 / D-2 / H3: derive IAP enablement from Stage 02 iap_proxy_service_uri (never Stage 01 iap_proxy_sa_email).
-                    eff_jan = True if lz_bool(landing_zone, "scheduled_janitor_enabled") else None
+                    # Preserve legacy Stage 01 outputs lacking scheduled_janitor_enabled by passing False when omitted.
+                    lz_jan = lz_bool(landing_zone, "scheduled_janitor_enabled")
+                    eff_jan = bool(lz_jan) if lz_jan is not None else False
                     eff_iap = enable_iap_proxy if enable_iap_proxy is not None else bool(s02_iap_uri)
                     plan = generate_prereqs_plan(repo_root, profile, runtime=eff_rt, hub_project_id=lz_val(landing_zone, "hub_project_id"), inference_project_id=lz_val(landing_zone, "inference_project_id"), sandbox_project_id=lz_val(landing_zone, "sandbox_project_id"), enable_scheduled_janitor=eff_jan, enable_github_wif=enable_github_wif, enable_iap_proxy=eff_iap, github_repo=github_repo, target_repo=target_repo, strict_project_ids=False)
                     ci_gate_post = resolve_effective_ci_gate(target_repo, profile)
@@ -811,6 +822,16 @@ def run_doctor(
                                 f"Copy '{src_gate}' into .github/workflows/ or set git_flow.ci_gate=verdict-gate.",
                             )
                         )
+                    checks.extend(
+                        check_github_control_plane(
+                            target_repo=target_repo,
+                            profile=profile,
+                            ci_gate_plan=ci_gate_post,
+                            github_repo=github_repo,
+                            github_token=github_token,
+                            github_get_fn=github_get_fn,
+                        )
+                    )
                     http_kw: dict[str, Any] = {}
                     if http_get_fn is not None:
                         http_kw["http_get_fn"] = http_get_fn

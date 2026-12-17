@@ -32,13 +32,13 @@ output "delta_watcher_scheduler_job" {
 }
 
 output "scheduled_janitor_job_name" {
-  description = "Cloud Run v2 Job name running out-of-band hourly Sandbox Janitor sweeps when enabled (ADR-021)."
-  value       = var.enable_scheduled_janitor ? google_cloud_run_v2_job.sandbox_janitor[0].name : null
+  description = "Cloud Run v2 Job name running out-of-band hourly Sandbox Janitor sweeps when enabled (ADR-005)."
+  value       = local.effective_enable_scheduled_janitor ? google_cloud_run_v2_job.sandbox_janitor[0].name : null
 }
 
 output "scheduled_janitor_scheduler_job" {
   description = "Cloud Scheduler job name invoking the hourly Sandbox Janitor Cloud Run Job when enabled."
-  value       = var.enable_scheduled_janitor ? google_cloud_scheduler_job.sandbox_janitor_hourly[0].name : null
+  value       = local.effective_enable_scheduled_janitor ? google_cloud_scheduler_job.sandbox_janitor_hourly[0].name : null
 }
 
 output "iap_proxy_service_uri" {

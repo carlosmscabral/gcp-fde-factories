@@ -179,6 +179,24 @@ run "shared_inference_role_skips_recreation_and_dw_janitor_toggle" {
   }
 }
 
+run "scheduled_janitor_opt_out_creates_zero_scheduler_resources" {
+  command = plan
+  variables {
+    enable_sandbox_project   = true
+    packs                    = ["gecx"]
+    enable_scheduled_janitor = false
+  }
+
+  assert {
+    condition     = length(google_project_service_identity.sandbox_scheduler_agent) == 0 && length(google_service_account_iam_member.sandbox_janitor_scheduler_token_creator) == 0
+    error_message = "enable_scheduled_janitor=false must create zero Sandbox scheduler identities or token creator bindings."
+  }
+  assert {
+    condition     = !contains(keys(google_project_service.enabled), "sbx-proj-c/cloudscheduler.googleapis.com") && output.scheduled_janitor_enabled == false
+    error_message = "enable_scheduled_janitor=false must omit Sandbox cloudscheduler API and export scheduled_janitor_enabled=false."
+  }
+}
+
 run "prereqs_yaml_matches_stage01_declared_inventory" {
   command = plan
   variables {

@@ -196,9 +196,9 @@ def test_generic_gate_process_group_timeout_env_passthrough_and_two_job_verdict_
 
     wf = (REPO_ROOT / "packs/generic/repo-scaffold/.github/workflows/generic-verdict-gate.yml").read_text(encoding="utf-8")
     for token in (
-        "l1-offline-gate:", "verify-verdict:", "needs: l1-offline-gate", "create_credentials_file: false",
-        "--network none", "--base-ref", "--evals-dir evals", "-e EVAL_ACCESS_TOKEN", "--require-live",
-        "Missing required PR Verdict", 'git show "${PR_HEAD_SHA}:${VERDICT_FILE}"', "sandbox_janitor.py",
+        "l1-ci:", "verify-verdict:", "needs: l1-ci", "create_credentials_file: false",
+        "--network none", "--base-ref", "--evals-dir evals", "-e EVAL_ACCESS_TOKEN",
+        'verify-review --head-sha "$PR_HEAD_SHA"', 'git show "${PR_HEAD_SHA}:${VERDICT_FILE}"', "sandbox_janitor.py",
     ):
         assert token in wf, f"Missing expected C1-C3/M7 guard token: {token}"
 
@@ -236,7 +236,7 @@ def test_generic_live_verdict_and_malformed_paths(tmp_path: pathlib.Path) -> Non
             "latestReadyRevision": f"{svc}/revisions/ci-pr-7-00001",
             "latestCreatedRevision": f"{svc}/revisions/ci-pr-7-00001",
             "template": {"containers": [{"image": "us-central1-docker.pkg.dev/my-sbx/sandbox-images/app@sha256:" + "b" * 64}]},
-            "labels": {"factory_ci": "true", "pr": "pr-7", "commit": "abc1234"},
+            "labels": {"factory_ci": "true", "pr": "pr-7", "commit": payload["commit_sha"]},
         }
 
     errs = verify_verdict(

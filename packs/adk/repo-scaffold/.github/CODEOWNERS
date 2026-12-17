@@ -1,0 +1,7 @@
+# Factory control-plane and evaluation governance (ADR-005, INV-07).
+# Replace @ORG/factory-maintainers with your human maintainers team or GitHub handle
+# before enabling require_code_owner_review on main.
+/.github/ @ORG/factory-maintainers
+/.github/CODEOWNERS @ORG/factory-maintainers
+/.factory/ @ORG/factory-maintainers
+/evals/ @ORG/factory-maintainers

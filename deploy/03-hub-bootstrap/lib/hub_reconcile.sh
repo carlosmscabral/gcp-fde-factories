@@ -164,10 +164,13 @@ ensure_delta_watcher_hub_rbac() {
 }
 
 warn_adk_ge_license_preflight() {
-  # Checks Discovery Engine project licenseConfigs on ADK sandboxes before waves start (HC-12 GE preflight).
+  # Checks Discovery Engine project licenseConfigs only when an ADK repository opts into Gemini Enterprise (ge_manifest.json).
   # Uses operator gcloud credentials via 0600 curl config (zero argv token exposure, L1).
   local pack_name="$1"
   [[ "$pack_name" == "adk" && -n "$LANDING_ZONE_JSON" && -f "$LANDING_ZONE_JSON" ]] || return 0
+  if [[ -z "${TARGET_REPO:-}" || ! -f "${TARGET_REPO}/ge_manifest.json" ]]; then
+    return 0
+  fi
   command -v gcloud >/dev/null 2>&1 || return 0
   command -v curl >/dev/null 2>&1 || return 0
   local LZ_SANDBOX_PROJECT_ID="" LZ_SANDBOX_PROJECT_NUMBER="" token lc_json active_cnt auth_cfg
@@ -205,8 +208,8 @@ print_github_ci_variables() {
       return 0
     fi
   fi
-  local LZ_GITHUB_WIF_PROVIDER_NAME="" LZ_SANDBOX_PROJECT_ID="" LZ_SANDBOX_PROJECT_NUMBER="" LZ_SANDBOX_EVALUATOR_SA_EMAIL="" LZ_SANDBOX_JANITOR_SA_EMAIL="" KIT_PACK_RUNTIME_IMAGE="" var_prefix=""
-  eval "$(load_lz_env "$LANDING_ZONE_JSON" "LZ_GITHUB_WIF_PROVIDER_NAME,LZ_SANDBOX_PROJECT_ID,LZ_SANDBOX_PROJECT_NUMBER,LZ_SANDBOX_EVALUATOR_SA_EMAIL,LZ_SANDBOX_JANITOR_SA_EMAIL")"
+  local LZ_GITHUB_WIF_PROVIDER_NAME="" LZ_SANDBOX_PROJECT_ID="" LZ_SANDBOX_PROJECT_NUMBER="" LZ_SANDBOX_DEPLOYER_SA_EMAIL="" LZ_SANDBOX_EVALUATOR_SA_EMAIL="" LZ_SANDBOX_JANITOR_SA_EMAIL="" KIT_PACK_RUNTIME_IMAGE="" var_prefix=""
+  eval "$(load_lz_env "$LANDING_ZONE_JSON" "LZ_GITHUB_WIF_PROVIDER_NAME,LZ_SANDBOX_PROJECT_ID,LZ_SANDBOX_PROJECT_NUMBER,LZ_SANDBOX_DEPLOYER_SA_EMAIL,LZ_SANDBOX_EVALUATOR_SA_EMAIL,LZ_SANDBOX_JANITOR_SA_EMAIL")"
   eval "$(load_manifest_env "$KIT_DIR/manifest.json" "KIT_PACK_RUNTIME_IMAGE")"
   case "$pack_name" in
     adk) var_prefix="ADK" ;;
@@ -221,6 +224,7 @@ print_github_ci_variables() {
   fi
   if [[ -n "$LZ_SANDBOX_PROJECT_ID" ]]; then echo "  gh variable set ${var_prefix}_SANDBOX_PROJECT_ID --body \"${LZ_SANDBOX_PROJECT_ID}\""; fi
   if [[ -n "$LZ_SANDBOX_PROJECT_NUMBER" ]]; then echo "  gh variable set ${var_prefix}_SANDBOX_PROJECT_NUMBER --body \"${LZ_SANDBOX_PROJECT_NUMBER}\""; fi
+  if [[ "$pack_name" == "gecx" && -n "$LZ_SANDBOX_DEPLOYER_SA_EMAIL" ]]; then echo "  gh variable set GECX_DEPLOYER_SA_EMAIL --body \"${LZ_SANDBOX_DEPLOYER_SA_EMAIL}\""; fi
   if [[ -n "$LZ_SANDBOX_EVALUATOR_SA_EMAIL" ]]; then echo "  gh variable set ${var_prefix}_EVALUATOR_SA_EMAIL --body \"${LZ_SANDBOX_EVALUATOR_SA_EMAIL}\""; fi
   if [[ -n "$LZ_SANDBOX_JANITOR_SA_EMAIL" ]]; then echo "  gh variable set ${var_prefix}_JANITOR_SA_EMAIL --body \"${LZ_SANDBOX_JANITOR_SA_EMAIL}\""; fi
   if [[ -n "$KIT_PACK_RUNTIME_IMAGE" ]]; then echo "  gh variable set ${var_prefix}_RUNTIME_IMAGE_DIGEST --body \"${KIT_PACK_RUNTIME_IMAGE}\""; fi

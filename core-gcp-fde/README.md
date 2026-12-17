@@ -101,7 +101,9 @@ python3 core-gcp-fde/scripts/factory_onboard.py emit --repo /path/to/repo --prof
 
 `core-gcp-fde/scripts/ci_verdict_checks.py` ships as `/opt/gcp-fde/ci_verdict_checks.py` (`chmod 0555`) in every pack runtime image so all three pack workflows (`adk`, `gecx`, `generic`) remain 100% air-gap safe without duplicating inline Python:
 
-- `verify-label`: confirms a human maintainer applied a required approval label (`eval-change-approved` when modifying or deleting existing `evals/` or editing workflows, `no-verdict-approved` on docs-only PRs) using sanitized GitHub API calls. Rejects PR authors by default (recommended with the Scion GitHub App); accepts `--allow-same-author-admin` only when explicitly enabled via GitHub Repository Variable `VERDICT_ALLOW_SELF_LABEL=true` in solo-maintainer PAT setups (bots and non-maintainers remain rejected).
-- `scan-pii`: blocks synthetic or leaked PII/secret patterns in `.factory/verdicts/` files before upload.
+- `verify-review`: confirms an independent human maintainer (`admin` or `maintain` via GitHub `role_name`) submitted an `APPROVED` review bound to the exact 40-character `head_sha` whenever a PR edits protected `.factory/factory.yaml`, `.github/workflows/`, `.github/CODEOWNERS`, or existing `evals/`.
+- `verify-label`: confirms a human maintainer applied `eval-change-approved` using sanitized GitHub API calls and binds approval to `head_sha` in multi-maintainer repositories. Rejects PR authors by default and refuses `--allow-same-author-admin` unconditionally for break-glass labels (`no-verdict-approved`). Accepts `--allow-same-author-admin` only for `eval-change-approved` when explicitly enabled via `VERDICT_ALLOW_SELF_LABEL=true` in solo-maintainer PAT setups.
+- `scan-pii`: blocks real email addresses, CPF, credit-card numbers, and bearer token leaks across `evals/` and optional `ge_manifest.json` while allowing RFC 2606 synthetic email domains (`example.com`, `.test`).
+- `check-eval-names`: rejects duplicate evaluation display names across `evals/goldens` and `evals/tool_tests` plus hidden `app_dir/evaluations/` folders.
 - `check-ai-bridge`: verifies `CLAUDE.md` and `GEMINI.md` retain the `@AGENTS.md` bridge.
-- `read-deploy-target`: reads `deploy_target` safely from `.factory/[<prefix>/]factory.yaml` for conditional Sandbox jobs.
+- `read-deploy-target`, `read-allowed-surfaces`, and `read-e2e-flag`: parse `deploy_target`, single-line `not_verifiable_in_sandbox`, and `commands.e2e` presence safely inside offline containers from `.factory/[<prefix>/]factory.yaml`.

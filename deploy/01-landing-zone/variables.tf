@@ -203,7 +203,7 @@ variable "delta_watcher_bucket_force_destroy" {
 }
 
 variable "enable_scheduled_janitor" {
-  description = "If true (with enable_sandbox_project=true), enables Cloud Scheduler and Cloud Run APIs in sandbox_project_id and provisions least-privilege invoker IAM for the hourly out-of-band Sandbox Janitor Job (ADR-021)."
+  description = "If true (default when enable_sandbox_project=true), enables Cloud Scheduler and Cloud Run APIs in sandbox_project_id and provisions least-privilege invoker IAM for the hourly out-of-band Sandbox Janitor Job (ADR-005). Set false to opt out explicitly."
   type        = bool
-  default     = false
+  default     = true
 }

@@ -3,6 +3,13 @@
 # deleting expired [CI] / factory_ci=true resources even when CI workflows crash before if: always() teardown.
 
 locals {
+  # Auto-enable the hourly Scheduled Janitor whenever a Sandbox project is supplied unless opted out via false (ADR-005, N4).
+  effective_enable_scheduled_janitor = (
+    var.enable_scheduled_janitor != null
+    ? var.enable_scheduled_janitor
+    : length(trimspace(var.sandbox_project_id)) > 0
+  )
+
   scheduled_janitor_args = (
     var.scheduled_janitor_pack == "gecx" ? [
       "/opt/gecx-factory/scripts/sandbox_janitor.py",
@@ -39,7 +46,7 @@ locals {
 }
 
 resource "google_cloud_run_v2_job" "sandbox_janitor" {
-  count = var.enable_scheduled_janitor ? 1 : 0
+  count = local.effective_enable_scheduled_janitor ? 1 : 0
 
   project             = var.sandbox_project_id
   name                = "${var.name_prefix}-${var.scheduled_janitor_pack}-janitor"
@@ -65,13 +72,13 @@ resource "google_cloud_run_v2_job" "sandbox_janitor" {
   lifecycle {
     precondition {
       condition     = length(trimspace(var.sandbox_project_id)) > 0 && length(trimspace(var.sandbox_janitor_sa_email)) > 0 && length(trimspace(var.scheduled_janitor_image)) > 0
-      error_message = "Set sandbox_project_id, sandbox_janitor_sa_email, and scheduled_janitor_image when enable_scheduled_janitor is true."
+      error_message = "Set sandbox_project_id, sandbox_janitor_sa_email, and scheduled_janitor_image when enable_scheduled_janitor is enabled (or set enable_scheduled_janitor = false to opt out)."
     }
   }
 }
 
 resource "google_cloud_run_v2_job_iam_member" "sandbox_janitor_invoker" {
-  count = var.enable_scheduled_janitor ? 1 : 0
+  count = local.effective_enable_scheduled_janitor ? 1 : 0
 
   project  = var.sandbox_project_id
   location = var.region
@@ -81,7 +88,7 @@ resource "google_cloud_run_v2_job_iam_member" "sandbox_janitor_invoker" {
 }
 
 resource "google_cloud_scheduler_job" "sandbox_janitor_hourly" {
-  count = var.enable_scheduled_janitor ? 1 : 0
+  count = local.effective_enable_scheduled_janitor ? 1 : 0
 
   project          = var.sandbox_project_id
   region           = var.region

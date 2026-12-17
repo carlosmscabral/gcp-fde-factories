@@ -245,22 +245,25 @@ def render_access_request_markdown(plan: dict[str, Any]) -> str:
                 f"- **Vertex AI Model Garden Partner Opt-In (Recommended `cross-vendor`):** Customer must enable Anthropic Claude in Model Garden on `{projects['inference']}` and allow `constraints/vertexai.allowedModels` (`publishers/anthropic/models/*`) plus `constraints/vertexai.allowedPartnerModelFeatures`. Verify live at zero token cost via `fde-factory doctor --mode pre-hub --inference-project {projects['inference']}`. If partner models are prohibited, switch explicitly to `diversity_profile: cross-model` (1P Vertex AI Gemini `extra-large` vs `medium`, zero hardcoded model IDs)."
             )
         if finops["gemini_enterprise_license"]:
-            lines.append("- **Gemini Enterprise License:** Assign an active `billingAccountLicenseConfig` (`enableLicenseAutoRegister=true` or caller seat) to `sandbox_project_id` and run `ge_export.py preflight`.")
+            lines.append("- **Gemini Enterprise License (Active `ge_manifest.json`):** Assign an active `billingAccountLicenseConfig` (`enableLicenseAutoRegister=true` or caller seat) to `sandbox_project_id` and run `ge_export.py preflight`.")
+        elif finops.get("gemini_enterprise_optional"):
+            lines.append("- **Gemini Enterprise License (Optional):** Required only if this ADK repository opts into Gemini Enterprise registration via `ge_manifest.json`. Standalone ADK agents (`adk eval`, Cloud Run, GKE, or optional Agent Engine) require zero Gemini Enterprise licenses.")
 
     if gh_ci:
+        ruleset_str = ", ".join(f"`{s}`" for s in (gh_ci.get("ruleset_settings") or []))
         lines.extend([
             "",
             "## 4. GitHub & CI (Keyless WIF)",
             f"- **Repository Scope (`enable_github_wif = true`):** `{gh_ci['repository']}`",
             f"- **Required Repository Variables:** {', '.join(f'`{v}`' for v in gh_ci['required_variables'])}",
             *(["- **Optional Monorepo Variables:** " + ", ".join(f"`{v}`" for v in gh_ci["optional_variables"])] if gh_ci.get("optional_variables") else []),
-            f"- **Required Labels & Rulesets:** labels {', '.join(f'`{l}`' for l in gh_ci['labels'])}. Branch protection on main requires CODEOWNERS human review on {', '.join(f'`{p}`' for p in gh_ci['protected_paths'])}.",
+            f"- **Branch Protection & CODEOWNERS (SHA-Bound):** Configure a GitHub Ruleset on the default branch with {ruleset_str} protecting {', '.join(f'`{p}`' for p in gh_ci['protected_paths'])}. Keep the Hub GitHub App or PAT without `workflows: write` (`workflow` OAuth scope) so agents cannot push `.github/workflows/` edits directly.",
         ])
     elif ident.get("resolved_ci_gate") in ("l1-only", "none"):
         lines.extend([
             "",
             "## 4. GitHub & CI (Lightweight / No WIF)",
-            f"- **Resolved CI Gate (`{ident.get('resolved_ci_gate')}`):** Zero GitHub Actions WIF pool, zero Evaluator/Janitor CI variables, and zero `Workload Identity Pool Admin` Stage 01 roles are required.",
+            f"- **Resolved CI Gate (`{ident.get('resolved_ci_gate')}`):** Zero GitHub Actions WIF pool, zero Evaluator/Janitor CI variables, and zero Stage 01 WIF IAM roles are required. Protect `.github/**`, `.github/CODEOWNERS`, and `.factory/**` with a SHA-bound GitHub Ruleset (`dismiss_stale_reviews_on_push`, `require_last_push_approval`, `require_code_owner_review`).",
         ])
 
     return "\n".join(lines) + "\n"
@@ -270,7 +273,7 @@ def render_compact_prereqs_lines(plan: dict[str, Any], *, is_topology_estimate: 
     """Renders a concise 5-line GCP prerequisites summary for `/grill-me` Blueprint Summary."""
     ident, flags, apis = plan["identity"], plan["stage01_toggles"], plan["apis_by_project"]
     roles = ", ".join(r["role_id"] for r in plan["custom_roles"])
-    default_note = " (defaults: runtime=lite-vm, janitor=off)" if ident.get("using_default_runtime_and_janitor") else ""
+    default_note = " (defaults: runtime=lite-vm, janitor=on-with-sandbox)" if ident.get("using_default_runtime_and_janitor") else ""
     packs_hcl = "[" + ", ".join(f'"{p}"' for p in (flags.get("packs") or [])) + "]"
     est_suffix = (
         " — estimate only, run `fde-factory prereqs --topology <1-project|2-project|3-project|no-sandbox>` for exact counts"

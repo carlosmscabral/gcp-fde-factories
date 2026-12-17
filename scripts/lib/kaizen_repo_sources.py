@@ -18,7 +18,10 @@ from scripts.lib.io_utils import parse_iso_utc
 RunCmdFn = Callable[[list[str], pathlib.Path | None], tuple[int, str, str]]
 
 # Fields that newer gh releases expose but gh 2.46.0 rejects (Q04-B-F4).
-OPTIONAL_GH_JSON_FIELDS: tuple[str, ...] = ("closingIssuesReferences",)
+OPTIONAL_GH_JSON_FIELDS: tuple[str, ...] = ("closingIssuesReferences", "statusCheckRollup")
+
+_CI_PASS_CONCLUSIONS = frozenset({"SUCCESS"})
+_CI_IGNORED_CONCLUSIONS = frozenset({"SKIPPED", "NEUTRAL"})
 
 ALLOWED_VERDICTS = frozenset({
     "live-gcp-verified",
@@ -55,16 +58,50 @@ def clean_token_str(raw: Any, max_len: int = 80) -> str:
 _parse_iso = parse_iso_utc
 
 
+def _pr_status_rollup_passed(pr: dict[str, Any]) -> bool | None:
+    """Returns True when a PR's server-side statusCheckRollup has >=1 SUCCESS and zero failures (R3-3)."""
+    rollup = pr.get("statusCheckRollup")
+    if not isinstance(rollup, list) or not rollup:
+        return None
+    seen_success = 0
+    seen_any = 0
+    for item in rollup:
+        if not isinstance(item, dict):
+            continue
+        concl = str(item.get("conclusion") or "").strip().upper()
+        state = str(item.get("state") or item.get("status") or "").strip().upper()
+        if not concl and not state:
+            continue
+        seen_any += 1
+        if concl:
+            if concl in _CI_IGNORED_CONCLUSIONS:
+                continue
+            if concl in _CI_PASS_CONCLUSIONS:
+                seen_success += 1
+            else:
+                return False
+        elif state == "SUCCESS":
+            seen_success += 1
+        else:
+            return False
+    if seen_any == 0:
+        return None
+    return seen_success > 0
+
+
 def collect_github_ci(
     repo_dir: pathlib.Path | None,
     run_cmd: RunCmdFn,
 ) -> tuple[str, dict[str, Any], list[dict[str, Any]], list[str]]:
-    """Collects merged PR review rounds, lead times, CI failures, hygiene issues, and PR metadata."""
+    """Collects merged PR review rounds, lead times, server-verified CI pass rates, hygiene issues, and PR metadata."""
     empty = {
         "merged_prs": 0,
         "avg_review_rounds": None,
         "avg_lead_time_hours": None,
         "failed_ci_runs": 0,
+        "passed_ci_runs": 0,
+        "ci_verified_prs": 0,
+        "pr_ci_pass_rate": None,
         "hygiene_issues_open": 0,
         "merged_pr_numbers": [],
     }
@@ -73,11 +110,11 @@ def collect_github_ci(
 
     # Cap merged PR pagination at 25 so GitHub GraphQL nested connections (reviews + commits)
     # stay below GitHub's hard 500,000-node query ceiling on real repositories.
-    # run_gh_json retries without closingIssuesReferences on gh 2.46.0 agent images (Q04-B-F4).
+    # run_gh_json retries without optional fields on gh 2.46.0 agent images (Q04-B-F4).
     rc, pr_out, err = run_gh_json(
         run_cmd,
         ["gh", "pr", "list", "--state", "merged", "--limit", "25"],
-        "number,title,body,headRefName,closingIssuesReferences,createdAt,mergedAt,mergeCommit,reviews,commits",
+        "number,title,body,headRefName,closingIssuesReferences,statusCheckRollup,createdAt,mergedAt,mergeCommit,reviews,commits",
         repo_dir,
     )
     if rc == 127:
@@ -95,6 +132,8 @@ def collect_github_ci(
     valid_prs = [pr for pr in prs if isinstance(pr, dict)]
     lead_hours: list[float] = []
     review_rounds: list[int] = []
+    ci_verified_prs = 0
+    prs_with_ci = 0
     for pr in valid_prs:
         created = _parse_iso(pr.get("createdAt"))
         merged = _parse_iso(pr.get("mergedAt"))
@@ -103,14 +142,21 @@ def collect_github_ci(
         reviews = pr.get("reviews") if isinstance(pr.get("reviews"), list) else []
         changes = sum(1 for r in reviews if isinstance(r, dict) and str(r.get("state", "")).upper() == "CHANGES_REQUESTED")
         review_rounds.append(changes + (1 if reviews else 0))
+        ci_ok = _pr_status_rollup_passed(pr)
+        if ci_ok is not None:
+            prs_with_ci += 1
+            if ci_ok:
+                ci_verified_prs += 1
 
     failed_runs = 0
+    passed_runs = 0
     rc_run, run_out, _ = run_cmd(["gh", "run", "list", "--limit", "30", "--json", "conclusion"], repo_dir)
     if rc_run == 0:
         try:
             runs = json.loads(run_out)
             if isinstance(runs, list):
                 failed_runs = sum(1 for r in runs if isinstance(r, dict) and str(r.get("conclusion", "")).lower() == "failure")
+                passed_runs = sum(1 for r in runs if isinstance(r, dict) and str(r.get("conclusion", "")).lower() == "success")
         except json.JSONDecodeError:
             pass
 
@@ -140,6 +186,9 @@ def collect_github_ci(
         "avg_review_rounds": round(sum(review_rounds) / len(review_rounds), 2) if review_rounds else None,
         "avg_lead_time_hours": round(sum(lead_hours) / len(lead_hours), 2) if lead_hours else None,
         "failed_ci_runs": failed_runs,
+        "passed_ci_runs": passed_runs,
+        "ci_verified_prs": ci_verified_prs,
+        "pr_ci_pass_rate": round(ci_verified_prs / prs_with_ci, 4) if prs_with_ci > 0 else None,
         "hygiene_issues_open": hygiene_open,
         "merged_pr_numbers": merged_pr_numbers,
     }, valid_prs, []

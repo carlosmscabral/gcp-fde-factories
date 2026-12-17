@@ -6,10 +6,9 @@ Generic software engineering Factory Pack built on `scion-frontiers/agent-team` 
 - **15 Offline Templates (`sw-*`):** All 13 upstream `agent-team` SEP roles plus `sw-generic-deployer` and `sw-kaizen-analyst`, within the `<= 1,800` line context budget.
 - **10 Hub Skill Bank Skills:** 4 project-attached (`gcp-fde-guardrails`, `gcp-sandbox-contract`, `gcp-kaizen-light`, `generic-software-guardrails`) and 6 role-scoped (`software-engineering-process`, `agent-state-continuity`, `artifact-durability`, `code-review`, `release-notes-daily`, `gcp-kaizen-analyst`).
 - **Lean Runtime Base (`packs/generic/Dockerfile`):** Extends `core-gcp-fde-base` without ADK or CES dependencies. Customer repositories add language toolchains through `.factory/Dockerfile.customer` and `.factory/Dockerfile.customer-tester` (`ADR-019`).
-- **3-Tier `deploy_target` Support (`generic-verdict-gate.yml` + `generic_sandbox_gate.py`):**
-  - `deploy_target: none` *(default 80/20)*: Libraries, CLIs, and local/Testcontainers suites. Zero Sandbox project or Janitor required; GitHub Actions executes `commands.{build,lint,test}` from `base_ref` under `--network none`.
-  - `deploy_target: cloud-run` *(batteries-included)*: Enables `packs = ["generic"]` in Stage 01 (`iam_generic.tf`), live Cloud Run v2 `factory_ci=true` provenance verification in `verify-verdict.py`, and SSRF-safe REST Cloud Run Janitor teardown (`packs/generic/scripts/sandbox_janitor.py`).
-  - `deploy_target: custom` *(dynamic via `/grill-me`)*: For GKE, Cloud Functions, Firebase, or Terraform sandboxes. Runs `commands.e2e` and (`if: always()`) optional `commands.teardown` strictly from `base_ref` (`origin/main`) inside the pinned container image.
+- **Proportional CI Gate & 3-Tier `deploy_target` Support (`generic-l1-ci.yml` / `generic-verdict-gate.yml` + `generic_sandbox_gate.py`, `ADR-005`):**
+  - **`git_flow.ci_gate: auto` (Default -> `l1-only`):** Emits hardened zero-WIF `generic-l1-ci.yml` with pinned Node/Python setup and real `commands.install` (or lockfile-inferred install) + `lint`/`test`/`build`. Zero cloud WIF variables or `.factory/verdicts/` commits required.
+  - **`git_flow.ci_gate: verdict-gate` (Explicit Opt-In):** Splits zero-WIF `l1-ci` from WIF `verify-verdict` (SHA-bound maintainer approval on protected paths, AI-bridge/PII hygiene, CI-executed `commands.e2e` from `base_ref`, informational-only PR verdicts, and `if: always()` Janitor teardown for `cloud-run`, `custom`, or `gke`).
 
 ## Quickstart
 ```bash

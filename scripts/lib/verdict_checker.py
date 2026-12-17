@@ -119,14 +119,14 @@ def resource_name_matches(
 def verify_cloud_run_service(
     app_name: str,
     pr_tag: str,
-    sha7: str,
+    expected_commit: str,
     sandbox_project: str,
     sandbox_project_number: str,
     access_token: str,
     fetch_fn: FetchFn,
     require_factory_ci_label: bool = True,
 ) -> list[str]:
-    """Verifies Cloud Run v2 service readiness, PR/commit labels, revision parity, and AR image provenance (ADV-H2)."""
+    """Verifies Cloud Run v2 service readiness, full-SHA PR/commit labels, revision parity, and AR provenance (ADV-H2, M1)."""
     errors: list[str] = []
     if not is_safe_resource_path(app_name) or "/services/" not in app_name:
         return [f"Malformed Cloud Run service resource path: '{app_name}'."]
@@ -145,9 +145,10 @@ def verify_cloud_run_service(
     pr_label = str(labels.get("pr") or "").lower()
     commit_label = str(labels.get("commit") or "").lower()
     expected_pr_label = pr_tag.lower()
-    if pr_label != expected_pr_label or commit_label != sha7.lower():
+    expected_sha = expected_commit.strip().lower()
+    if pr_label != expected_pr_label or commit_label != expected_sha:
         errors.append(
-            f"Cloud Run service labels (pr='{pr_label}', commit='{commit_label}') are not bound to {expected_pr_label} and commit {sha7}."
+            f"Cloud Run service labels (pr='{pr_label}', commit='{commit_label}') are not bound to {expected_pr_label} and commit {expected_sha}."
         )
 
     term = body.get("terminalCondition") if isinstance(body.get("terminalCondition"), dict) else {}
@@ -226,7 +227,7 @@ def verify_ces_runs(
 
     pr_num = int(verdict["pr_number"])
     pr_tag = f"PR-{pr_num}"
-    sha7 = str(verdict["commit_sha"])[:7]
+    commit_sha = str(verdict["commit_sha"]).strip().lower()
     app_url = f"https://ces.googleapis.com/v1beta/{app_name}"
     app_status, app_body = fetch_fn(app_url, access_token, sandbox_project)
     if app_status != 200 or not isinstance(app_body, dict):
@@ -235,8 +236,8 @@ def verify_ces_runs(
         if not resource_name_matches(str(app_body.get("name") or ""), app_name, sandbox_project, sandbox_project_number):
             errors.append(f"CES app GET {app_url} returned mismatched name '{app_body.get('name') or ''}'.")
         disp = str(app_body.get("displayName") or "").strip()
-        if not disp or not matches_pr_tag(disp, pr_num) or sha7 not in disp:
-            errors.append(f"CES app displayName '{disp}' is not bound to {pr_tag} and commit {sha7}.")
+        if not disp or not matches_pr_tag(disp, pr_num) or commit_sha not in disp.lower():
+            errors.append(f"CES app displayName '{disp}' is not bound to {pr_tag} and commit {commit_sha}.")
 
     ok, all_runs, err = _list_ces_runs_paginated(
         f"https://ces.googleapis.com/v1beta/{app_name}/evaluationRuns",
@@ -248,12 +249,22 @@ def verify_ces_runs(
         errors.append(err)
         return errors
 
-    runs_by_name = {r.get("name"): r for r in all_runs if isinstance(r, dict)}
-    for run_id in verdict["evaluation_run_ids"]:
-        run = runs_by_name.get(run_id)
-        if not run:
-            errors.append(f"Claimed evaluationRun '{run_id}' does not exist in CES Sandbox.")
-            continue
+    runs_by_name = {str(r.get("name") or ""): r for r in all_runs if isinstance(r, dict) and r.get("name")}
+    claimed_ids = {str(rid) for rid in verdict["evaluation_run_ids"] if str(rid)}
+    actual_ids = set(runs_by_name.keys())
+    # Require every CES evaluationRun under the app to be accounted for and pass so agents cannot cherry-pick runs (H4).
+    unclaimed = sorted(actual_ids - claimed_ids)
+    if unclaimed:
+        errors.append(
+            f"CES app '{app_name}' contains {len(unclaimed)} unclaimed evaluationRun(s) omitted from Verdict: {unclaimed[:5]}."
+        )
+    missing = sorted(claimed_ids - actual_ids)
+    for run_id in missing:
+        errors.append(f"Claimed evaluationRun '{run_id}' does not exist in CES Sandbox.")
+    if not actual_ids and not missing:
+        errors.append(f"CES app '{app_name}' recorded 0 evaluationRuns in Sandbox.")
+
+    for run_id, run in sorted(runs_by_name.items()):
         state = str(run.get("state") or "").strip().upper()
         if state not in ("SUCCEEDED", "COMPLETED"):
             errors.append(f"evaluationRun '{run_id}' ended in state '{state or 'MISSING'}' (expected SUCCEEDED or COMPLETED).")
@@ -290,7 +301,7 @@ def verify_adk_live(
 
     pr_num = int(verdict["pr_number"])
     pr_tag = f"PR-{pr_num}"
-    sha7 = str(verdict["commit_sha"])[:7]
+    commit_sha = str(verdict["commit_sha"]).strip().lower()
     app_name = str(verdict.get("ephemeral_app_name") or "")
     ge_agent = str(verdict.get("ge_agent_resource") or "")
 
@@ -310,7 +321,7 @@ def verify_adk_live(
                 verify_cloud_run_service(
                     app_name,
                     pr_tag,
-                    sha7,
+                    commit_sha,
                     sandbox_project,
                     sandbox_project_number,
                     access_token,
@@ -331,8 +342,8 @@ def verify_adk_live(
                     errors.append(f"Vertex AI Agent Engine GET {url} failed verification (HTTP {status}).")
                 else:
                     disp = str(body.get("displayName") or "")
-                    if not matches_pr_tag(disp, pr_num) or sha7 not in disp:
-                        errors.append(f"ReasoningEngine displayName '{disp}' is not bound to {pr_tag} and commit {sha7}.")
+                    if not matches_pr_tag(disp, pr_num) or commit_sha not in disp.lower():
+                        errors.append(f"ReasoningEngine displayName '{disp}' is not bound to {pr_tag} and commit {commit_sha}.")
 
     if ge_agent:
         if not is_safe_resource_path(ge_agent):
@@ -353,9 +364,9 @@ def verify_adk_live(
                     errors.append(f"Gemini Enterprise GET {url} failed verification (HTTP {status}).")
                 else:
                     disp = str(body.get("displayName") or "")
-                    if "[CI]" not in disp or not matches_pr_tag(disp, pr_num) or sha7 not in disp:
+                    if "[CI]" not in disp or not matches_pr_tag(disp, pr_num) or commit_sha not in disp.lower():
                         errors.append(
-                            f"Gemini Enterprise agent displayName '{disp}' is not bound to [CI], {pr_tag}, and commit {sha7}."
+                            f"Gemini Enterprise agent displayName '{disp}' is not bound to [CI], {pr_tag}, and commit {commit_sha}."
                         )
     return errors
 
@@ -381,12 +392,12 @@ def verify_generic_live(
         errors.append("Generic live-gcp-verified requires non-empty ephemeral_app_name (Cloud Run v2 service path).")
         return errors
     pr_tag = f"PR-{verdict['pr_number']}"
-    sha7 = str(verdict["commit_sha"])[:7]
+    commit_sha = str(verdict["commit_sha"]).strip().lower()
     errors.extend(
         verify_cloud_run_service(
             app_name,
             pr_tag,
-            sha7,
+            commit_sha,
             sandbox_project,
             sandbox_project_number,
             access_token,

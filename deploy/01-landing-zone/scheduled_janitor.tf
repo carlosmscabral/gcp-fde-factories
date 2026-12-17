@@ -1,6 +1,6 @@
-# Optional Scheduled Out-of-Band Sandbox Janitor IAM in sandbox_project_id (ADR-021, INV-07, Issue #41).
-# Strictly opt-in (enable_scheduled_janitor = false by default) and preserves INV-04:
-# sandbox_janitor is never registered on Scion Hub and never receives Coordinator actAs grants.
+# Out-of-Band Hourly Scheduled Sandbox Janitor IAM in sandbox_project_id (ADR-005, INV-07, Issue #41).
+# Defaults to enabled whenever enable_sandbox_project = true (set enable_scheduled_janitor = false to opt out)
+# and preserves INV-04: sandbox_janitor is never registered on Scion Hub and never receives Coordinator actAs grants.
 # Note: Image pulls from Hub AR are executed by sandbox_cloudrun_agent (iam_gecx.tf), so sandbox_janitor
 # receives zero Artifact Registry or Hub permissions (ADV-L15 least-privilege).
 

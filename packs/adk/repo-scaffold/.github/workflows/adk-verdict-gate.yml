@@ -1,21 +1,112 @@
-# Contract 3 & 5 anti-forgery PR verification workflow for customer ADK repositories.
-# Enforces persist-credentials: false, independent maintainer label provenance (ADV-H1),
-# narrow docs-only classification (ADV-M5), PR-bound Janitor teardown (ADV-M1), and WIF auth.
-# All Python checks run inside the customer's pinned runtime image (/opt/gcp-fde/ci_verdict_checks.py).
-name: ADK Anti-Forgery Verdict & GE Export Gate
+# Contract 3 & 5 CI-executed verification workflow for customer ADK repositories (ADR-005).
+# Job 1 (l1-ci) runs pytest and Dockerfile non-root checks with ZERO cloud WIF credentials.
+# Job 2 (l2-adk-eval) runs independently (no Job 1 outputs trusted), enforces SHA-bound
+# maintainer approval on protected paths, runs offline AI-bridge/PII/optional GE checks,
+# executes CI-driven adk eval (ReasoningEngine and Gemini Enterprise are 100% optional),
+# logs optional PR verdicts as informational, and runs always() Janitor teardown.
+name: ADK CI & Eval Gate
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, labeled, unlabeled]
+    types: [opened, synchronize, reopened, labeled]
 
 permissions:
   contents: read
-  id-token: write
-  pull-requests: read
 
 jobs:
-  verify-adk-verdict-and-ge-export:
+  l1-ci:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout PR head with base history (no persisted git credentials)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: "${{ github.event.pull_request.head.sha }}"
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Python runtime
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Run zero-WIF Dockerfile contract check and offline pytest
+        env:
+          BASE_SHA: "${{ github.event.pull_request.base.sha }}"
+          PR_HEAD_SHA: "${{ github.event.pull_request.head.sha }}"
+          PACK_GATE_WORKFLOW: ".github/workflows/adk-verdict-gate.yml"
+        run: |
+          if [[ -f Dockerfile ]]; then
+            python3 -I - Dockerfile <<'PY'
+            import pathlib, sys
+            lines = [ln.strip() for ln in pathlib.Path(sys.argv[1]).read_text(encoding="utf-8").splitlines() if ln.strip() and not ln.strip().startswith("#")]
+            stages = []
+            for ln in lines:
+                if ln.upper().startswith("FROM "):
+                    stages.append([ln])
+                elif stages:
+                    stages[-1].append(ln)
+            if not stages:
+                sys.exit("Dockerfile missing FROM instruction.")
+            final = stages[-1]
+            users = [ln.split(None, 1)[1].strip() for ln in final if ln.upper().startswith("USER ") and len(ln.split(None, 1)) > 1]
+            if not users or "$" in users[-1] or users[-1].split(":", 1)[0].strip().lower() in ("root", "0", ""):
+                sys.exit(f"Final Dockerfile stage must declare a literal non-root USER, got {users[-1:]!r}.")
+            if not any(ln.upper().startswith(("CMD ", "CMD[", "ENTRYPOINT ", "ENTRYPOINT[")) for ln in final):
+                sys.exit("Final Dockerfile stage missing CMD or ENTRYPOINT instruction.")
+            PY
+          fi
+          MERGE_BASE="$(git merge-base "$BASE_SHA" "$PR_HEAD_SHA" 2>/dev/null || true)"
+          if [[ -n "$MERGE_BASE" ]] && ! git ls-tree -r --name-only "$BASE_SHA" -- .factory | grep -Eq '(^|/)factory\.yaml$'; then
+            ADDED="$(git diff --no-renames --diff-filter=A --name-only "$MERGE_BASE" "$PR_HEAD_SHA")"
+            CHANGED="$(git diff --no-renames --name-only "$MERGE_BASE" "$PR_HEAD_SHA")"
+            DISALLOWED="$(grep -Ev '^(\.factory/.*|\.github/workflows/adk-verdict-gate\.yml|\.github/CODEOWNERS|AGENTS\.md|CLAUDE\.md|GEMINI\.md|\.gitignore|skills/[^/]+-repo-conventions/.*|docs/.*)$' <<< "$CHANGED" || true)"
+            if [[ -n "$CHANGED" && -z "$DISALLOWED" ]] && grep -Eq '^\.factory/([^/]+/)?factory\.yaml$' <<< "$ADDED" && grep -Fxq "$PACK_GATE_WORKFLOW" <<< "$ADDED"; then
+              echo "::notice::Initial factory onboarding bootstrap PR detected. Skipping pytest until repository code lands."
+              exit 0
+            fi
+          fi
+          BASE_HAS_TESTS=false
+          if git ls-tree -r --name-only "$BASE_SHA" -- tests 2>/dev/null | grep -Eq '(^|/)test_[^/]*\.py$'; then
+            BASE_HAS_TESTS=true
+          fi
+          HEAD_TEST_FILE=""
+          if [[ -d tests ]]; then
+            HEAD_TEST_FILE="$(find tests -type f -name 'test_*.py' -print -quit)"
+          fi
+          if [[ -z "$HEAD_TEST_FILE" ]]; then
+            if [[ "$BASE_HAS_TESTS" == "true" ]]; then
+              echo "::error::PR removed all unit tests under tests/. Failing closed (N6)."
+              exit 1
+            fi
+            echo "::notice::No tests/**/test_*.py files exist on base or head branch."
+            exit 0
+          fi
+          if [[ -f pyproject.toml ]]; then
+            command -v uv >/dev/null 2>&1 || python3 -I -m pip install --quiet uv
+            if [[ -f uv.lock ]]; then
+              uv sync --frozen --group dev
+            else
+              uv sync --group dev
+            fi
+            GOOGLE_APPLICATION_CREDENTIALS=/dev/null GCE_METADATA_HOST=127.0.0.1:1 uv run pytest tests/ -q
+          else
+            python3 -I -m pip install --quiet pytest
+            if [[ -f requirements.txt ]]; then
+              python3 -I -m pip install --quiet -r requirements.txt
+            fi
+            GOOGLE_APPLICATION_CREDENTIALS=/dev/null GCE_METADATA_HOST=127.0.0.1:1 pytest tests/ -q
+          fi
+
+  l2-adk-eval:
+    needs: l1-ci
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      pull-requests: read
     env:
       VERDICT_FILE: ".factory/verdicts/pr-${{ github.event.pull_request.number }}.json"
       SANDBOX_PROJECT: "${{ vars.ADK_SANDBOX_PROJECT_ID }}"
@@ -30,6 +121,7 @@ jobs:
       - name: Checkout PR head (no persisted git credentials)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: "${{ github.event.pull_request.head.sha }}"
           fetch-depth: 0
           persist-credentials: false
 
@@ -40,6 +132,7 @@ jobs:
           PR_HEAD_SHA: "${{ github.event.pull_request.head.sha }}"
           PACK_GATE_WORKFLOW: ".github/workflows/adk-verdict-gate.yml"
         run: |
+          # Re-evaluated independently in Job 2 before any PR code runs so Job 1 cannot spoof $GITHUB_OUTPUT (M5).
           if [[ -n "$ADK_RUNTIME_IMAGE" ]]; then
             if [[ "$ADK_RUNTIME_IMAGE" != *"@sha256:"* ]]; then
               echo "::error::vars.ADK_RUNTIME_IMAGE_DIGEST must be set to a digest-pinned image (@sha256:...) from Stage 03."
@@ -78,16 +171,16 @@ jobs:
             echo "::error::vars.ADK_RUNTIME_IMAGE_DIGEST is empty and PR does not add ${PACK_GATE_WORKFLOW}."
             exit 1
           fi
-          DISALLOWED="$(grep -Ev '^(\.factory/.*|\.github/workflows/adk-verdict-gate\.yml|AGENTS\.md|CLAUDE\.md|GEMINI\.md|\.gitignore|skills/[^/]+-repo-conventions/.*|docs/.*)$' <<< "$CHANGED" || true)"
+          DISALLOWED="$(grep -Ev '^(\.factory/.*|\.github/workflows/adk-verdict-gate\.yml|\.github/CODEOWNERS|AGENTS\.md|CLAUDE\.md|GEMINI\.md|\.gitignore|skills/[^/]+-repo-conventions/.*|docs/.*)$' <<< "$CHANGED" || true)"
           if [[ -n "$DISALLOWED" ]]; then
             echo "::error::vars.ADK_RUNTIME_IMAGE_DIGEST is empty and PR modifies non-onboarding files: ${DISALLOWED}"
             exit 1
           fi
-          echo "::notice::Initial factory onboarding bootstrap PR detected (no factory.yaml on base branch, onboarding-only diff, runtime image variable not yet configured). Skipping Verdict Gate until Stage 03 sets repository variables."
+          echo "::notice::Initial factory onboarding bootstrap PR detected. Skipping cloud checks until Stage 03 sets repository variables."
           echo "bootstrap=true" >> "$GITHUB_OUTPUT"
 
       - name: Authenticate to Sandbox Evaluator SA via WIF
-        if: steps.detect-bootstrap.outputs.bootstrap != 'true' && env.WIF_PROVIDER != ''
+        if: steps.detect-bootstrap.outputs.bootstrap != 'true' && env.WIF_PROVIDER != '' && env.EVALUATOR_SA != ''
         id: auth-eval
         uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
         with:
@@ -110,17 +203,7 @@ jobs:
             docker pull "$ADK_RUNTIME_IMAGE" >/dev/null
           fi
 
-      - name: Enforce AI bridge parity and scan evals/ + ge_manifest.json for PII (--network none)
-        if: steps.detect-bootstrap.outputs.bootstrap != 'true'
-        run: |
-          docker run --rm --network none --entrypoint "" --user "$(id -u):$(id -g)" \
-            -v "$PWD:/workspace:ro" -w /workspace \
-            "$ADK_RUNTIME_IMAGE" bash -euo pipefail -c '
-              python3 /opt/gcp-fde/ci_verdict_checks.py check-ai-bridge --root /workspace
-              python3 /opt/gcp-fde/ci_verdict_checks.py scan-pii --paths evals ge_manifest.json
-            '
-
-      - name: Enforce evals/ workflow edit guard and required Verdict provenance
+      - name: Enforce SHA-bound maintainer approval on protected factory, workflow, or eval edits
         if: steps.detect-bootstrap.outputs.bootstrap != 'true'
         env:
           BASE_SHA: "${{ github.event.pull_request.base.sha }}"
@@ -138,51 +221,143 @@ jobs:
           fi
           CHANGED="$(git diff --no-renames --name-only "$MERGE_BASE" "$PR_HEAD_SHA")"
           MODIFIED_OR_DELETED="$(git diff --no-renames --diff-filter=MDT --name-only "$MERGE_BASE" "$PR_HEAD_SHA")"
-          LABEL_ARGS=()
-          if [[ "${VERDICT_ALLOW_SELF_LABEL:-}" == "true" ]]; then
-            LABEL_ARGS+=(--allow-same-author-admin)
-          fi
-          # Guard edits/deletions/renames of existing evals/ and any workflow change; allow adding new eval files.
-          if grep -Eq '(^|.*/)evals/' <<< "$MODIFIED_OR_DELETED" || grep -Eq '(^|.*/)\.github/workflows/' <<< "$CHANGED"; then
-            if ! tr ',' '\n' <<< "$PR_LABELS" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | grep -qx 'eval-change-approved'; then
-              echo "::error::PR edits existing evals/ or .github/workflows/ without human label 'eval-change-approved'."
-              exit 1
-            fi
-            docker run --rm --entrypoint "" --user "$(id -u):$(id -g)" \
+          if grep -Eq '(^|.*/)evals/' <<< "$MODIFIED_OR_DELETED" \
+            || grep -Eq '(^|.*/)evals/(.*/)?[^/]*config[^/]*\.json$' <<< "$CHANGED" \
+            || grep -Eq '(^|.*/)(\.factory/(.+/)?factory\.yaml$|\.factory/(.+/)?Dockerfile\.customer|\.github/workflows/|\.github/CODEOWNERS$)' <<< "$CHANGED"; then
+            if docker run --rm --entrypoint "" --user "$(id -u):$(id -g)" \
               -e GH_TOKEN -e GITHUB_REPOSITORY -e PR_NUM -e PR_AUTHOR \
               "$ADK_RUNTIME_IMAGE" \
-              python3 /opt/gcp-fde/ci_verdict_checks.py verify-label --label eval-change-approved "${LABEL_ARGS[@]}"
+              python3 /opt/gcp-fde/ci_verdict_checks.py verify-review --head-sha "$PR_HEAD_SHA"; then
+              echo "EVALS_EDIT_APPROVED=true" >> "$GITHUB_ENV"
+              exit 0
+            fi
+            if [[ "${VERDICT_ALLOW_SELF_LABEL:-}" == "true" ]] \
+              && tr ',' '\n' <<< "$PR_LABELS" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | grep -qx 'eval-change-approved'; then
+              docker run --rm --entrypoint "" --user "$(id -u):$(id -g)" \
+                -e GH_TOKEN -e GITHUB_REPOSITORY -e PR_NUM -e PR_AUTHOR \
+                "$ADK_RUNTIME_IMAGE" \
+                python3 /opt/gcp-fde/ci_verdict_checks.py verify-label \
+                  --label eval-change-approved --head-sha "$PR_HEAD_SHA" --allow-same-author-admin
+              echo "EVALS_EDIT_APPROVED=true" >> "$GITHUB_ENV"
+              exit 0
+            fi
+            echo "::error::PR modifies protected evals/, eval config JSON, .factory/factory.yaml, customer Dockerfile, .github/CODEOWNERS, or workflows without a SHA-bound maintainer APPROVED review on ${PR_HEAD_SHA}. Submit an APPROVED review on HEAD and click 'Re-run failed jobs'."
+            exit 1
           fi
-          NON_DOCS="$(grep -Ev '^(README\.md|CHANGELOG\.md|docs/.*|\.factory/verdicts/.*)$' <<< "$CHANGED" || true)"
-          if [[ -n "$NON_DOCS" ]]; then
-            echo "REQUIRE_LIVE=true" >> "$GITHUB_ENV"
-            HAS_NON_DOCS="true"
-          else
-            echo "REQUIRE_LIVE=false" >> "$GITHUB_ENV"
-            HAS_NON_DOCS="false"
+          echo "EVALS_EDIT_APPROVED=false" >> "$GITHUB_ENV"
+
+      - name: Run offline AI-bridge, PII scan, and optional GE export validation (--network none)
+        if: steps.detect-bootstrap.outputs.bootstrap != 'true'
+        run: |
+          mkdir -p /tmp/ge-export
+          docker run --rm --network none --entrypoint "" --user "$(id -u):$(id -g)" \
+            -v "$PWD:/workspace:ro" -v "/tmp/ge-export:/out" -w /workspace \
+            "$ADK_RUNTIME_IMAGE" bash -euo pipefail -c '
+              python3 /opt/gcp-fde/ci_verdict_checks.py check-ai-bridge --root /workspace
+              python3 /opt/gcp-fde/ci_verdict_checks.py scan-pii --paths evals ge_manifest.json
+              if [[ -f ge_manifest.json ]]; then
+                python3 /opt/adk-factory/ge_export.py validate --manifest ge_manifest.json
+                python3 /opt/adk-factory/ge_export.py export --manifest ge_manifest.json --out /out
+              fi
+            '
+
+      - name: Classify runtime changes and execute CI-driven adk eval
+        if: steps.detect-bootstrap.outputs.bootstrap != 'true'
+        env:
+          BASE_SHA: "${{ github.event.pull_request.base.sha }}"
+          PR_HEAD_SHA: "${{ github.event.pull_request.head.sha }}"
+          PR_NUM: "${{ github.event.pull_request.number }}"
+          EVAL_ACCESS_TOKEN: "${{ steps.auth-eval.outputs.access_token }}"
+          FACTORY_CONFIG: "${{ vars.ADK_FACTORY_CONFIG }}"
+        run: |
+          MERGE_BASE="$(git merge-base "$BASE_SHA" "$PR_HEAD_SHA" 2>/dev/null || true)"
+          if [[ -z "$MERGE_BASE" ]]; then
+            echo "::error::Unable to compute git merge-base between BASE_SHA and PR_HEAD_SHA. Failing closed."
+            exit 1
+          fi
+          CHANGED="$(git diff --no-renames --name-only "$MERGE_BASE" "$PR_HEAD_SHA")"
+          # Only exclude docs/ and skills/ from runtime evals when BASE_SHA:.gcloudignore excludes them from packaging (N9).
+          BASE_GI="$(git show "${BASE_SHA}:.gcloudignore" 2>/dev/null || true)"
+          EXTRA_NON_RT=""
+          if grep -Eq '^/?docs/?$' <<< "$BASE_GI"; then EXTRA_NON_RT="${EXTRA_NON_RT}|docs/.*"; fi
+          if grep -Eq '^/?skills/?$' <<< "$BASE_GI"; then EXTRA_NON_RT="${EXTRA_NON_RT}|skills/.*"; fi
+          NON_RUNTIME="$(grep -Ev "^(README\.md|CHANGELOG\.md|LICENSE|NOTICE|knowledge-plane/.*|AGENTS\.md|CLAUDE\.md|GEMINI\.md|\.factory/verdicts/.*${EXTRA_NON_RT})$" <<< "$CHANGED" || true)"
+          CFG_PATH="${FACTORY_CONFIG:-.factory/factory.yaml}"
+          PROFILE_REF="$BASE_SHA"
+          if ! git cat-file -e "${BASE_SHA}:${CFG_PATH}" 2>/dev/null; then
+            PROFILE_REF="$PR_HEAD_SHA"
+          fi
+          if git cat-file -e "${PROFILE_REF}:${CFG_PATH}" 2>/dev/null; then
+            ALLOWED_SURFACES="$(git show "${PROFILE_REF}:${CFG_PATH}" | docker run --rm -i --network none --entrypoint "" "$ADK_RUNTIME_IMAGE" python3 /opt/gcp-fde/ci_verdict_checks.py read-allowed-surfaces)"
+            if [[ "$ALLOWED_SURFACES" == *$'\n'* || "$ALLOWED_SURFACES" == *$'\r'* ]]; then
+              echo "::error::not_verifiable_in_sandbox contains disallowed newline characters."
+              exit 1
+            fi
+            echo "ALLOWED_SURFACES=${ALLOWED_SURFACES}" >> "$GITHUB_ENV"
           fi
           if git cat-file -e "${PR_HEAD_SHA}:${VERDICT_FILE}" 2>/dev/null; then
             mkdir -p /tmp/verdict-check
             git show "${PR_HEAD_SHA}:${VERDICT_FILE}" > /tmp/verdict-check/verdict.json
-            echo "SKIP_VERDICT=false" >> "$GITHUB_ENV"
+            echo "HAS_VERDICT_JSON=true" >> "$GITHUB_ENV"
           else
-            if [[ "$HAS_NON_DOCS" == "true" ]]; then
-              echo "::error::Missing PR Verdict '${VERDICT_FILE}'. Label 'no-verdict-approved' is permitted strictly for docs-only PRs."
-              exit 1
-            fi
-            if ! tr ',' '\n' <<< "$PR_LABELS" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | grep -qx 'no-verdict-approved'; then
-              echo "::error::Missing required PR Verdict '$VERDICT_FILE' (add label 'no-verdict-approved' for docs-only PRs)."
-              exit 1
-            fi
-            docker run --rm --entrypoint "" --user "$(id -u):$(id -g)" \
-              -e GH_TOKEN -e GITHUB_REPOSITORY -e PR_NUM -e PR_AUTHOR \
-              "$ADK_RUNTIME_IMAGE" \
-              python3 /opt/gcp-fde/ci_verdict_checks.py verify-label --label no-verdict-approved "${LABEL_ARGS[@]}"
-            echo "SKIP_VERDICT=true" >> "$GITHUB_ENV"
+            echo "HAS_VERDICT_JSON=false" >> "$GITHUB_ENV"
           fi
 
-      - name: Validate GE export bundle and verify PR Verdict inside pinned runtime image
-        if: steps.detect-bootstrap.outputs.bootstrap != 'true'
+          if [[ -z "$NON_RUNTIME" ]]; then
+            echo "::notice::Non-runtime diff only. Skipping CI adk eval."
+            exit 0
+          fi
+          if [[ ! -d evals/synthetic ]] || ! compgen -G "evals/synthetic/*.evalset.json" >/dev/null; then
+            echo "::notice::No evals/synthetic/*.evalset.json found (early spike). Skipping optional CI adk eval; add synthetic evalsets via adk-eval-tester skill when ready."
+            exit 0
+          fi
+          if [[ -z "${SANDBOX_PROJECT:-}" || -z "${EVAL_ACCESS_TOKEN:-}" ]]; then
+            echo "::error::ADK_SANDBOX_PROJECT_ID and WIF Evaluator access token are required to execute CI adk eval."
+            exit 1
+          fi
+
+          mkdir -p /tmp/trusted-eval /tmp/ci-verdict
+          EVAL_CFG_ARGS=()
+          if [[ "${EVALS_EDIT_APPROVED:-false}" != "true" ]]; then
+            if git cat-file -e "${BASE_SHA}:evals/eval_config.json" 2>/dev/null; then
+              git show "${BASE_SHA}:evals/eval_config.json" > /tmp/trusted-eval/eval_config.json
+              EVAL_CFG_ARGS=(--eval-config /trusted-eval/eval_config.json)
+            else
+              # Never let an unapproved PR add evals/eval_config.json to lower ADK default thresholds (N5).
+              EVAL_CFG_ARGS=(--no-repo-eval-config)
+            fi
+          fi
+
+          # Canonical ADK L2 executes adk eval directly under the least-privilege Evaluator SA.
+          # Copies read-only /workspace into writable /tmp/work so adk eval history and pytest caches stay isolated.
+          # Neither Vertex AI Agent Engine (ReasoningEngine) nor Gemini Enterprise (ge_manifest.json) is required.
+          docker run --rm --entrypoint "" --user "$(id -u):$(id -g)" \
+            -v "$PWD:/workspace:ro" \
+            -v "/tmp/trusted-eval:/trusted-eval:ro" \
+            -v "/tmp/ci-verdict:/ci-verdict" \
+            -w /tmp \
+            -e HOME=/tmp/home \
+            -e PYTHONDONTWRITEBYTECODE=1 \
+            -e ADK_EVALUATOR_OAUTH_TOKEN="$EVAL_ACCESS_TOKEN" \
+            -e SANDBOX_PROJECT -e SANDBOX_PROJECT_NUMBER -e EVALUATOR_SA -e PR_NUM -e PR_HEAD_SHA \
+            "$ADK_RUNTIME_IMAGE" bash -euo pipefail -c '
+              mkdir -p /tmp/home /tmp/work
+              cp -a /workspace/. /tmp/work/
+              python3 /opt/adk-factory/adk_sandbox_gate.py \
+                --repo-dir /tmp/work \
+                --pr-number "$PR_NUM" \
+                --commit-sha "$PR_HEAD_SHA" \
+                --mode sandbox-live \
+                --phase evaluate \
+                --sandbox-project "$SANDBOX_PROJECT" \
+                --expected-evaluator-sa "$EVALUATOR_SA" \
+                --ge-export-out /ci-verdict/ge-export \
+                --verdict-out /ci-verdict/verdict.json \
+                "$@"
+            ' -- "${EVAL_CFG_ARGS[@]}"
+
+      - name: Validate optional PR Verdict JSON (informational only, ADR-005)
+        if: steps.detect-bootstrap.outputs.bootstrap != 'true' && env.HAS_VERDICT_JSON == 'true'
         env:
           EVAL_ACCESS_TOKEN: "${{ steps.auth-eval.outputs.access_token }}"
           PR_HEAD_SHA: "${{ github.event.pull_request.head.sha }}"
@@ -195,41 +370,27 @@ jobs:
               export SANDBOX_PROJECT_NUMBER="$CAND_NUM"
             fi
           fi
-          if [[ -n "${SANDBOX_PROJECT_NUMBER:-}" && ! "${SANDBOX_PROJECT_NUMBER}" =~ ^[0-9]+$ ]]; then
-            echo "::error::SANDBOX_PROJECT_NUMBER must be numeric, got '${SANDBOX_PROJECT_NUMBER}'."
-            exit 1
-          fi
-          mkdir -p /tmp/ge-export /tmp/verdict-check
-          docker run --rm --entrypoint "" --user "$(id -u):$(id -g)" \
-            -v "$PWD:/workspace:ro" -v "/tmp/verdict-check:/verdict:ro" -v "/tmp/ge-export:/out" -w /workspace \
+          if ! docker run --rm --entrypoint "" --user "$(id -u):$(id -g)" \
+            -v "$PWD:/workspace:ro" -v "/tmp/verdict-check:/verdict:ro" -w /workspace \
             -e EVAL_ACCESS_TOKEN -e EXPECTED_CODE_SHA -e PR_NUM \
-            -e SANDBOX_PROJECT -e SANDBOX_PROJECT_NUMBER -e EVALUATOR_SA \
-            -e SKIP_VERDICT -e REQUIRE_LIVE \
+            -e SANDBOX_PROJECT -e SANDBOX_PROJECT_NUMBER -e EVALUATOR_SA -e ALLOWED_SURFACES \
             "$ADK_RUNTIME_IMAGE" bash -euo pipefail -c '
-              if [[ -f ge_manifest.json ]]; then
-                python3 /opt/adk-factory/ge_export.py validate --manifest ge_manifest.json
-                python3 /opt/adk-factory/ge_export.py export --manifest ge_manifest.json --out /out
-              fi
-              if [[ "$SKIP_VERDICT" != "true" ]]; then
-                EXTRA_ARGS=()
-                if [[ "$REQUIRE_LIVE" == "true" ]]; then
-                  EXTRA_ARGS+=(--require-live)
-                fi
-                if [[ -n "${SANDBOX_PROJECT_NUMBER:-}" ]]; then
-                  EXTRA_ARGS+=(--sandbox-project-number "$SANDBOX_PROJECT_NUMBER")
-                fi
-                python3 /opt/gcp-fde/verify-verdict.py \
-                  --schema /opt/gcp-fde/schemas/verdict.schema.json \
-                  --verdict /verdict/verdict.json \
-                  --expected-pack adk \
-                  --expected-pr-number "$PR_NUM" \
-                  --expected-commit "$EXPECTED_CODE_SHA" \
-                  --evals-dir evals \
-                  --sandbox-project "$SANDBOX_PROJECT" \
-                  --expected-evaluator-sa "$EVALUATOR_SA" \
-                  "${EXTRA_ARGS[@]}"
-              fi
-            '
+              EXTRA_ARGS=()
+              if [[ -n "${SANDBOX_PROJECT_NUMBER:-}" ]]; then EXTRA_ARGS+=(--sandbox-project-number "$SANDBOX_PROJECT_NUMBER"); fi
+              if [[ -n "${ALLOWED_SURFACES:-}" ]]; then EXTRA_ARGS+=(--allowed-surfaces "$ALLOWED_SURFACES"); fi
+              python3 /opt/gcp-fde/verify-verdict.py \
+                --schema /opt/gcp-fde/schemas/verdict.schema.json \
+                --verdict /verdict/verdict.json \
+                --expected-pack adk \
+                --expected-pr-number "$PR_NUM" \
+                --expected-commit "$EXPECTED_CODE_SHA" \
+                --evals-dir evals \
+                --sandbox-project "$SANDBOX_PROJECT" \
+                --expected-evaluator-sa "$EVALUATOR_SA" \
+                "${EXTRA_ARGS[@]}"
+            '; then
+            echo "::warning::Informational PR verdict '${VERDICT_FILE}' did not match current HEAD or live state. Merge authority remains the CI-executed l1-ci and l2-adk-eval jobs."
+          fi
 
       - name: Authenticate to Sandbox Janitor SA for always() teardown
         if: always() && steps.detect-bootstrap.outcome == 'success' && steps.detect-bootstrap.outputs.bootstrap != 'true' && env.WIF_PROVIDER != '' && env.JANITOR_SA != '' && env.SANDBOX_PROJECT != ''
@@ -241,19 +402,14 @@ jobs:
           token_format: access_token
           create_credentials_file: false
 
-      - name: Delete PR-bound ephemeral [CI] ReasoningEngine, Cloud Run service, and non-reused GE agent (if always)
+      - name: Clean up optional PR-bound ephemeral [CI] resources and sweep expired sandbox leaks (if always)
         if: always() && steps.detect-bootstrap.outcome == 'success' && steps.detect-bootstrap.outputs.bootstrap != 'true' && steps.auth-janitor.outputs.access_token != ''
         env:
           JANITOR_TOKEN: "${{ steps.auth-janitor.outputs.access_token }}"
           PR_HEAD_SHA: "${{ github.event.pull_request.head.sha }}"
           PR_NUM: "${{ github.event.pull_request.number }}"
         run: |
-          if [[ ! -f /tmp/verdict-check/verdict.json ]]; then
-            exit 0
-          fi
           EXPECTED_CODE_SHA="$(git log -n 1 --format=%H "$PR_HEAD_SHA" -- . ':(exclude).factory/verdicts/')"
-          RE_RES="$(jq -r '.ephemeral_app_name // empty' /tmp/verdict-check/verdict.json)"
-          GE_RES="$(jq -r '.ge_agent_resource // empty' /tmp/verdict-check/verdict.json)"
           JANITOR_ARGS=(--project "$SANDBOX_PROJECT" --expected-pr "$PR_NUM" --expected-commit "$EXPECTED_CODE_SHA" --apply)
           if [[ -n "${SANDBOX_PROJECT_NUMBER:-}" ]]; then
             JANITOR_ARGS+=(--project-number "$SANDBOX_PROJECT_NUMBER")
@@ -261,17 +417,11 @@ jobs:
           if [[ -n "${REUSE_GE_AGENT:-}" ]]; then
             JANITOR_ARGS+=(--skip-ge-agent "$REUSE_GE_AGENT")
           fi
-          HAS_TARGET="false"
-          if [[ -n "$RE_RES" ]]; then
-            JANITOR_ARGS+=(--resource "$RE_RES")
-            HAS_TARGET="true"
-          fi
-          if [[ -n "$GE_RES" ]]; then
-            JANITOR_ARGS+=(--resource "$GE_RES")
-            HAS_TARGET="true"
-          fi
-          if [[ "$HAS_TARGET" != "true" ]]; then
-            exit 0
+          if [[ -f /tmp/verdict-check/verdict.json ]]; then
+            RE_RES="$(jq -r '.ephemeral_app_name // empty' /tmp/verdict-check/verdict.json)"
+            GE_RES="$(jq -r '.ge_agent_resource // empty' /tmp/verdict-check/verdict.json)"
+            if [[ -n "$RE_RES" ]]; then JANITOR_ARGS+=(--resource "$RE_RES"); fi
+            if [[ -n "$GE_RES" ]]; then JANITOR_ARGS+=(--resource "$GE_RES"); fi
           fi
           docker run --rm --entrypoint "" --user "$(id -u):$(id -g)" \
             -e JANITOR_TOKEN \
