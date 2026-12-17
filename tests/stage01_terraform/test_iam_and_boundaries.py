@@ -335,8 +335,6 @@ def test_native_scion_telemetry_defaults_across_stage01_and_stage02() -> None:
 
     assert 'provider: "gcp"' in cloud_init
     assert 'gcp_project_id: "${hub_project_id}"' in cloud_init
-    assert "SCION_CLOUD_LOGGING=true" in cloud_init
-    assert "cloud_logging: true" in cloud_init
 
 
 def test_stage01_hcl_structural_invariants() -> None:

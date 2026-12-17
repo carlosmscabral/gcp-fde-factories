@@ -106,4 +106,25 @@ Upgrading an existing Stage 01 deployment from pre-`ADR-026` releases requires z
 2. **Rolling back after adding `git_flow.ci_gate`:** `schemas/factory.schema.json` enforces `additionalProperties: false` on `git_flow`. If you roll back to an older Release Kit that predates `git_flow.ci_gate`, remove the `git_flow.ci_gate` line from `.factory/[<prefix>/]factory.yaml` before running the older validator.
 3. **Upgrading shared-Hub projects from legacy `defaultMax*` clamps (`ADR-019`, `R2-H1`, `R3-M1`):** Stage 03 `apply` automatically stamps worker limits onto `--scope project` worker templates (keeping `coordinator` and `eng-manager` exempt) and unsets all present project-level `defaultMax*` clamps on both `existing_hub=true` and `existing_hub=false` projects (logging an audit note whenever a cleared clamp differed from `factory.yaml`). Pre-existing Coordinator, `eng-manager`, and worker agents created under legacy project clamps retain their creation-time `InlineConfig` across `scion resume`, so migrate them with `scion reincarnate <agent> --dry-run` followed by `scion reincarnate <agent>` to re-resolve limits against the updated project templates. To intentionally keep project-level clamps untouched, pass `--preserve-project-limit-clamps`. When active clamps are preserved, Stage 03 refuses to start the Coordinator unless `--no-start-coordinator` is passed, because Scion `v0.4.0` project defaults override orchestrator template limits.
 4. **Hub Skill Bank version growth and external managed-skills state (`ADR-001`, `R2-M1`):** Pack skills and overlays publish under deterministic SemVer prerelease versions (`<base>-c<tree_sha256[:12]>`). Each content edit adds one immutable version in the Skill Bank without affecting older sibling factories. Stage 03 tracks managed attachments outside the Git repository under `${XDG_STATE_HOME:-$HOME/.local/state}/gcp-fde/managed-skills/<hub-hash>/<project-key>.json` and scope-constrains removals to known catalog global skills and this project's overlay URI prefix. Running `apply` from a different workstation still upgrades every currently declared skill safely and loses history only for skills deleted from `factory.yaml` on another machine. Platform Hub Admins can optionally deprecate retired global skill versions with `scion skills deprecate <name>@<version> --hub <HUB_URL>` once all sibling factories have migrated.
-5. **Enabling direct Cloud Logging on pre-existing Lite-VM Hubs (`HUB-CLOUD-LOGS`):** Because `cloud-init.tftpl` writes `/home/scion/.scion/hub.env` and `/home/scion/.scion/settings.yaml` only on first boot and Scion rejects API writes to `telemetry.cloud.cloud_logging` with HTTP 422, Hubs provisioned before `SCION_CLOUD_LOGGING=true` was added stay in query-only mode (`cloudLogging: true` with zero Hub-emitted `scion-server` entries). On an existing Lite-VM Hub, connect via IAP SSH, append `SCION_CLOUD_LOGGING=true` to `/home/scion/.scion/hub.env`, add `cloud_logging: true` under `telemetry.cloud` in `/home/scion/.scion/settings.yaml`, and run `sudo systemctl restart scion-hub`. For live container logs via CLI, run `scion logs <agent> -n 200`.
+
+---
+
+## 8. Enabling Direct Cloud Logging on Pre-Existing Lite-VM Hubs (`HUB-CLOUD-LOGS`)
+
+`cloud-init.tftpl` writes `/home/scion/.scion/hub.env` and `/home/scion/.scion/settings.yaml` only on first boot. Scion reads `SCION_CLOUD_LOGGING` at startup and rejects a changed API value for `telemetry.cloud.cloud_logging` with HTTP 422 (`startup_only_key_rejected`).
+
+Pre-existing Lite-VM Hubs without `SCION_CLOUD_LOGGING=true` stay in query-only mode (`cloudLogging: true` with zero Hub-emitted entries). Enabling `SCION_CLOUD_LOGGING=true` writes `scion-server`, `scion-messages`, `scion-artifacts`, `scion_request_log`, and `scion-analytics` to Cloud Logging in `hub_project_id` (standard GCP Cloud Logging ingestion charges apply).
+
+> **WARNING:** Restarting `scion-hub` also restarts the co-located Runtime Broker (`--enable-runtime-broker`) and drops open Web UI SSE and PTY terminal sessions. Run this procedure in a maintenance window.
+
+1. Connect to the Hub VM via IAP SSH.
+2. Add `SCION_CLOUD_LOGGING=true` idempotently to `/home/scion/.scion/hub.env` (`hub.env` takes precedence over `settings.yaml`, so editing `settings.yaml` is optional):
+   ```bash
+   sudo grep -q '^SCION_CLOUD_LOGGING=' /home/scion/.scion/hub.env \
+     || echo 'SCION_CLOUD_LOGGING=true' | sudo tee -a /home/scion/.scion/hub.env >/dev/null
+   ```
+3. Restart the Hub service:
+   ```bash
+   sudo systemctl restart scion-hub
+   ```
+4. For direct container logs from the Runtime Broker via CLI, run `scion logs <agent> -n 200`.
