@@ -81,7 +81,7 @@ Secret readers and HTTP adapters must strip whitespace, reject embedded CR/LF ch
 
 Every change must pass `L0` domain unit suites and `L1` container and live Scion CLI checks (`scripts/ci-l1-smoke.sh`) before cloud spending.
 Live GCP rounds (`L2` and `L3`) must qualify changed or stale Capability Suites (`S1`-`S6`) under [HILLCLIMBING_CHARTER.md](HILLCLIMBING_CHARTER.md), append a valid `schemas/qualification-run.schema.json` record to `docs/hillclimbing-runs.jsonl` with explicit `NOT_RUN` reasons, and sync `docs/QUALIFICATION_STATUS.md` via `scripts/render-hillclimbing-report.py`.
-Every qualification run must delete all ephemeral projects, containers, and test repositories after collecting evidence.
+Every qualification run must delete all ephemeral cloud projects and containers after collecting evidence. It must delete or archive all ephemeral test repositories (tokens without `delete_repo` archive instead).
 
 ### INV-18: Zero-Silent-403 Runtime Audit and Predefined Observability IAM
 

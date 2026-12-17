@@ -23,7 +23,8 @@ for _cand in (
         sys.path.insert(0, str(_cand))
         break
 
-import janitor_common as _jc  # noqa: E402
+# Keep module alias exposed so unit tests can patch janitor_common helpers after dynamic import.
+import janitor_common as _jc  # noqa: E402, F401
 from janitor_common import (  # noqa: E402
     RestFn,
     default_rest_call,

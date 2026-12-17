@@ -538,10 +538,11 @@ def _patch_skills_lock(raw: str, repo_updates: dict[str, dict[str, Any]], today_
         new_sha = hashlib.sha256(content.encode("utf-8")).hexdigest()
         up_uri = m_up.group(1).strip()
         pinned = f"{up_uri}@{new_commit}" if up_uri.startswith("gh://") else re.sub(r"/tree/[^/]+/", f"/tree/{new_commit}/", up_uri)
-        blk = _sub_required(r"(^  pinned_uri:\s*)([^\n]+)", lambda m: f"{m.group(1)}{pinned}", blk, f"{rel_path} pinned_uri")
-        blk = _sub_required(r"(^  commit:\s*)([0-9a-f]{40})", lambda m: f"{m.group(1)}{new_commit}", blk, f"{rel_path} commit")
-        blk = _sub_required(r"(^  lines:\s*)(\d+)", lambda m: f"{m.group(1)}{new_lines}", blk, f"{rel_path} lines")
-        blk = _sub_required(r"(^  sha256:\s*)([0-9a-f]{64})", lambda m: f"{m.group(1)}{new_sha}", blk, f"{rel_path} sha256")
+        # Bind loop values as default arguments so each regex replacement captures the current entry.
+        blk = _sub_required(r"(^  pinned_uri:\s*)([^\n]+)", lambda m, v=pinned: f"{m.group(1)}{v}", blk, f"{rel_path} pinned_uri")
+        blk = _sub_required(r"(^  commit:\s*)([0-9a-f]{40})", lambda m, v=new_commit: f"{m.group(1)}{v}", blk, f"{rel_path} commit")
+        blk = _sub_required(r"(^  lines:\s*)(\d+)", lambda m, v=new_lines: f"{m.group(1)}{v}", blk, f"{rel_path} lines")
+        blk = _sub_required(r"(^  sha256:\s*)([0-9a-f]{64})", lambda m, v=new_sha: f"{m.group(1)}{v}", blk, f"{rel_path} sha256")
         patched.append(blk)
     return "".join(patched)
 

@@ -265,7 +265,7 @@ def test_generic_gate_containment_env_scrub_and_3tier_teardown(tmp_path: pathlib
     gate = _load_module("generic_gate_v080_p", "packs/generic/scripts/generic_sandbox_gate.py")
 
     with pytest.raises(ValueError, match="escapes repository root"):
-        gate._load_profile(tmp_path, base_ref="", config_rel="../outside.yaml")
+        gate.load_profile(tmp_path, base_ref="", config_rel="../outside.yaml")
 
     monkeypatch.setenv("SCION_HUB_TOKEN", "secret-hub-token")
     monkeypatch.setenv("GITHUB_TOKEN", "secret-gh-token")

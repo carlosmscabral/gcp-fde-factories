@@ -141,7 +141,6 @@ def check_upstream_pin_consistency(repo_root: pathlib.Path) -> list[str]:
     scion_cfg = root_compat.get("scion") or {}
     m_tag = _SCION_URL_TAG_RE.search(str(scion_cfg.get("binary_url") or ""))
     scion_tag = m_tag.group(1) if m_tag else str((scion_cfg.get("tested") or [""])[0])
-    scion_sha = str(scion_cfg.get("binary_sha256") or "")
     team_commit = str((root_compat.get("agent_team") or {}).get("commit") or "")
     packs_map = root_compat.get("packs") if isinstance(root_compat.get("packs"), dict) else {}
 

@@ -31,7 +31,6 @@ from generic_gate_runner import (  # noqa: E402
     build_l2_sandbox_env,
     git_head_sha,
     load_profile,
-    load_profile as _load_profile,
     run_step,
     validate_deploy_target,
 )

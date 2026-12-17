@@ -22,7 +22,7 @@ At the same time, running every live gate monolithically on every change wastes 
    - Validate every record in `docs/hillclimbing-runs.jsonl` against `schemas/qualification-run.schema.json` (`schema_version: "2"`) with explicit `NOT_RUN` reasons for skipped suites. Legacy v1 `HC-01`-`HC-16` records remain archived in `v0.8.0` GitHub Releases.
    - Compute suite freshness (`FRESH`, `STALE`, `REGRESSED`) in `scripts/lib/hillclimbing_matrix.py` and render deterministic Markdown at `docs/QUALIFICATION_STATUS.md` via `scripts/render-hillclimbing-report.py` (synced into `docs-site`).
 4. **Enforce verified `$0` teardown and lock every live escape:**
-   - Every live GCP qualification run must delete all ephemeral projects, containers, and test repositories after collecting evidence and convert every live failure into a permanent `L0`/`L1` regression test.
+   - Every live GCP qualification run must delete all ephemeral projects and containers, delete or archive ephemeral test repositories, and convert every live failure into a permanent `L0`/`L1` regression test.
 
 ## Consequences
 

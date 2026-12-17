@@ -1144,7 +1144,7 @@ exit 0
         capture_output=True, text=True, env=env_ok,
     )
     assert res_ok.returncode == 0, res_ok.stdout + res_ok.stderr
-    assert f"PINNED CUSTOMER RUNTIME IMAGE: us-central1-docker.pkg.dev/demo-sbx/sandbox-images/" in res_ok.stdout
+    assert "PINNED CUSTOMER RUNTIME IMAGE: us-central1-docker.pkg.dev/demo-sbx/sandbox-images/" in res_ok.stdout
     assert f"@sha256:{'b' * 64}" in res_ok.stdout
     assert ":latest" not in gcloud_log.read_text(encoding="utf-8")
 
