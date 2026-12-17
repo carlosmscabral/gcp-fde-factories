@@ -1267,16 +1267,48 @@ def test_p1_6_verdict_gate_emitted_on_greenfield_native_github_with_zero_drift(t
     })
     summary = build_blueprint_summary(draft, repo_dir=repo)
     assert ".github/workflows/adk-verdict-gate.yml" in summary["planned_outputs"]
+    assert summary["backlog"]["wave_0_open"] == 1
 
     res = emit_layer3_overlay(repo, draft, PINNED_IMG, PROFILE_SCHEMA)
     assert ".github/workflows/adk-verdict-gate.yml" in res["emitted_files"]
     assert (repo / ".github" / "workflows" / "adk-verdict-gate.yml").is_file()
     emitted_cfg = yaml.safe_load((repo / ".factory" / "factory.yaml").read_text(encoding="utf-8"))
     assert ".github/workflows/adk-verdict-gate.yml" in emitted_cfg["git_flow"]["workflows"]
+    gap_map = {g["id"]: g["status"] for g in emitted_cfg["wave_0"]}
+    assert gap_map["GAP-VERDICT-CI"] == "done"
+    assert gap_map["GAP-W0-SCAFFOLD"] == "open"
+    brief_txt = (repo / ".factory" / "coordinator-bootstrap-brief.md").read_text(encoding="utf-8")
+    assert "Open Wave-0 modernization gaps: `1`" in brief_txt
     drift = detect_repo_drift(repo)
     assert not any("CI workflows" in n for n in drift["notes"]), drift
 
-    # Non-GitHub (best_effort) repos do not emit GitHub Actions verdict-gate.yml.
+    # Generic l1-only CI gate (test-engineer disabled) does NOT mark GAP-VERDICT-CI as done (PR #93 invariant).
+    l1_repo = tmp_path / "gf-generic-l1"
+    l1_repo.mkdir()
+    subprocess.run(["git", "init", "-b", "main"], cwd=l1_repo, check=True, capture_output=True)
+    subprocess.run(["git", "remote", "add", "origin", "https://github.com/example-org/gf-generic-l1.git"], cwd=l1_repo, check=True, capture_output=True)
+    l1_scan = scan_repository_facts(l1_repo, pack="generic", roster_preset="lean")
+    l1_draft = build_draft_profile(l1_scan, pack="generic", roster_preset="lean", schema_version="2")
+    l1_draft.update({
+        "confirmed_by": "Ana Silva",
+        "mission": "Deliver a lean generic service with L1-only CI.",
+        "deploy_target": "none",
+        "mode": "ci-only",
+        "commands": {"build": "", "lint": "ruff check .", "test": "pytest -q", "e2e": ""},
+        "missing_binaries": [],
+        "heavy_test_binaries": [],
+    })
+    l1_draft["roster"]["enabled_roles"] = [r for r in l1_draft["roster"]["enabled_roles"] if r != "test-engineer"]
+    l1_draft["roster"]["disabled_roles"].append({"role": "test-engineer", "reason": "Disabled for L1-only test."})
+    l1_summary = build_blueprint_summary(l1_draft, repo_dir=l1_repo)
+    assert l1_summary["verification_and_toolchain"]["ci_gate"]["resolved_gate"] == "l1-only"
+    assert l1_summary["backlog"]["wave_0_open"] == 2
+    l1_res = emit_layer3_overlay(l1_repo, l1_draft, PINNED_IMG, PROFILE_SCHEMA)
+    assert ".github/workflows/generic-l1-ci.yml" in l1_res["emitted_files"]
+    l1_cfg = yaml.safe_load((l1_repo / ".factory" / "factory.yaml").read_text(encoding="utf-8"))
+    assert {g["id"]: g["status"] for g in l1_cfg["wave_0"]}["GAP-VERDICT-CI"] == "open"
+
+    # Non-GitHub (best_effort) repos do not emit GitHub Actions verdict-gate.yml and keep GAP-VERDICT-CI open.
     gl_repo = tmp_path / "gf-gitlab"
     gl_repo.mkdir()
     subprocess.run(["git", "init", "-b", "main"], cwd=gl_repo, check=True, capture_output=True)
@@ -1292,6 +1324,8 @@ def test_p1_6_verdict_gate_emitted_on_greenfield_native_github_with_zero_drift(t
     })
     gl_res = emit_layer3_overlay(gl_repo, gl_draft, PINNED_IMG, PROFILE_SCHEMA)
     assert ".github/workflows/adk-verdict-gate.yml" not in gl_res["emitted_files"]
+    gl_cfg = yaml.safe_load((gl_repo / ".factory" / "factory.yaml").read_text(encoding="utf-8"))
+    assert {g["id"]: g["status"] for g in gl_cfg["wave_0"]}["GAP-VERDICT-CI"] == "open"
 
     # Brownfield GitHub repos with existing CI do NOT get auto-injected verdict-gate.yml (INV-12, H2).
     bf_repo = tmp_path / "bf-gh"

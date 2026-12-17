@@ -80,9 +80,14 @@ def verify_label_provenance(
     pr_num: str,
     pr_author: str,
     token: str,
+    allow_same_author_admin: bool = False,
     fetch_fn: Callable[[str, str], Any] = _fetch_github_json,
 ) -> tuple[bool, str]:
-    """Confirms an independent human maintainer applied the requested PR label (ADV-H1)."""
+    """Confirms a human maintainer applied the requested PR label (ADV-H1).
+
+    By default, the function rejects labels applied by the PR author.
+    Set allow_same_author_admin=True only when a solo maintainer uses a shared PAT.
+    """
     clean_label = label.strip()
     clean_repo = repo.strip()
     clean_pr = pr_num.strip()
@@ -116,7 +121,11 @@ def verify_label_provenance(
 
     login = str((actor or {}).get("login") or "").strip()
     actor_type = str((actor or {}).get("type") or "")
-    if not login or actor_type != "User" or login.endswith("[bot]") or login.lower() == clean_author:
+    # Reject bot accounts unconditionally so automated identities never self-approve protected labels.
+    if not login or actor_type != "User" or login.endswith("[bot]"):
+        return False, f"Label '{clean_label}' must be applied by an independent human maintainer (got '{login}')."
+    same_author = login.lower() == clean_author
+    if same_author and not allow_same_author_admin:
         return False, f"Label '{clean_label}' must be applied by an independent human maintainer (got '{login}')."
 
     quoted_login = urllib.parse.quote(login, safe="")
@@ -126,6 +135,12 @@ def verify_label_provenance(
     if perm not in ALLOWED_LABELER_PERMS:
         return False, f"Labeler '{login}' holds '{perm}' permission (requires admin or maintain)."
 
+    if same_author:
+        return (
+            True,
+            f"Label '{clean_label}' verified via solo/PAT opt-in (--allow-same-author-admin): "
+            f"applied by maintainer '{login}' ({perm}). Configure a GitHub App on the Hub for independent provenance.",
+        )
     return True, f"Label '{clean_label}' verified: applied by independent maintainer '{login}' ({perm})."
 
 
@@ -145,16 +160,16 @@ def scan_pii(paths: list[pathlib.Path]) -> list[str]:
 
 
 def check_ai_bridge(root: pathlib.Path) -> list[str]:
-    """Confirms CLAUDE.md and GEMINI.md either match AGENTS.md or include @AGENTS.md."""
+    """Confirms AGENTS.md exists and any present CLAUDE.md or GEMINI.md matches or includes @AGENTS.md."""
     errors: list[str] = []
     agents_file = root / "AGENTS.md"
     if not agents_file.is_file():
         return ["Missing required AI instruction file: AGENTS.md"]
     agents_bytes = agents_file.read_bytes()
+    # Greenfield factory-onboard repos emit AGENTS.md and CLAUDE.md without requiring GEMINI.md.
     for sibling_name in ("CLAUDE.md", "GEMINI.md"):
         sibling = root / sibling_name
         if not sibling.is_file():
-            errors.append(f"Missing required AI instruction file: {sibling_name}")
             continue
         sib_bytes = sibling.read_bytes()
         if sib_bytes == agents_bytes:
@@ -183,11 +198,16 @@ def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Container-packaged checks for Verdict Gate workflows.")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_label = sub.add_parser("verify-label", help="Verify independent human maintainer provenance for a PR label.")
+    p_label = sub.add_parser("verify-label", help="Verify human maintainer provenance for a PR label.")
     p_label.add_argument("--label", required=True, help="Exact PR label name to verify.")
     p_label.add_argument("--repo", default="", help="Override GITHUB_REPOSITORY (owner/repo).")
     p_label.add_argument("--pr", default="", help="Override PR_NUM.")
     p_label.add_argument("--author", default="", help="Override PR_AUTHOR.")
+    p_label.add_argument(
+        "--allow-same-author-admin",
+        action="store_true",
+        help="Allow a human admin or maintainer to satisfy a label on their own PR (solo/PAT fallback).",
+    )
 
     p_pii = sub.add_parser("scan-pii", help="Scan evals or manifest paths for PII and bearer tokens.")
     p_pii.add_argument("--paths", nargs="+", required=True, type=pathlib.Path, help="Files or directories to scan.")
@@ -212,6 +232,7 @@ def main(argv: list[str] | None = None) -> int:
                 pr_num=args.pr or os.environ.get("PR_NUM", ""),
                 pr_author=args.author or os.environ.get("PR_AUTHOR", ""),
                 token=os.environ.get("GH_TOKEN", ""),
+                allow_same_author_admin=bool(args.allow_same_author_admin),
             )
         except RuntimeError as exc:
             print(f"::error::{exc}", file=sys.stderr)

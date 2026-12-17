@@ -247,15 +247,9 @@ def emit_layer3_overlay(
     for ov in unified_cfg.get("overlay_skills") or []:
         if isinstance(ov, dict) and ov.get("dir") == conv_dir_rel:
             ov["version"] = skill_ver
-    kp_plan = plan_optional_v2_knowledge_files(
-        repo,
-        unified_cfg,
-        factory_dir_rel,
-        coordinator_name,
-        force_knowledge=force_knowledge,
-    )
     # Emit or refresh the proportional factory-managed GitHub Actions workflow without clobbering
     # human-edited workflows or silently deleting superseded files (INV-12, H4).
+    # Resolve before planning the Coordinator brief so GAP-VERDICT-CI status stays in sync.
     existing_listed_wfs: set[str] = set()
     existing_cfg_file = assert_no_symlink_escape(repo, repo / f"{factory_dir_rel}/factory.yaml")
     if existing_cfg_file.is_file():
@@ -301,7 +295,21 @@ def emit_layer3_overlay(
             if str(gf_mut.get("ci_platform") or "none") in ("", "none"):
                 gf_mut["ci_platform"] = "github-actions"
             unified_cfg["git_flow"] = gf_mut
+            # Mark GAP-VERDICT-CI done only when emit writes a verdict-gate workflow (never for l1-only).
+            if resolved_gate == "verdict-gate" and isinstance(unified_cfg.get("wave_0"), list):
+                unified_cfg["wave_0"] = [
+                    {**g, "status": "done"} if isinstance(g, dict) and g.get("id") == "GAP-VERDICT-CI" else g
+                    for g in unified_cfg["wave_0"]
+                ]
     superseded_managed_workflows: list[dict[str, str]] = list(ci_gate_plan["superseded_managed_workflows"])
+
+    kp_plan = plan_optional_v2_knowledge_files(
+        repo,
+        unified_cfg,
+        factory_dir_rel,
+        coordinator_name,
+        force_knowledge=force_knowledge,
+    )
 
     cfg_rel = f"{factory_dir_rel}/factory.yaml"
     # Fail closed in emit too if this config collides with an existing sibling (duplicate prefix or singleton intake, M-6).
