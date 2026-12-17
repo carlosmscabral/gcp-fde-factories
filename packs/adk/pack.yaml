@@ -1,6 +1,6 @@
 # Executable Pack Contract (Contract 1) for packs/adk (v0.12.0).
 # Composes the 13-role scion-frontiers/agent-team (SEP) hierarchy + 3 specialists (16 offline adk-* templates)
-# and 18 Hub Skill Bank skills (5 project-attached + 6 SEP/Kaizen + 7 vendored google/agents-cli v1.18.0).
+# and 22 Hub Skill Bank skills (5 project-attached + 6 SEP/Kaizen + 4 vendored addyosmani + 7 vendored google/agents-cli v1.18.0).
 schema_version: "1"
 
 pack:
@@ -42,6 +42,7 @@ specialist_templates:
       - software-engineering-process
       - agent-state-continuity
       - artifact-durability
+      - spec-driven-development
 
   - name: architect
     base_role: architect
@@ -51,6 +52,7 @@ specialist_templates:
     strip_hardcoded_model: true
     role_skills:
       - artifact-durability
+      - spec-driven-development
       - google-agents-cli-workflow
       - google-agents-cli-adk-code
       - google-agents-cli-scaffold
@@ -64,6 +66,7 @@ specialist_templates:
     role_skills:
       - software-engineering-process
       - artifact-durability
+      - debugging-and-error-recovery
       - google-agents-cli-observability
 
   - name: developer
@@ -74,6 +77,9 @@ specialist_templates:
     strip_hardcoded_model: true
     role_skills:
       - artifact-durability
+      - spec-driven-development
+      - test-driven-development
+      - debugging-and-error-recovery
       - google-agents-cli-adk-code
       - google-agents-cli-scaffold
 
@@ -96,6 +102,8 @@ specialist_templates:
     strip_hardcoded_model: true
     role_skills:
       - artifact-durability
+      - test-driven-development
+      - debugging-and-error-recovery
       - google-agents-cli-eval
 
   - name: security-auditor
@@ -106,6 +114,7 @@ specialist_templates:
     strip_hardcoded_model: true
     role_skills:
       - artifact-durability
+      - security-and-hardening
 
   - name: adk-deployer
     base_role: developer
@@ -180,6 +189,9 @@ specialist_templates:
     strip_hardcoded_model: true
     role_skills:
       - artifact-durability
+      - spec-driven-development
+      - test-driven-development
+      - debugging-and-error-recovery
 
 project_skills:
   # --- Project-wide guardrail & domain skills (attached to project) ---
@@ -237,6 +249,26 @@ project_skills:
     attach_to_project: false
   - name: release-notes-daily
     local_dir: vendor/agent-team/skills/release-notes-daily
+    version: "1.0.0"
+    scope: global
+    attach_to_project: false
+  - name: spec-driven-development
+    local_dir: vendor/addyosmani-agent-skills/skills/spec-driven-development
+    version: "1.0.0"
+    scope: global
+    attach_to_project: false
+  - name: test-driven-development
+    local_dir: vendor/addyosmani-agent-skills/skills/test-driven-development
+    version: "1.0.0"
+    scope: global
+    attach_to_project: false
+  - name: debugging-and-error-recovery
+    local_dir: vendor/addyosmani-agent-skills/skills/debugging-and-error-recovery
+    version: "1.0.0"
+    scope: global
+    attach_to_project: false
+  - name: security-and-hardening
+    local_dir: vendor/addyosmani-agent-skills/skills/security-and-hardening
     version: "1.0.0"
     scope: global
     attach_to_project: false

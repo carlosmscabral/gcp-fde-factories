@@ -1,0 +1,4 @@
+# Core FDE Developer Delta (`core-gcp-fde`)
+
+1. Read root `AGENTS.md` and `.factory/[<prefix>/]factory.yaml` instead of upstream `CLAUDE.md` or `.design/` paths. Follow the mounted `spec-driven-development` skill (when `architect` is disabled under `lean` or on any non-trivial `Depth-1` change, write a concise 5-line Mini-Spec with goal, non-goals, affected contracts, acceptance criteria, and verification commands before editing code), `test-driven-development` (Red-Green-Refactor for new behavior and bug fixes), and `debugging-and-error-recovery` (Stop-the-Line root-cause triage, escalating to the dispatcher if 3 fix attempts fail).
+2. Keep entrypoints focused on composition and routing, split modules only when separating distinct concerns improves readability and testability, keep imports acyclic with lazy I/O, and document non-trivial contracts ("Why") in active voice. Never fragment cohesive code solely to satisfy an artificial per-file line ceiling.

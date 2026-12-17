@@ -275,3 +275,64 @@ def test_rule8_issue_commentary_contract_and_pack_budgets(tmp_path) -> None:
         assert (kit_out / "skills" / "gcp-fde-guardrails" / "SKILL.md").is_file()
         compiled_coord = (kit_out / "templates" / f"{prefix}-coordinator" / "agents.md").read_text(encoding="utf-8")
         assert "Rule 8" in compiled_coord and "gh issue view <N> --json comments" in compiled_coord
+
+
+@pytest.mark.regression("SDD-EXECUTION-DISCIPLINE")
+def test_vendored_sdd_tdd_skills_two_stage_review_and_zero_line_caps(tmp_path) -> None:
+    """Locks vendored addyosmani workflow skills, core override deltas, two-stage review, and removal of artificial line caps."""
+    import yaml
+    from scripts.lib.budget_engine import check_context_budget
+    from scripts.lib.release_kit import build_release_kit
+
+    forbidden_stale = ("<= 200", "<= 300", "under 250 lines", "over 250 lines", ".factory/knowledge-index.yaml")
+    for delta_path in sorted(
+        [*((REPO_ROOT / "core-gcp-fde" / "templates").glob("*/delta.md")), *((REPO_ROOT / "packs").glob("*/templates/*/delta.md"))]
+    ):
+        txt = delta_path.read_text(encoding="utf-8")
+        for token in forbidden_stale:
+            assert token not in txt, f"Stale line cap or retired v1 path '{token}' found in {delta_path.relative_to(REPO_ROOT)}"
+
+    expected_role_skills = {
+        "developer": {"spec-driven-development", "test-driven-development", "debugging-and-error-recovery"},
+        "architect": {"spec-driven-development"},
+        "eng-manager": {"spec-driven-development"},
+        "test-engineer": {"test-driven-development", "debugging-and-error-recovery"},
+        "investigator": {"debugging-and-error-recovery"},
+        "security-auditor": {"security-and-hardening"},
+        "web-builder": {"spec-driven-development", "test-driven-development", "debugging-and-error-recovery"},
+    }
+
+    for pack_name, prefix in (("generic", "sw"), ("adk", "adk"), ("gecx", "gecx")):
+        errs, report = check_context_budget(REPO_ROOT, REPO_ROOT / "packs" / pack_name)
+        assert errs == [], f"Budget errors in packs/{pack_name}: {errs}"
+        for role_name, stats in report["roles"].items():
+            assert stats["delta_rules"] <= 15, f"{pack_name}:{role_name} exceeded max_delta_rules=15"
+            assert stats["total_lines"] <= 1800, f"{pack_name}:{role_name} exceeded max_total_lines_per_role=1800"
+
+        kit_out = tmp_path / f"sdd-kit-{pack_name}"
+        manifest = build_release_kit(REPO_ROOT, REPO_ROOT / "packs" / pack_name, kit_out)
+        assert manifest["external_uris_remaining"] == 0
+
+        for role, req_skills in expected_role_skills.items():
+            agent_yaml = yaml.safe_load(
+                (kit_out / "templates" / f"{prefix}-{role}" / "scion-agent.yaml").read_text(encoding="utf-8")
+            )
+            mounted = {ref["uri"].split("/")[-1].split("@", 1)[0] for ref in agent_yaml.get("skills", [])}
+            assert req_skills.issubset(mounted), f"{pack_name}:{role} missing vendored skills {req_skills - mounted}"
+
+        # Verify composed Core Override precedence, Two-Stage Review, Lean Mini-Spec, and Git-versioned ADRs.
+        coord_md = (kit_out / "templates" / f"{prefix}-coordinator" / "agents.md").read_text(encoding="utf-8")
+        assert "Core and Pack Override Rules take precedence" in coord_md
+        assert "LIMITS_EXCEEDED" in coord_md
+        assert coord_md.index("Core FDE Override Rules") < coord_md.index("Upstream Role Instructions")
+
+        rev_md = (kit_out / "templates" / f"{prefix}-code-reviewer" / "agents.md").read_text(encoding="utf-8")
+        assert "Stage 1 (Spec Compliance)" in rev_md
+        assert "Stage 2 (Code Quality, Architecture, and Security)" in rev_md
+
+        dev_md = (kit_out / "templates" / f"{prefix}-developer" / "agents.md").read_text(encoding="utf-8")
+        assert "Mini-Spec" in dev_md and "Red-Green-Refactor" in dev_md and "3 fix attempts" in dev_md
+
+        arch_md = (kit_out / "templates" / f"{prefix}-architect" / "agents.md").read_text(encoding="utf-8")
+        assert "knowledge/decisions.md" in arch_md and "docs/adr/" in arch_md
+

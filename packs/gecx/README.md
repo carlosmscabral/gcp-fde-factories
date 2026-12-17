@@ -82,12 +82,12 @@ sequenceDiagram
 
 ---
 
-## 3. Hub Skill Bank Breakdown (11 Skills)
+## 3. Hub Skill Bank Breakdown (15 Skills)
 
 | Attachment Scope | Skills | Purpose |
 | :--- | :--- | :--- |
 | **Project-Attached (5)** | `gcp-fde-guardrails`, `gcp-sandbox-contract`, `gcp-kaizen-light`, `gecx-foundry-adapter`, `gecx-domain-guardrails` | Mounted on every role via `scion project skills add` (core rules, 6-level Verdict ladder, `cxas 1.11.0` guardrails, `/opt/gecx-foundry` adapter) |
-| **Role-Scoped (6)** | `software-engineering-process`, `code-review`, `artifact-durability`, `agent-state-continuity`, `release-notes-daily`, `gcp-kaizen-analyst` | Mounted via `skill://scion/global/<name>` strictly on roles that need them, keeping `gecx-deployer` and `gecx-eval-tester` lean |
+| **Role-Scoped (10)** | `software-engineering-process`, `code-review`, `artifact-durability`, `agent-state-continuity`, `release-notes-daily`, `gcp-kaizen-analyst`, plus 4 vendored `addyosmani/agent-skills` (`spec-driven-development`, `test-driven-development`, `debugging-and-error-recovery`, `security-and-hardening`) | Mounted via `skill://scion/global/<name>` strictly on roles that need them, keeping `gecx-deployer` and `gecx-eval-tester` lean |
 
 ---
 

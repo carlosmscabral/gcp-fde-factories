@@ -26,7 +26,7 @@ flowchart TB
     end
 
     subgraph TPL["Core Template Deltas (templates/)"]
-        TD["kaizen-analyst/delta.md<br/>Composed before pack delta"]
+        TD["9 role deltas (coordinator, code-reviewer,<br/>developer, architect, eng-manager, test-engineer,<br/>investigator, security-auditor, kaizen-analyst)"]
     end
 
     OPT --> S4

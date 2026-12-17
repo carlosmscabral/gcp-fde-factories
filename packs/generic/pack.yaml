@@ -42,6 +42,7 @@ specialist_templates:
       - software-engineering-process
       - agent-state-continuity
       - artifact-durability
+      - spec-driven-development
 
   - name: architect
     base_role: architect
@@ -51,6 +52,7 @@ specialist_templates:
     strip_hardcoded_model: true
     role_skills:
       - artifact-durability
+      - spec-driven-development
 
   - name: investigator
     base_role: investigator
@@ -61,6 +63,7 @@ specialist_templates:
     role_skills:
       - software-engineering-process
       - artifact-durability
+      - debugging-and-error-recovery
 
   - name: developer
     base_role: developer
@@ -70,6 +73,9 @@ specialist_templates:
     strip_hardcoded_model: true
     role_skills:
       - artifact-durability
+      - spec-driven-development
+      - test-driven-development
+      - debugging-and-error-recovery
 
   - name: code-reviewer
     base_role: code-reviewer
@@ -89,6 +95,8 @@ specialist_templates:
     strip_hardcoded_model: true
     role_skills:
       - artifact-durability
+      - test-driven-development
+      - debugging-and-error-recovery
 
   - name: security-auditor
     base_role: security-auditor
@@ -98,6 +106,7 @@ specialist_templates:
     strip_hardcoded_model: true
     role_skills:
       - artifact-durability
+      - security-and-hardening
 
   - name: generic-deployer
     base_role: developer
@@ -163,6 +172,9 @@ specialist_templates:
     strip_hardcoded_model: true
     role_skills:
       - artifact-durability
+      - spec-driven-development
+      - test-driven-development
+      - debugging-and-error-recovery
 
 project_skills:
   # --- Project-wide guardrail and generic software contract skills ---
@@ -215,6 +227,28 @@ project_skills:
     attach_to_project: false
   - name: release-notes-daily
     local_dir: vendor/agent-team/skills/release-notes-daily
+    version: "1.0.0"
+    scope: global
+    attach_to_project: false
+
+  # --- Vendored addyosmani/agent-skills (MIT, synced via fde-factory bump) ---
+  - name: spec-driven-development
+    local_dir: vendor/addyosmani-agent-skills/skills/spec-driven-development
+    version: "1.0.0"
+    scope: global
+    attach_to_project: false
+  - name: test-driven-development
+    local_dir: vendor/addyosmani-agent-skills/skills/test-driven-development
+    version: "1.0.0"
+    scope: global
+    attach_to_project: false
+  - name: debugging-and-error-recovery
+    local_dir: vendor/addyosmani-agent-skills/skills/debugging-and-error-recovery
+    version: "1.0.0"
+    scope: global
+    attach_to_project: false
+  - name: security-and-hardening
+    local_dir: vendor/addyosmani-agent-skills/skills/security-and-hardening
     version: "1.0.0"
     scope: global
     attach_to_project: false

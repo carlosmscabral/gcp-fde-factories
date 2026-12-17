@@ -1,6 +1,6 @@
 # Pilot 1 Factory Pack manifest for Google Cloud CX Agent Studio (GECX / CES).
 # Incorporates the full 13-role scion-frontiers/agent-team (SEP) hierarchy (Small Depth-1 and Chunky/Large Depth-3),
-# the 2 split-SA GECX Sandbox specialists, and the closed-loop Kaizen Analyst (16 templates, 11 Hub Skill Bank skills).
+# the 2 split-SA GECX Sandbox specialists, and the closed-loop Kaizen Analyst (16 templates, 15 Hub Skill Bank skills).
 schema_version: "1"
 
 pack:
@@ -37,6 +37,7 @@ specialist_templates:
       - "software-engineering-process"
       - "agent-state-continuity"
       - "artifact-durability"
+      - "spec-driven-development"
     strip_hardcoded_model: true
 
   # --- Discovery, architecture, implementation, review, and security (--role baseline) ---
@@ -47,6 +48,7 @@ specialist_templates:
     sandbox_sa_slot: "worker"
     role_skills:
       - "artifact-durability"
+      - "spec-driven-development"
     strip_hardcoded_model: true
 
   - name: "investigator"
@@ -57,6 +59,7 @@ specialist_templates:
     role_skills:
       - "artifact-durability"
       - "software-engineering-process"
+      - "debugging-and-error-recovery"
     strip_hardcoded_model: true
 
   - name: "developer"
@@ -66,6 +69,9 @@ specialist_templates:
     sandbox_sa_slot: "worker"
     role_skills:
       - "artifact-durability"
+      - "spec-driven-development"
+      - "test-driven-development"
+      - "debugging-and-error-recovery"
     strip_hardcoded_model: true
 
   - name: "code-reviewer"
@@ -85,6 +91,8 @@ specialist_templates:
     sandbox_sa_slot: "worker"
     role_skills:
       - "artifact-durability"
+      - "test-driven-development"
+      - "debugging-and-error-recovery"
     strip_hardcoded_model: true
 
   - name: "security-auditor"
@@ -94,6 +102,7 @@ specialist_templates:
     sandbox_sa_slot: "worker"
     role_skills:
       - "artifact-durability"
+      - "security-and-hardening"
     strip_hardcoded_model: true
 
   # --- GECX split-SA Sandbox verification lane (--role baseline) ---
@@ -166,6 +175,9 @@ specialist_templates:
     sandbox_sa_slot: "worker"
     role_skills:
       - "artifact-durability"
+      - "spec-driven-development"
+      - "test-driven-development"
+      - "debugging-and-error-recovery"
     strip_hardcoded_model: true
 
 project_skills:
@@ -224,6 +236,26 @@ project_skills:
     attach_to_project: false
   - name: "release-notes-daily"
     local_dir: "vendor/agent-team/skills/release-notes-daily"
+    version: "1.0.0"
+    scope: "global"
+    attach_to_project: false
+  - name: "spec-driven-development"
+    local_dir: "vendor/addyosmani-agent-skills/skills/spec-driven-development"
+    version: "1.0.0"
+    scope: "global"
+    attach_to_project: false
+  - name: "test-driven-development"
+    local_dir: "vendor/addyosmani-agent-skills/skills/test-driven-development"
+    version: "1.0.0"
+    scope: "global"
+    attach_to_project: false
+  - name: "debugging-and-error-recovery"
+    local_dir: "vendor/addyosmani-agent-skills/skills/debugging-and-error-recovery"
+    version: "1.0.0"
+    scope: "global"
+    attach_to_project: false
+  - name: "security-and-hardening"
+    local_dir: "vendor/addyosmani-agent-skills/skills/security-and-hardening"
     version: "1.0.0"
     scope: "global"
     attach_to_project: false
