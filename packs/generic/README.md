@@ -4,7 +4,7 @@ Generic software engineering Factory Pack built on `scion-frontiers/agent-team` 
 
 ## Included Components
 - **15 Offline Templates (`sw-*`):** All 13 upstream `agent-team` SEP roles plus `sw-generic-deployer` and `sw-kaizen-analyst`, within the `<= 1,800` line context budget.
-- **10 Hub Skill Bank Skills:** 4 project-attached (`gcp-fde-guardrails`, `gcp-sandbox-contract`, `gcp-kaizen-light`, `generic-software-guardrails`) and 6 role-scoped (`software-engineering-process`, `agent-state-continuity`, `artifact-durability`, `code-review`, `release-notes-daily`, `gcp-kaizen-analyst`).
+- **14 Hub Skill Bank Skills:** 4 project-attached (`gcp-fde-guardrails`, `gcp-sandbox-contract`, `gcp-kaizen-light`, `generic-software-guardrails`) and 10 role-scoped (6 SEP/Kaizen: `software-engineering-process`, `agent-state-continuity`, `artifact-durability`, `code-review`, `release-notes-daily`, `gcp-kaizen-analyst`; plus 4 vendored `addyosmani/agent-skills`: `spec-driven-development`, `test-driven-development`, `debugging-and-error-recovery`, `security-and-hardening`).
 - **Lean Runtime Base (`packs/generic/Dockerfile`):** Extends `core-gcp-fde-base` without ADK or CES dependencies. Customer repositories add language toolchains through `.factory/Dockerfile.customer` and `.factory/Dockerfile.customer-tester` (`ADR-019`).
 - **Proportional CI Gate & 3-Tier `deploy_target` Support (`generic-l1-ci.yml` / `generic-verdict-gate.yml` + `generic_sandbox_gate.py`, `ADR-005`):**
   - **`git_flow.ci_gate: auto` (Default -> `l1-only`):** Emits hardened zero-WIF `generic-l1-ci.yml` with pinned Node/Python setup and real `commands.install` (or lockfile-inferred install) + `lint`/`test`/`build`. Zero cloud WIF variables or `.factory/verdicts/` commits required.

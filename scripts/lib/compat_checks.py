@@ -212,6 +212,22 @@ def check_upstream_pin_consistency(repo_root: pathlib.Path) -> list[str]:
                 if asset.get("upstream_repo") == "GoogleCloudPlatform/cxas-scrapi" and str(asset.get("commit") or "") != cx_sha:
                     errors.append("Pin drift: packs/gecx/pack.yaml cxas-agent-foundry commit != compat.")
 
+    # Verify vendored addyosmani/agent-skills pin consistency across vendor/, skills.lock, and NOTICE.
+    addy_pin = repo_root / "vendor/addyosmani-agent-skills/UPSTREAM_PIN.yaml"
+    addy_commit = ""
+    if addy_pin.is_file():
+        addy_commit = str(load_yaml(addy_pin).get("commit") or "")
+        lock_path = repo_root / "skills.lock"
+        if lock_path.is_file():
+            lock_cfg = load_yaml(lock_path) or {}
+            addy_lock_commits = {
+                str(e.get("commit") or "")
+                for e in (lock_cfg.get("skills") or [])
+                if isinstance(e, dict) and e.get("repository") == "addyosmani/agent-skills"
+            }
+            if addy_lock_commits and addy_lock_commits != {addy_commit}:
+                errors.append("Pin drift: vendor/addyosmani-agent-skills/UPSTREAM_PIN.yaml commit != skills.lock.")
+
     # Verify NOTICE mentions the active pinned commits and Scion version.
     notice_path = repo_root / "NOTICE"
     if notice_path.is_file():
@@ -220,4 +236,6 @@ def check_upstream_pin_consistency(repo_root: pathlib.Path) -> list[str]:
             errors.append(f"Pin drift: NOTICE missing pinned Scion version '{scion_tag}'.")
         if team_commit and team_commit not in notice_txt:
             errors.append("Pin drift: NOTICE missing pinned agent-team commit.")
+        if addy_commit and addy_commit not in notice_txt:
+            errors.append("Pin drift: NOTICE missing pinned addyosmani/agent-skills commit.")
     return errors

@@ -4,4 +4,4 @@
 2. Keep pre-existing repository structure, build systems, and AI instruction files intact without forcing greenfield rewrites on brownfield codebases.
 3. When a change affects interfaces, data contracts, or cloud boundaries, draft a concise ADR alongside existing repo docs and verify links with `factory_onboard.py validate --repo .`.
 4. Explicitly list what Sandbox checks can prove versus `not_verifiable_in_sandbox` boundaries in every design brief.
-5. Keep module boundaries small and acyclic (`<= 300` lines per module and thin entrypoints `<= 200` lines).
+5. Design cohesive, acyclic module boundaries with clear composition entrypoints without imposing artificial per-file line limits.

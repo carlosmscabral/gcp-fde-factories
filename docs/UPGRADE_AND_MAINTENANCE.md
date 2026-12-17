@@ -23,7 +23,7 @@ This guide defines how maintainers upgrade pinned upstream dependencies, retire 
 
 ## 2. Two-Stage Safe Upgrade and Promotion Gate
 
-Every upstream bump (`scion`, `agent-team`, `agents-cli`, `cxas-scrapi`, or external skills) must pass two sequential promotion stages before merging into `main`.
+Every upstream bump (`scion`, `agent-team`, `agents-cli`, `addyosmani`, `cxas-scrapi`, or external skills) must pass two sequential promotion stages before merging into `main`. For vendored workflow skills (`vendor/addyosmani-agent-skills/`), `fde-factory bump --apply --component addyosmani` re-vendors `SKILL.md` and `references/` files verbatim alongside `UPSTREAM_PIN.yaml`, `skills.lock`, and `NOTICE` with zero local forks.
 
 ### Stage 1 — Automated Pull Request CI (`$0`, `L0` + `L1`)
 

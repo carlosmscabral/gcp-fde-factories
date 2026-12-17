@@ -240,6 +240,16 @@ def fetch_live_snapshot(repo_root: pathlib.Path, components: list[str], *, inclu
         paths_by_repo.setdefault(str(entry["repository"]), []).append(str(entry["path"]).lstrip("/"))
     tpl_root = repo_root / "vendor" / "agent-team"
     team_tpl_paths = [p.relative_to(tpl_root).as_posix() for p in sorted((tpl_root / "templates").rglob("*.md"))] if (tpl_root / "templates").is_dir() else []
+    addy_root = repo_root / "vendor" / "addyosmani-agent-skills"
+    addy_ref_paths = (
+        [
+            p.relative_to(addy_root).as_posix()
+            for p in sorted((addy_root / "skills").rglob("*.md"))
+            if "references" in p.relative_to(addy_root).parts
+        ]
+        if (addy_root / "skills").is_dir()
+        else []
+    )
 
     snapshot: dict[str, Any] = {}
     fetch_errors: dict[str, str] = {}
@@ -253,7 +263,10 @@ def fetch_live_snapshot(repo_root: pathlib.Path, components: list[str], *, inclu
                 snapshot[comp] = info
             elif comp in COMPONENT_REPOS:
                 info = fetch_default_branch_head(COMPONENT_REPOS[comp])
-                info["skill_files"] = fetch_pinned_files(info["repository"], info["commit"], paths_by_repo.get(info["repository"], []))
+                comp_paths = list(paths_by_repo.get(info["repository"], []))
+                if comp == "addyosmani" and addy_ref_paths:
+                    comp_paths = sorted(set(comp_paths) | set(addy_ref_paths))
+                info["skill_files"] = fetch_pinned_files(info["repository"], info["commit"], comp_paths)
                 if comp == "agent-team" and team_tpl_paths:
                     info["template_files"] = fetch_pinned_files(info["repository"], info["commit"], team_tpl_paths)
                 if comp == "cxas-scrapi":
@@ -270,6 +283,7 @@ SCION_URL_TAG_RE = re.compile(r"/releases/download/([^/]+)/")
 VENDOR_ROOTS: dict[str, pathlib.Path] = {
     "scion-frontiers/agent-team": pathlib.Path("vendor/agent-team"),
     "google/agents-cli": pathlib.Path("vendor/agents-cli"),
+    "addyosmani/agent-skills": pathlib.Path("vendor/addyosmani-agent-skills"),
 }
 WORKAROUND_PACKAGE_MAP: dict[str, tuple[str, ...]] = {
     "scion": ("scion",),
@@ -317,6 +331,8 @@ def read_current_pins(repo_root: pathlib.Path) -> dict[str, dict[str, Any]]:
     lock_cfg = load_yaml(repo_root / "skills.lock")
     team_pin = load_yaml(repo_root / "vendor" / "agent-team" / "UPSTREAM_PIN.yaml")
     cli_pin = load_yaml(repo_root / "vendor" / "agents-cli" / "UPSTREAM_PIN.yaml")
+    addy_pin_path = repo_root / "vendor" / "addyosmani-agent-skills" / "UPSTREAM_PIN.yaml"
+    addy_pin = load_yaml(addy_pin_path) if addy_pin_path.is_file() else {}
     scion_cfg = compat.get("scion") or {}
     m_tag = SCION_URL_TAG_RE.search(str(scion_cfg.get("binary_url") or ""))
     scion_tag = m_tag.group(1) if m_tag else str((scion_cfg.get("tested") or ["unknown"])[0])
@@ -331,7 +347,7 @@ def read_current_pins(repo_root: pathlib.Path) -> dict[str, dict[str, Any]]:
         },
         "agent-team": {"repository": "scion-frontiers/agent-team", "commit": str(team_pin.get("commit") or (compat.get("agent_team") or {}).get("commit") or "")},
         "agents-cli": {"repository": "google/agents-cli", "tag": str(cli_pin.get("tag") or ""), "commit": str(cli_pin.get("commit") or repo_commits.get("google/agents-cli", ""))},
-        "addyosmani": {"repository": "addyosmani/agent-skills", "commit": repo_commits.get("addyosmani/agent-skills", "")},
+        "addyosmani": {"repository": "addyosmani/agent-skills", "commit": str(addy_pin.get("commit") or repo_commits.get("addyosmani/agent-skills", ""))},
         "playwright-cli": {"repository": "microsoft/playwright-cli", "commit": repo_commits.get("microsoft/playwright-cli", "")},
         "cxas-scrapi": {"repository": "GoogleCloudPlatform/cxas-scrapi", "commit": cxas_commit},
     }
@@ -585,6 +601,32 @@ def _stage_writes(repo_root: pathlib.Path, snapshot: dict[str, Any], changed: se
         if adk_df.is_file():
             df_out = _sub_required(r"(^ARG\s+AGENTS_CLI_VERSION=)([^\s]+)", lambda m: f"{m.group(1)}{cli_ver}", adk_df.read_text(encoding="utf-8"), "adk Dockerfile AGENTS_CLI_VERSION")
             writes.append((adk_df, df_out.encode("utf-8"), "packs/adk/Dockerfile"))
+
+    if "addyosmani" in changed:
+        addy_snap = snapshot["addyosmani"]
+        addy_commit = str(addy_snap["commit"]).lower()
+        addy_root = repo_root / "vendor/addyosmani-agent-skills"
+        addy_pin_path = addy_root / "UPSTREAM_PIN.yaml"
+        if addy_pin_path.is_file():
+            # Refuse label-only addyosmani bumps without re-vendored SKILL.md payloads.
+            expected_skills = [
+                p.relative_to(addy_root).as_posix()
+                for p in sorted((addy_root / "skills").glob("*/SKILL.md"))
+            ] if (addy_root / "skills").is_dir() else []
+            fetched_skills = {k.lstrip("/"): v for k, v in (addy_snap.get("skill_files") or {}).items()}
+            missing_skills = [rel for rel in expected_skills if rel not in fetched_skills]
+            if missing_skills:
+                raise ValueError(
+                    f"Refusing label-only addyosmani bump without re-vendored skill_files "
+                    f"({len(missing_skills)} missing, first: {missing_skills[0]})."
+                )
+            addy_pin_out = _sub_required(
+                r'(^commit:\s*"?)([0-9a-f]{40})("?)',
+                lambda m: f"{m.group(1)}{addy_commit}{m.group(3)}",
+                addy_pin_path.read_text(encoding="utf-8"),
+                "addyosmani UPSTREAM_PIN.yaml",
+            )
+            writes.append((addy_pin_path, addy_pin_out.encode("utf-8"), "vendor/addyosmani-agent-skills/UPSTREAM_PIN.yaml"))
 
     if "cxas-scrapi" in changed:
         cx = snapshot["cxas-scrapi"]

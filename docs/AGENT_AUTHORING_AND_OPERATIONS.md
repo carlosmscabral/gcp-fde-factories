@@ -343,7 +343,7 @@ Agora que você domina o Scion e o fluxo com AI Coding Agent, aqui está o mapa 
 ### 7.1 Visão de Alto Nível: 4 Camadas, 3 Packs e Topologias GCP
 
 **Arquitetura em 4 Camadas (sem forkar upstream):**
-- **L0 — Upstream Vendored (`vendor/`):** templates SEP (`scion-frontiers/agent-team@fa07e578`) e scaffold ADK (`agents-cli v1.18.0`) pinados por commit SHA em `compat.yaml`.
+- **L0 — Upstream Vendored (`vendor/`):** templates SEP (`scion-frontiers/agent-team@fa07e578`), skills de execução SDD/TDD/Debugging/Security (`addyosmani/agent-skills`, MIT, sincronizadas por `fde-factory bump`) e scaffold ADK (`agents-cli v1.18.0`) pinados por commit SHA em `compat.yaml` e `skills.lock`.
 - **L1 — Core Compartilhado (`core-gcp-fde/`):** skills de governança (`gcp-fde-guardrails`, `gcp-sandbox-contract`, `factory-onboard`), CLI `factory_onboard.py` e motor Kaizen.
 - **L2 — Packs de Domínio (`packs/*`):** 3 packs prontos que compilam via `./build.sh --release-kit` em **Release Kits 100% offline** (zero download em tempo de execução no cliente):
 
@@ -351,7 +351,7 @@ Agora que você domina o Scion e o fluxo com AI Coding Agent, aqui está o mapa 
 | :--- | :--- | :--- | :--- |
 | **Alvo Principal** | Qualquer software (Python, Go, TS, Java, Rust, monorepo) | Agentes ADK `2.16` (`agents-cli` `app/`) + Agent Engine / Cloud Run / GE App | CX Agent Studio (CES texto + áudio `BidiRunSession`) |
 | **Templates (`lean` / `full`)** | 5 (`lean`) até **15** (`sw-*`) | 5 (`lean`) até **16** (`adk-*`) | 5 (`lean`) até **16** (`gecx-*`) |
-| **Hub Skill Bank** | **10** skills (4 projeto + 6 por papel) | **18** skills (5 projeto + 13 por papel) | **11** skills (5 projeto + 6 por papel) |
+| **Hub Skill Bank** | **14** skills (4 projeto + 10 por papel) | **22** skills (5 projeto + 17 por papel) | **15** skills (5 projeto + 10 por papel) |
 | **Verdict Gate & Janitor** | `generic_sandbox_gate.py --base-ref` + Cloud Run Janitor | `adk_sandbox_gate.py` + `ge_export.py` + Janitor | `gecx-eval-runner.sh` + CES `evaluationRuns` + Janitor |
 
 - **L3 — Overlay do Repo Cliente (`.factory/`):** tudo que é específico do repositório (`factory.yaml`, `AGENTS.md`, `skills/<slug>-repo-conventions/`, e `Dockerfile.customer` se necessário).

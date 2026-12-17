@@ -117,7 +117,7 @@ def test_release_kit_is_offline_prefix_isolated_and_composes_core_deltas(tmp_pat
     assert "proposal_verifications" in kz_agents
 
     manifest_disk = json.loads((out_dir / "manifest.json").read_text(encoding="utf-8"))
-    assert len(manifest_disk["skills"]) == 11
+    assert len(manifest_disk["skills"]) == 15
     for sk in manifest_disk["skills"]:
         assert len(sk["tree_sha256"]) == 64
 
@@ -128,8 +128,8 @@ def test_release_kit_is_offline_prefix_isolated_and_composes_core_deltas(tmp_pat
     assert (tpl_kit / "packs" / "_template-pack" / "Dockerfile").is_file()
 
 
-def test_adk_release_kit_ships_18_skills_and_adk_runtime_compat(tmp_path: pathlib.Path) -> None:
-    """Verifies packs/adk Release Kit builds 16 adk-* templates, 18 skills (incl. 7 agents-cli), and adk-runtime."""
+def test_adk_release_kit_ships_22_skills_and_adk_runtime_compat(tmp_path: pathlib.Path) -> None:
+    """Verifies packs/adk Release Kit builds 16 adk-* templates, 22 skills (incl. 7 agents-cli + 4 addyosmani), and adk-runtime."""
     out_dir = tmp_path / "adk-kit"
     manifest = build_release_kit(REPO_ROOT, REPO_ROOT / "packs/adk", out_dir)
 
@@ -143,7 +143,7 @@ def test_adk_release_kit_ships_18_skills_and_adk_runtime_compat(tmp_path: pathli
     tpl_names = _assert_templates_follow_scion_v04_rules(out_dir, "adk", expected_count=16)
     assert {"adk-coordinator", "adk-deployer", "adk-eval-tester", "adk-kaizen-analyst"}.issubset(tpl_names)
 
-    assert len(manifest["skills"]) == 18
+    assert len(manifest["skills"]) == 22
     skill_names = {s["name"] for s in manifest["skills"]}
     assert {
         "google-agents-cli-workflow",
@@ -153,6 +153,10 @@ def test_adk_release_kit_ships_18_skills_and_adk_runtime_compat(tmp_path: pathli
         "google-agents-cli-deploy",
         "google-agents-cli-publish",
         "google-agents-cli-observability",
+        "spec-driven-development",
+        "test-driven-development",
+        "debugging-and-error-recovery",
+        "security-and-hardening",
     }.issubset(skill_names)
 
 

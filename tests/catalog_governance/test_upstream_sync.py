@@ -35,7 +35,7 @@ def _copy_sync_fixture(tmp_path: pathlib.Path) -> pathlib.Path:
     root.mkdir()
     for rel in ("compat.yaml", "skills.lock", "WORKAROUNDS.yaml", "NOTICE"):
         shutil.copy2(REPO_ROOT / rel, root / rel)
-    for rel_dir in ("vendor/agent-team", "vendor/agents-cli", "canaries/scion"):
+    for rel_dir in ("vendor/agent-team", "vendor/agents-cli", "vendor/addyosmani-agent-skills", "canaries/scion"):
         shutil.copytree(REPO_ROOT / rel_dir, root / rel_dir)
     for pat in ("packs/*/pack.yaml", "packs/*/Dockerfile"):
         for p in sorted(REPO_ROOT.glob(pat)):
@@ -253,4 +253,40 @@ def test_compat_and_docs_pin_upstream_harness_base_images_by_digest() -> None:
 
     stage_sh = (REPO_ROOT / "deploy/03-hub-bootstrap/stage-release-kit.sh").read_text(encoding="utf-8")
     assert "harness_base_images" in stage_sh, "stage-release-kit.sh must read pinned harness_base_images from compat.yaml"
+
+
+@pytest.mark.regression("UPSTREAM-ADDYOSMANI")
+def test_transactional_addyosmani_bump_revendors_skills_refs_and_rejects_label_only(tmp_path: pathlib.Path) -> None:
+    """Verifies addyosmani bump updates vendored SKILL.md, references, UPSTREAM_PIN, skills.lock, and NOTICE atomically."""
+    repo = _copy_sync_fixture(tmp_path)
+    new_sha = "4d" * 20
+    skill_files = _collect_repo_skill_files(repo, "addyosmani/agent-skills", suffix="\n# bumped-addy\n")
+    ref_rel = "skills/debugging-and-error-recovery/references/shared/agent-first-clis.md"
+    skill_files[ref_rel] = "# Updated Agent-First CLIs Reference\n"
+
+    # Negative check: label-only bump omitting a vendored SKILL.md must fail closed.
+    incomplete = dict(skill_files)
+    incomplete.pop("skills/spec-driven-development/SKILL.md")
+    with pytest.raises(ValueError, match="Refusing label-only addyosmani bump"):
+        apply_upstream_bump(
+            repo,
+            {"addyosmani": {"repository": "addyosmani/agent-skills", "commit": new_sha, "license": "MIT", "skill_files": incomplete}},
+            today_brt="2026-12-17",
+        )
+
+    res = apply_upstream_bump(
+        repo,
+        {"addyosmani": {"repository": "addyosmani/agent-skills", "commit": new_sha, "license": "MIT", "skill_files": skill_files}},
+        today_brt="2026-12-17",
+    )
+    assert res["applied"] is True
+    assert res["validation_errors"] == []
+    assert check_upstream_pin_consistency(repo) == []
+
+    addy_root = repo / "vendor/addyosmani-agent-skills"
+    assert yaml.safe_load((addy_root / "UPSTREAM_PIN.yaml").read_text(encoding="utf-8"))["commit"] == new_sha
+    assert "# bumped-addy" in (addy_root / "skills/spec-driven-development/SKILL.md").read_text(encoding="utf-8")
+    assert "Updated Agent-First CLIs Reference" in (addy_root / ref_rel).read_text(encoding="utf-8")
+    assert new_sha in (repo / "NOTICE").read_text(encoding="utf-8")
+
 

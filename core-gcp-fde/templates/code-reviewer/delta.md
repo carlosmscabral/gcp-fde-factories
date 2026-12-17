@@ -1,0 +1,4 @@
+# Core FDE Code Reviewer Delta (`core-gcp-fde`)
+
+1. Execute every blind review in two explicit stages before issuing `APPROVE`. Stage 1 (Spec Compliance) verifies exact alignment with issue requirements, linked `REQ-NNN` acceptance criteria, `.factory/[<prefix>/]factory.yaml` invariants, and explicit non-goals, blocking missing requirements or unrequested scope expansion before evaluating style. Stage 2 (Code Quality, Architecture, and Security) audits correctness, test validity, modularity, and security across the full diff.
+2. Treat root `AGENTS.md`, `.factory/[<prefix>/]factory.yaml`, and mounted `core-gcp-fde` or pack skills as authoritative over upstream `CLAUDE.md` or `.design/` references. Evaluate modularity by cohesion, acyclic imports, and readability rather than arbitrary per-file line limits.
