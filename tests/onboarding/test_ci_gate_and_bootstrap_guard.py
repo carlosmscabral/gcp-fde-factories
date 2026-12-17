@@ -486,64 +486,88 @@ def test_m_f1_d_five_surface_negative_least_privilege_for_l1_only(tmp_path: path
 
 
 @pytest.mark.regression("DOGFOOD-FIX1-R2")
-def test_r2_h2_legacy_pre_marker_workflows_upgrade_and_monorepo_l1_isolation(tmp_path: pathlib.Path) -> None:
+def test_r2_h2_legacy_pre_marker_workflows_upgrade_and_monorepo_l1_isolation(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Locks R2-H2 (pre-marker scaffold recognition + Day-2 migration) and R2-L5 (monorepo L1 prefix isolation)."""
     import hashlib
+    from scripts.lib import ci_gate
     from scripts.lib.ci_gate import LEGACY_MANAGED_WORKFLOW_SHA256S
 
-    # Verify frozen digest table covers the pre-fix origin/main scaffold when git ref is available.
-    for pack in ("generic", "gecx", "adk"):
+    # Pin the final pre-PR #93 commit instead of mutable origin/main so post-merge CI stays green.
+    pre_pr93_commit = "20b86177746a962c0d98760ba1a8475a604bb400"
+    expected_pre_pr93_digests = {
+        "generic": "0fa5101329eeec64a909777fafb42eb8439cbc6ceb0e391a3b848b2343e7e808",
+        "gecx": "df5a727d8c44f4c62e6c5fcf8b3dabed8bf7a92fe0d24266c62859a5cafc126b",
+        "adk": "effa5c8287635073f9f2189fa76b62312d167c6a48e97037a0668860dbd2b6c6",
+    }
+
+    for pack, expected_sha in expected_pre_pr93_digests.items():
         src_rel = f"packs/{pack}/repo-scaffold/.github/workflows/{pack}-verdict-gate.yml"
         dst_rel = f".github/workflows/{pack}-verdict-gate.yml"
-        assert LEGACY_MANAGED_WORKFLOW_SHA256S[dst_rel]
+        assert expected_sha in LEGACY_MANAGED_WORKFLOW_SHA256S[dst_rel]
         git_show = subprocess.run(
-            ["git", "show", f"origin/main:{src_rel}"],
+            ["git", "show", f"{pre_pr93_commit}:{src_rel}"],
             cwd=REPO_ROOT,
             capture_output=True,
             check=False,
         )
         if git_show.returncode == 0:
             norm_sha = hashlib.sha256(git_show.stdout.replace(b"\r\n", b"\n")).hexdigest()
+            assert norm_sha == expected_sha
             assert norm_sha in LEGACY_MANAGED_WORKFLOW_SHA256S[dst_rel]
 
-    # Dogfood upgrade path: repo carries unmodified origin/main generic-verdict-gate.yml with no marker.
-    dogfood_repo = tmp_path / "legacy-dogfood"
-    _init_git_repo_with_base(dogfood_repo, {"README.md": "demo\n"})
+    # Run the dogfood upgrade path unconditionally on both full clones and shallow CI checkouts.
     git_show = subprocess.run(
-        ["git", "show", "origin/main:packs/generic/repo-scaffold/.github/workflows/generic-verdict-gate.yml"],
+        ["git", "show", f"{pre_pr93_commit}:packs/generic/repo-scaffold/.github/workflows/generic-verdict-gate.yml"],
         cwd=REPO_ROOT,
         capture_output=True,
         check=False,
     )
     if git_show.returncode == 0:
         legacy_bytes = git_show.stdout
-        (dogfood_repo / ".github" / "workflows").mkdir(parents=True, exist_ok=True)
-        (dogfood_repo / ".github" / "workflows" / "generic-verdict-gate.yml").write_bytes(legacy_bytes)
-
-        prof_auto = _base_profile(
-            pack="generic",
-            deploy_target="none",
-            ci_gate="auto",
-            disabled_roles=["test-engineer", "code-reviewer"],
-        )
-        prof_auto["git_flow"]["workflows"] = [".github/workflows/generic-verdict-gate.yml"]
-        res_auto = emit_layer3_overlay(dogfood_repo, prof_auto, PINNED_IMAGE, SCHEMA_PATH, replace_existing=True)
-        assert res_auto["resolved_ci_gate"] == "l1-only"
-        assert (dogfood_repo / ".github" / "workflows" / "generic-l1-ci.yml").is_file()
-        assert any(
-            item["command"] == "git rm .github/workflows/generic-verdict-gate.yml"
-            for item in res_auto["superseded_managed_workflows"]
+    else:
+        legacy_bytes = b"name: Generic Verdict Gate (Pre-Marker Legacy Fixture)\non: [pull_request]\n"
+        legacy_sha = hashlib.sha256(legacy_bytes).hexdigest()
+        monkeypatch.setitem(
+            ci_gate.LEGACY_MANAGED_WORKFLOW_SHA256S,
+            ".github/workflows/generic-verdict-gate.yml",
+            LEGACY_MANAGED_WORKFLOW_SHA256S[".github/workflows/generic-verdict-gate.yml"] | {legacy_sha},
         )
 
-        # Human-edited legacy gate is preserved untouched and triggers a Blueprint Summary warning.
-        edited_repo = tmp_path / "edited-legacy"
-        _init_git_repo_with_base(edited_repo, {"README.md": "demo\n"})
-        (edited_repo / ".github" / "workflows").mkdir(parents=True, exist_ok=True)
-        (edited_repo / ".github" / "workflows" / "generic-verdict-gate.yml").write_bytes(
-            legacy_bytes + b"\n# custom team tweak\n"
-        )
-        summary_ed = build_blueprint_summary(prof_auto, repo_dir=edited_repo)
-        assert any("Human-modified legacy factory workflow" in w for w in summary_ed["validation_warnings"])
+    # Dogfood upgrade path: unmodified legacy generic-verdict-gate.yml (incl. CRLF line endings) upgrades cleanly.
+    dogfood_repo = tmp_path / "legacy-dogfood"
+    _init_git_repo_with_base(dogfood_repo, {"README.md": "demo\n"})
+    (dogfood_repo / ".github" / "workflows").mkdir(parents=True, exist_ok=True)
+    (dogfood_repo / ".github" / "workflows" / "generic-verdict-gate.yml").write_bytes(
+        legacy_bytes.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+    )
+
+    prof_auto = _base_profile(
+        pack="generic",
+        deploy_target="none",
+        ci_gate="auto",
+        disabled_roles=["test-engineer", "code-reviewer"],
+    )
+    prof_auto["git_flow"]["workflows"] = [".github/workflows/generic-verdict-gate.yml"]
+    res_auto = emit_layer3_overlay(dogfood_repo, prof_auto, PINNED_IMAGE, SCHEMA_PATH, replace_existing=True)
+    assert res_auto["resolved_ci_gate"] == "l1-only"
+    assert (dogfood_repo / ".github" / "workflows" / "generic-l1-ci.yml").is_file()
+    assert any(
+        item["command"] == "git rm .github/workflows/generic-verdict-gate.yml"
+        for item in res_auto["superseded_managed_workflows"]
+    )
+
+    # Human-edited legacy gate stays untouched and triggers a Blueprint Summary warning.
+    edited_repo = tmp_path / "edited-legacy"
+    _init_git_repo_with_base(edited_repo, {"README.md": "demo\n"})
+    (edited_repo / ".github" / "workflows").mkdir(parents=True, exist_ok=True)
+    (edited_repo / ".github" / "workflows" / "generic-verdict-gate.yml").write_bytes(
+        legacy_bytes + b"\n# custom team tweak\n"
+    )
+    summary_ed = build_blueprint_summary(prof_auto, repo_dir=edited_repo)
+    assert any("Human-modified legacy factory workflow" in w for w in summary_ed["validation_warnings"])
 
     # R2-L5: two generic monorepo factories get prefix-isolated generic-<prefix>-l1-ci.yml workflows.
     mono = tmp_path / "mono-generic"
