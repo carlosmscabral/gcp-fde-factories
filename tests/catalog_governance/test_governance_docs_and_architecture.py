@@ -230,6 +230,18 @@ def test_governance_docs_have_zero_prose_semicolons() -> None:
     assert violations == [], f"ASD-STE100 Rule 8.1 prose semicolons found: {violations}"
 
 
+ROOT_AGENTS_MD_MAX_BYTES = 12 * 1024
+
+
+def test_root_agents_md_stays_within_size_budget() -> None:
+    """Caps root AGENTS.md at 12 KiB so every agent turn stays compact and durable rules move to gates or CONTRIBUTING.md."""
+    size = (REPO_ROOT / "AGENTS.md").stat().st_size
+    assert size <= ROOT_AGENTS_MD_MAX_BYTES, (
+        f"Root AGENTS.md is {size} bytes, exceeding the {ROOT_AGENTS_MD_MAX_BYTES}-byte (12 KiB) budget. "
+        "Promote recurring rules to mechanical gates or move subdomain checklists into CONTRIBUTING.md."
+    )
+
+
 @pytest.mark.regression("ISSUE-COMMENTARY")
 def test_rule8_issue_commentary_contract_and_pack_budgets(tmp_path) -> None:
     """Locks Rule 8 idempotency/Depth-3 ownership, coordinator delta parity, Release Kit skill attachment, and budgets (M1, M3)."""

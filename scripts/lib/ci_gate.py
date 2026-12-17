@@ -14,7 +14,7 @@ from typing import Any
 import yaml
 
 from scripts.lib.io_utils import assert_no_symlink_escape
-from scripts.lib.onboard_roles import PACK_PREFIXES, normalize_overlay_role
+from scripts.lib.onboard_roles import PACK_PREFIXES
 
 VALID_CI_GATES: tuple[str, ...] = ("auto", "l1-only", "verdict-gate", "none")
 # Retained as an empty set for import compatibility; all packs now allow light-first l1-only, opt-in verdict-gate, or none (ADR-005).
@@ -183,24 +183,6 @@ def workflow_rel_path_for_gate(
     if gate_kind == "verdict-gate":
         return f".github/workflows/{clean_pack}-verdict-gate.yml"
     return ""
-
-
-def _disabled_role_set(cfg: dict[str, Any], pack: str) -> set[str]:
-    """Collects normalized disabled role names from roster.disabled_roles."""
-    roster = cfg.get("roster") if isinstance(cfg.get("roster"), dict) else {}
-    out: set[str] = set()
-    for entry in roster.get("disabled_roles") or []:
-        raw = str(entry["role"] if isinstance(entry, dict) else entry).strip()
-        if raw:
-            out.add(normalize_overlay_role(raw, pack))
-    return out
-
-
-def _adk_allows_l1_only(profile: dict[str, Any]) -> bool:
-    """Returns True when an ADK factory runs without a Sandbox project (mode=ci-only or deploy_target=none)."""
-    mode = str(profile.get("mode") or "sandbox-direct").strip().lower()
-    deploy_target = str(profile.get("deploy_target") or "").strip().lower()
-    return mode == "ci-only" or deploy_target == "none"
 
 
 def validate_ci_gate_and_commands(profile: dict[str, Any]) -> list[str]:

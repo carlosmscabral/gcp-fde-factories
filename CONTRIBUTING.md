@@ -35,9 +35,10 @@ done
 .venv/bin/python -m scripts.lib.cli bump --check --component scion
 .venv/bin/python scripts/render-hillclimbing-report.py --check
 terraform fmt -check -recursive deploy/
-for d in deploy/01-landing-zone deploy/02-factory-runtime/lite-vm; do
-  terraform -chdir="$d" init -backend=false -input=false && terraform -chdir="$d" validate
+for d in deploy/01-landing-zone deploy/02-factory-runtime/lite-vm deploy/modules/delta-watcher; do
+  terraform -chdir="$d" init -backend=false -input=false && terraform -chdir="$d" validate && terraform -chdir="$d" test
 done
+ruff check scripts core-gcp-fde/scripts canaries deploy/03-hub-bootstrap packs tests
 .venv/bin/python scripts/sanitize-public-check.py
 ```
 
@@ -49,3 +50,17 @@ npm test
 npm run check
 npm run build
 ```
+
+## Stateful and Upstream Integration Checks
+
+Apply this checklist whenever adding or modifying a Hub collector, durable cursor, queue, two-phase acknowledgement, or shared scratchpad writer (referenced by [AGENTS.md](AGENTS.md)):
+
+1. **Upstream runtime semantics (inspect source beyond `--help` and JSON keys):**
+   - Sort order (`ASC` vs `DESC`) and whether `limit` runs before client filtering.
+   - Default or fallback principals (`user:unknown`, empty IDs, brokers, federated visitors, and issuer-verified fields such as `AnsweredByEmail`).
+   - Which actor writes each provenance or text field (human vs agent).
+   - Caller scope (project-wide vs calling agent only) and whether filtered-out rows count toward `--limit`.
+2. **Design pre-flight:** Draft a short state-transition and trust-boundary table covering fresh start, repeated failures without ack, default-deployment eviction, and untrusted paths. Run one cross-vendor adversarial review on the proposal or ADR before coding.
+3. **Untrusted scratchpad write contract (`ADR-007`):** Write Coordinator-private history and state before writing shared handoff files under `/scion-volumes/scratchpad/`. Replace symlinks at the target path atomically with explicit `mode=0o644` (refusing symlinked parent directories). Fall back to a per-run filename when a directory or unwritable entry blocks the target path.
+4. **Multi-cycle loop tests (`collect -> write -> [skip ack | ack] -> collect`):** Cover (a) fresh install and Day-2 upgrade across 2 to 3 consecutive failed runs without ack, (b) the default deployment write path so queued items resolve or evict without optional overrides, (c) stale-tail and active-tail truncation above `--limit`, (d) persistent single-stream failure, recovery, and timeouts (`rc=124` vs `127`), (e) realistic upstream `DESC` ordering with server-side `limit`, and (f) empty or missing registry merge without wiping persisted state.
+5. **Brownfield and customer-supplied parity examples:** When adding or changing `create_custom_vpc`, `existing_subnet_self_link`, `existing_inference_predict_role_id`, `existing_hub`, `enable_sandbox_project`, or CMEK, verify all 5 surfaces listed in `AGENTS.md` plus `prereqs` customer-supplied contract checklists.

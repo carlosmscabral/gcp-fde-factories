@@ -13,7 +13,6 @@ from typing import Any
 
 import yaml
 
-from scripts.lib.ci_gate import resolve_effective_ci_gate
 from scripts.lib.io_utils import assert_no_symlink_escape
 from scripts.lib.model_routing import build_default_harnesses_and_routing, upgrade_legacy_reviewer_specs
 from scripts.lib.onboard_roles import PACK_PREFIXES
@@ -256,18 +255,6 @@ def _merge_token_budgets_preserving_day2(
         else:
             merged[k] = profile_tb.get(k, preset_defaults[k])
     return merged
-
-
-def should_emit_verdict_gate_workflow(repo: pathlib.Path | None, cfg: dict[str, Any]) -> bool:
-    """Returns True when emit should add the pack verdict-gate GitHub Actions workflow (P1-6, H2).
-
-    Delegates to the single-source ci_gate resolver so greenfield, brownfield, and managed
-    Day-2 re-emit rules stay identical across emit, summary, prereqs, and doctor.
-    """
-    if repo is None or not repo.is_dir():
-        return False
-    plan = resolve_effective_ci_gate(repo, cfg)
-    return bool(plan["emit_workflow"] and plan["resolved_gate"] == "verdict-gate")
 
 
 def merge_factory_v2_config(
