@@ -32,7 +32,6 @@ from scripts.lib.onboard_roles import PACK_PREFIXES, normalize_overlay_role
 from scripts.lib.onboard_tier_a import read_git_origin_url, scan_tier_a_signals
 from scripts.lib.onboard_validator import check_monorepo_sibling_collisions
 from scripts.lib.prereqs_renderer import build_summary_gcp_prerequisites
-from scripts.lib.prereqs_tfvars import parse_github_slug
 
 _BACKTICK_RUN_RE = re.compile(r"`+")
 
@@ -521,7 +520,6 @@ def build_blueprint_summary(
     # Delegate default resolution to the shared SSOT helper so summary, brief, and Stage 03 never diverge (L1).
     post_issue_updates = effective_post_issue_updates(effective)
     intake_cfg = {
-        "enabled": False,
         **raw_intake_cfg,
         "enabled": _safe_bool(raw_intake_cfg.get("enabled"), default=False),
         "post_issue_updates": post_issue_updates,

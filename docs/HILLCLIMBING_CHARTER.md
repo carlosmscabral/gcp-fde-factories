@@ -56,7 +56,7 @@ For Vertex AI Agent Engine, `packs/adk/scripts/adk_sandbox_gate.py` enforces `l2
 1. Every qualification entry in `docs/hillclimbing-runs.jsonl` must validate against `schemas/qualification-run.schema.json` (`schema_version: "2"`), enforced automatically by `load_ledger()` in `scripts/lib/hillclimbing_matrix.py` (using `executed_suites_count` and `not_run_suites_count`). Legacy v1 `HC-01`–`HC-16` history stays archived in GitHub Releases (`v0.8.0`).
 2. Never mark unexecuted suites as implicit passes. Record skipped suites as `NOT_RUN` (and failures as `FAIL` or `PARTIAL`) with an explicit non-empty `reason` string.
 3. Every defect discovered during an `L2` or `L3` live campaign must add an `L0` or `L1` regression test inside the matching domain package (`tests/<domain>/test_*.py`) tagged with `@pytest.mark.regression("<ID>")` before advancing.
-4. Every `L2` and `L3` campaign must pass `scripts/audit-silent-403.py` (`INV-18`) and delete all ephemeral cloud projects and test repositories to `$0` residual cost (`INV-07`, `INV-16`).
+4. Every `L2` and `L3` campaign must pass `scripts/audit-silent-403.py` (`INV-18`), delete all ephemeral cloud projects to `$0` residual cost, and delete or archive ephemeral test repositories (`INV-07`, `INV-16`).
 
 ---
 

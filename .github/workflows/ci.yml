@@ -55,15 +55,13 @@ jobs:
         run: |
           find . -name '*.sh' -not -path './.git/*' -not -path './.venv/*' -not -path './docs-site/node_modules/*' -print0 \
             | xargs -0 -n1 bash -n
-          if command -v shellcheck >/dev/null 2>&1; then
-            find . -name '*.sh' -not -path './.git/*' -not -path './.venv/*' -not -path './docs-site/node_modules/*' -print0 \
-              | xargs -0 shellcheck -S error
-          fi
+          # Fail closed if the CI runner drops shellcheck instead of skipping shell linting silently.
+          command -v shellcheck >/dev/null 2>&1 || { echo "shellcheck is required in CI." >&2; exit 2; }
+          find . -name '*.sh' -not -path './.git/*' -not -path './.venv/*' -not -path './docs-site/node_modules/*' -print0 \
+            | xargs -0 shellcheck -S error
           find core-gcp-fde scripts packs deploy/03-hub-bootstrap canaries tests -name '*.py' -print0 \
             | xargs -0 python3 -m py_compile
-          if command -v ruff >/dev/null 2>&1; then
-            ruff check scripts core-gcp-fde/scripts canaries deploy/03-hub-bootstrap
-          fi
+          ruff check scripts core-gcp-fde/scripts canaries deploy/03-hub-bootstrap packs tests
 
       - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
         with:

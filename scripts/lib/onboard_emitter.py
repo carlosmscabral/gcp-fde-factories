@@ -224,7 +224,6 @@ def emit_layer3_overlay(
             + ". Review them and pass --acknowledge-workspace-hazards or list exact path@sha256 digests in profile.acknowledged_workspace_hazards."
         )
 
-    slug = profile["slug"]
     factory_dir_rel = resolve_factory_dir_rel(profile)
     tc_cfg = profile.get("toolchain") if isinstance(profile.get("toolchain"), dict) else {}
     default_core_rel = f"{factory_dir_rel}/Dockerfile.customer"

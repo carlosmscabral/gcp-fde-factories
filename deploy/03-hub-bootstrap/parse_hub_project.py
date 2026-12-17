@@ -17,7 +17,7 @@ SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from lib.hub_project_parser import (  # noqa: E402
+from lib.hub_project_parser import (  # noqa: E402, F401
     ALL_OPTIONAL_ROLES,
     DEFAULT_CONFIG,
     LEAN_CORE_ROLES,

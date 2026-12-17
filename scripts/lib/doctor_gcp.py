@@ -289,7 +289,7 @@ def check_post_hub_readiness(
             continue
         if pid not in api_cache:
             rc, out, _ = run_fn([*base, "services", "list", "--enabled", f"--project={pid}", "--format=value(config.name)"])
-            api_cache[pid] = (rc, {l.strip() for l in out.splitlines() if l.strip()})
+            api_cache[pid] = (rc, {line.strip() for line in out.splitlines() if line.strip()})
         rc, enabled = api_cache[pid]
         if rc != 0:
             checks.append(make_check(f"post_hub_apis:{role}", "warn", f"Could not verify APIs on {pid} (missing serviceusage.services.list)."))

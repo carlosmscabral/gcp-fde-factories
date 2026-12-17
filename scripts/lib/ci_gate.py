@@ -294,11 +294,6 @@ def resolve_effective_ci_gate(
     gf = cfg.get("git_flow") if isinstance(cfg.get("git_flow"), dict) else {}
     ci_plat = str(gf.get("ci_platform") or "none").strip().lower()
     requested = str(gf.get("ci_gate") or "auto").strip().lower()
-    deploy_target = str(cfg.get("deploy_target") or "none").strip().lower()
-    cmds = cfg.get("commands") if isinstance(cfg.get("commands"), dict) else {}
-    has_e2e = bool(str(cmds.get("e2e") or "").strip())
-    disabled_roles = _disabled_role_set(cfg, pack)
-    test_engineer_enabled = "test-engineer" not in disabled_roles
 
     listed = set(known_listed_workflows or set())
     for item in gf.get("workflows") or []:
@@ -332,8 +327,6 @@ def resolve_effective_ci_gate(
     manual_verdict_gate_source = ""
     resolved_gate = "none"
     reason = ""
-    expected_pack_gate = f".github/workflows/{pack}-verdict-gate.yml"
-    adk_no_sandbox = pack == "adk" and _adk_allows_l1_only(cfg)
 
     if requested == "none":
         resolved_gate = "none"

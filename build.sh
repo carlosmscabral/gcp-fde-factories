@@ -33,8 +33,12 @@ case "$ACTION" in
     COV_ARGS=()
     if [[ "${2:-}" == "--cov" ]] || { [[ "${CI:-false}" == "true" ]] && "$PYTHON_BIN" -c "import pytest_cov" >/dev/null 2>&1; }; then
       if "$PYTHON_BIN" -c "import pytest_cov" >/dev/null 2>&1; then
+        # Note: tests execute core-gcp-fde/scripts/{factory_onboard,kaizen_collect,pr_unit_economics}.py
+        # in subprocesses, so their in-process coverage rows report 0% until subprocess tracking runs.
         COV_ARGS=(
           --cov=scripts/lib
+          --cov=scripts/delta-watcher
+          --cov=deploy/03-hub-bootstrap/lib
           --cov=core-gcp-fde/scripts
           --cov=packs/adk/scripts
           --cov=packs/generic/scripts

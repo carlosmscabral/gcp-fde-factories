@@ -7,7 +7,6 @@ import pathlib
 import subprocess
 import sys
 
-import pytest
 import yaml
 
 from scripts.lib.dockerfile_linter import validate_customer_dockerfile

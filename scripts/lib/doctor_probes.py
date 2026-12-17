@@ -189,7 +189,7 @@ def probe_project_apis_and_iam(
     if s_rc != 0:
         checks.append(make_check(f"cold_start_apis{suffix}", "warn", f"Could not list enabled APIs on {pid} (missing serviceusage.services.list). Verify {list(CORE_COLD_START_APIS)}."))
     else:
-        missing = [api for api in CORE_COLD_START_APIS if api not in {l.strip() for l in s_out.splitlines() if l.strip()}]
+        missing = [api for api in CORE_COLD_START_APIS if api not in {line.strip() for line in s_out.splitlines() if line.strip()}]
         checks.append(make_check(f"cold_start_apis{suffix}", "warn" if missing else "pass", f"Missing core APIs on {pid}: {missing}." if missing else f"Core cold-start APIs enabled on {pid}."))
 
     if not token:
@@ -227,7 +227,7 @@ def check_iam_inventory(base: list[str], projects: dict[str, str], items: list[d
         if rc != 0:
             out_checks.append(make_check(f"{check_prefix}:{pid}", "warn", f"Could not list {noun} on {pid}."))
         else:
-            existing = {extract_id(l.strip()) for l in out.splitlines() if l.strip()}
+            existing = {extract_id(line.strip()) for line in out.splitlines() if line.strip()}
             missing = [x for x in dict.fromkeys(expected) if x not in existing]
             out_checks.append(make_check(f"{check_prefix}:{pid}", "fail" if missing else "pass", f"Missing {noun} on {pid}: {missing}" if missing else f"All expected {noun} present on {pid}."))
     return out_checks
