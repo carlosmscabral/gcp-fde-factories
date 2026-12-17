@@ -498,6 +498,7 @@ def test_post_hub_doctor_producer_consumer_contract_with_all_optional_stage01_ou
         full_profile,
         runtime="lite-vm",
         github_repo="acme/full-adk-cv",
+        enable_github_wif=True,
         enable_scheduled_janitor=True,
     )
     prefix = plan["identity"]["name_prefix"]
@@ -753,6 +754,7 @@ def test_p2_prereqs_estimate_stale_cleanup_stage02_oidc_and_audit_json(tmp_path:
         "mode": "sandbox-direct",
         "deploy_target": "agent-engine",
         "existing_hub": False,
+        "git_flow": {"base_branch": "main", "ci_platform": "github-actions", "ci_gate": "verdict-gate"},
         # Non-schema keys ignored cleanly (P2-4).
         "hub": {"runtime": "gke", "enable_iap_proxy": True},
         "finops": {"scheduled_janitor": False},
@@ -843,7 +845,7 @@ def test_q08_doctor_pre_hub_uses_landing_zone_and_post_hub_wif_opt_out_warns(tmp
                 "pack": "adk",
                 "mode": "sandbox-direct",
                 "deploy_target": "agent-engine",
-                "git_flow": {"ci_platform": "github-actions"},
+                "git_flow": {"ci_platform": "github-actions", "ci_gate": "verdict-gate"},
             }
         ),
         encoding="utf-8",
@@ -960,7 +962,8 @@ def test_existing_subnet_and_ha_gke_network_prereqs_doctor_and_skill_parity(tmp_
         assert ";" not in ex_md
         assert "`Compute Network Admin` and `Compute Security Admin` are not required" in ex_md
         assert "`Secret Manager Admin`" in ex_md
-        assert "`Workload Identity Pool Admin`" in ex_md
+        # Light-first l1-only omits GitHub WIF, so Workload Identity Pool Admin is not required.
+        assert "`Workload Identity Pool Admin`" not in ex_md
         assert "Customer-Supplied Subnet & Shared VPC Checklist" in ex_md
         assert "shared-vpc associated-projects add" in ex_md
         assert "Stage 02 Terraform executor" in ex_md

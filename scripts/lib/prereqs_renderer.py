@@ -263,7 +263,7 @@ def render_access_request_markdown(plan: dict[str, Any]) -> str:
         lines.extend([
             "",
             "## 4. GitHub & CI (Lightweight / No WIF)",
-            f"- **Resolved CI Gate (`{ident.get('resolved_ci_gate')}`):** Zero GitHub Actions WIF pool, zero Evaluator/Janitor CI variables, and zero `Workload Identity Pool Admin` Stage 01 roles are required. Protect `.github/**`, `.github/CODEOWNERS`, and `.factory/**` with a SHA-bound GitHub Ruleset (`dismiss_stale_reviews_on_push`, `require_last_push_approval`, `require_code_owner_review`).",
+            f"- **Resolved CI Gate (`{ident.get('resolved_ci_gate')}`):** Zero GitHub Actions WIF pool, zero Evaluator/Janitor CI variables, and zero Stage 01 WIF IAM roles are required. Protect `.github/**`, `.github/CODEOWNERS`, and `.factory/**` with a SHA-bound GitHub Ruleset (`dismiss_stale_reviews_on_push`, `require_last_push_approval`, `require_code_owner_review`).",
         ])
 
     return "\n".join(lines) + "\n"

@@ -48,9 +48,9 @@ flowchart LR
 
 ---
 
-## 2. CI-Executed `adk eval` & Split-SA Janitor Sequence (`ADR-005`)
+## 2. Light-First CI (`l1-only`) & Optional CI-Executed `adk eval` (`ADR-005`)
 
-GitHub Actions executes `l1-ci` (zero WIF: `pytest` and Dockerfile non-root check) followed by `l2-adk-eval`, which runs `adk eval` directly under `adk-evaluator` SA via WIF. Both `ReasoningEngine` and `ge_manifest.json` are optional, and `.factory/verdicts/pr-N.json` is informational only (never blocking merge).
+By default (`git_flow.ci_gate: auto`), ADK repositories use zero-WIF `adk-l1-ci.yml` (Dockerfile non-root check + `pytest`, skipping gracefully on early spikes with zero tests). Opting into `git_flow.ci_gate: verdict-gate` adds `l2-adk-eval`, which executes `adk eval` directly under `adk-evaluator` SA via WIF whenever `evals/synthetic/*.evalset.json` files exist (skipping L2 cleanly on spikes without evalsets). Both `ReasoningEngine` and `ge_manifest.json` are optional, and `.factory/verdicts/pr-N.json` is informational only (never blocking merge).
 
 ```mermaid
 sequenceDiagram

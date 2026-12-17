@@ -1262,6 +1262,7 @@ def test_p1_6_verdict_gate_emitted_on_greenfield_native_github_with_zero_drift(t
     draft.update({
         "confirmed_by": "Ana Silva",
         "mission": "Deliver a greenfield ADK enterprise assistant.",
+        "git_flow": {**draft["git_flow"], "ci_gate": "verdict-gate"},
         "commands": {"build": "", "lint": "ruff check .", "test": "pytest -q", "e2e": ""},
         "missing_binaries": [],
         "heavy_test_binaries": [],

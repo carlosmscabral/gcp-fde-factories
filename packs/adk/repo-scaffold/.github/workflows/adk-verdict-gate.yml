@@ -308,7 +308,7 @@ jobs:
             exit 0
           fi
           if [[ ! -d evals/synthetic ]] || ! compgen -G "evals/synthetic/*.evalset.json" >/dev/null; then
-            echo "::warning::No evals/synthetic/*.evalset.json found. Skipping CI adk eval; add synthetic evalsets to enable L2 evaluation."
+            echo "::notice::No evals/synthetic/*.evalset.json found (early spike). Skipping optional CI adk eval; add synthetic evalsets via adk-eval-tester skill when ready."
             exit 0
           fi
           if [[ -z "${SANDBOX_PROJECT:-}" || -z "${EVAL_ACCESS_TOKEN:-}" ]]; then

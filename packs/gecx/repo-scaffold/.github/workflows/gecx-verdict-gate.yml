@@ -210,6 +210,14 @@ jobs:
           CHANGED="$(git diff --no-renames --name-only "$MERGE_BASE" "$PR_HEAD_SHA")"
           NON_RUNTIME="$(grep -Ev '^(README\.md|CHANGELOG\.md|LICENSE|NOTICE|docs/.*|skills/.*|knowledge-plane/.*|AGENTS\.md|CLAUDE\.md|GEMINI\.md|\.factory/verdicts/.*)$' <<< "$CHANGED" || true)"
           echo "HAS_RUNTIME_DIFF=$([[ -n "$NON_RUNTIME" ]] && echo true || echo false)" >> "$GITHUB_ENV"
+          HAS_GECX_EVALS=false
+          if [[ -d evals ]] && [[ -n "$(find evals/goldens evals/tool_tests -type f \( -name '*.yaml' -o -name '*.yml' \) -print -quit 2>/dev/null || true)" ]]; then
+            HAS_GECX_EVALS=true
+          fi
+          echo "HAS_GECX_EVALS=${HAS_GECX_EVALS}" >> "$GITHUB_ENV"
+          if [[ -n "$NON_RUNTIME" && "$HAS_GECX_EVALS" != "true" ]]; then
+            echo "::notice::No evals/goldens/*.yaml or evals/tool_tests/*.yaml found (early spike). Skipping optional CI CES evaluation; L1 hygiene and cxas lint still run."
+          fi
 
           CFG_REF="$BASE_SHA"
           if [[ "${EVALS_EDIT_APPROVED:-false}" == "true" ]] || ! git cat-file -e "${BASE_SHA}:gecx-config.json" 2>/dev/null; then
@@ -278,7 +286,7 @@ jobs:
             '
 
       - name: Authenticate to GECX Sandbox Deployer SA via WIF (CI-executed CES L2)
-        if: steps.detect-bootstrap.outputs.bootstrap != 'true' && env.HAS_RUNTIME_DIFF == 'true' && env.WIF_PROVIDER != '' && env.DEPLOYER_SA != ''
+        if: steps.detect-bootstrap.outputs.bootstrap != 'true' && env.HAS_RUNTIME_DIFF == 'true' && env.HAS_GECX_EVALS == 'true' && env.WIF_PROVIDER != '' && env.DEPLOYER_SA != ''
         id: auth-deployer
         uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
         with:
@@ -288,7 +296,7 @@ jobs:
           create_credentials_file: false
 
       - name: Execute CI-driven CES Sandbox L2 push + evaluation (zero Verdict JSON required)
-        if: steps.detect-bootstrap.outputs.bootstrap != 'true' && env.HAS_RUNTIME_DIFF == 'true' && env.DEPLOYER_SA != ''
+        if: steps.detect-bootstrap.outputs.bootstrap != 'true' && env.HAS_RUNTIME_DIFF == 'true' && env.HAS_GECX_EVALS == 'true' && env.DEPLOYER_SA != ''
         env:
           BASE_SHA: "${{ github.event.pull_request.base.sha }}"
           PR_HEAD_SHA: "${{ github.event.pull_request.head.sha }}"
@@ -347,7 +355,7 @@ jobs:
             '
 
       - name: Fallback server-side PR Verdict readback (when GECX_DEPLOYER_SA_EMAIL is unset)
-        if: steps.detect-bootstrap.outputs.bootstrap != 'true' && env.HAS_RUNTIME_DIFF == 'true' && env.DEPLOYER_SA == ''
+        if: steps.detect-bootstrap.outputs.bootstrap != 'true' && env.HAS_RUNTIME_DIFF == 'true' && env.HAS_GECX_EVALS == 'true' && env.DEPLOYER_SA == ''
         env:
           EVAL_ACCESS_TOKEN: "${{ steps.auth-eval.outputs.access_token }}"
           PR_HEAD_SHA: "${{ github.event.pull_request.head.sha }}"

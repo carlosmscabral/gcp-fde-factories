@@ -17,7 +17,7 @@ description: Distilled Google Cloud CX Agent Studio (GECX / CES) engineering gua
 
 ## 3. Zero-PII Sandbox and Evaluation Hygiene
 - Never use predefined `roles/ces.*` for factory agents because all 11 predefined roles include `contactcenterinsights.*` and `ces.conversations.*` permissions.
-- Keep `evals/` 100% synthetic. Any change touching both `cxas_app/` and `evals/` requires the human `eval-change-approved` PR label.
+- Keep `evals/` 100% synthetic. Recommend adding `evals/goldens/` and `evals/tool_tests/` as flows stabilize, while keeping absent evals non-blocking on early spikes (once evals exist on `main`, modifying or deleting them requires SHA-bound maintainer `APPROVED` review).
 - source: https://cloud.google.com/iam/docs/understanding-roles
 
 ## 4. Telephony Boundary Honesty

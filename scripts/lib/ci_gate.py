@@ -17,7 +17,8 @@ from scripts.lib.io_utils import assert_no_symlink_escape
 from scripts.lib.onboard_roles import PACK_PREFIXES, normalize_overlay_role
 
 VALID_CI_GATES: tuple[str, ...] = ("auto", "l1-only", "verdict-gate", "none")
-STRICT_VERDICT_PACKS: frozenset[str] = frozenset({"gecx", "adk"})
+# Retained as an empty set for import compatibility; all packs now allow light-first l1-only, opt-in verdict-gate, or none (ADR-005).
+STRICT_VERDICT_PACKS: frozenset[str] = frozenset()
 MANAGED_WORKFLOW_PREFIX = "# gcp-fde-managed-workflow:"
 MANAGED_HEADER_RE = re.compile(
     r"^# gcp-fde-managed-workflow:\s*(?P<pack>[a-z0-9-]+)/(?P<gate>l1-only|verdict-gate)\s+sha256:(?P<sha>[0-9a-f]{64})\s*$"
@@ -35,6 +36,7 @@ GATE_CHECK_NAMES: dict[tuple[str, str], tuple[str, ...]] = {
     ("adk", "l1-only"): ("l1-ci",),
     ("adk", "verdict-gate"): ("l1-ci", "l2-adk-eval"),
     ("adk", "legacy-verdict-gate"): ("verify-adk-verdict-and-ge-export",),
+    ("gecx", "l1-only"): ("l1-ci",),
     ("gecx", "verdict-gate"): ("l1-ci", "l2-ces-eval"),
     ("gecx", "legacy-verdict-gate"): ("verify-pr-verdict",),
 }
@@ -202,36 +204,19 @@ def _adk_allows_l1_only(profile: dict[str, Any]) -> bool:
 
 
 def validate_ci_gate_and_commands(profile: dict[str, Any]) -> list[str]:
-    """Enforces pack-conditional ci_gate security rules and blocks GitHub Actions expression injection.
+    """Validates git_flow.ci_gate values across all packs and blocks GitHub Actions expression injection.
 
-    GECX always enforces verdict-gate on native GitHub repositories. ADK enforces verdict-gate
-    whenever a Sandbox project exists and permits l1-only strictly when no Sandbox is configured
-    (mode=ci-only or deploy_target=none). All commands.* reject ${{ }} expressions.
+    Every pack (generic, adk, gecx) permits auto, l1-only, verdict-gate, and none so teams can start
+    with lightweight zero-WIF L1 checks on early spikes and opt into CI-executed L2 evals when ready (ADR-005).
+    All commands.* entries still reject ${{ }} expressions fail-closed.
     """
     errors: list[str] = []
-    pack = str(profile.get("pack") or "").strip().lower()
-    git_tier = str(profile.get("git_support_tier") or "native_github").strip().lower()
     gf = profile.get("git_flow") if isinstance(profile.get("git_flow"), dict) else {}
     raw_gate = str(gf.get("ci_gate") or "auto").strip().lower()
     if raw_gate not in VALID_CI_GATES:
         errors.append(
             f"git_flow.ci_gate '{raw_gate}' is invalid. Expected one of: {', '.join(VALID_CI_GATES)}."
         )
-    elif pack == "gecx" and git_tier == "native_github" and raw_gate in ("l1-only", "none"):
-        errors.append(
-            f"Pack 'gecx' with git_support_tier='native_github' requires git_flow.ci_gate='verdict-gate' or 'auto'. "
-            f"Cannot weaken INV-07 security posture to '{raw_gate}' (applies to both sandbox-direct and ci-only)."
-        )
-    elif pack == "adk" and git_tier == "native_github":
-        if raw_gate == "none":
-            errors.append(
-                "Pack 'adk' with git_support_tier='native_github' cannot disable CI via git_flow.ci_gate='none' (INV-07)."
-            )
-        elif raw_gate == "l1-only" and not _adk_allows_l1_only(profile):
-            errors.append(
-                "Pack 'adk' with an active Sandbox requires git_flow.ci_gate='verdict-gate' or 'auto' (INV-07). "
-                "l1-only is permitted for ADK only when mode='ci-only' or deploy_target='none'."
-            )
 
     cmds = profile.get("commands") if isinstance(profile.get("commands"), dict) else {}
     for cmd_key in ("install", "build", "lint", "test", "e2e", "teardown"):
@@ -360,42 +345,19 @@ def resolve_effective_ci_gate(
         resolved_gate = "l1-only"
         reason = "Explicitly configured for native-toolchain L1 CI via git_flow.ci_gate=l1-only."
     else:
-        # Auto mode preserves unmanaged brownfield workflows when inspecting a repo on disk (INV-12).
+        # Auto mode preserves unmanaged brownfield workflows untouched (INV-12) and defaults all packs
+        # to lightweight zero-WIF l1-only CI; teams opt into verdict-gate explicitly when ready for CI L2 evals (ADR-005).
         if has_unmanaged:
-            if pack == "gecx" or (pack == "adk" and not adk_no_sandbox):
-                resolved_gate = "verdict-gate-manual"
-                manual_verdict_gate_source = f"packs/{pack}/repo-scaffold/{expected_pack_gate}"
-                inv07_manual_wiring_required = expected_pack_gate not in unmanaged
-                reason = (
-                    f"Pack '{pack}' requires INV-07 CI gate on native GitHub repositories, "
-                    f"but {len(unmanaged)} existing unmanaged workflow(s) were preserved (INV-12). "
-                    f"Wire {manual_verdict_gate_source} manually or set git_flow.ci_gate=verdict-gate."
-                )
-            else:
-                resolved_gate = "none"
-                reason = (
-                    f"Preserved {len(unmanaged)} existing unmanaged workflow(s) in .github/workflows/ (INV-12). "
-                    "Set git_flow.ci_gate explicitly to opt into a factory-managed workflow."
-                )
-        elif pack == "gecx":
-            resolved_gate = "verdict-gate"
-            reason = "Pack 'gecx' enforces CI-executed CES evaluation gate on native GitHub repositories (INV-07)."
-        elif pack == "adk":
-            if adk_no_sandbox:
-                resolved_gate = "l1-only"
-                reason = (
-                    "Pack 'adk' resolved to l1-only because no Sandbox project is configured "
-                    "(mode='ci-only' or deploy_target='none', zero cloud WIF variables needed)."
-                )
-            else:
-                resolved_gate = "verdict-gate"
-                reason = "Pack 'adk' enforces CI-executed L1 + adk eval gate on native GitHub repositories (INV-07)."
+            resolved_gate = "none"
+            reason = (
+                f"Preserved {len(unmanaged)} existing unmanaged workflow(s) in .github/workflows/ (INV-12). "
+                "Set git_flow.ci_gate explicitly ('l1-only' or 'verdict-gate') to opt into a factory-managed workflow."
+            )
         else:
-            # Generic defaults to native-toolchain l1-only (zero WIF); verdict-gate is explicit opt-in (ADR-005).
             resolved_gate = "l1-only"
             reason = (
-                "Pack 'generic' defaults to native-toolchain l1-only CI (zero cloud WIF variables required). "
-                "Set git_flow.ci_gate='verdict-gate' explicitly to opt into CI-executed E2E and Janitor teardown."
+                f"Pack '{pack}' defaults to lightweight zero-WIF l1-only CI (no cloud WIF or mandatory eval gate on spikes). "
+                "Set git_flow.ci_gate='verdict-gate' explicitly to opt into CI-executed Sandbox L2 evals and Janitor teardown."
             )
 
     target_wf = workflow_rel_path_for_gate(pack, resolved_gate, cfg=cfg)
@@ -583,11 +545,62 @@ def render_generic_l1_ci_workflow(
                 if subdir:
                     node_step["with"]["cache-dependency-path"] = f"{subdir}/package-lock.json"
         steps.append(node_step)
-    if needs_python:
+    if needs_python or pack == "gecx":
         steps.append({
             "name": "Setup Python runtime",
             "uses": ACTIONS_SETUP_PYTHON_REF,
             "with": {"python-version": "3.12"},
+        })
+    if pack == "gecx":
+        steps.append({
+            "name": "Run zero-WIF JSON and symlink hygiene checks",
+            "run": (
+                "python3 -I - <<'PY'\n"
+                "import json, pathlib, sys\n"
+                "root = pathlib.Path.cwd().resolve()\n"
+                "for rel in ('gecx-config.json', 'environment.sandbox.json'):\n"
+                "    p = root / rel\n"
+                "    if p.exists():\n"
+                "        if p.is_symlink() or not p.resolve().is_relative_to(root):\n"
+                "            sys.exit(f'Unsafe symlink path: {rel}')\n"
+                "        json.loads(p.read_text(encoding='utf-8'))\n"
+                "for folder in ('evals', '.factory'):\n"
+                "    base = root / folder\n"
+                "    if not base.is_dir():\n"
+                "        continue\n"
+                "    for item in base.rglob('*'):\n"
+                "        if item.is_symlink():\n"
+                "            sys.exit(f'Symlink rejected under {folder}/: {item.relative_to(root)}')\n"
+                "        if item.is_file() and item.suffix == '.json':\n"
+                "            json.loads(item.read_text(encoding='utf-8'))\n"
+                "PY"
+            ),
+        })
+    if pack == "adk":
+        steps.append({
+            "name": "Verify non-root Dockerfile contract (if Dockerfile exists)",
+            "run": (
+                "if [[ -f Dockerfile ]]; then\n"
+                "  python3 -I - Dockerfile <<'PY'\n"
+                "import pathlib, sys\n"
+                "lines = [ln.strip() for ln in pathlib.Path(sys.argv[1]).read_text(encoding='utf-8').splitlines() if ln.strip() and not ln.strip().startswith('#')]\n"
+                "stages = []\n"
+                "for ln in lines:\n"
+                "    if ln.upper().startswith('FROM '):\n"
+                "        stages.append([ln])\n"
+                "    elif stages:\n"
+                "        stages[-1].append(ln)\n"
+                "if not stages:\n"
+                "    sys.exit('Dockerfile missing FROM instruction.')\n"
+                "final = stages[-1]\n"
+                "users = [ln.split(None, 1)[1].strip() for ln in final if ln.upper().startswith('USER ') and len(ln.split(None, 1)) > 1]\n"
+                "if not users or '$' in users[-1] or users[-1].split(':', 1)[0].strip().lower() in ('root', '0', ''):\n"
+                "    sys.exit(f'Final Dockerfile stage must declare a literal non-root USER, got {users[-1:]!r}.')\n"
+                "if not any(ln.upper().startswith(('CMD ', 'CMD[', 'ENTRYPOINT ', 'ENTRYPOINT[')) for ln in final):\n"
+                "    sys.exit('Final Dockerfile stage missing CMD or ENTRYPOINT instruction.')\n"
+                "PY\n"
+                "fi"
+            ),
         })
     if install_cmd:
         steps.append({
@@ -603,10 +616,28 @@ def render_generic_l1_ci_workflow(
         cmd_val = str(cmds.get(cmd_key) or "").strip()
         if not cmd_val:
             continue
+        if pack == "gecx" and re.search(r"\bcxas\b", cmd_val):
+            run_script = (
+                'if command -v cxas >/dev/null 2>&1; then\n'
+                f'  bash -euo pipefail -c "${env_var}"\n'
+                'else\n'
+                '  echo "::notice::cxas CLI is not installed on stock ubuntu-latest; skipping cxas command in l1-only mode (opt into git_flow.ci_gate=verdict-gate for containerized cxas lint and optional CES evals)."\n'
+                'fi'
+            )
+        elif pack == "adk" and cmd_key == "test" and "pytest" in cmd_val:
+            run_script = (
+                'if [[ -d tests ]] && [[ -n "$(find tests -type f -name \'test_*.py\' -print -quit 2>/dev/null || true)" ]]; then\n'
+                f'  bash -euo pipefail -c "${env_var}"\n'
+                'else\n'
+                '  echo "::notice::No tests/**/test_*.py files found yet (early spike). Add unit tests as the agent stabilizes."\n'
+                'fi'
+            )
+        else:
+            run_script = f'bash -euo pipefail -c "${env_var}"'
         steps.append({
             "name": label,
             "env": {env_var: cmd_val},
-            "run": f'bash -euo pipefail -c "${env_var}"',
+            "run": run_script,
         })
 
     mono_prefix = str(mono.get("agent_prefix") or "").strip().lower() if mono.get("enabled") else ""

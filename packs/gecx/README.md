@@ -53,9 +53,9 @@ flowchart TD
 
 ---
 
-## 2. CI-Executed Split-SA Verification Sequence (`ADR-005`)
+## 2. Light-First CI (`l1-only`) & Optional CI-Executed CES Evals (`ADR-005`)
 
-Every PR touching runtime files runs zero-WIF `l1-ci` followed by `l2-ces-eval` using two strictly separated Service Accounts in the disposable Sandbox project (`gecx-deployer` and `gecx-evaluator`). Neither SA inherits the 79 `contactcenterinsights.*` or `ces.conversations.*` permissions present in predefined `roles/ces.*`. When `vars.GECX_DEPLOYER_SA_EMAIL` is configured, CI deploys `[CI] PR-<N>-<commit_sha>-ci` and executes `cxas run` directly with zero Verdict JSON commits required (keeping hardened `verify-verdict.py` readback as a Day-2 fallback when unset).
+By default (`git_flow.ci_gate: auto`), GECX repositories use lightweight zero-WIF `gecx-l1-ci.yml` (JSON and symlink hygiene with zero WIF variables required on early spikes). Opting into `git_flow.ci_gate: verdict-gate` adds `l2-ces-eval` using two strictly separated Service Accounts in the disposable Sandbox project (`gecx-deployer` and `gecx-evaluator`, neither inheriting the 79 `contactcenterinsights.*` or `ces.conversations.*` permissions in predefined `roles/ces.*`). When `evals/goldens/` or `evals/tool_tests/` exist and `vars.GECX_DEPLOYER_SA_EMAIL` is configured, CI deploys `[CI] PR-<N>-<commit_sha>-ci` and executes `cxas run` directly with zero Verdict JSON commits required (skipping L2 cleanly with a notice on early spikes that have no eval files yet, and keeping hardened `verify-verdict.py` readback as a Day-2 fallback when evals exist without `GECX_DEPLOYER_SA_EMAIL`).
 
 ```mermaid
 sequenceDiagram

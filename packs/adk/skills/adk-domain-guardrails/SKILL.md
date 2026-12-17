@@ -25,9 +25,9 @@ description: Native google-agents-cli (adk_python) Dockerfile-first ADK 2.16+ la
 - source: https://google.github.io/adk-docs/tools/mcp-tools/
 
 ## 3. Two-Tier ADK Verification and Split-SA Discipline
-- Level 1 runs offline with scrubbed credentials (`pytest`, `Dockerfile` check, `ge_export.py validate`).
-- Level 2 separates Deployer (`adk-deployer` SA) and Evaluator (`adk-evaluator` SA).
-- Run `adk eval app evals/synthetic/<name>.evalset.json --config_file_path evals/eval_config.json --print_detailed_results` (or `agents-cli eval run` with explicit thresholds/JSON check) and fail closed when `Tests passed == 0` or `Tests failed > 0`.
+- Level 1 runs offline with scrubbed credentials (`pytest`, `Dockerfile` check, optional `ge_export.py validate`). Default CI (`git_flow.ci_gate: auto`) stays lightweight zero-WIF `l1-only`.
+- Level 2 separates Deployer (`adk-deployer` SA) and Evaluator (`adk-evaluator` SA). Synthetic `adk eval` datasets (`evals/synthetic/*.evalset.json`) are strongly recommended once agent behavior stabilizes, and remain optional (non-blocking) on early spikes without eval files.
+- When evalsets exist, run `adk eval app evals/synthetic/<name>.evalset.json --config_file_path evals/eval_config.json --print_detailed_results` (or `agents-cli eval run` with explicit thresholds/JSON check) and fail closed when `Tests passed == 0` or `Tests failed > 0`.
 - Pair `tool_trajectory_avg_score` with semantic `final_response_match_v2` (and `judge_model_options.num_samples` majority voting) instead of relying only on ROUGE-1 `response_match_score`.
 - For brownfield ADK repositories adopted via `factory-onboard` using a legacy `agent/` directory, pass `--agent-dir agent` or rely on `adk_sandbox_gate.py` auto-detection without forcing a rewrite.
 - source: https://google.github.io/adk-docs/evaluate/

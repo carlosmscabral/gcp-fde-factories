@@ -284,7 +284,7 @@ def test_h1_verdict_gate_bootstrap_guard_structural_and_five_cases(
 
 @pytest.mark.regression("DOGFOOD-FIX1")
 @pytest.mark.parametrize(
-    ("pack", "mode", "bad_gate"),
+    ("pack", "mode", "gate_choice"),
     [
         ("gecx", "sandbox-direct", "l1-only"),
         ("gecx", "sandbox-direct", "none"),
@@ -299,17 +299,16 @@ def test_m_f1_a_gecx_and_adk_reject_l1_only_and_none_in_validator_and_stage03(
     tmp_path: pathlib.Path,
     pack: str,
     mode: str,
-    bad_gate: str,
+    gate_choice: str,
 ) -> None:
-    """Locks M-F1-a: gecx rejects l1-only/none always and adk rejects none always plus l1-only with active sandbox."""
+    """Locks ADR-005 light-first policy: gecx and adk accept l1-only and none freely while invalid gates still fail closed."""
     deploy_target = "ces" if pack == "gecx" else "agent-engine"
-    prof = _base_profile(pack=pack, mode=mode, deploy_target=deploy_target, ci_gate=bad_gate)
+    prof = _base_profile(pack=pack, mode=mode, deploy_target=deploy_target, ci_gate=gate_choice)
 
     gate = check_v2_readiness(prof, SCHEMA_PATH)
-    assert gate["ready"] is False
-    assert any("INV-07" in msg for msg in gate["missing_or_weak"])
+    assert gate["ready"] is True, gate["missing_or_weak"]
 
-    repo = tmp_path / f"{pack}-{mode}-{bad_gate}"
+    repo = tmp_path / f"{pack}-{mode}-{gate_choice}"
     (repo / ".factory").mkdir(parents=True)
     (repo / ".factory" / "factory.yaml").write_text(yaml.safe_dump(prof, sort_keys=False), encoding="utf-8")
     parse_cli = REPO_ROOT / "deploy" / "03-hub-bootstrap" / "parse_hub_project.py"
@@ -319,8 +318,11 @@ def test_m_f1_a_gecx_and_adk_reject_l1_only_and_none_in_validator_and_stage03(
         capture_output=True,
         check=False,
     )
-    assert proc.returncode == 1
-    assert "INV-07" in proc.stderr
+    assert proc.returncode == 0, proc.stderr
+
+    # Invalid ci_gate values still fail closed.
+    bad_prof = _base_profile(pack=pack, mode=mode, deploy_target=deploy_target, ci_gate="invalid-gate")
+    assert validate_ci_gate_and_commands(bad_prof) != []
 
 
 @pytest.mark.regression("DOGFOOD-FIX1")
@@ -592,7 +594,7 @@ def test_r2_h2_legacy_pre_marker_workflows_upgrade_and_monorepo_l1_isolation(
 
 @pytest.mark.regression("DOGFOOD-FIX1-R2")
 def test_r2_m2_brownfield_gecx_five_surface_parity_and_inv07_warning(tmp_path: pathlib.Path) -> None:
-    """Locks R2-M2: brownfield gecx with unmanaged ci.yml agrees across prereqs, emit, summary, doctor, and Stage 03."""
+    """Locks light-first 5-surface parity: brownfield gecx preserves unmanaged ci.yml cleanly, and explicit verdict-gate wires WIF."""
     import json
 
     bf = tmp_path / "bf-gecx"
@@ -600,62 +602,55 @@ def test_r2_m2_brownfield_gecx_five_surface_parity_and_inv07_warning(tmp_path: p
     (bf / ".github" / "workflows").mkdir(parents=True, exist_ok=True)
     (bf / ".github" / "workflows" / "ci.yml").write_text("name: Existing Team CI\n", encoding="utf-8")
 
-    prof = _base_profile(pack="gecx", deploy_target="ces", ci_gate="auto")
-    prof["slug"] = "bf-gecx-app"
-    # 1. Emit preserves ci.yml without writing gecx-verdict-gate.yml, resolving verdict-gate-manual.
-    res_emit = emit_layer3_overlay(bf, prof, PINNED_IMAGE, SCHEMA_PATH)
-    assert res_emit["resolved_ci_gate"] == "verdict-gate-manual"
+    # 1. Auto mode preserves existing unmanaged ci.yml cleanly across all 5 surfaces (zero WIF required).
+    prof_auto = _base_profile(pack="gecx", deploy_target="ces", ci_gate="auto")
+    prof_auto["slug"] = "bf-gecx-app"
+    res_emit = emit_layer3_overlay(bf, prof_auto, PINNED_IMAGE, SCHEMA_PATH)
+    assert res_emit["resolved_ci_gate"] == "none"
     assert not (bf / ".github" / "workflows" / "gecx-verdict-gate.yml").exists()
 
-    # 2. Blueprint Summary warns explicitly that INV-07 Verdict Gate is inactive.
-    summary = build_blueprint_summary(prof, repo_dir=bf)
-    assert any("INV-07 Verdict Gate is inactive" in w for w in summary["validation_warnings"])
+    plan_auto = generate_prereqs_plan(
+        REPO_ROOT, prof_auto, hub_project_id="demo-hub", inference_project_id="demo-inf",
+        sandbox_project_id="demo-sbx", github_repo="example-org/bf-gecx-app", target_repo=bf,
+    )
+    assert plan_auto["stage01_toggles"]["enable_github_wif"] is False
 
-    # 3. prereqs (both with and without target_repo) requires WIF + GECX vars consistently.
+    # 2. Explicit opt-in ci_gate=verdict-gate agrees across emit, prereqs, and Stage 03 parser.
+    prof_vg = _base_profile(pack="gecx", deploy_target="ces", ci_gate="verdict-gate")
+    prof_vg["slug"] = "bf-gecx-app"
+    res_vg = emit_layer3_overlay(bf, prof_vg, PINNED_IMAGE, SCHEMA_PATH, replace_existing=True)
+    assert res_vg["resolved_ci_gate"] == "verdict-gate"
+    assert (bf / ".github" / "workflows" / "gecx-verdict-gate.yml").is_file()
+
     for repo_arg in (None, bf):
-        plan = generate_prereqs_plan(
-            REPO_ROOT,
-            prof,
-            hub_project_id="demo-hub",
-            inference_project_id="demo-inf",
-            sandbox_project_id="demo-sbx",
-            github_repo="example-org/bf-gecx-app",
-            target_repo=repo_arg,
+        plan_vg = generate_prereqs_plan(
+            REPO_ROOT, prof_vg, hub_project_id="demo-hub", inference_project_id="demo-inf",
+            sandbox_project_id="demo-sbx", github_repo="example-org/bf-gecx-app", target_repo=repo_arg,
         )
-        assert plan["stage01_toggles"]["enable_github_wif"] is True
-        assert plan["github_ci"] is not None
+        assert plan_vg["stage01_toggles"]["enable_github_wif"] is True
+        assert plan_vg["github_ci"] is not None
 
-    # 4. Stage 03 parse_hub_project resolves verdict-gate-manual (matching prereqs, never printing 'No WIF required').
     parse_hub_py = REPO_ROOT / "deploy" / "03-hub-bootstrap" / "parse_hub_project.py"
     parsed_s3 = subprocess.run(
         [sys.executable, str(parse_hub_py), "--repo", str(bf), "--expected-pack", "gecx"],
-        text=True,
-        capture_output=True,
-        check=False,
+        text=True, capture_output=True, check=False,
     )
     assert parsed_s3.returncode == 0, parsed_s3.stderr
-    assert json.loads(parsed_s3.stdout)["git_flow"]["resolved_ci_gate"] == "verdict-gate-manual"
+    assert json.loads(parsed_s3.stdout)["git_flow"]["resolved_ci_gate"] == "verdict-gate"
 
-    # 5. Doctor (delta + post-hub) surfaces the explicit INV-07 manual wiring warning.
-    lz = {
-        "hub_project_id": {"value": "demo-hub"},
-        "inference_project_id": {"value": "demo-inf"},
-        "sandbox_project_id": {"value": "demo-sbx"},
-        "gecx_sandbox_roles_enabled": {"value": True},
-        "github_wif_provider_name": {"value": "projects/123456/locations/global/workloadIdentityPools/p/providers/g"},
-    }
-    delta = compute_shared_hub_delta(REPO_ROOT, lz, prof, target_repo=bf)
-    assert any(c["name"] == "delta_inv07_manual_wiring" and c["status"] == "warn" for c in delta["checks"])
-    lz_path = tmp_path / "lz-bf.json"
-    lz_path.write_text(json.dumps(lz), encoding="utf-8")
-    rep = run_doctor(
-        REPO_ROOT,
-        mode="post-hub",
-        target_repo=bf,
-        landing_zone_path=lz_path,
-        run_fn=lambda _cmd: (0, "", ""),
+    # 3. Greenfield gecx auto defaults to gecx-l1-ci.yml with zero-WIF JSON/symlink checks and guarded cxas steps.
+    gf_gecx = tmp_path / "gf-gecx-spike"
+    _init_git_repo_with_base(gf_gecx, {"README.md": "cx spike\n"})
+    gecx_prof = _base_profile(
+        pack="gecx", deploy_target="ces", ci_gate="auto",
+        commands={"lint": "cxas lint --app-dir app", "test": "cxas test-callbacks --app-dir app", "build": "cxas lint --app-dir app"},
     )
-    assert any(c["name"] == "post_hub_inv07_manual_wiring" and c["status"] == "warn" for c in rep["checks"])
+    assert resolve_effective_ci_gate(gf_gecx, gecx_prof)["resolved_gate"] == "l1-only"
+    gecx_l1_txt = render_generic_l1_ci_workflow(gecx_prof, repo_dir=gf_gecx).decode("utf-8")
+    assert "python3 -I" in gecx_l1_txt
+    assert "command -v cxas" in gecx_l1_txt
+    assert "Skipping optional CI CES evaluation" in (REPO_ROOT / "packs/gecx/repo-scaffold/.github/workflows/gecx-verdict-gate.yml").read_text(encoding="utf-8")
+    assert "HAS_GECX_EVALS" in (REPO_ROOT / "packs/gecx/repo-scaffold/.github/workflows/gecx-verdict-gate.yml").read_text(encoding="utf-8")
 
 
 @pytest.mark.regression("ADR005-REDESIGN")
