@@ -203,7 +203,7 @@ def generate_prereqs_plan(
     eff_runtime = str(runtime or "lite-vm").strip().lower()
     if eff_runtime not in ("lite-vm", "ha-gke"):
         raise ValueError(f"Unsupported runtime {runtime!r}: expected 'lite-vm' or 'ha-gke'.")
-    eff_janitor_req = bool(enable_scheduled_janitor) if enable_scheduled_janitor is not None else False
+    eff_janitor_req = bool(enable_scheduled_janitor) if enable_scheduled_janitor is not None else True
     eff_iap_proxy = bool(enable_iap_proxy) if enable_iap_proxy is not None else False
     clean_region, clean_zone = validate_region_and_zone(region, zone)
     eff_prefix = validate_name_prefix(name_prefix) if name_prefix else default_prefix(slug, pack)
@@ -225,7 +225,7 @@ def generate_prereqs_plan(
     if not enable_sandbox:
         if enable_github_wif is True:
             ignored_flags.append("enable_github_wif ignored because sandbox is disabled.")
-        if eff_janitor_req:
+        if enable_scheduled_janitor is True:
             ignored_flags.append("enable_scheduled_janitor ignored because sandbox is disabled.")
 
     probe = _detect_live_probe_overrides(live_probe)
@@ -265,13 +265,21 @@ def generate_prereqs_plan(
         "GCP_WIF_PROVIDER", f"{var_pfx}_SANDBOX_PROJECT_ID", f"{var_pfx}_SANDBOX_PROJECT_NUMBER",
         f"{var_pfx}_EVALUATOR_SA_EMAIL", f"{var_pfx}_JANITOR_SA_EMAIL", f"{var_pfx}_RUNTIME_IMAGE_DIGEST",
     ]
+    if pack == "gecx":
+        req_vars.append("GECX_DEPLOYER_SA_EMAIL")
     if pack == "generic" and clean_region != "us-central1":
         req_vars.append("GENERIC_SANDBOX_REGION")
     opt_vars = [f"{var_pfx}_FACTORY_CONFIG"] if mono_cfg.get("enabled") else []
     github_ci = {
         "enabled": flags["enable_github_wif"], "repository": clean_gh_repo, "required_variables": req_vars,
         "optional_variables": opt_vars,
-        "labels": ["eval-change-approved", "no-verdict-approved"], "protected_paths": [".github/**", ".factory/**"],
+        "labels": [],
+        "ruleset_settings": [
+            "dismiss_stale_reviews_on_push",
+            "require_last_push_approval",
+            "require_code_owner_review",
+        ],
+        "protected_paths": [".github/**", ".github/CODEOWNERS", ".factory/**", "evals/**"],
     }
     stage02_req = list(((catalog.get("stage02_required_variables") or {}).get(eff_runtime)) or [])
     lz_outputs = {
@@ -284,6 +292,12 @@ def generate_prereqs_plan(
         )
         if _lz_str(landing_zone, key)
     }
+    adk_has_ge_manifest = bool(
+        enable_sandbox
+        and pack == "adk"
+        and target_repo is not None
+        and (target_repo / "ge_manifest.json").is_file()
+    )
     return {
         "schema_version": "1",
         "identity": {
@@ -299,7 +313,13 @@ def generate_prereqs_plan(
         "probe_overrides": probe,
         "landing_zone_outputs": lz_outputs,
         "scion_pin": _read_scion_pin(repo_root),
-        "finops_and_licensing": {"model_garden_partner_opt_in": claude_enabled, "gemini_enterprise_license": enable_sandbox and pack == "adk", "native_token_budgets_guidance": True, "tpm_quota_guidance": True},
+        "finops_and_licensing": {
+            "model_garden_partner_opt_in": claude_enabled,
+            "gemini_enterprise_license": adk_has_ge_manifest,
+            "gemini_enterprise_optional": bool(enable_sandbox and pack == "adk" and not adk_has_ge_manifest),
+            "native_token_budgets_guidance": True,
+            "tpm_quota_guidance": True,
+        },
         "github_ci": github_ci if flags["enable_github_wif"] else None,
         "delta_watcher": {
             "enabled": dw_enabled,

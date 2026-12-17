@@ -1,25 +1,66 @@
-# Contract 3 & 5 anti-forgery PR verification workflow for customer GECX repositories.
-# Enforces persist-credentials: false, independent maintainer label provenance (ADV-H1),
-# narrow docs-only classification (ADV-M5), PR-bound Janitor teardown (ADV-M1), and WIF auth.
-# All Python checks run inside the customer's pinned runtime image (/opt/gcp-fde/ci_verdict_checks.py).
-name: GECX Verdict Gate
+# Contract 3 & 5 CI-executed verification workflow for customer GECX repositories (ADR-005).
+# Job 1 (l1-ci) runs zero-WIF static JSON/YAML and symlink hygiene checks.
+# Job 2 (l2-ces-eval) runs independently (no Job 1 outputs trusted), enforces SHA-bound
+# maintainer approval on protected paths, runs offline cxas lint / PII / duplicate-eval checks,
+# executes CI-driven CES deploy+eval directly when GECX_DEPLOYER_SA_EMAIL is configured
+# (falling back to hardened server-side verdict readback when unset), and runs always() Janitor teardown.
+name: GECX CI & CES Eval Gate
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, labeled, unlabeled]
+    types: [opened, synchronize, reopened, labeled]
 
 permissions:
   contents: read
-  id-token: write
-  pull-requests: read
 
 jobs:
-  verify-pr-verdict:
+  l1-ci:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout PR head with base history (no persisted git credentials)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: "${{ github.event.pull_request.head.sha }}"
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Run zero-WIF JSON/YAML syntax and symlink hygiene checks
+        run: |
+          python3 -I - <<'PY'
+          import json, pathlib, sys
+          root = pathlib.Path.cwd().resolve()
+          for rel in ("gecx-config.json", "environment.sandbox.json"):
+              p = root / rel
+              if p.exists():
+                  if p.is_symlink() or not p.resolve().is_relative_to(root):
+                      sys.exit(f"Unsafe symlink path: {rel}")
+                  json.loads(p.read_text(encoding="utf-8"))
+          for folder in ("evals", ".factory"):
+              base = root / folder
+              if not base.is_dir():
+                  continue
+              for item in base.rglob("*"):
+                  if item.is_symlink():
+                      sys.exit(f"Symlink rejected under {folder}/: {item.relative_to(root)}")
+                  if item.is_file() and item.suffix == ".json":
+                      json.loads(item.read_text(encoding="utf-8"))
+          PY
+
+  l2-ces-eval:
+    needs: l1-ci
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      pull-requests: read
     env:
       VERDICT_FILE: ".factory/verdicts/pr-${{ github.event.pull_request.number }}.json"
       SANDBOX_PROJECT: "${{ vars.GECX_SANDBOX_PROJECT_ID }}"
       SANDBOX_PROJECT_NUMBER: "${{ vars.GECX_SANDBOX_PROJECT_NUMBER }}"
+      DEPLOYER_SA: "${{ vars.GECX_DEPLOYER_SA_EMAIL }}"
       EVALUATOR_SA: "${{ vars.GECX_EVALUATOR_SA_EMAIL }}"
       JANITOR_SA: "${{ vars.GECX_JANITOR_SA_EMAIL }}"
       WIF_PROVIDER: "${{ vars.GCP_WIF_PROVIDER }}"
@@ -29,6 +70,7 @@ jobs:
       - name: Checkout PR head (no persisted git credentials)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: "${{ github.event.pull_request.head.sha }}"
           fetch-depth: 0
           persist-credentials: false
 
@@ -39,6 +81,7 @@ jobs:
           PR_HEAD_SHA: "${{ github.event.pull_request.head.sha }}"
           PACK_GATE_WORKFLOW: ".github/workflows/gecx-verdict-gate.yml"
         run: |
+          # Re-evaluated independently in Job 2 before any PR code runs so Job 1 cannot spoof $GITHUB_OUTPUT (M5).
           if [[ -n "$GECX_RUNTIME_IMAGE" ]]; then
             if [[ "$GECX_RUNTIME_IMAGE" != *"@sha256:"* ]]; then
               echo "::error::vars.GECX_RUNTIME_IMAGE_DIGEST must be set to a digest-pinned image (@sha256:...) from Stage 03."
@@ -77,16 +120,16 @@ jobs:
             echo "::error::vars.GECX_RUNTIME_IMAGE_DIGEST is empty and PR does not add ${PACK_GATE_WORKFLOW}."
             exit 1
           fi
-          DISALLOWED="$(grep -Ev '^(\.factory/.*|\.github/workflows/gecx-verdict-gate\.yml|AGENTS\.md|CLAUDE\.md|GEMINI\.md|\.gitignore|skills/[^/]+-repo-conventions/.*|docs/.*)$' <<< "$CHANGED" || true)"
+          DISALLOWED="$(grep -Ev '^(\.factory/.*|\.github/workflows/gecx-verdict-gate\.yml|\.github/CODEOWNERS|AGENTS\.md|CLAUDE\.md|GEMINI\.md|\.gitignore|skills/[^/]+-repo-conventions/.*|docs/.*)$' <<< "$CHANGED" || true)"
           if [[ -n "$DISALLOWED" ]]; then
             echo "::error::vars.GECX_RUNTIME_IMAGE_DIGEST is empty and PR modifies non-onboarding files: ${DISALLOWED}"
             exit 1
           fi
-          echo "::notice::Initial factory onboarding bootstrap PR detected (no factory.yaml on base branch, onboarding-only diff, runtime image variable not yet configured). Skipping Verdict Gate until Stage 03 sets repository variables."
+          echo "::notice::Initial factory onboarding bootstrap PR detected. Skipping cloud checks until Stage 03 sets repository variables."
           echo "bootstrap=true" >> "$GITHUB_OUTPUT"
 
       - name: Authenticate to Sandbox Evaluator SA via WIF
-        if: steps.detect-bootstrap.outputs.bootstrap != 'true' && env.WIF_PROVIDER != ''
+        if: steps.detect-bootstrap.outputs.bootstrap != 'true' && env.WIF_PROVIDER != '' && env.EVALUATOR_SA != ''
         id: auth-eval
         uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
         with:
@@ -109,17 +152,7 @@ jobs:
             docker pull "$GECX_RUNTIME_IMAGE" >/dev/null
           fi
 
-      - name: Enforce AI bridge parity and scan evals/ for PII (--network none)
-        if: steps.detect-bootstrap.outputs.bootstrap != 'true'
-        run: |
-          docker run --rm --network none --entrypoint "" --user "$(id -u):$(id -g)" \
-            -v "$PWD:/workspace:ro" -w /workspace \
-            "$GECX_RUNTIME_IMAGE" bash -euo pipefail -c '
-              python3 /opt/gcp-fde/ci_verdict_checks.py check-ai-bridge --root /workspace
-              python3 /opt/gcp-fde/ci_verdict_checks.py scan-pii --paths evals
-            '
-
-      - name: Enforce evals/ workflow edit guard and required Verdict provenance
+      - name: Enforce SHA-bound maintainer approval on protected factory, workflow, config, or eval edits
         if: steps.detect-bootstrap.outputs.bootstrap != 'true'
         env:
           BASE_SHA: "${{ github.event.pull_request.base.sha }}"
@@ -137,56 +170,194 @@ jobs:
           fi
           CHANGED="$(git diff --no-renames --name-only "$MERGE_BASE" "$PR_HEAD_SHA")"
           MODIFIED_OR_DELETED="$(git diff --no-renames --diff-filter=MDT --name-only "$MERGE_BASE" "$PR_HEAD_SHA")"
-          LABEL_ARGS=()
-          if [[ "${VERDICT_ALLOW_SELF_LABEL:-}" == "true" ]]; then
-            LABEL_ARGS+=(--allow-same-author-admin)
-          fi
-          # Guard edits/deletions/renames of existing evals/ and any workflow change; allow adding new eval files.
-          if grep -Eq '(^|.*/)evals/' <<< "$MODIFIED_OR_DELETED" || grep -Eq '(^|.*/)\.github/workflows/' <<< "$CHANGED"; then
-            if ! tr ',' '\n' <<< "$PR_LABELS" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | grep -qx 'eval-change-approved'; then
-              echo "::error::PR edits existing evals/ or .github/workflows/ without human label 'eval-change-approved'."
-              exit 1
-            fi
-            docker run --rm --entrypoint "" --user "$(id -u):$(id -g)" \
+          if grep -Eq '(^|.*/)evals/' <<< "$MODIFIED_OR_DELETED" \
+            || grep -Eq '(^|.*/)(\.factory/(.+/)?factory\.yaml$|\.factory/(.+/)?Dockerfile\.customer|\.github/workflows/|\.github/CODEOWNERS$|^gecx-config\.json$)' <<< "$CHANGED"; then
+            if docker run --rm --entrypoint "" --user "$(id -u):$(id -g)" \
               -e GH_TOKEN -e GITHUB_REPOSITORY -e PR_NUM -e PR_AUTHOR \
               "$GECX_RUNTIME_IMAGE" \
-              python3 /opt/gcp-fde/ci_verdict_checks.py verify-label --label eval-change-approved "${LABEL_ARGS[@]}"
+              python3 /opt/gcp-fde/ci_verdict_checks.py verify-review --head-sha "$PR_HEAD_SHA"; then
+              echo "EVALS_EDIT_APPROVED=true" >> "$GITHUB_ENV"
+              exit 0
+            fi
+            if [[ "${VERDICT_ALLOW_SELF_LABEL:-}" == "true" ]] \
+              && tr ',' '\n' <<< "$PR_LABELS" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | grep -qx 'eval-change-approved'; then
+              docker run --rm --entrypoint "" --user "$(id -u):$(id -g)" \
+                -e GH_TOKEN -e GITHUB_REPOSITORY -e PR_NUM -e PR_AUTHOR \
+                "$GECX_RUNTIME_IMAGE" \
+                python3 /opt/gcp-fde/ci_verdict_checks.py verify-label \
+                  --label eval-change-approved --head-sha "$PR_HEAD_SHA" --allow-same-author-admin
+              echo "EVALS_EDIT_APPROVED=true" >> "$GITHUB_ENV"
+              exit 0
+            fi
+            echo "::error::PR modifies protected evals/, gecx-config.json, .factory/factory.yaml, customer Dockerfile, .github/CODEOWNERS, or workflows without a SHA-bound maintainer APPROVED review on ${PR_HEAD_SHA}. Submit an APPROVED review on HEAD and click 'Re-run failed jobs'."
+            exit 1
           fi
-          NON_DOCS="$(grep -Ev '^(README\.md|CHANGELOG\.md|docs/.*|\.factory/verdicts/.*)$' <<< "$CHANGED" || true)"
-          if [[ -n "$NON_DOCS" ]]; then
-            echo "REQUIRE_LIVE=true" >> "$GITHUB_ENV"
-            HAS_NON_DOCS="true"
-          else
-            echo "REQUIRE_LIVE=false" >> "$GITHUB_ENV"
-            HAS_NON_DOCS="false"
+          echo "EVALS_EDIT_APPROVED=false" >> "$GITHUB_ENV"
+
+      - name: Resolve trusted GECX app config and run offline L1 hygiene + cxas lint (--network none)
+        if: steps.detect-bootstrap.outputs.bootstrap != 'true'
+        env:
+          BASE_SHA: "${{ github.event.pull_request.base.sha }}"
+          PR_HEAD_SHA: "${{ github.event.pull_request.head.sha }}"
+          PR_NUM: "${{ github.event.pull_request.number }}"
+          FACTORY_CONFIG: "${{ vars.GECX_FACTORY_CONFIG }}"
+        run: |
+          MERGE_BASE="$(git merge-base "$BASE_SHA" "$PR_HEAD_SHA" 2>/dev/null || true)"
+          if [[ -z "$MERGE_BASE" ]]; then
+            echo "::error::Unable to compute git merge-base between BASE_SHA and PR_HEAD_SHA. Failing closed."
+            exit 1
           fi
+          CHANGED="$(git diff --no-renames --name-only "$MERGE_BASE" "$PR_HEAD_SHA")"
+          NON_RUNTIME="$(grep -Ev '^(README\.md|CHANGELOG\.md|LICENSE|NOTICE|docs/.*|skills/.*|knowledge-plane/.*|AGENTS\.md|CLAUDE\.md|GEMINI\.md|\.factory/verdicts/.*)$' <<< "$CHANGED" || true)"
+          echo "HAS_RUNTIME_DIFF=$([[ -n "$NON_RUNTIME" ]] && echo true || echo false)" >> "$GITHUB_ENV"
+
+          CFG_REF="$BASE_SHA"
+          if [[ "${EVALS_EDIT_APPROVED:-false}" == "true" ]] || ! git cat-file -e "${BASE_SHA}:gecx-config.json" 2>/dev/null; then
+            CFG_REF="$PR_HEAD_SHA"
+          fi
+          APP_DIR=""
+          CES_LOCATION="us"
+          if git cat-file -e "${CFG_REF}:gecx-config.json" 2>/dev/null; then
+            APP_DIR="$(git show "${CFG_REF}:gecx-config.json" | jq -r '.app_dir // empty')"
+            CES_LOCATION="$(git show "${CFG_REF}:gecx-config.json" | jq -r '.location // "us"')"
+          fi
+          if [[ "$APP_DIR" == *$'\n'* || "$APP_DIR" == *$'\r'* || "$CES_LOCATION" == *$'\n'* || "$CES_LOCATION" == *$'\r'* ]]; then
+            echo "::error::Disallowed CR/LF characters in gecx-config.json app_dir or location (N14)."
+            exit 1
+          fi
+          if [[ -n "$APP_DIR" && ( "$APP_DIR" == /* || "$APP_DIR" == *".."* ) ]]; then
+            echo "::error::Unsafe app_dir '${APP_DIR}' in gecx-config.json."
+            exit 1
+          fi
+          echo "GECX_APP_DIR=${APP_DIR}" >> "$GITHUB_ENV"
+          echo "GECX_LOCATION=${CES_LOCATION}" >> "$GITHUB_ENV"
+
+          FAC_PATH="${FACTORY_CONFIG:-.factory/factory.yaml}"
+          FAC_REF="$BASE_SHA"
+          if ! git cat-file -e "${BASE_SHA}:${FAC_PATH}" 2>/dev/null; then
+            FAC_REF="$PR_HEAD_SHA"
+          fi
+          if git cat-file -e "${FAC_REF}:${FAC_PATH}" 2>/dev/null; then
+            ALLOWED_SURFACES="$(git show "${FAC_REF}:${FAC_PATH}" | docker run --rm -i --network none --entrypoint "" "$GECX_RUNTIME_IMAGE" python3 /opt/gcp-fde/ci_verdict_checks.py read-allowed-surfaces)"
+            if [[ "$ALLOWED_SURFACES" == *$'\n'* || "$ALLOWED_SURFACES" == *$'\r'* ]]; then
+              echo "::error::not_verifiable_in_sandbox contains disallowed newline characters."
+              exit 1
+            fi
+            echo "ALLOWED_SURFACES=${ALLOWED_SURFACES}" >> "$GITHUB_ENV"
+          fi
+
           if git cat-file -e "${PR_HEAD_SHA}:${VERDICT_FILE}" 2>/dev/null; then
             mkdir -p /tmp/verdict-check
             git show "${PR_HEAD_SHA}:${VERDICT_FILE}" > /tmp/verdict-check/verdict.json
-            echo "SKIP_VERDICT=false" >> "$GITHUB_ENV"
+            echo "HAS_VERDICT_JSON=true" >> "$GITHUB_ENV"
           else
-            if [[ "$HAS_NON_DOCS" == "true" ]]; then
-              echo "::error::Missing PR Verdict '${VERDICT_FILE}'. Label 'no-verdict-approved' is permitted strictly for docs-only PRs."
-              exit 1
-            fi
-            if ! tr ',' '\n' <<< "$PR_LABELS" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | grep -qx 'no-verdict-approved'; then
-              echo "::error::Missing required PR Verdict '$VERDICT_FILE' (add label 'no-verdict-approved' for docs-only PRs)."
-              exit 1
-            fi
-            docker run --rm --entrypoint "" --user "$(id -u):$(id -g)" \
-              -e GH_TOKEN -e GITHUB_REPOSITORY -e PR_NUM -e PR_AUTHOR \
-              "$GECX_RUNTIME_IMAGE" \
-              python3 /opt/gcp-fde/ci_verdict_checks.py verify-label --label no-verdict-approved "${LABEL_ARGS[@]}"
-            echo "SKIP_VERDICT=true" >> "$GITHUB_ENV"
+            echo "HAS_VERDICT_JSON=false" >> "$GITHUB_ENV"
           fi
 
-      - name: Verify Verdict provenance inside digest-pinned GECX runtime image
-        if: steps.detect-bootstrap.outputs.bootstrap != 'true' && env.SKIP_VERDICT != 'true'
+          mkdir -p /tmp/l1-verdict
+          docker run --rm --network none --entrypoint "" --user "$(id -u):$(id -g)" \
+            -v "$PWD:/workspace:ro" -v "/tmp/l1-verdict:/l1-out" -w /tmp -e HOME=/tmp/home \
+            -e GECX_APP_DIR="$APP_DIR" -e PR_NUM -e PR_HEAD_SHA \
+            "$GECX_RUNTIME_IMAGE" bash -euo pipefail -c '
+              mkdir -p /tmp/home /tmp/work
+              cp -a /workspace/. /tmp/work/
+              python3 /opt/gcp-fde/ci_verdict_checks.py check-ai-bridge --root /tmp/work
+              python3 /opt/gcp-fde/ci_verdict_checks.py scan-pii --paths /tmp/work/evals
+              EVAL_NAME_ARGS=(--evals-dir /tmp/work/evals)
+              if [[ -n "${GECX_APP_DIR:-}" ]]; then EVAL_NAME_ARGS+=(--app-dir "/tmp/work/${GECX_APP_DIR}"); fi
+              python3 /opt/gcp-fde/ci_verdict_checks.py check-eval-names "${EVAL_NAME_ARGS[@]}"
+              if [[ -n "${GECX_APP_DIR:-}" && -d "/tmp/work/${GECX_APP_DIR}" ]]; then
+                python3 /opt/gecx-factory/scripts/gecx_sandbox_gate.py \
+                  --repo-dir /tmp/work \
+                  --app-rel-dir "$GECX_APP_DIR" \
+                  --pr-number "$PR_NUM" \
+                  --commit-sha "$PR_HEAD_SHA" \
+                  --mode level1-only \
+                  --verdict-out /l1-out/l1-verdict.json
+              fi
+            '
+
+      - name: Authenticate to GECX Sandbox Deployer SA via WIF (CI-executed CES L2)
+        if: steps.detect-bootstrap.outputs.bootstrap != 'true' && env.HAS_RUNTIME_DIFF == 'true' && env.WIF_PROVIDER != '' && env.DEPLOYER_SA != ''
+        id: auth-deployer
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: "${{ env.WIF_PROVIDER }}"
+          service_account: "${{ env.DEPLOYER_SA }}"
+          token_format: access_token
+          create_credentials_file: false
+
+      - name: Execute CI-driven CES Sandbox L2 push + evaluation (zero Verdict JSON required)
+        if: steps.detect-bootstrap.outputs.bootstrap != 'true' && env.HAS_RUNTIME_DIFF == 'true' && env.DEPLOYER_SA != ''
+        env:
+          BASE_SHA: "${{ github.event.pull_request.base.sha }}"
+          PR_HEAD_SHA: "${{ github.event.pull_request.head.sha }}"
+          PR_NUM: "${{ github.event.pull_request.number }}"
+          GECX_DEPLOYER_OAUTH_TOKEN: "${{ steps.auth-deployer.outputs.access_token }}"
+          GECX_EVALUATOR_OAUTH_TOKEN: "${{ steps.auth-eval.outputs.access_token }}"
+        run: |
+          if [[ -z "${GECX_APP_DIR:-}" || ! -d "$GECX_APP_DIR" ]]; then
+            echo "::error::GECX app directory '${GECX_APP_DIR:-}' not found. Set app_dir in gecx-config.json."
+            exit 1
+          fi
+          mkdir -p /tmp/trusted-evals /tmp/ci-verdict
+          # Assemble trusted evals from BASE_SHA plus any newly added PR evals (already checked against duplicate shadowing M6).
+          if [[ "${EVALS_EDIT_APPROVED:-false}" == "true" ]] || ! git cat-file -e "${BASE_SHA}:evals" 2>/dev/null; then
+            if [[ -d evals ]]; then
+              cp -a evals/. /tmp/trusted-evals/
+            fi
+          else
+            git archive "$BASE_SHA" evals | tar -x -C /tmp/trusted-evals --strip-components=1
+            MERGE_BASE="$(git merge-base "$BASE_SHA" "$PR_HEAD_SHA")"
+            while IFS= read -r added_file; do
+              [[ "$added_file" == evals/* ]] || continue
+              OBJ_MODE="$(git ls-tree "$PR_HEAD_SHA" -- "$added_file" | awk '{print $1}')"
+              if [[ "$OBJ_MODE" != "100644" && "$OBJ_MODE" != "100755" ]]; then
+                echo "::error::Refusing non-regular git object (${OBJ_MODE}) added under evals/: ${added_file} (N15)."
+                exit 1
+              fi
+              rel_eval="${added_file#evals/}"
+              mkdir -p "/tmp/trusted-evals/$(dirname "$rel_eval")"
+              git show "${PR_HEAD_SHA}:${added_file}" > "/tmp/trusted-evals/${rel_eval}"
+            done < <(git diff --no-renames --diff-filter=A --name-only "$MERGE_BASE" "$PR_HEAD_SHA")
+          fi
+
+          docker run --rm --entrypoint "" --user "$(id -u):$(id -g)" \
+            -v "$PWD:/workspace:ro" \
+            -v "/tmp/trusted-evals:/trusted-evals:ro" \
+            -v "/tmp/ci-verdict:/ci-verdict" \
+            -w /tmp -e HOME=/tmp/home \
+            -e GECX_DEPLOYER_OAUTH_TOKEN -e GECX_EVALUATOR_OAUTH_TOKEN \
+            -e GECX_APP_DIR -e GECX_LOCATION -e PR_NUM -e PR_HEAD_SHA -e SANDBOX_PROJECT -e EVALUATOR_SA \
+            "$GECX_RUNTIME_IMAGE" bash -euo pipefail -c '
+              mkdir -p /tmp/home /tmp/work
+              cp -a /workspace/. /tmp/work/
+              python3 /opt/gecx-factory/scripts/gecx_sandbox_gate.py \
+                --repo-dir /tmp/work \
+                --app-rel-dir "$GECX_APP_DIR" \
+                --evals-dir /trusted-evals \
+                --pr-number "$PR_NUM" \
+                --commit-sha "$PR_HEAD_SHA" \
+                --sandbox-project "$SANDBOX_PROJECT" \
+                --location "${GECX_LOCATION:-us}" \
+                --agent-name ci \
+                --mode sandbox-live \
+                --expected-evaluator-sa "$EVALUATOR_SA" \
+                --verdict-out /ci-verdict/verdict.json
+            '
+
+      - name: Fallback server-side PR Verdict readback (when GECX_DEPLOYER_SA_EMAIL is unset)
+        if: steps.detect-bootstrap.outputs.bootstrap != 'true' && env.HAS_RUNTIME_DIFF == 'true' && env.DEPLOYER_SA == ''
         env:
           EVAL_ACCESS_TOKEN: "${{ steps.auth-eval.outputs.access_token }}"
           PR_HEAD_SHA: "${{ github.event.pull_request.head.sha }}"
           PR_NUM: "${{ github.event.pull_request.number }}"
         run: |
+          echo "::warning::vars.GECX_DEPLOYER_SA_EMAIL is unset — falling back to legacy PR Verdict readback. Configure Stage 01 wif_gecx_deployer_impersonation and set vars.GECX_DEPLOYER_SA_EMAIL for CI-executed CES L2 (N17)."
+          if [[ "${HAS_VERDICT_JSON:-false}" != "true" ]]; then
+            echo "::error::Set vars.GECX_DEPLOYER_SA_EMAIL for CI-executed CES L2 (recommended, zero Verdict JSON), or commit '${VERDICT_FILE}' for legacy readback."
+            exit 1
+          fi
           export EXPECTED_CODE_SHA="$(git log -n 1 --format=%H "$PR_HEAD_SHA" -- . ':(exclude).factory/verdicts/')"
           if [[ -z "${SANDBOX_PROJECT_NUMBER:-}" && "${WIF_PROVIDER:-}" == projects/* ]]; then
             CAND_NUM="$(echo "$WIF_PROVIDER" | awk -F/ '{print $2}')"
@@ -194,13 +365,9 @@ jobs:
               export SANDBOX_PROJECT_NUMBER="$CAND_NUM"
             fi
           fi
-          EXTRA_ARGS=()
-          if [[ "$REQUIRE_LIVE" == "true" ]]; then
-            EXTRA_ARGS+=(--require-live)
-          fi
-          if [[ -n "${SANDBOX_PROJECT_NUMBER:-}" ]]; then
-            EXTRA_ARGS+=(--sandbox-project-number "$SANDBOX_PROJECT_NUMBER")
-          fi
+          EXTRA_ARGS=(--require-live)
+          if [[ -n "${SANDBOX_PROJECT_NUMBER:-}" ]]; then EXTRA_ARGS+=(--sandbox-project-number "$SANDBOX_PROJECT_NUMBER"); fi
+          if [[ -n "${ALLOWED_SURFACES:-}" ]]; then EXTRA_ARGS+=(--allowed-surfaces "$ALLOWED_SURFACES"); fi
           docker run --rm --entrypoint "" --user "$(id -u):$(id -g)" \
             -v "$PWD:/workspace:ro" -v "/tmp/verdict-check:/verdict:ro" -w /workspace \
             -e EVAL_ACCESS_TOKEN \
@@ -226,32 +393,35 @@ jobs:
           token_format: access_token
           create_credentials_file: false
 
-      - name: Delete PR-bound verified ephemeral [CI] app after CI readback (if always)
+      - name: Delete PR-bound ephemeral [CI] CES app and sweep expired sandbox leaks (if always)
         if: always() && steps.detect-bootstrap.outcome == 'success' && steps.detect-bootstrap.outputs.bootstrap != 'true' && steps.auth-janitor.outputs.access_token != ''
         env:
           JANITOR_TOKEN: "${{ steps.auth-janitor.outputs.access_token }}"
           PR_HEAD_SHA: "${{ github.event.pull_request.head.sha }}"
           PR_NUM: "${{ github.event.pull_request.number }}"
         run: |
-          if [[ ! -f /tmp/verdict-check/verdict.json ]]; then
-            exit 0
-          fi
           EXPECTED_CODE_SHA="$(git log -n 1 --format=%H "$PR_HEAD_SHA" -- . ':(exclude).factory/verdicts/')"
-          APP_RES="$(jq -r '.ephemeral_app_name // empty' /tmp/verdict-check/verdict.json)"
-          if [[ -z "$APP_RES" ]]; then
-            exit 0
-          fi
-          if [[ ! "$APP_RES" =~ ^projects/[A-Za-z0-9._-]+/locations/[a-z0-9-]+/apps/[A-Za-z0-9._-]+$ ]]; then
-            echo "::warning::Skipping teardown for malformed CES app resource path."
-            exit 0
-          fi
+          for vf in /tmp/ci-verdict/verdict.json /tmp/verdict-check/verdict.json; do
+            [[ -f "$vf" ]] || continue
+            APP_RES="$(jq -r '.ephemeral_app_name // empty' "$vf")"
+            COMMIT_REF="$( [[ "$vf" == /tmp/ci-verdict/* ]] && echo "$PR_HEAD_SHA" || echo "$EXPECTED_CODE_SHA" )"
+            if [[ -n "$APP_RES" && "$APP_RES" =~ ^projects/[A-Za-z0-9._-]+/locations/[a-z0-9-]+/apps/[A-Za-z0-9._-]+$ ]]; then
+              docker run --rm --entrypoint "" --user "$(id -u):$(id -g)" \
+                -e JANITOR_TOKEN -e SANDBOX_PROJECT -e SANDBOX_PROJECT_NUMBER \
+                "$GECX_RUNTIME_IMAGE" \
+                python3 /opt/gecx-factory/scripts/sandbox_janitor.py \
+                  --sandbox-project "$SANDBOX_PROJECT" \
+                  --sandbox-project-number "${SANDBOX_PROJECT_NUMBER:-}" \
+                  --app-resource "$APP_RES" \
+                  --expected-pr "$PR_NUM" \
+                  --expected-commit "$COMMIT_REF" \
+                  --apply || true
+            fi
+          done
           docker run --rm --entrypoint "" --user "$(id -u):$(id -g)" \
-            -e JANITOR_TOKEN -e SANDBOX_PROJECT -e SANDBOX_PROJECT_NUMBER -e APP_RES \
+            -e JANITOR_TOKEN -e SANDBOX_PROJECT \
             "$GECX_RUNTIME_IMAGE" \
             python3 /opt/gecx-factory/scripts/sandbox_janitor.py \
               --sandbox-project "$SANDBOX_PROJECT" \
-              --sandbox-project-number "${SANDBOX_PROJECT_NUMBER:-}" \
-              --app-resource "$APP_RES" \
-              --expected-pr "$PR_NUM" \
-              --expected-commit "$EXPECTED_CODE_SHA" \
+              --location "${GECX_LOCATION:-us}" \
               --apply

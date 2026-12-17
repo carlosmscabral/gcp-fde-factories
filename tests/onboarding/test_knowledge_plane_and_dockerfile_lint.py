@@ -122,7 +122,7 @@ def test_adr015_validate_dockerfile_advisory_default_vs_strict_and_nx_custom_cli
 
     wf = (REPO_ROOT / "packs/adk/repo-scaffold/.github/workflows/adk-verdict-gate.yml").read_text(encoding="utf-8")
     assert "git diff --no-renames --name-only" in wf
-    assert "grep -Ev '^(README\\.md|CHANGELOG\\.md|docs/.*|\\.factory/verdicts/.*)$'" in wf
+    assert r'grep -Ev "^(README\.md|CHANGELOG\.md|LICENSE|NOTICE|knowledge-plane/.*|AGENTS\.md|CLAUDE\.md|GEMINI\.md|\.factory/verdicts/.*${EXTRA_NON_RT})$"' in wf
 
 
 def test_four_rule_dockerfile_linter_and_stage03_v2_parser(tmp_path: pathlib.Path) -> None:

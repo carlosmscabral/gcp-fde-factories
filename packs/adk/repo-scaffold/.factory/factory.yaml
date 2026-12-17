@@ -11,7 +11,7 @@ deploy_target: "agent-engine"
 diversity_profile: "cross-model"
 autonomy: "supervised"
 git_support_tier: "native_github"
-mission: "Starter Google ADK 2.16 container-first factory with dual Gemini Enterprise export."
+mission: "Starter Google ADK 2.16 container-first factory with CI-executed adk eval and optional Agent Engine or Gemini Enterprise export."
 non_goals:
   - "Direct production deployment without human approval."
 roster:
@@ -34,8 +34,8 @@ git_flow:
   commit_convention: "conventional-commits"
   ci_platform: "github-actions"
 commands:
-  build: "python3 /opt/adk-factory/ge_export.py validate --manifest ge_manifest.json"
-  lint: "python3 /opt/adk-factory/ge_export.py validate --manifest ge_manifest.json"
+  build: "python3 -m compileall -q app && if [ -f ge_manifest.json ] && [ -f /opt/adk-factory/ge_export.py ]; then python3 /opt/adk-factory/ge_export.py validate --manifest ge_manifest.json; fi"
+  lint: "python3 -m compileall -q app tests && if [ -f ge_manifest.json ] && [ -f /opt/adk-factory/ge_export.py ]; then python3 /opt/adk-factory/ge_export.py validate --manifest ge_manifest.json; fi"
   test: "pytest tests/ -q"
   e2e: "/opt/adk-factory/adk-eval-runner.sh --pr-number ${PR_NUMBER:-1}"
 harnesses:

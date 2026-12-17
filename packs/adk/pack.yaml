@@ -8,7 +8,7 @@ pack:
   prefix: adk
   version: "0.12.0"
   status: active
-  description: "Google ADK (2.16+) Dockerfile-first factory pack with upstream google/agents-cli skills and dual Gemini Enterprise (GE App) export."
+  description: "Google ADK (2.16+) Dockerfile-first factory pack with upstream google/agents-cli skills, CI-executed adk eval, and optional Agent Engine or Gemini Enterprise export."
 
 upstream:
   agent_team_repo: "scion-frontiers/agent-team"
@@ -292,7 +292,7 @@ runtime_image:
 verification:
   level1_offline_commands:
     - "pytest tests/ -q"
-    - "python3 /opt/adk-factory/ge_export.py validate --manifest ge_manifest.json"
+    - "if [ -f ge_manifest.json ] && [ -f /opt/adk-factory/ge_export.py ]; then python3 /opt/adk-factory/ge_export.py validate --manifest ge_manifest.json; fi"
   level2_sandbox_runner: "packs/adk/scripts/adk-eval-runner.sh"
   not_verifiable_in_sandbox:
     - "customer-private-vpc-peering"

@@ -1179,3 +1179,78 @@ def test_kaizen_standing_check_durability_age_out_standing_ref_and_mutants(tmp_p
     assert snap_priv["proposal_verifications"][0]["status"] == "measuring"
 
 
+
+
+@pytest.mark.regression("ADR005-KAIZEN-CI")
+def test_kaizen_collects_server_verified_ci_pass_rate_and_guards_without_verdicts(tmp_path: pathlib.Path) -> None:
+    """Locks M3(ii): Kaizen collects statusCheckRollup pass rates and keeps anti-reward-hacking active when verdicts are absent."""
+    from scripts.lib.schema_validator import validate_against_schema
+    repo = tmp_path / "kaizen-ci-repo"
+    repo.mkdir()
+
+    def fake_gh(cmd: list[str], cwd: pathlib.Path | None) -> tuple[int, str, str]:
+        joined = " ".join(cmd)
+        if "gh pr list" in joined:
+            return 0, json.dumps([
+                {
+                    "number": 21, "title": "feat: a", "body": "", "headRefName": "feat/a",
+                    "createdAt": "2026-12-10T09:00:00Z", "mergedAt": "2026-12-10T10:00:00Z",
+                    "mergeCommit": {"oid": "a" * 40}, "reviews": [{"state": "APPROVED"}], "commits": [],
+                    "statusCheckRollup": [{"conclusion": "SUCCESS"}],
+                },
+                {
+                    "number": 22, "title": "feat: b", "body": "", "headRefName": "feat/b",
+                    "createdAt": "2026-12-11T09:00:00Z", "mergedAt": "2026-12-11T10:00:00Z",
+                    "mergeCommit": {"oid": "b" * 40}, "reviews": [{"state": "APPROVED"}], "commits": [],
+                    "statusCheckRollup": [{"conclusion": "FAILURE"}],
+                },
+            ]), ""
+        if "gh run list" in joined:
+            return 0, json.dumps([{"conclusion": "success"}, {"conclusion": "success"}, {"conclusion": "failure"}]), ""
+        if "gh issue list" in joined:
+            return 0, "[]", ""
+        return 1, "", "unused"
+
+    snap = build_kaizen_snapshot(repo_dir=repo, include_drift=False, use_history=False, run_cmd=fake_gh)
+    assert snap["sources_status"]["github_ci"] == "ok"
+    assert snap["github_ci"]["passed_ci_runs"] == 2
+    assert snap["github_ci"]["failed_ci_runs"] == 1
+    assert snap["github_ci"]["ci_verified_prs"] == 1
+    assert snap["github_ci"]["pr_ci_pass_rate"] == 0.5
+    assert validate_against_schema(snap, REPO_ROOT / "schemas/kaizen-snapshot.schema.json") == []
+
+    # Anti-reward-hacking guard falls back to server-verified statusCheckRollup when verdicts_by_pr is empty.
+    prop = {
+        "proposal_id": "KZ-2026-12-09-01",
+        "status": "implemented",
+        "implemented_pr_number": 20,
+        "merge_commit_sha": "c" * 40,
+        "merged_at_utc": "2026-12-09T10:00:00Z",
+        "target_metric": "avg_review_rounds",
+        "baseline_live_gcp_rate": 1.0,
+        "rollback_criterion": {"operator": "<=", "target_value": 2.0, "window_merged_prs": 2},
+    }
+    post_prs = [
+        {"number": 21, "createdAt": "2026-12-10T09:00:00Z", "mergedAt": "2026-12-10T10:00:00Z", "reviews": [{"state": "APPROVED"}], "statusCheckRollup": [{"conclusion": "FAILURE"}]},
+        {"number": 22, "createdAt": "2026-12-11T09:00:00Z", "mergedAt": "2026-12-11T10:00:00Z", "reviews": [{"state": "APPROVED"}], "statusCheckRollup": [{"conclusion": "FAILURE"}]},
+    ]
+    res = verify_proposals([prop], post_prs, {}, {"tool_error_rates": []}, repo_dir=repo)
+    assert res[0]["status"] == "invalidated_regression"
+
+    # N10: SKIPPED/NEUTRAL checks do NOT pass CI, and committing fake live-gcp-verified verdicts cannot mask CI failures.
+    post_prs_skipped = [
+        {"number": 21, "createdAt": "2026-12-10T09:00:00Z", "mergedAt": "2026-12-10T10:00:00Z", "reviews": [{"state": "APPROVED"}], "statusCheckRollup": [{"conclusion": "SKIPPED"}]},
+        {"number": 22, "createdAt": "2026-12-11T09:00:00Z", "mergedAt": "2026-12-11T10:00:00Z", "reviews": [{"state": "APPROVED"}], "statusCheckRollup": [{"conclusion": "NEUTRAL"}]},
+    ]
+    fake_verdicts = {21: "live-gcp-verified", 22: "live-gcp-verified"}
+    res_n10 = verify_proposals([prop], post_prs_skipped, fake_verdicts, {"tool_error_rates": []}, repo_dir=repo)
+    assert res_n10[0]["status"] == "invalidated_regression"
+    assert "pr_ci_pass_rate" in res_n10[0]["reason"]
+
+    # R3-3: Conditional SKIPPED/NEUTRAL jobs alongside >=1 SUCCESS still pass without false regression.
+    post_prs_mixed = [
+        {"number": 21, "createdAt": "2026-12-10T09:00:00Z", "mergedAt": "2026-12-10T10:00:00Z", "reviews": [{"state": "APPROVED"}], "statusCheckRollup": [{"conclusion": "SUCCESS"}, {"conclusion": "SKIPPED"}]},
+        {"number": 22, "createdAt": "2026-12-11T09:00:00Z", "mergedAt": "2026-12-11T10:00:00Z", "reviews": [{"state": "APPROVED"}], "statusCheckRollup": [{"conclusion": "SUCCESS"}, {"conclusion": "NEUTRAL"}]},
+    ]
+    res_r3 = verify_proposals([prop], post_prs_mixed, {}, {"tool_error_rates": []}, repo_dir=repo)
+    assert res_r3[0]["status"] == "verified_pass"

@@ -111,24 +111,25 @@ def matches_pr_binding(
     expected_pr: int | None = None,
     expected_commit: str = "",
 ) -> tuple[bool, str]:
-    """Verifies that a single-resource teardown target belongs to expected_pr and optional expected_commit (ADV-M1)."""
+    """Verifies that a single-resource teardown target belongs to expected_pr and full expected_commit (ADV-M1, M1)."""
     if expected_pr is None:
         return True, ""
     lbls = labels if isinstance(labels, dict) else {}
-    sha7 = expected_commit.strip().lower()[:7]
+    # Require the full commit SHA passed by the caller instead of a grindable 7-char prefix (M1).
+    expected_sha = expected_commit.strip().lower()
     if lbls:
         pr_lbl = str(lbls.get("pr") or "").strip().lower()
         if pr_lbl != f"pr-{expected_pr}":
             return False, f"Resource label pr='{pr_lbl}' does not match expected pr-{expected_pr}."
-        if sha7:
+        if expected_sha:
             c_lbl = str(lbls.get("commit") or "").strip().lower()
-            if c_lbl != sha7:
-                return False, f"Resource label commit='{c_lbl}' does not match expected {sha7}."
+            if c_lbl != expected_sha:
+                return False, f"Resource label commit='{c_lbl}' does not match expected {expected_sha}."
         return True, ""
     if not re.search(rf"\bPR-{expected_pr}(?!\d)", display_name):
         return False, f"Resource displayName '{display_name}' is not bound to PR-{expected_pr}."
-    if sha7 and sha7 not in display_name.lower():
-        return False, f"Resource displayName '{display_name}' is not bound to commit {sha7}."
+    if expected_sha and expected_sha not in display_name.lower():
+        return False, f"Resource displayName '{display_name}' is not bound to commit {expected_sha}."
     return True, ""
 
 

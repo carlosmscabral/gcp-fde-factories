@@ -1,45 +1,226 @@
-# Contract 3 & 5 server-side anti-forgery PR verification workflow for packs/generic (sw-*).
-# Splits untrusted PR code execution (Job 1: --network none, persist-credentials: false, no credentials file)
-# from PR Verdict provenance verification and PR-bound `if: always()` REST Janitor teardown (Job 2).
-# All Python checks run inside the customer's pinned runtime image (/opt/gcp-fde/ci_verdict_checks.py).
-name: Generic Software Anti-Forgery Verdict Gate
+# Contract 3 & 5 CI-executed verification workflow for packs/generic (sw-*, ADR-005).
+# Job 1 (l1-ci) runs real-toolchain install/lint/test/build with ZERO cloud WIF credentials.
+# Job 2 (verify-verdict) runs independently (no Job 1 outputs trusted), enforces SHA-bound
+# maintainer approval on protected paths, runs offline AI-bridge/PII hygiene, executes
+# configured CI E2E from base_ref, logs optional PR verdicts as informational, and runs
+# always() Janitor teardown.
+name: Generic Software CI Gate
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, labeled, unlabeled]
+    types: [opened, synchronize, reopened, labeled]
 
 permissions:
   contents: read
-  pull-requests: read
 
 jobs:
-  l1-offline-gate:
+  l1-ci:
     runs-on: ubuntu-latest
-    outputs:
-      bootstrap: ${{ steps.detect-bootstrap.outputs.bootstrap }}
     permissions:
       contents: read
-      id-token: write
-      pull-requests: read
     env:
-      EVALUATOR_SA: "${{ vars.GENERIC_EVALUATOR_SA_EMAIL }}"
-      WIF_PROVIDER: "${{ vars.GCP_WIF_PROVIDER }}"
-      GENERIC_RUNTIME_IMAGE: "${{ vars.GENERIC_RUNTIME_IMAGE_DIGEST }}"
+      FACTORY_CONFIG: "${{ vars.GENERIC_FACTORY_CONFIG }}"
 
     steps:
       - name: Checkout PR head with base history (no persisted git credentials)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: "${{ github.event.pull_request.head.sha }}"
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Verify digest-pinned generic runtime image or detect initial onboarding bootstrap PR
+      - name: Resolve base-branch L1 commands and detect initial onboarding PR
+        id: resolve-cmds
+        env:
+          BASE_SHA: "${{ github.event.pull_request.base.sha }}"
+          PR_HEAD_SHA: "${{ github.event.pull_request.head.sha }}"
+          PACK_GATE_WORKFLOW: ".github/workflows/generic-verdict-gate.yml"
+        run: |
+          CFG_PATH="${FACTORY_CONFIG:-.factory/factory.yaml}"
+          if [[ -z "$BASE_SHA" || -z "$PR_HEAD_SHA" ]] \
+            || ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null \
+            || ! git cat-file -e "${PR_HEAD_SHA}^{commit}" 2>/dev/null; then
+            echo "::error::Base or head commit history is unavailable. Failing closed."
+            exit 1
+          fi
+          MERGE_BASE="$(git merge-base "$BASE_SHA" "$PR_HEAD_SHA" 2>/dev/null || true)"
+          if [[ -z "$MERGE_BASE" ]]; then
+            echo "::error::Unable to compute git merge-base between BASE_SHA and PR_HEAD_SHA. Failing closed."
+            exit 1
+          fi
+          if ! git cat-file -e "${BASE_SHA}:${CFG_PATH}" 2>/dev/null; then
+            ADDED="$(git diff --no-renames --diff-filter=A --name-only "$MERGE_BASE" "$PR_HEAD_SHA")"
+            CHANGED="$(git diff --no-renames --name-only "$MERGE_BASE" "$PR_HEAD_SHA")"
+            DISALLOWED="$(grep -Ev '^(\.factory/.*|\.github/workflows/generic-verdict-gate\.yml|\.github/CODEOWNERS|AGENTS\.md|CLAUDE\.md|GEMINI\.md|\.gitignore|skills/[^/]+-repo-conventions/.*|docs/.*)$' <<< "$CHANGED" || true)"
+            if [[ -n "$CHANGED" && -z "$DISALLOWED" ]] && grep -Eq '^\.factory/([^/]+/)?factory\.yaml$' <<< "$ADDED" && grep -Fxq "$PACK_GATE_WORKFLOW" <<< "$ADDED"; then
+              echo "::notice::Initial factory onboarding bootstrap PR detected. Skipping L1 command execution until factory.yaml lands on base branch."
+              echo "skip_l1=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "::error::Base branch lacks ${CFG_PATH} and PR is not an onboarding-only bootstrap PR. Failing closed."
+            exit 1
+          fi
+
+          git show "${BASE_SHA}:${CFG_PATH}" > /tmp/base-factory.yaml
+          python3 -I - /tmp/base-factory.yaml "$GITHUB_OUTPUT" <<'PY'
+          import os, pathlib, subprocess, sys, tomllib
+          try:
+              import yaml
+          except ImportError:
+              site = "/tmp/pyyaml-site"
+              subprocess.check_call([sys.executable, "-I", "-m", "pip", "install", "--quiet", "--target", site, "pyyaml"])
+              sys.path.append(site)
+              import yaml
+
+          def uv_sync_cmd(pyproj, frozen):
+              if pyproj.is_file():
+                  try:
+                      data = tomllib.loads(pyproj.read_text(encoding="utf-8"))
+                  except (OSError, tomllib.TOMLDecodeError):
+                      data = {}
+                  if "project" not in data and isinstance(data.get("tool"), dict) and "poetry" in data["tool"]:
+                      return "python3 -I -m pip install --quiet pytest"
+                  flags = ["--frozen"] if frozen else []
+                  dg = data.get("dependency-groups") if isinstance(data.get("dependency-groups"), dict) else {}
+                  od = (data.get("project") or {}).get("optional-dependencies") if isinstance(data.get("project"), dict) else {}
+                  if "dev" in dg:
+                      flags.extend(["--group", "dev"])
+                  elif isinstance(od, dict) and "dev" in od:
+                      flags.extend(["--extra", "dev"])
+                  return f"command -v uv >/dev/null 2>&1 || python3 -I -m pip install --quiet uv; uv sync {' '.join(flags)}".strip()
+              return f"command -v uv >/dev/null 2>&1 || python3 -I -m pip install --quiet uv; uv sync{' --frozen' if frozen else ''}"
+
+          cfg = yaml.safe_load(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")) or {}
+          cmds = cfg.get("commands") if isinstance(cfg.get("commands"), dict) else {}
+          mono = cfg.get("monorepo") if isinstance(cfg.get("monorepo"), dict) else {}
+          subdir = str(mono.get("subdir") or "").strip() if mono.get("enabled") else ""
+          repo = pathlib.Path.cwd().resolve()
+          work_dir = (repo / subdir).resolve() if subdir else repo
+          work_dir.relative_to(repo)
+          det_bins = {str(b).strip().lower() for b in (cfg.get("detected_binaries") or []) if str(b).strip()}
+
+          install_cmd = str(cmds.get("install") or "").strip()
+          lint_cmd = str(cmds.get("lint") or "").strip()
+          test_cmd = str(cmds.get("test") or "").strip()
+          build_cmd = str(cmds.get("build") or "").strip()
+          combined = " ".join((install_cmd, lint_cmd, test_cmd, build_cmd)).lower()
+
+          has_pkg = (work_dir / "package.json").is_file()
+          has_uv_lock = (work_dir / "uv.lock").is_file()
+          has_pyproject = (work_dir / "pyproject.toml").is_file()
+          has_req_dev = (work_dir / "requirements-dev.txt").is_file()
+          has_req = (work_dir / "requirements.txt").is_file()
+          has_py = has_pyproject or has_req_dev or has_req
+          needs_node = has_pkg or any(t in det_bins for t in ("node", "npm", "npx", "pnpm", "yarn")) or any(t in combined for t in ("npm ", "npx ", "node ", "pnpm ", "yarn ", "vitest", "jest"))
+          needs_python = has_py or any(t in det_bins for t in ("python", "python3", "pytest", "uv", "ruff")) or any(t in combined for t in ("pytest", "python", "ruff", "uv "))
+
+          if not install_cmd:
+              if has_pkg:
+                  if (work_dir / "package-lock.json").is_file():
+                      install_cmd = "npm ci"
+                  elif (work_dir / "pnpm-lock.yaml").is_file():
+                      install_cmd = "pnpm install --frozen-lockfile"
+                  elif (work_dir / "yarn.lock").is_file():
+                      install_cmd = "yarn install --frozen-lockfile"
+                  else:
+                      install_cmd = "npm install"
+              elif has_uv_lock:
+                  install_cmd = uv_sync_cmd(work_dir / "pyproject.toml", frozen=True)
+              elif has_pyproject:
+                  install_cmd = uv_sync_cmd(work_dir / "pyproject.toml", frozen=False)
+              elif has_req_dev:
+                  install_cmd = "python3 -I -m pip install --quiet -r requirements-dev.txt pytest"
+              elif has_req:
+                  install_cmd = "python3 -I -m pip install --quiet -r requirements.txt pytest"
+              elif needs_python:
+                  install_cmd = "python3 -I -m pip install --quiet pytest"
+
+          def write_out(fh, key, val):
+              delim = f"EOF_{key}_{os.getpid()}"
+              fh.write(f"{key}<<{delim}\n{val}\n{delim}\n")
+
+          with open(sys.argv[2], "a", encoding="utf-8") as fh:
+              fh.write("skip_l1=false\n")
+              fh.write(f"needs_node={'true' if needs_node else 'false'}\n")
+              fh.write(f"needs_python={'true' if needs_python else 'false'}\n")
+              write_out(fh, "work_dir", str(work_dir))
+              write_out(fh, "cmd_install", install_cmd)
+              write_out(fh, "cmd_lint", lint_cmd)
+              write_out(fh, "cmd_test", test_cmd)
+              write_out(fh, "cmd_build", build_cmd)
+          PY
+
+      - name: Setup Node.js runtime
+        if: steps.resolve-cmds.outputs.skip_l1 != 'true' && steps.resolve-cmds.outputs.needs_node == 'true'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+
+      - name: Setup Python runtime
+        if: steps.resolve-cmds.outputs.skip_l1 != 'true' && steps.resolve-cmds.outputs.needs_python == 'true'
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Run trusted L1 install, lint, test, and build (zero cloud credentials)
+        if: steps.resolve-cmds.outputs.skip_l1 != 'true'
+        env:
+          WORK_DIR: "${{ steps.resolve-cmds.outputs.work_dir }}"
+          CMD_INSTALL: "${{ steps.resolve-cmds.outputs.cmd_install }}"
+          CMD_LINT: "${{ steps.resolve-cmds.outputs.cmd_lint }}"
+          CMD_TEST: "${{ steps.resolve-cmds.outputs.cmd_test }}"
+          CMD_BUILD: "${{ steps.resolve-cmds.outputs.cmd_build }}"
+        run: |
+          cd "$WORK_DIR"
+          if [[ -n "$CMD_INSTALL" ]]; then
+            bash -euo pipefail -c "$CMD_INSTALL"
+          fi
+          if [[ -d .venv/bin ]]; then
+            export PATH="$PWD/.venv/bin:$PATH"
+          fi
+          if [[ -n "$CMD_LINT" ]]; then
+            bash -euo pipefail -c "$CMD_LINT"
+          fi
+          if [[ -n "$CMD_TEST" ]]; then
+            bash -euo pipefail -c "$CMD_TEST"
+          fi
+          if [[ -n "$CMD_BUILD" ]]; then
+            bash -euo pipefail -c "$CMD_BUILD"
+          fi
+
+  verify-verdict:
+    needs: l1-ci
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      pull-requests: read
+    env:
+      VERDICT_FILE: ".factory/verdicts/pr-${{ github.event.pull_request.number }}.json"
+      SANDBOX_PROJECT: "${{ vars.GENERIC_SANDBOX_PROJECT_ID }}"
+      SANDBOX_PROJECT_NUMBER: "${{ vars.GENERIC_SANDBOX_PROJECT_NUMBER }}"
+      SANDBOX_REGION: "${{ vars.GENERIC_SANDBOX_REGION }}"
+      EVALUATOR_SA: "${{ vars.GENERIC_EVALUATOR_SA_EMAIL }}"
+      JANITOR_SA: "${{ vars.GENERIC_JANITOR_SA_EMAIL }}"
+      WIF_PROVIDER: "${{ vars.GCP_WIF_PROVIDER }}"
+      GENERIC_RUNTIME_IMAGE: "${{ vars.GENERIC_RUNTIME_IMAGE_DIGEST }}"
+
+    steps:
+      - name: Checkout clean PR head with base history (no persisted git credentials)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: "${{ github.event.pull_request.head.sha }}"
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify digest-pinned runtime image or detect initial onboarding bootstrap PR
         id: detect-bootstrap
         env:
           BASE_SHA: "${{ github.event.pull_request.base.sha }}"
           PR_HEAD_SHA: "${{ github.event.pull_request.head.sha }}"
           PACK_GATE_WORKFLOW: ".github/workflows/generic-verdict-gate.yml"
         run: |
+          # Re-evaluated independently in Job 2 before any PR code runs so Job 1 cannot spoof $GITHUB_OUTPUT (M5).
           if [[ -n "$GENERIC_RUNTIME_IMAGE" ]]; then
             if [[ "$GENERIC_RUNTIME_IMAGE" != *"@sha256:"* ]]; then
               echo "::error::vars.GENERIC_RUNTIME_IMAGE_DIGEST must be set to a digest-pinned image (@sha256:...) from Stage 03."
@@ -78,17 +259,17 @@ jobs:
             echo "::error::vars.GENERIC_RUNTIME_IMAGE_DIGEST is empty and PR does not add ${PACK_GATE_WORKFLOW}."
             exit 1
           fi
-          DISALLOWED="$(grep -Ev '^(\.factory/.*|\.github/workflows/generic-verdict-gate\.yml|AGENTS\.md|CLAUDE\.md|GEMINI\.md|\.gitignore|skills/[^/]+-repo-conventions/.*|docs/.*)$' <<< "$CHANGED" || true)"
+          DISALLOWED="$(grep -Ev '^(\.factory/.*|\.github/workflows/generic-verdict-gate\.yml|\.github/CODEOWNERS|AGENTS\.md|CLAUDE\.md|GEMINI\.md|\.gitignore|skills/[^/]+-repo-conventions/.*|docs/.*)$' <<< "$CHANGED" || true)"
           if [[ -n "$DISALLOWED" ]]; then
             echo "::error::vars.GENERIC_RUNTIME_IMAGE_DIGEST is empty and PR modifies non-onboarding files: ${DISALLOWED}"
             exit 1
           fi
-          echo "::notice::Initial factory onboarding bootstrap PR detected (no factory.yaml on base branch, onboarding-only diff, runtime image variable not yet configured). Skipping Verdict Gate until Stage 03 sets repository variables."
+          echo "::notice::Initial factory onboarding bootstrap PR detected. Skipping cloud checks until Stage 03 sets repository variables."
           echo "bootstrap=true" >> "$GITHUB_OUTPUT"
 
-      - name: Authenticate to Evaluator SA via WIF to pull runtime image (no credentials file written)
+      - name: Authenticate to Evaluator SA via WIF (no credentials file in workspace)
         if: steps.detect-bootstrap.outputs.bootstrap != 'true' && env.WIF_PROVIDER != '' && env.EVALUATOR_SA != ''
-        id: auth-pull
+        id: auth-eval
         uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
         with:
           workload_identity_provider: "${{ env.WIF_PROVIDER }}"
@@ -96,10 +277,10 @@ jobs:
           token_format: access_token
           create_credentials_file: false
 
-      - name: Pull digest-pinned generic runtime image before running untrusted PR code
+      - name: Pull digest-pinned generic runtime image
         if: steps.detect-bootstrap.outputs.bootstrap != 'true'
         env:
-          PULL_TOKEN: "${{ steps.auth-pull.outputs.access_token }}"
+          PULL_TOKEN: "${{ steps.auth-eval.outputs.access_token }}"
         run: |
           if [[ -n "$PULL_TOKEN" ]]; then
             REG="${GENERIC_RUNTIME_IMAGE%%/*}"
@@ -110,7 +291,7 @@ jobs:
             docker pull "$GENERIC_RUNTIME_IMAGE" >/dev/null
           fi
 
-      - name: Block unapproved factory config, workflow, or evals/ edits without maintainer label
+      - name: Enforce SHA-bound maintainer approval on protected factory, workflow, or eval edits
         if: steps.detect-bootstrap.outputs.bootstrap != 'true'
         env:
           BASE_SHA: "${{ github.event.pull_request.base.sha }}"
@@ -128,109 +309,43 @@ jobs:
           fi
           CHANGED="$(git diff --no-renames --name-only "$MERGE_BASE" "$PR_HEAD_SHA")"
           MODIFIED_OR_DELETED="$(git diff --no-renames --diff-filter=MDT --name-only "$MERGE_BASE" "$PR_HEAD_SHA")"
-          LABEL_ARGS=()
-          if [[ "${VERDICT_ALLOW_SELF_LABEL:-}" == "true" ]]; then
-            LABEL_ARGS+=(--allow-same-author-admin)
-          fi
-          # Guard edits/deletions/renames of existing evals/ and any factory config or workflow change.
-          if grep -Eq '(^|.*/)evals/' <<< "$MODIFIED_OR_DELETED" || grep -Eq '(^|.*/)(\.factory/(.+/)?factory\.yaml$|\.factory/(.+/)?Dockerfile\.customer|\.github/workflows/)' <<< "$CHANGED"; then
-            if ! tr ',' '\n' <<< "$PR_LABELS" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | grep -qx 'eval-change-approved'; then
-              echo "::error::PR modifies existing evals/, .factory/factory.yaml, customer Dockerfile, or workflows without human label 'eval-change-approved'."
-              exit 1
-            fi
-            docker run --rm --entrypoint "" --user "$(id -u):$(id -g)" \
+          if grep -Eq '(^|.*/)evals/' <<< "$MODIFIED_OR_DELETED" \
+            || grep -Eq '(^|.*/)(\.factory/(.+/)?factory\.yaml$|\.factory/(.+/)?Dockerfile\.customer|\.github/workflows/|\.github/CODEOWNERS$)' <<< "$CHANGED"; then
+            if docker run --rm --entrypoint "" --user "$(id -u):$(id -g)" \
               -e GH_TOKEN -e GITHUB_REPOSITORY -e PR_NUM -e PR_AUTHOR \
               "$GENERIC_RUNTIME_IMAGE" \
-              python3 /opt/gcp-fde/ci_verdict_checks.py verify-label --label eval-change-approved "${LABEL_ARGS[@]}"
+              python3 /opt/gcp-fde/ci_verdict_checks.py verify-review --head-sha "$PR_HEAD_SHA"; then
+              exit 0
+            fi
+            if [[ "${VERDICT_ALLOW_SELF_LABEL:-}" == "true" ]] \
+              && tr ',' '\n' <<< "$PR_LABELS" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | grep -qx 'eval-change-approved'; then
+              docker run --rm --entrypoint "" --user "$(id -u):$(id -g)" \
+                -e GH_TOKEN -e GITHUB_REPOSITORY -e PR_NUM -e PR_AUTHOR \
+                "$GENERIC_RUNTIME_IMAGE" \
+                python3 /opt/gcp-fde/ci_verdict_checks.py verify-label \
+                  --label eval-change-approved --head-sha "$PR_HEAD_SHA" --allow-same-author-admin
+              exit 0
+            fi
+            echo "::error::PR modifies protected evals/, .factory/factory.yaml, customer Dockerfile, .github/CODEOWNERS, or workflows without a SHA-bound maintainer APPROVED review on ${PR_HEAD_SHA}. Submit an APPROVED review on HEAD and click 'Re-run failed jobs'."
+            exit 1
           fi
 
-      - name: Run isolated server-side Level 1 gate (--network none, read-only workspace, zero cloud credentials)
+      - name: Run offline AI-bridge and PII hygiene checks (--network none)
+        if: steps.detect-bootstrap.outputs.bootstrap != 'true'
+        run: |
+          docker run --rm --network none --entrypoint "" --user "$(id -u):$(id -g)" \
+            -v "$PWD:/workspace:ro" -w /workspace \
+            "$GENERIC_RUNTIME_IMAGE" bash -euo pipefail -c '
+              python3 /opt/gcp-fde/ci_verdict_checks.py check-ai-bridge --root /workspace
+              python3 /opt/gcp-fde/ci_verdict_checks.py scan-pii --paths evals
+            '
+
+      - name: Classify runtime changes and resolve trusted base_ref E2E config
         if: steps.detect-bootstrap.outputs.bootstrap != 'true'
         env:
           BASE_SHA: "${{ github.event.pull_request.base.sha }}"
           PR_HEAD_SHA: "${{ github.event.pull_request.head.sha }}"
-          PR_LABELS: "${{ join(github.event.pull_request.labels.*.name, ',') }}"
           FACTORY_CONFIG: "${{ vars.GENERIC_FACTORY_CONFIG }}"
-        run: |
-          CFG_PATH="${FACTORY_CONFIG:-.factory/factory.yaml}"
-          BASE_REF_ARGS=(--base-ref "$BASE_SHA")
-          if ! git cat-file -e "${BASE_SHA}:${CFG_PATH}" 2>/dev/null; then
-            if tr ',' '\n' <<< "$PR_LABELS" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | grep -qx 'eval-change-approved'; then
-              BASE_REF_ARGS=()
-            else
-              echo "::error::Base branch lacks ${CFG_PATH}. Add label 'eval-change-approved' for initial onboarding PR."
-              exit 1
-            fi
-          fi
-          docker run --rm --network none --entrypoint "" --user "$(id -u):$(id -g)" \
-            -v "$PWD:/workspace:ro" -w /tmp -e HOME=/tmp/home \
-            "$GENERIC_RUNTIME_IMAGE" bash -euo pipefail -c '
-              mkdir -p /tmp/home /tmp/work
-              cp -a /workspace/. /tmp/work/
-              python3 /opt/generic-factory/generic_sandbox_gate.py \
-                --repo /tmp/work \
-                --level 1 \
-                "$@"
-            ' -- --config "$CFG_PATH" "${BASE_REF_ARGS[@]}"
-
-  verify-verdict:
-    needs: l1-offline-gate
-    if: needs.l1-offline-gate.outputs.bootstrap != 'true'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      id-token: write
-      pull-requests: read
-    env:
-      VERDICT_FILE: ".factory/verdicts/pr-${{ github.event.pull_request.number }}.json"
-      SANDBOX_PROJECT: "${{ vars.GENERIC_SANDBOX_PROJECT_ID }}"
-      SANDBOX_PROJECT_NUMBER: "${{ vars.GENERIC_SANDBOX_PROJECT_NUMBER }}"
-      SANDBOX_REGION: "${{ vars.GENERIC_SANDBOX_REGION }}"
-      EVALUATOR_SA: "${{ vars.GENERIC_EVALUATOR_SA_EMAIL }}"
-      JANITOR_SA: "${{ vars.GENERIC_JANITOR_SA_EMAIL }}"
-      WIF_PROVIDER: "${{ vars.GCP_WIF_PROVIDER }}"
-      GENERIC_RUNTIME_IMAGE: "${{ vars.GENERIC_RUNTIME_IMAGE_DIGEST }}"
-
-    steps:
-      - name: Checkout clean PR head with base history (no persisted git credentials)
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Authenticate to Evaluator SA via WIF (no credentials file in workspace)
-        if: env.WIF_PROVIDER != '' && env.EVALUATOR_SA != ''
-        id: auth-eval
-        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
-        with:
-          workload_identity_provider: "${{ env.WIF_PROVIDER }}"
-          service_account: "${{ env.EVALUATOR_SA }}"
-          token_format: access_token
-          create_credentials_file: false
-
-      - name: Pull digest-pinned generic runtime image
-        env:
-          PULL_TOKEN: "${{ steps.auth-eval.outputs.access_token }}"
-        run: |
-          if [[ -n "$PULL_TOKEN" ]]; then
-            REG="${GENERIC_RUNTIME_IMAGE%%/*}"
-            printf '%s' "$PULL_TOKEN" | docker login -u oauth2accesstoken --password-stdin "https://${REG}" >/dev/null
-            docker pull "$GENERIC_RUNTIME_IMAGE" >/dev/null
-            docker logout "https://${REG}" >/dev/null || true
-          else
-            docker pull "$GENERIC_RUNTIME_IMAGE" >/dev/null
-          fi
-
-      - name: Inspect PR diff, validate deploy_target fail-closed, and verify docs-only label provenance
-        env:
-          BASE_SHA: "${{ github.event.pull_request.base.sha }}"
-          PR_HEAD_SHA: "${{ github.event.pull_request.head.sha }}"
-          PR_LABELS: "${{ join(github.event.pull_request.labels.*.name, ',') }}"
-          PR_NUM: "${{ github.event.pull_request.number }}"
-          PR_AUTHOR: "${{ github.event.pull_request.user.login }}"
-          GH_TOKEN: "${{ github.token }}"
-          FACTORY_CONFIG: "${{ vars.GENERIC_FACTORY_CONFIG }}"
-          VERDICT_ALLOW_SELF_LABEL: "${{ vars.VERDICT_ALLOW_SELF_LABEL }}"
         run: |
           MERGE_BASE="$(git merge-base "$BASE_SHA" "$PR_HEAD_SHA" 2>/dev/null || true)"
           if [[ -z "$MERGE_BASE" ]]; then
@@ -238,11 +353,7 @@ jobs:
             exit 1
           fi
           CHANGED="$(git diff --no-renames --name-only "$MERGE_BASE" "$PR_HEAD_SHA")"
-          LABEL_ARGS=()
-          if [[ "${VERDICT_ALLOW_SELF_LABEL:-}" == "true" ]]; then
-            LABEL_ARGS+=(--allow-same-author-admin)
-          fi
-          NON_DOCS="$(grep -Ev '^(README\.md|CHANGELOG\.md|docs/.*|\.factory/verdicts/.*)$' <<< "$CHANGED" || true)"
+          NON_RUNTIME="$(grep -Ev '^(README\.md|CHANGELOG\.md|LICENSE|NOTICE|docs/.*|skills/.*|knowledge-plane/.*|AGENTS\.md|CLAUDE\.md|GEMINI\.md|\.factory/verdicts/.*)$' <<< "$CHANGED" || true)"
           CFG_PATH="${FACTORY_CONFIG:-.factory/factory.yaml}"
           PROFILE_REF="$BASE_SHA"
           if ! git cat-file -e "${BASE_SHA}:${CFG_PATH}" 2>/dev/null; then
@@ -257,45 +368,43 @@ jobs:
             echo "::error::Invalid deploy_target '${DEPLOY_TARGET}' in ${PROFILE_REF}:${CFG_PATH}."
             exit 1
           fi
+          ALLOWED_SURFACES="$(git show "${PROFILE_REF}:${CFG_PATH}" | docker run --rm -i --network none --entrypoint "" "$GENERIC_RUNTIME_IMAGE" python3 /opt/gcp-fde/ci_verdict_checks.py read-allowed-surfaces)"
+          if [[ "$ALLOWED_SURFACES" == *$'\n'* || "$ALLOWED_SURFACES" == *$'\r'* ]]; then
+            echo "::error::not_verifiable_in_sandbox contains disallowed newline characters."
+            exit 1
+          fi
+          # Parse commands.e2e inside the pinned offline container so PR-root Python modules can never shadow host imports (N1).
+          HAS_E2E="$(git show "${PROFILE_REF}:${CFG_PATH}" | docker run --rm -i --network none --entrypoint "" "$GENERIC_RUNTIME_IMAGE" python3 /opt/gcp-fde/ci_verdict_checks.py read-e2e-flag)"
+          if [[ "$HAS_E2E" != "true" && "$HAS_E2E" != "false" ]]; then
+            echo "::error::Invalid read-e2e-flag output '${HAS_E2E}'. Failing closed."
+            exit 1
+          fi
           echo "DEPLOY_TARGET=${DEPLOY_TARGET}" >> "$GITHUB_ENV"
+          echo "ALLOWED_SURFACES=${ALLOWED_SURFACES}" >> "$GITHUB_ENV"
           echo "RESOLVED_CFG_PATH=${CFG_PATH}" >> "$GITHUB_ENV"
           echo "RESOLVED_PROFILE_REF=${PROFILE_REF}" >> "$GITHUB_ENV"
-          if [[ -n "$NON_DOCS" && "$DEPLOY_TARGET" == "cloud-run" ]]; then
-            echo "REQUIRE_LIVE=true" >> "$GITHUB_ENV"
+          if [[ -n "$NON_RUNTIME" && "$DEPLOY_TARGET" != "none" && "$HAS_E2E" == "true" ]]; then
+            echo "RUN_CI_E2E=true" >> "$GITHUB_ENV"
           else
-            echo "REQUIRE_LIVE=false" >> "$GITHUB_ENV"
-          fi
-          if [[ -n "$NON_DOCS" && ( "$DEPLOY_TARGET" == "custom" || "$DEPLOY_TARGET" == "gke" ) ]]; then
-            echo "RUN_CUSTOM_E2E=true" >> "$GITHUB_ENV"
-          else
-            echo "RUN_CUSTOM_E2E=false" >> "$GITHUB_ENV"
+            echo "RUN_CI_E2E=false" >> "$GITHUB_ENV"
+            if [[ -n "$NON_RUNTIME" && "$DEPLOY_TARGET" != "none" ]]; then
+              echo "::notice::Runtime paths changed for deploy_target=${DEPLOY_TARGET}, but commands.e2e is unset. L1 CI and hygiene checks passed; add commands.e2e to factory.yaml to run CI-executed sandbox E2E."
+            fi
           fi
           if git cat-file -e "${PR_HEAD_SHA}:${VERDICT_FILE}" 2>/dev/null; then
             mkdir -p /tmp/verdict-check
             git show "${PR_HEAD_SHA}:${VERDICT_FILE}" > /tmp/verdict-check/verdict.json
-            echo "SKIP_VERDICT=false" >> "$GITHUB_ENV"
+            echo "HAS_VERDICT_JSON=true" >> "$GITHUB_ENV"
           else
-            if [[ -n "$NON_DOCS" ]]; then
-              echo "::error::Missing PR Verdict '${VERDICT_FILE}'. Label 'no-verdict-approved' is permitted strictly for docs-only PRs."
-              exit 1
-            fi
-            if ! tr ',' '\n' <<< "$PR_LABELS" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | grep -qx 'no-verdict-approved'; then
-              echo "::error::Missing required PR Verdict '${VERDICT_FILE}' (add label 'no-verdict-approved' for docs-only PRs)."
-              exit 1
-            fi
-            docker run --rm --entrypoint "" --user "$(id -u):$(id -g)" \
-              -e GH_TOKEN -e GITHUB_REPOSITORY -e PR_NUM -e PR_AUTHOR \
-              "$GENERIC_RUNTIME_IMAGE" \
-              python3 /opt/gcp-fde/ci_verdict_checks.py verify-label --label no-verdict-approved "${LABEL_ARGS[@]}"
-            echo "SKIP_VERDICT=true" >> "$GITHUB_ENV"
+            echo "HAS_VERDICT_JSON=false" >> "$GITHUB_ENV"
           fi
 
-      - name: Run server-side custom E2E from base_ref in writable scratch copy (deploy_target custom/gke)
-        if: env.RUN_CUSTOM_E2E == 'true'
+      - name: Run CI-executed E2E from base_ref in writable scratch copy
+        if: steps.detect-bootstrap.outputs.bootstrap != 'true' && env.RUN_CI_E2E == 'true'
         env:
           EVAL_ACCESS_TOKEN: "${{ steps.auth-eval.outputs.access_token }}"
         run: |
-          # Note: custom/gke E2E runs base_ref commands against PR code in a writable /tmp/work copy;
+          # Note: E2E runs base_ref commands against PR code in a writable /tmp/work copy;
           # configure CODEOWNERS on build scripts referenced by commands.e2e (ADV-M3).
           docker run --rm --entrypoint "" --user "$(id -u):$(id -g)" \
             -v "$PWD:/workspace:ro" -w /tmp -e HOME=/tmp/home \
@@ -310,13 +419,14 @@ jobs:
                 --base-ref "$2"
             ' -- "$RESOLVED_CFG_PATH" "$RESOLVED_PROFILE_REF"
 
-      - name: Verify PR Verdict provenance inside digest-pinned runtime image
-        if: env.SKIP_VERDICT != 'true'
+      - name: Validate optional PR Verdict JSON (informational only, ADR-005)
+        if: steps.detect-bootstrap.outputs.bootstrap != 'true' && env.HAS_VERDICT_JSON == 'true'
         env:
           EVAL_ACCESS_TOKEN: "${{ steps.auth-eval.outputs.access_token }}"
           PR_HEAD_SHA: "${{ github.event.pull_request.head.sha }}"
           PR_NUM: "${{ github.event.pull_request.number }}"
         run: |
+          # PR verdicts are informational evidence only; CI-executed L1/E2E checks are the merge authority (ADR-005).
           export EXPECTED_CODE_SHA="$(git log -n 1 --format=%H "$PR_HEAD_SHA" -- . ':(exclude).factory/verdicts/')"
           if [[ -z "${SANDBOX_PROJECT_NUMBER:-}" && "${WIF_PROVIDER:-}" == projects/* ]]; then
             CAND_NUM="$(echo "$WIF_PROVIDER" | awk -F/ '{print $2}')"
@@ -324,24 +434,16 @@ jobs:
               export SANDBOX_PROJECT_NUMBER="$CAND_NUM"
             fi
           fi
-          docker run --rm --entrypoint "" --user "$(id -u):$(id -g)" \
+          if ! docker run --rm --entrypoint "" --user "$(id -u):$(id -g)" \
             -v "$PWD:/workspace:ro" -v "/tmp/verdict-check:/verdict:ro" -w /workspace \
             -e EVAL_ACCESS_TOKEN -e EXPECTED_CODE_SHA -e PR_NUM \
-            -e SANDBOX_PROJECT -e SANDBOX_PROJECT_NUMBER -e EVALUATOR_SA -e REQUIRE_LIVE \
+            -e SANDBOX_PROJECT -e SANDBOX_PROJECT_NUMBER -e EVALUATOR_SA -e ALLOWED_SURFACES \
             "$GENERIC_RUNTIME_IMAGE" bash -euo pipefail -c '
               EXTRA_ARGS=()
-              if [[ "$REQUIRE_LIVE" == "true" ]]; then
-                EXTRA_ARGS+=(--require-live)
-              fi
-              if [[ -n "${SANDBOX_PROJECT:-}" ]]; then
-                EXTRA_ARGS+=(--sandbox-project "$SANDBOX_PROJECT")
-              fi
-              if [[ -n "${SANDBOX_PROJECT_NUMBER:-}" ]]; then
-                EXTRA_ARGS+=(--sandbox-project-number "$SANDBOX_PROJECT_NUMBER")
-              fi
-              if [[ -n "${EVALUATOR_SA:-}" ]]; then
-                EXTRA_ARGS+=(--expected-evaluator-sa "$EVALUATOR_SA")
-              fi
+              if [[ -n "${SANDBOX_PROJECT:-}" ]]; then EXTRA_ARGS+=(--sandbox-project "$SANDBOX_PROJECT"); fi
+              if [[ -n "${SANDBOX_PROJECT_NUMBER:-}" ]]; then EXTRA_ARGS+=(--sandbox-project-number "$SANDBOX_PROJECT_NUMBER"); fi
+              if [[ -n "${EVALUATOR_SA:-}" ]]; then EXTRA_ARGS+=(--expected-evaluator-sa "$EVALUATOR_SA"); fi
+              if [[ -n "${ALLOWED_SURFACES:-}" ]]; then EXTRA_ARGS+=(--allowed-surfaces "$ALLOWED_SURFACES"); fi
               python3 /opt/gcp-fde/verify-verdict.py \
                 --schema /opt/gcp-fde/schemas/verdict.schema.json \
                 --verdict /verdict/verdict.json \
@@ -350,10 +452,12 @@ jobs:
                 --expected-commit "$EXPECTED_CODE_SHA" \
                 --evals-dir evals \
                 "${EXTRA_ARGS[@]}"
-            '
+            '; then
+            echo "::warning::Informational PR verdict '${VERDICT_FILE}' did not match current HEAD or live state. Merge authority remains the CI-executed L1/E2E jobs."
+          fi
 
       - name: Authenticate to Janitor SA for always() sandbox teardown
-        if: always() && needs.l1-offline-gate.outputs.bootstrap != 'true' && (env.DEPLOY_TARGET == 'cloud-run' || env.RUN_CUSTOM_E2E == 'true') && env.WIF_PROVIDER != '' && env.JANITOR_SA != '' && env.SANDBOX_PROJECT != ''
+        if: always() && steps.detect-bootstrap.outcome == 'success' && steps.detect-bootstrap.outputs.bootstrap != 'true' && (env.DEPLOY_TARGET == 'cloud-run' || env.RUN_CI_E2E == 'true') && env.WIF_PROVIDER != '' && env.JANITOR_SA != '' && env.SANDBOX_PROJECT != ''
         id: auth-janitor
         uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
         with:
@@ -362,8 +466,8 @@ jobs:
           token_format: access_token
           create_credentials_file: false
 
-      - name: Run server-side custom teardown from base_ref (if always, deploy_target custom/gke)
-        if: always() && needs.l1-offline-gate.outputs.bootstrap != 'true' && env.RUN_CUSTOM_E2E == 'true'
+      - name: Run server-side teardown from base_ref (if always, when CI E2E ran)
+        if: always() && steps.detect-bootstrap.outcome == 'success' && steps.detect-bootstrap.outputs.bootstrap != 'true' && env.RUN_CI_E2E == 'true'
         env:
           JANITOR_TOKEN: "${{ steps.auth-janitor.outputs.access_token }}"
         run: |
@@ -381,7 +485,7 @@ jobs:
             ' -- "$RESOLVED_CFG_PATH" "$RESOLVED_PROFILE_REF"
 
       - name: Clean up PR-bound ephemeral CI Cloud Run services via REST Janitor (if always)
-        if: always() && needs.l1-offline-gate.outputs.bootstrap != 'true' && env.DEPLOY_TARGET == 'cloud-run' && steps.auth-janitor.outputs.access_token != ''
+        if: always() && steps.detect-bootstrap.outcome == 'success' && steps.detect-bootstrap.outputs.bootstrap != 'true' && env.DEPLOY_TARGET == 'cloud-run' && steps.auth-janitor.outputs.access_token != ''
         env:
           JANITOR_TOKEN: "${{ steps.auth-janitor.outputs.access_token }}"
           PR_HEAD_SHA: "${{ github.event.pull_request.head.sha }}"

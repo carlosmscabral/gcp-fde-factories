@@ -103,6 +103,9 @@
         "avg_review_rounds": { "type": ["number", "null"], "minimum": 0.0 },
         "avg_lead_time_hours": { "type": ["number", "null"], "minimum": 0.0 },
         "failed_ci_runs": { "type": "integer", "minimum": 0 },
+        "passed_ci_runs": { "type": "integer", "minimum": 0 },
+        "ci_verified_prs": { "type": "integer", "minimum": 0 },
+        "pr_ci_pass_rate": { "type": ["number", "null"], "minimum": 0.0, "maximum": 1.0 },
         "hygiene_issues_open": { "type": "integer", "minimum": 0 },
         "merged_pr_numbers": {
           "type": "array",

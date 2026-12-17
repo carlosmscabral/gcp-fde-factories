@@ -33,11 +33,11 @@ enable_github_wif = false
 github_repository = ""
 # github_repositories = ["org/repo-a", "org/repo-b"]
 
-# Optional portable Cloud Run v2 Job External Delta Watcher (ADR-018) and hourly Scheduled Sandbox Janitor (ADR-005).
+# Optional portable Cloud Run v2 Job External Delta Watcher (ADR-018) and hourly Scheduled Sandbox Janitor (ADR-005, default true with sandbox).
 # enable_delta_watcher               = false
 # delta_watcher_token_secret_id      = "delta-watcher-github-token"
 # delta_watcher_bucket_force_destroy = true
-# enable_scheduled_janitor           = false
+# enable_scheduled_janitor           = true
 # enable_agent_engine_re_ar_reader   = false
 
 # Optional enterprise CMEK and network observability toggles (when org policies require KMS or flow/NAT logs).

@@ -147,17 +147,54 @@ def _find_implementing_pr(proposal_id: str, merged_prs: list[dict[str, Any]]) ->
     return None
 
 
+_CI_PASS_CONCLUSIONS = frozenset({"SUCCESS"})
+_CI_IGNORED_CONCLUSIONS = frozenset({"SKIPPED", "NEUTRAL"})
+
+
+def _pr_ci_checks_passed(pr: dict[str, Any]) -> bool | None:
+    """Evaluates server-side GitHub Actions statusCheckRollup, ignoring SKIPPED/NEUTRAL while requiring >=1 SUCCESS (R3-3)."""
+    rollup = pr.get("statusCheckRollup")
+    if not isinstance(rollup, list) or not rollup:
+        return None
+    seen_success = 0
+    seen_any = 0
+    for item in rollup:
+        if not isinstance(item, dict):
+            continue
+        concl = str(item.get("conclusion") or "").strip().upper()
+        state = str(item.get("state") or item.get("status") or "").strip().upper()
+        if not concl and not state:
+            continue
+        seen_any += 1
+        if concl:
+            if concl in _CI_IGNORED_CONCLUSIONS:
+                continue
+            if concl in _CI_PASS_CONCLUSIONS:
+                seen_success += 1
+            else:
+                return False
+        elif state == "SUCCESS":
+            seen_success += 1
+        else:
+            return False
+    if seen_any == 0:
+        return None
+    return seen_success > 0
+
+
 def _compute_window_metrics(
     window_prs: list[dict[str, Any]],
     verdicts_by_pr: dict[int, str],
     hub_metrics: dict[str, Any],
     prior_snapshot: dict[str, Any] | None,
-) -> tuple[dict[str, float | None], int]:
-    """Computes objective post-merge metrics and verdict sample size across the PR window."""
+) -> tuple[dict[str, float | None], int, int]:
+    """Computes objective post-merge metrics plus legacy verdict and server-verified CI sample counts (N10)."""
     rounds: list[int] = []
     leads: list[float] = []
     live_hits = 0
     verdict_total = 0
+    ci_pass_hits = 0
+    ci_check_total = 0
 
     for pr in window_prs:
         created = _parse_iso(pr.get("createdAt"))
@@ -173,6 +210,11 @@ def _compute_window_metrics(
             verdict_total += 1
             if verdicts_by_pr[pr_num] == "live-gcp-verified":
                 live_hits += 1
+        ci_ok = _pr_ci_checks_passed(pr)
+        if ci_ok is not None:
+            ci_check_total += 1
+            if ci_ok:
+                ci_pass_hits += 1
 
     curr_tools = hub_metrics.get("tool_error_rates") or []
     curr_calls = sum(max(0, _safe_int(t.get("calls"))) for t in curr_tools if isinstance(t, dict))
@@ -195,13 +237,17 @@ def _compute_window_metrics(
         delta_calls, delta_errs = curr_calls, curr_errs
 
     tool_rate = round(min(1.0, delta_errs / delta_calls), 4) if delta_calls > 0 else None
+    ci_rate = round(ci_pass_hits / ci_check_total, 4) if ci_check_total > 0 else None
+    # Keep live_gcp_verified_rate distinct from server-verified pr_ci_pass_rate for baseline continuity (N10).
+    live_rate = round(live_hits / verdict_total, 4) if verdict_total > 0 else None
     metrics = {
         "avg_review_rounds": round(sum(rounds) / len(rounds), 2) if rounds else None,
         "avg_lead_time_hours": round(sum(leads) / len(leads), 2) if leads else None,
-        "live_gcp_verified_rate": round(live_hits / verdict_total, 4) if verdict_total > 0 else None,
+        "live_gcp_verified_rate": live_rate,
+        "pr_ci_pass_rate": ci_rate,
         "tool_error_rate": tool_rate,
     }
-    return metrics, verdict_total
+    return metrics, verdict_total, ci_check_total
 
 
 def _default_snapshot_schema() -> pathlib.Path | None:
@@ -414,8 +460,25 @@ def write_proposal_state(
     safe_write_text_no_symlink(state_path, payload)
 
 
+def _resolve_baseline_ci_rate(prop: dict[str, Any], prior_snapshot: dict[str, Any] | None) -> float | None:
+    """Returns baseline server-verified CI pass rate, preferring pr_ci_pass_rate before legacy baseline_live_gcp_rate (N10)."""
+    base_ci = prop.get("baseline_ci_pass_rate")
+    if base_ci is not None:
+        return float(base_ci)
+    if isinstance(prior_snapshot, dict):
+        prev_ci = prior_snapshot.get("github_ci") or {}
+        prev_ci_rate = prev_ci.get("pr_ci_pass_rate")
+        prev_ci_prs = _safe_int(prev_ci.get("merged_prs"), 0)
+        if prev_ci_rate is not None and prev_ci_prs >= ANTI_HACK_MIN_VERDICTS:
+            return float(prev_ci_rate)
+    base_live = prop.get("baseline_live_gcp_rate")
+    if base_live is not None:
+        return float(base_live)
+    return None
+
+
 def _resolve_baseline_live_rate(prop: dict[str, Any], prior_snapshot: dict[str, Any] | None) -> float | None:
-    """Returns baseline live-gcp-verified rate from proposal or prior snapshot."""
+    """Returns legacy baseline live-gcp-verified rate from proposal or prior snapshot."""
     base_live = prop.get("baseline_live_gcp_rate")
     if base_live is not None:
         return float(base_live)
@@ -424,6 +487,28 @@ def _resolve_baseline_live_rate(prop: dict[str, Any], prior_snapshot: dict[str, 
         prev_tot = sum(max(0, _safe_int(v)) for k, v in prev_vc.items() if k != "invalid")
         if prev_tot >= ANTI_HACK_MIN_VERDICTS:
             return round(max(0, _safe_int(prev_vc.get("live-gcp-verified"))) / prev_tot, 4)
+    return None
+
+
+def _check_anti_hack_regression(
+    prop: dict[str, Any],
+    prior_snapshot: dict[str, Any] | None,
+    metrics: dict[str, float | None],
+    verdict_total: int,
+    ci_check_total: int,
+) -> str | None:
+    """Prefers server-verified statusCheckRollup over agent verdict JSON for the anti-reward-hacking guard (N10)."""
+    if ci_check_total >= ANTI_HACK_MIN_VERDICTS:
+        base_ci = _resolve_baseline_ci_rate(prop, prior_snapshot)
+        curr_ci = metrics.get("pr_ci_pass_rate")
+        if base_ci is not None and curr_ci is not None and curr_ci < (base_ci - ANTI_HACK_TOLERANCE):
+            return f"Anti-reward-hacking guard triggered: pr_ci_pass_rate dropped {base_ci} -> {curr_ci}."
+        return None
+    if verdict_total >= ANTI_HACK_MIN_VERDICTS:
+        base_live = _resolve_baseline_live_rate(prop, prior_snapshot)
+        curr_live = metrics.get("live_gcp_verified_rate")
+        if base_live is not None and curr_live is not None and curr_live < (base_live - ANTI_HACK_TOLERANCE):
+            return f"Anti-reward-hacking guard triggered: live_gcp_verified_rate dropped {base_live} -> {curr_live}."
     return None
 
 
@@ -958,15 +1043,11 @@ def verify_proposals(
                 continue
             window_slice = post_prs[:max(window_req, STANDING_ANTI_HACK_MIN_WINDOW)]
             if window_slice:
-                metrics, verdict_total = _compute_window_metrics(window_slice, verdicts_by_pr, hub_metrics, prior_snapshot)
-                base_live = _resolve_baseline_live_rate(prop, prior_snapshot)
-                curr_live = metrics.get("live_gcp_verified_rate")
-                if (
-                    base_live is not None
-                    and curr_live is not None
-                    and verdict_total >= ANTI_HACK_MIN_VERDICTS
-                    and curr_live < (base_live - ANTI_HACK_TOLERANCE)
-                ):
+                metrics, verdict_total, ci_check_total = _compute_window_metrics(
+                    window_slice, verdicts_by_pr, hub_metrics, prior_snapshot
+                )
+                hack_msg = _check_anti_hack_regression(prop, prior_snapshot, metrics, verdict_total, ci_check_total)
+                if hack_msg is not None:
                     results.append({
                         "proposal_id": pid,
                         "status": "invalidated_regression",
@@ -977,9 +1058,7 @@ def verify_proposals(
                         "window_required": window_req,
                         "measured_value": None,
                         "revert_command": revert_cmd,
-                        "reason": _cap_reason(
-                            f"Anti-reward-hacking guard triggered: live_gcp_verified_rate dropped {base_live} -> {curr_live}."
-                        ),
+                        "reason": _cap_reason(hack_msg),
                     })
                     continue
             sc_passed, sc_detail = evaluate_standing_check(standing_check, repo_dir, standing_ref=standing_ref)
@@ -1042,19 +1121,15 @@ def verify_proposals(
             continue
 
         window_slice = post_prs[:window_req]
-        metrics, verdict_total = _compute_window_metrics(window_slice, verdicts_by_pr, hub_metrics, prior_snapshot)
+        metrics, verdict_total, ci_check_total = _compute_window_metrics(
+            window_slice, verdicts_by_pr, hub_metrics, prior_snapshot
+        )
         metric_name = str(prop.get("target_metric") or "")
         measured = metrics.get(metric_name)
         revert_cmd = f"git revert {merge_sha}" if merge_sha else f"git revert <commit-for-{revert_target}>"
 
-        base_live = _resolve_baseline_live_rate(prop, prior_snapshot)
-        curr_live = metrics.get("live_gcp_verified_rate")
-        if (
-            base_live is not None
-            and curr_live is not None
-            and verdict_total >= ANTI_HACK_MIN_VERDICTS
-            and curr_live < (base_live - ANTI_HACK_TOLERANCE)
-        ):
+        hack_msg = _check_anti_hack_regression(prop, prior_snapshot, metrics, verdict_total, ci_check_total)
+        if hack_msg is not None:
             results.append({
                 "proposal_id": pid,
                 "status": "invalidated_regression",
@@ -1065,9 +1140,7 @@ def verify_proposals(
                 "window_required": window_req,
                 "measured_value": measured,
                 "revert_command": revert_cmd,
-                "reason": _cap_reason(
-                    f"Anti-reward-hacking guard triggered: live_gcp_verified_rate dropped {base_live} -> {curr_live}."
-                ),
+                "reason": _cap_reason(hack_msg),
             })
             continue
 

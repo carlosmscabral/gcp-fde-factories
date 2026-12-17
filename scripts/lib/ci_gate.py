@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import pathlib
 import re
+import tomllib
 from typing import Any
 
 import yaml
@@ -22,7 +23,21 @@ MANAGED_HEADER_RE = re.compile(
     r"^# gcp-fde-managed-workflow:\s*(?P<pack>[a-z0-9-]+)/(?P<gate>l1-only|verdict-gate)\s+sha256:(?P<sha>[0-9a-f]{64})\s*$"
 )
 ACTIONS_CHECKOUT_REF = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+ACTIONS_SETUP_NODE_REF = "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1"
+ACTIONS_SETUP_PYTHON_REF = "actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0"
 ACTIONS_EXPRESSION_RE = re.compile(r"\$\{\{")
+
+# Canonical GitHub Actions job check names per pack and gate kind for Day-2 ruleset delta guidance (M3).
+GATE_CHECK_NAMES: dict[tuple[str, str], tuple[str, ...]] = {
+    ("generic", "l1-only"): ("l1-ci",),
+    ("generic", "verdict-gate"): ("l1-ci", "verify-verdict"),
+    ("generic", "legacy-verdict-gate"): ("l1-offline-gate", "verify-verdict"),
+    ("adk", "l1-only"): ("l1-ci",),
+    ("adk", "verdict-gate"): ("l1-ci", "l2-adk-eval"),
+    ("adk", "legacy-verdict-gate"): ("verify-adk-verdict-and-ge-export",),
+    ("gecx", "verdict-gate"): ("l1-ci", "l2-ces-eval"),
+    ("gecx", "legacy-verdict-gate"): ("verify-pr-verdict",),
+}
 
 # Frozen CRLF-normalized SHA-256 digests of historical pre-marker verdict-gate scaffolds (R2-H2).
 # Allows Day-2 re-onboarding to upgrade or supersede unmodified legacy factory gates safely (INV-12).
@@ -34,6 +49,7 @@ LEGACY_MANAGED_WORKFLOW_SHA256S: dict[str, frozenset[str]] = {
         "6b20e6fba92e229acbc4447c9c2e057e462f3726234c98132d8a56e6634afb81",
         "0d0368aacfea06f5b88807630c4c3aa8b5dd7fae1214539731d2c9210fc84d53",
         "c0058aa4863cd9442bb53f685e51d52ac068b734804d7289c5ca273e61b44d19",
+        "a8933538be3d2146233055f60f514fb33b5dbb16fb005e93f3c34ba9629a5e31",
     }),
     ".github/workflows/gecx-verdict-gate.yml": frozenset({
         "df5a727d8c44f4c62e6c5fcf8b3dabed8bf7a92fe0d24266c62859a5cafc126b",
@@ -44,6 +60,7 @@ LEGACY_MANAGED_WORKFLOW_SHA256S: dict[str, frozenset[str]] = {
         "7a6a145b4ab40f36254b0db5050cb261774b470f4f3891afa8abd969770902c9",
         "5b7963b32cc1d28ea7f04b8cf68d859e90c1ad1f6a738fae0e9fa75fb6d0b8ea",
         "83623b2a9c3591922845fdfa8481a687573a69e59e8a017213109aad77b962ba",
+        "c0cc612e6e08084422dc2e0d46be8558986f4974cbd9d1a816f8fcf146db3efa",
     }),
     ".github/workflows/adk-verdict-gate.yml": frozenset({
         "effa5c8287635073f9f2189fa76b62312d167c6a48e97037a0668860dbd2b6c6",
@@ -59,6 +76,7 @@ LEGACY_MANAGED_WORKFLOW_SHA256S: dict[str, frozenset[str]] = {
         "e96dc343c8e03e855ab067a26f55760f3c46cf93ccab8971f068428b35e5e303",
         "0ce6905283ddd22a09cb5ed3cd9bc96ea4d720bd48906ff73d3b80ba3b1829f6",
         "f787a29bec3ed7c1f67dd5c5dbcf036f2b461dbefa57dd062f5d897a79ec2235",
+        "9cd1184a5190e7d24d715caddcae6aea4861ca1e4f2c431c5f1fc33b9c612f78",
     }),
 }
 LEGACY_WORKFLOW_PACKS: dict[str, str] = {
@@ -152,15 +170,16 @@ def workflow_rel_path_for_gate(
     cfg: dict[str, Any] | None = None,
 ) -> str:
     """Returns the canonical GitHub Actions workflow path for a pack, gate kind, and monorepo prefix (R2-L5)."""
+    clean_pack = (pack or "generic").strip().lower() or "generic"
     if gate_kind == "l1-only":
         mono = cfg.get("monorepo") if isinstance(cfg, dict) and isinstance(cfg.get("monorepo"), dict) else {}
         if mono.get("enabled"):
             prefix = str(mono.get("agent_prefix") or "").strip().lower()
             if prefix:
-                return f".github/workflows/generic-{prefix}-l1-ci.yml"
-        return ".github/workflows/generic-l1-ci.yml"
+                return f".github/workflows/{clean_pack}-{prefix}-l1-ci.yml"
+        return f".github/workflows/{clean_pack}-l1-ci.yml"
     if gate_kind == "verdict-gate":
-        return f".github/workflows/{pack}-verdict-gate.yml"
+        return f".github/workflows/{clean_pack}-verdict-gate.yml"
     return ""
 
 
@@ -175,11 +194,19 @@ def _disabled_role_set(cfg: dict[str, Any], pack: str) -> set[str]:
     return out
 
 
+def _adk_allows_l1_only(profile: dict[str, Any]) -> bool:
+    """Returns True when an ADK factory runs without a Sandbox project (mode=ci-only or deploy_target=none)."""
+    mode = str(profile.get("mode") or "sandbox-direct").strip().lower()
+    deploy_target = str(profile.get("deploy_target") or "").strip().lower()
+    return mode == "ci-only" or deploy_target == "none"
+
+
 def validate_ci_gate_and_commands(profile: dict[str, Any]) -> list[str]:
     """Enforces pack-conditional ci_gate security rules and blocks GitHub Actions expression injection.
 
-    Both Shift-Left validate and Stage 03 apply call this helper so GECX and ADK cannot weaken
-    INV-07 to l1-only or none on native GitHub repositories, and commands.* cannot inject ${{ }}.
+    GECX always enforces verdict-gate on native GitHub repositories. ADK enforces verdict-gate
+    whenever a Sandbox project exists and permits l1-only strictly when no Sandbox is configured
+    (mode=ci-only or deploy_target=none). All commands.* reject ${{ }} expressions.
     """
     errors: list[str] = []
     pack = str(profile.get("pack") or "").strip().lower()
@@ -190,14 +217,24 @@ def validate_ci_gate_and_commands(profile: dict[str, Any]) -> list[str]:
         errors.append(
             f"git_flow.ci_gate '{raw_gate}' is invalid. Expected one of: {', '.join(VALID_CI_GATES)}."
         )
-    elif pack in STRICT_VERDICT_PACKS and git_tier == "native_github" and raw_gate in ("l1-only", "none"):
+    elif pack == "gecx" and git_tier == "native_github" and raw_gate in ("l1-only", "none"):
         errors.append(
-            f"Pack '{pack}' with git_support_tier='native_github' requires git_flow.ci_gate='verdict-gate' or 'auto'. "
+            f"Pack 'gecx' with git_support_tier='native_github' requires git_flow.ci_gate='verdict-gate' or 'auto'. "
             f"Cannot weaken INV-07 security posture to '{raw_gate}' (applies to both sandbox-direct and ci-only)."
         )
+    elif pack == "adk" and git_tier == "native_github":
+        if raw_gate == "none":
+            errors.append(
+                "Pack 'adk' with git_support_tier='native_github' cannot disable CI via git_flow.ci_gate='none' (INV-07)."
+            )
+        elif raw_gate == "l1-only" and not _adk_allows_l1_only(profile):
+            errors.append(
+                "Pack 'adk' with an active Sandbox requires git_flow.ci_gate='verdict-gate' or 'auto' (INV-07). "
+                "l1-only is permitted for ADK only when mode='ci-only' or deploy_target='none'."
+            )
 
     cmds = profile.get("commands") if isinstance(profile.get("commands"), dict) else {}
-    for cmd_key in ("build", "lint", "test", "e2e", "teardown"):
+    for cmd_key in ("install", "build", "lint", "test", "e2e", "teardown"):
         val = str(cmds.get(cmd_key) or "")
         if val and ACTIONS_EXPRESSION_RE.search(val):
             errors.append(
@@ -301,6 +338,7 @@ def resolve_effective_ci_gate(
             "preserved_unmanaged_target": "",
             "modified_legacy_workflows": modified_legacy,
             "superseded_managed_workflows": [],
+            "required_check_delta": {"remove": [], "add": []},
             "unmanaged_workflows": unmanaged,
         }
 
@@ -310,6 +348,7 @@ def resolve_effective_ci_gate(
     resolved_gate = "none"
     reason = ""
     expected_pack_gate = f".github/workflows/{pack}-verdict-gate.yml"
+    adk_no_sandbox = pack == "adk" and _adk_allows_l1_only(cfg)
 
     if requested == "none":
         resolved_gate = "none"
@@ -319,16 +358,16 @@ def resolve_effective_ci_gate(
         reason = "Explicitly enabled via git_flow.ci_gate=verdict-gate."
     elif requested == "l1-only":
         resolved_gate = "l1-only"
-        reason = "Explicitly configured for fast lint/test/build checks via git_flow.ci_gate=l1-only."
+        reason = "Explicitly configured for native-toolchain L1 CI via git_flow.ci_gate=l1-only."
     else:
         # Auto mode preserves unmanaged brownfield workflows when inspecting a repo on disk (INV-12).
         if has_unmanaged:
-            if pack in STRICT_VERDICT_PACKS:
+            if pack == "gecx" or (pack == "adk" and not adk_no_sandbox):
                 resolved_gate = "verdict-gate-manual"
                 manual_verdict_gate_source = f"packs/{pack}/repo-scaffold/{expected_pack_gate}"
                 inv07_manual_wiring_required = expected_pack_gate not in unmanaged
                 reason = (
-                    f"Pack '{pack}' requires INV-07 Verdict Gate on native GitHub repositories, "
+                    f"Pack '{pack}' requires INV-07 CI gate on native GitHub repositories, "
                     f"but {len(unmanaged)} existing unmanaged workflow(s) were preserved (INV-12). "
                     f"Wire {manual_verdict_gate_source} manually or set git_flow.ci_gate=verdict-gate."
                 )
@@ -338,31 +377,26 @@ def resolve_effective_ci_gate(
                     f"Preserved {len(unmanaged)} existing unmanaged workflow(s) in .github/workflows/ (INV-12). "
                     "Set git_flow.ci_gate explicitly to opt into a factory-managed workflow."
                 )
-        elif pack in STRICT_VERDICT_PACKS:
+        elif pack == "gecx":
             resolved_gate = "verdict-gate"
-            reason = f"Pack '{pack}' enforces anti-forgery Verdict Gate on native GitHub repositories (INV-07)."
-        else:
-            has_cloud_deploy = deploy_target not in ("", "none")
-            if test_engineer_enabled and (has_e2e or has_cloud_deploy):
-                resolved_gate = "verdict-gate"
+            reason = "Pack 'gecx' enforces CI-executed CES evaluation gate on native GitHub repositories (INV-07)."
+        elif pack == "adk":
+            if adk_no_sandbox:
+                resolved_gate = "l1-only"
                 reason = (
-                    f"Pack 'generic' resolved to verdict-gate because test-engineer is enabled "
-                    f"and deploy_target={deploy_target or 'none'} / commands.e2e is active."
+                    "Pack 'adk' resolved to l1-only because no Sandbox project is configured "
+                    "(mode='ci-only' or deploy_target='none', zero cloud WIF variables needed)."
                 )
             else:
-                resolved_gate = "l1-only"
-                if has_cloud_deploy and not test_engineer_enabled:
-                    downgraded_with_deploy_target = True
-                    reason = (
-                        f"Resolved to l1-only despite deploy_target='{deploy_target}' because 'test-engineer' "
-                        "is disabled (no Verdict producer). Confirm l1-only or enable test-engineer / set "
-                        "git_flow.ci_gate: verdict-gate."
-                    )
-                else:
-                    reason = (
-                        "Resolved to l1-only because deploy_target='none' and commands.e2e is empty "
-                        "(zero cloud WIF variables needed)."
-                    )
+                resolved_gate = "verdict-gate"
+                reason = "Pack 'adk' enforces CI-executed L1 + adk eval gate on native GitHub repositories (INV-07)."
+        else:
+            # Generic defaults to native-toolchain l1-only (zero WIF); verdict-gate is explicit opt-in (ADR-005).
+            resolved_gate = "l1-only"
+            reason = (
+                "Pack 'generic' defaults to native-toolchain l1-only CI (zero cloud WIF variables required). "
+                "Set git_flow.ci_gate='verdict-gate' explicitly to opt into CI-executed E2E and Janitor teardown."
+            )
 
     target_wf = workflow_rel_path_for_gate(pack, resolved_gate, cfg=cfg)
     emit_workflow = bool(target_wf)
@@ -382,6 +416,7 @@ def resolve_effective_ci_gate(
 
     owned_paths = _owned_managed_workflow_paths(pack, cfg, target_wf)
     superseded: list[dict[str, str]] = []
+    old_checks: list[str] = []
     for m_item in managed:
         m_rel = str(m_item["rel_path"])
         if m_rel != target_wf and m_rel in owned_paths:
@@ -390,6 +425,17 @@ def resolve_effective_ci_gate(
                 "gate_kind": str(m_item["gate_kind"]),
                 "command": f"git rm {m_rel}",
             })
+            old_key = (
+                str(m_item.get("pack") or pack),
+                "legacy-verdict-gate" if m_item.get("is_legacy") else str(m_item["gate_kind"]),
+            )
+            old_checks.extend(GATE_CHECK_NAMES.get(old_key, ()))
+        elif m_rel == target_wf and m_item.get("is_legacy"):
+            old_checks.extend(GATE_CHECK_NAMES.get((pack, "legacy-verdict-gate"), ()))
+
+    new_checks = list(GATE_CHECK_NAMES.get((pack, resolved_gate), ()))
+    remove_checks = sorted(set(old_checks) - set(new_checks)) if old_checks else []
+    add_checks = sorted(set(new_checks) - set(old_checks)) if old_checks else []
 
     return {
         "requested": requested,
@@ -404,12 +450,103 @@ def resolve_effective_ci_gate(
         "preserved_unmanaged_target": preserved_unmanaged_target,
         "modified_legacy_workflows": modified_legacy,
         "superseded_managed_workflows": superseded,
+        "required_check_delta": {"remove": remove_checks, "add": add_checks},
         "unmanaged_workflows": unmanaged,
     }
 
 
-def render_generic_l1_ci_workflow(cfg: dict[str, Any]) -> bytes:
-    """Renders a hardened, zero-WIF GitHub Actions L1 workflow for packs/generic.
+def _infer_uv_sync_flags(pyproject_path: pathlib.Path, *, frozen: bool) -> str | None:
+    """Inspects pyproject.toml via tomllib so uv sync never fails on missing [dependency-groups].dev (R3-1)."""
+    try:
+        data = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError):
+        return "--frozen" if frozen else ""
+    if "project" not in data and isinstance(data.get("tool"), dict) and "poetry" in data["tool"]:
+        return None
+    flags = ["--frozen"] if frozen else []
+    dep_groups = data.get("dependency-groups") if isinstance(data.get("dependency-groups"), dict) else {}
+    opt_deps = (data.get("project") or {}).get("optional-dependencies") if isinstance(data.get("project"), dict) else {}
+    if "dev" in dep_groups:
+        flags.extend(["--group", "dev"])
+    elif isinstance(opt_deps, dict) and "dev" in opt_deps:
+        flags.extend(["--extra", "dev"])
+    return " ".join(flags)
+
+
+def _detect_l1_toolchain(
+    cfg: dict[str, Any],
+    repo_dir: pathlib.Path | None,
+    subdir: str,
+) -> tuple[bool, bool, str]:
+    """Detects Node/Python setup needs and an optional default dependency install command for L1 CI."""
+    cmds = cfg.get("commands") if isinstance(cfg.get("commands"), dict) else {}
+    combined_cmds = " ".join(
+        str(cmds.get(k) or "") for k in ("install", "lint", "test", "build")
+    ).lower()
+    det_bins = {str(b).strip().lower() for b in (cfg.get("detected_binaries") or []) if str(b).strip()}
+    work_root = (repo_dir / subdir) if (repo_dir and subdir) else repo_dir
+
+    has_pkg_json = bool(work_root and (work_root / "package.json").is_file())
+    has_pkg_lock = bool(work_root and (work_root / "package-lock.json").is_file())
+    has_yarn_lock = bool(work_root and (work_root / "yarn.lock").is_file())
+    has_pnpm_lock = bool(work_root and (work_root / "pnpm-lock.yaml").is_file())
+    has_uv_lock = bool(work_root and (work_root / "uv.lock").is_file())
+    has_pyproject_toml = bool(work_root and (work_root / "pyproject.toml").is_file())
+    has_req_dev = bool(work_root and (work_root / "requirements-dev.txt").is_file())
+    has_req_txt = bool(work_root and (work_root / "requirements.txt").is_file())
+    has_pyproject = has_pyproject_toml or has_req_dev or has_req_txt
+
+    needs_node = (
+        has_pkg_json
+        or any(tok in det_bins for tok in ("node", "npm", "npx", "pnpm", "yarn"))
+        or any(tok in combined_cmds for tok in ("npm ", "npx ", "node ", "pnpm ", "yarn ", "vitest", "jest"))
+    )
+    needs_python = (
+        has_pyproject
+        or str(cfg.get("pack") or "").strip().lower() == "adk"
+        or any(tok in det_bins for tok in ("python", "python3", "pytest", "uv", "ruff"))
+        or any(tok in combined_cmds for tok in ("pytest", "python", "ruff", "uv "))
+    )
+
+    explicit_install = str(cmds.get("install") or "").strip()
+    if explicit_install:
+        return needs_node, needs_python, explicit_install
+    if has_pkg_lock:
+        return needs_node, needs_python, "npm ci"
+    if has_pnpm_lock:
+        return needs_node, needs_python, "pnpm install --frozen-lockfile"
+    if has_yarn_lock:
+        return needs_node, needs_python, "yarn install --frozen-lockfile"
+    if has_pkg_json:
+        return needs_node, needs_python, "npm install"
+    # Infer Python dependency install so ADK l1-only and Python repos never fail with missing pytest (N7, R3-1).
+    if has_uv_lock and work_root is not None:
+        uv_flags = _infer_uv_sync_flags(work_root / "pyproject.toml", frozen=True) if has_pyproject_toml else "--frozen"
+        if uv_flags is not None:
+            sync_cmd = f"uv sync {uv_flags}".strip()
+            return needs_node, needs_python, f"command -v uv >/dev/null 2>&1 || python3 -I -m pip install --quiet uv; {sync_cmd}"
+        return needs_node, needs_python, "python3 -I -m pip install --quiet pytest"
+    if has_pyproject_toml and work_root is not None:
+        uv_flags = _infer_uv_sync_flags(work_root / "pyproject.toml", frozen=False)
+        if uv_flags is not None:
+            sync_cmd = f"uv sync {uv_flags}".strip()
+            return needs_node, needs_python, f"command -v uv >/dev/null 2>&1 || python3 -I -m pip install --quiet uv; {sync_cmd}"
+        return needs_node, needs_python, "python3 -I -m pip install --quiet pytest"
+    if has_req_dev:
+        return needs_node, needs_python, "python3 -I -m pip install --quiet -r requirements-dev.txt pytest"
+    if has_req_txt:
+        return needs_node, needs_python, "python3 -I -m pip install --quiet -r requirements.txt pytest"
+    if needs_python:
+        return needs_node, needs_python, "python3 -I -m pip install --quiet pytest"
+    return needs_node, needs_python, ""
+
+
+def render_generic_l1_ci_workflow(
+    cfg: dict[str, Any],
+    *,
+    repo_dir: pathlib.Path | None = None,
+) -> bytes:
+    """Renders a hardened, zero-WIF GitHub Actions L1 workflow with real-toolchain dependency installation.
 
     Passes repository commands exclusively through step env variables and serializes YAML
     via yaml.safe_dump so special YAML characters and Actions expressions cannot inject code.
@@ -417,12 +554,14 @@ def render_generic_l1_ci_workflow(cfg: dict[str, Any]) -> bytes:
     errs = validate_ci_gate_and_commands(cfg)
     cmd_errs = [e for e in errs if e.startswith("commands.")]
     if cmd_errs:
-        raise ValueError("Cannot render generic-l1-ci.yml: " + " | ".join(cmd_errs))
+        raise ValueError("Cannot render l1-ci workflow: " + " | ".join(cmd_errs))
 
+    pack = str(cfg.get("pack") or "generic").strip().lower() or "generic"
     cmds = cfg.get("commands") if isinstance(cfg.get("commands"), dict) else {}
     mono = cfg.get("monorepo") if isinstance(cfg.get("monorepo"), dict) else {}
     subdir = str(mono.get("subdir") or "").strip() if mono.get("enabled") else ""
-    slug = str(cfg.get("slug") or "generic-factory").strip()
+    slug = str(cfg.get("slug") or f"{pack}-factory").strip()
+    needs_node, needs_python, install_cmd = _detect_l1_toolchain(cfg, repo_dir, subdir)
 
     steps: list[dict[str, Any]] = [
         {
@@ -431,6 +570,31 @@ def render_generic_l1_ci_workflow(cfg: dict[str, Any]) -> bytes:
             "with": {"persist-credentials": False},
         }
     ]
+    if needs_node:
+        node_step: dict[str, Any] = {
+            "name": "Setup Node.js runtime",
+            "uses": ACTIONS_SETUP_NODE_REF,
+            "with": {"node-version": "22"},
+        }
+        if repo_dir is not None:
+            work_root = (repo_dir / subdir) if subdir else repo_dir
+            if (work_root / "package-lock.json").is_file():
+                node_step["with"]["cache"] = "npm"
+                if subdir:
+                    node_step["with"]["cache-dependency-path"] = f"{subdir}/package-lock.json"
+        steps.append(node_step)
+    if needs_python:
+        steps.append({
+            "name": "Setup Python runtime",
+            "uses": ACTIONS_SETUP_PYTHON_REF,
+            "with": {"python-version": "3.12"},
+        })
+    if install_cmd:
+        steps.append({
+            "name": "Install dependencies",
+            "env": {"CMD_INSTALL": install_cmd},
+            "run": 'bash -euo pipefail -c "$CMD_INSTALL"\nif [[ -d .venv/bin ]]; then echo "$PWD/.venv/bin" >> "$GITHUB_PATH"; fi',
+        })
     for label, cmd_key, env_var in (
         ("Run lint command", "lint", "CMD_LINT"),
         ("Run test command", "test", "CMD_TEST"),
@@ -445,7 +609,9 @@ def render_generic_l1_ci_workflow(cfg: dict[str, Any]) -> bytes:
             "run": f'bash -euo pipefail -c "${env_var}"',
         })
 
+    mono_prefix = str(mono.get("agent_prefix") or "").strip().lower() if mono.get("enabled") else ""
     job: dict[str, Any] = {
+        **({"name": f"l1-ci ({mono_prefix})"} if mono_prefix else {}),
         "runs-on": "ubuntu-latest",
         "permissions": {"contents": "read"},
     }
@@ -468,11 +634,14 @@ def render_generic_l1_ci_workflow(cfg: dict[str, Any]) -> bytes:
         "# Commands execute via step env variables to prevent GitHub Actions expression injection.\n"
     )
     body = preamble + yaml.safe_dump(workflow_doc, sort_keys=False, width=120)
-    return wrap_managed_workflow("generic", "l1-only", body)
+    return wrap_managed_workflow(pack, "l1-only", body)
 
 
 __all__ = [
     "ACTIONS_CHECKOUT_REF",
+    "ACTIONS_SETUP_NODE_REF",
+    "ACTIONS_SETUP_PYTHON_REF",
+    "GATE_CHECK_NAMES",
     "LEGACY_MANAGED_WORKFLOW_SHA256S",
     "LEGACY_WORKFLOW_PACKS",
     "MANAGED_HEADER_RE",

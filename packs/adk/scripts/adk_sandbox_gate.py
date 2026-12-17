@@ -187,6 +187,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--sandbox-ge-agent", default="", help="Existing Sandbox GE agent resource to PATCH instead of POST.")
     p.add_argument("--ge-agent-state-file", type=pathlib.Path, default=None, help="JSON handoff file from deploy to evaluate phase.")
     p.add_argument("--expected-evaluator-sa", default="")
+    p.add_argument("--eval-config", default="", help="Optional path to trusted eval_config.json (defaults to evals/eval_config.json).")
+    p.add_argument(
+        "--no-repo-eval-config",
+        action="store_true",
+        help="Ignore repo-local evals/eval_config.json and run adk eval with ADK built-in defaults (N5).",
+    )
     p.add_argument("--remote-smoke-prompt", default="Hello, run a quick health status check.")
     p.add_argument("--skip-remote-smoke", action="store_true", help="Skips remote ReasoningEngine session smoke (unit tests only).")
     p.add_argument("--verdict-out", required=True, type=pathlib.Path)
@@ -284,7 +290,7 @@ def main(argv: list[str] | None = None) -> int:
             "GCE_METADATA_HOST": "127.0.0.1:1",
         }
         pytest_ran = False
-        if (repo / "tests").is_dir() and any((repo / "tests").glob("test_*.py")):
+        if (repo / "tests").is_dir() and any((repo / "tests").rglob("test_*.py")):
             res = run_cli([sys.executable, "-m", "pytest", "tests/", "-q"], off_env, repo)
             gates_executed.append("l1:pytest")
             pytest_ran = True
@@ -336,7 +342,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"REFUSED: {re_err}", file=sys.stderr)
             return _write_verdict(args, diversity_profile, evals_dir, gates_executed, _remaining_gates(gates_executed), "verifier-blocked", exit_code=1)
 
-        ephemeral_name = f"[CI] PR-{args.pr_number}-{args.commit_sha[:7]} {spec['display_name']}"[:120]
+        ephemeral_name = f"[CI] PR-{args.pr_number}-{args.commit_sha} {spec['display_name']}"[:120]
         try:
             if args.sandbox_ge_agent:
                 st, body = patch_ge_agent(
@@ -385,8 +391,8 @@ def main(argv: list[str] | None = None) -> int:
     if re_err:
         print(f"REFUSED: {re_err}", file=sys.stderr)
         return _write_verdict(args, diversity_profile, evals_dir, gates_executed, _remaining_gates(gates_executed), "verifier-blocked", exit_code=1)
-    if not (args.reasoning_engine or resolved_ge_agent):
-        return _write_verdict(args, diversity_profile, evals_dir, gates_executed, _remaining_gates(gates_executed, ["l2:missing-sandbox-target"]), "verifier-blocked", exit_code=1)
+    # Both Vertex AI Agent Engine (--reasoning-engine) and Gemini Enterprise (--sandbox-ge-agent) are optional.
+    # Standalone adk eval runs against the agent package using the least-privilege Evaluator SA (ADR-005).
 
     # Verify the deployed Vertex AI Agent Engine handles real session creation and streamed replies remotely (HC-11).
     # Never allow --skip-remote-smoke in production; even under ADK_GATE_UNIT_TEST=1 it downgrades the verdict.
@@ -432,12 +438,17 @@ def main(argv: list[str] | None = None) -> int:
         for passthrough in ("GCE_METADATA_HOST", "GCE_METADATA_ROOT", "SSL_CERT_FILE", "SSL_CERT_DIR"):
             if os.environ.get(passthrough):
                 eval_env[passthrough] = os.environ[passthrough]
-        cfg_path = evals_dir / "eval_config.json"
+        if args.eval_config:
+            cfg_path: pathlib.Path | None = pathlib.Path(args.eval_config)
+        elif args.no_repo_eval_config:
+            cfg_path = None
+        else:
+            cfg_path = evals_dir / "eval_config.json"
         agent_dir = _resolve_agent_dir(repo, args.agent_dir)
         total_passed = 0
         for es in evalsets:
             cmd = ["adk", "eval", agent_dir, str(es), "--print_detailed_results"]
-            if cfg_path.is_file():
+            if cfg_path is not None and cfg_path.is_file():
                 cmd.extend(["--config_file_path", str(cfg_path)])
             try:
                 res = run_cli(cmd, eval_env, repo, timeout=300)

@@ -4,5 +4,5 @@
 2. Keep `app/agent.py` under 250 lines as a thin composition root exporting `root_agent` and `app = App(root_agent=root_agent, name="app")`. Place prompts in `app/prompts.py`, config in `app/config.py`, and tools in `app/tools.py`.
 3. Maintain the root non-root `Dockerfile` (`uvicorn app.fast_api_app:app`), `agents-cli-manifest.yaml`, and `pyproject.toml` without adding duplicate `deployment/terraform/`.
 4. Set `tool_list_cache_ttl_seconds` on `McpToolset` and pass static headers with `header_provider`.
-5. Update `ge_manifest.json` whenever agent capabilities, A2A skills (`tags` mandatory), or OAuth authorizations change.
-6. Run `pytest tests/ -q` and `python3 /opt/adk-factory/ge_export.py validate --manifest ge_manifest.json` before requesting review.
+5. If `ge_manifest.json` is present, update it whenever agent capabilities, A2A skills (`tags` mandatory), or OAuth authorizations change.
+6. Run `pytest tests/ -q` (and `python3 /opt/adk-factory/ge_export.py validate --manifest ge_manifest.json` when `ge_manifest.json` exists) before requesting review.

@@ -1,16 +1,26 @@
-# Exclude local VCS, agent runtime metadata, tests, and scratch files from Cloud Build and agents-cli archives.
+# Exclude local VCS, agent runtime metadata, root-level docs/skills/tests, and scratch files from Cloud Build and agents-cli archives.
+# Top-level paths use leading '/' so nested runtime packages such as app/skills/ or app/docs/ stay included (N9).
 #!include:.gitignore
 .git/
-.gitignore
-.gcloudignore
-.agents/
-.scion/
-.factory/
+/.gitignore
+/.gcloudignore
+/.agents/
+/.scion/
+/.factory/
 .venv/
 __pycache__/
 *.pyc
-tests/
-evals/
-knowledge-plane/
+/tests/
+/evals/
+/docs/
+/skills/
+/knowledge-plane/
+/AGENTS.md
+/CLAUDE.md
+/GEMINI.md
+/README.md
+/CHANGELOG.md
+/LICENSE
+/NOTICE
 /extensions/
 /.agents-cli-original/

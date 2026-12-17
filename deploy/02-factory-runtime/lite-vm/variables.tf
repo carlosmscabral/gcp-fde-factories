@@ -253,9 +253,9 @@ variable "delta_watcher_max_concurrent_issues" {
 }
 
 variable "enable_scheduled_janitor" {
-  description = "If true, deploys an hourly out-of-band Cloud Run v2 Job and Cloud Scheduler trigger in sandbox_project_id to sweep expired [CI] resources (ADR-021)."
+  description = "Controls the hourly out-of-band Cloud Run v2 Job and Cloud Scheduler trigger in sandbox_project_id (ADR-005). Defaults to null (auto-enabled whenever sandbox_project_id is non-empty). Set false to opt out."
   type        = bool
-  default     = false
+  default     = null
 }
 
 variable "sandbox_project_id" {

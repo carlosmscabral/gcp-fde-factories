@@ -107,7 +107,42 @@ run "iap_members_reject_allusers" {
   expect_failures = [var.iap_proxy_members]
 }
 
-run "scheduled_janitor_wires_cloud_run_v2_job_and_scheduler" {
+run "scheduled_janitor_auto_enabled_with_sandbox_and_opt_out_false" {
+  command = plan
+  variables {
+    sandbox_project_id       = "sbx-proj-c"
+    sandbox_janitor_sa_email = "fac-janitor@sbx-proj-c.iam.gserviceaccount.com"
+    scheduled_janitor_pack   = "generic"
+    scheduled_janitor_image  = "us-central1-docker.pkg.dev/hub-proj-a/fac-images/generic-runtime@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  }
+
+  assert {
+    condition     = length(google_cloud_run_v2_job.sandbox_janitor) == 1 && google_cloud_run_v2_job.sandbox_janitor[0].project == "sbx-proj-c"
+    error_message = "N4: Scheduled Janitor must auto-enable by default when sandbox_project_id is supplied."
+  }
+  assert {
+    condition     = length(google_cloud_scheduler_job.sandbox_janitor_hourly) == 1 && strcontains(google_cloud_scheduler_job.sandbox_janitor_hourly[0].http_target[0].uri, ":run")
+    error_message = "Scheduled Janitor must trigger the Cloud Run v2 Job :run endpoint via Cloud Scheduler."
+  }
+}
+
+run "scheduled_janitor_opt_out_false_plans_zero_resources" {
+  command = plan
+  variables {
+    enable_scheduled_janitor = false
+    sandbox_project_id       = "sbx-proj-c"
+    sandbox_janitor_sa_email = "fac-janitor@sbx-proj-c.iam.gserviceaccount.com"
+    scheduled_janitor_pack   = "generic"
+    scheduled_janitor_image  = "us-central1-docker.pkg.dev/hub-proj-a/fac-images/generic-runtime@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  }
+
+  assert {
+    condition     = length(google_cloud_run_v2_job.sandbox_janitor) == 0 && length(google_cloud_scheduler_job.sandbox_janitor_hourly) == 0 && output.scheduled_janitor_job_name == null
+    error_message = "N4: Explicit enable_scheduled_janitor = false must opt out cleanly with 0 janitor resources."
+  }
+}
+
+run "scheduled_janitor_day2_false_to_true_wires_cloud_run_v2_job_and_scheduler" {
   command = plan
   variables {
     enable_scheduled_janitor = true
@@ -118,13 +153,18 @@ run "scheduled_janitor_wires_cloud_run_v2_job_and_scheduler" {
   }
 
   assert {
-    condition     = length(google_cloud_run_v2_job.sandbox_janitor) == 1 && google_cloud_run_v2_job.sandbox_janitor[0].project == "sbx-proj-c"
-    error_message = "Scheduled Janitor must create a Cloud Run v2 Job in sandbox_project_id."
+    condition     = length(google_cloud_run_v2_job.sandbox_janitor) == 1 && length(google_cloud_scheduler_job.sandbox_janitor_hourly) == 1
+    error_message = "N4: Day-2 explicit enable_scheduled_janitor = true must plan the Cloud Run v2 Job and Cloud Scheduler."
   }
-  assert {
-    condition     = length(google_cloud_scheduler_job.sandbox_janitor_hourly) == 1 && strcontains(google_cloud_scheduler_job.sandbox_janitor_hourly[0].http_target[0].uri, ":run")
-    error_message = "Scheduled Janitor must trigger the Cloud Run v2 Job :run endpoint via Cloud Scheduler."
+}
+
+run "scheduled_janitor_sandbox_without_image_fails_closed" {
+  command = plan
+  variables {
+    sandbox_project_id       = "sbx-proj-c"
+    sandbox_janitor_sa_email = "fac-janitor@sbx-proj-c.iam.gserviceaccount.com"
   }
+  expect_failures = [google_cloud_run_v2_job.sandbox_janitor]
 }
 
 run "scion_sha256_validation_rejects_non_hex" {
