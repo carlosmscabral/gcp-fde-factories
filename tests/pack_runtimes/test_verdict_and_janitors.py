@@ -559,6 +559,146 @@ def test_adv_h1_m4_m5_workflows_enforce_label_provenance_docs_only_and_no_creds(
     assert proc.returncode == 0, proc.stderr
 
 
+@pytest.mark.regression("DOGFOOD-VERDICT-SOLO-EVALS")
+def test_verdict_gate_allows_new_evals_and_opt_in_solo_admin_label(tmp_path: pathlib.Path) -> None:
+    """Locks two dogfood fixes: adding new evals/ files never blocks W1 demos, and solo PAT opt-in stays fail-closed by default."""
+    import os
+    import subprocess
+
+    for rel in (
+        "packs/generic/repo-scaffold/.github/workflows/generic-verdict-gate.yml",
+        "packs/adk/repo-scaffold/.github/workflows/adk-verdict-gate.yml",
+        "packs/gecx/repo-scaffold/.github/workflows/gecx-verdict-gate.yml",
+    ):
+        txt = (REPO_ROOT / rel).read_text(encoding="utf-8")
+        assert '--no-renames --diff-filter=MDT --name-only "$MERGE_BASE" "$PR_HEAD_SHA"' in txt, rel
+        assert '--no-renames --name-only "$MERGE_BASE" "$PR_HEAD_SHA"' in txt, rel
+        assert 'git diff --no-renames --name-only "$BASE_SHA" "$PR_HEAD_SHA"' not in txt, rel
+        assert 'git diff --no-renames --diff-filter=MDT --name-only "$BASE_SHA" "$PR_HEAD_SHA"' not in txt, rel
+        assert 'VERDICT_ALLOW_SELF_LABEL: "${{ vars.VERDICT_ALLOW_SELF_LABEL }}"' in txt, rel
+        assert "LABEL_ARGS+=(--allow-same-author-admin)" in txt, rel
+        assert '"${LABEL_ARGS[@]}"' in txt, rel
+
+    # Trusted policy loading in generic-verdict-gate.yml still uses BASE_SHA (never stale MERGE_BASE).
+    gen_txt = (REPO_ROOT / "packs/generic/repo-scaffold/.github/workflows/generic-verdict-gate.yml").read_text(encoding="utf-8")
+    assert 'BASE_REF_ARGS=(--base-ref "$BASE_SHA")' in gen_txt
+    assert 'PROFILE_REF="$BASE_SHA"' in gen_txt
+
+    mod = _load_script("ci_verdict_checks_solo_mod", "core-gcp-fde/scripts/ci_verdict_checks.py")
+
+    def fake_gh_actor(login: str, actor_type: str, perm: str):
+        def _fetch(url: str, _tok: str) -> Any:
+            if "/events" in url:
+                return [{"event": "labeled", "label": {"name": "eval-change-approved"}, "actor": {"login": login, "type": actor_type}}]
+            return {"permission": perm}
+        return _fetch
+
+    # Default remains fail-closed when PR author applies the label.
+    ok_def, _ = mod.verify_label_provenance(
+        label="eval-change-approved", repo="acme/app", pr_num="5", pr_author="solo-owner", token="ghs_tok",
+        fetch_fn=fake_gh_actor("solo-owner", "User", "admin"),
+    )
+    assert ok_def is False
+
+    # Explicit opt-in allows a human admin or maintain owner on their own PR with an audit message.
+    ok_opt, msg_opt = mod.verify_label_provenance(
+        label="eval-change-approved", repo="acme/app", pr_num="5", pr_author="solo-owner", token="ghs_tok",
+        allow_same_author_admin=True,
+        fetch_fn=fake_gh_actor("solo-owner", "User", "admin"),
+    )
+    assert ok_opt is True
+    assert "solo/PAT opt-in" in msg_opt
+
+    # Even with opt-in enabled, bots and write-only contributors remain rejected.
+    ok_bot, _ = mod.verify_label_provenance(
+        label="eval-change-approved", repo="acme/app", pr_num="5", pr_author="factory[bot]", token="ghs_tok",
+        allow_same_author_admin=True,
+        fetch_fn=fake_gh_actor("factory[bot]", "Bot", "admin"),
+    )
+    assert ok_bot is False
+
+    ok_write, _ = mod.verify_label_provenance(
+        label="eval-change-approved", repo="acme/app", pr_num="5", pr_author="dev-a", token="ghs_tok",
+        allow_same_author_admin=True,
+        fetch_fn=fake_gh_actor("dev-a", "User", "write"),
+    )
+    assert ok_write is False
+
+    # Empirical git diff --no-renames --diff-filter=MDT check covering Add vs Modify, Delete, and Rename.
+    repo = tmp_path / "eval-diff-probe"
+    repo.mkdir()
+    git_env = {**os.environ, "GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "test@example.com", "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "test@example.com"}
+    subprocess.run(["git", "init", "-b", "main"], cwd=repo, check=True, capture_output=True)
+    (repo / "evals").mkdir()
+    (repo / "evals" / "base.evalset.json").write_text('{"cases": []}\n', encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "base"], cwd=repo, check=True, capture_output=True, env=git_env)
+    base_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+
+    # Adding a new demo eval file does NOT appear in --diff-filter=MDT.
+    (repo / "demos" / "retail" / "evals").mkdir(parents=True)
+    (repo / "demos" / "retail" / "evals" / "smoke.evalset.json").write_text('{"cases": []}\n', encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "add new demo eval"], cwd=repo, check=True, capture_output=True, env=git_env)
+    add_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+    mdt_add = subprocess.check_output(["git", "diff", "--no-renames", "--diff-filter=MDT", "--name-only", base_sha, add_sha], cwd=repo, text=True)
+    assert mdt_add.strip() == ""
+
+    # Renaming an existing eval file DOES appear in --no-renames --diff-filter=MDT (as deleted old path).
+    subprocess.run(["git", "mv", "evals/base.evalset.json", "evals/renamed.evalset.json"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "rename existing eval"], cwd=repo, check=True, capture_output=True, env=git_env)
+    ren_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+    mdt_ren = subprocess.check_output(["git", "diff", "--no-renames", "--diff-filter=MDT", "--name-only", base_sha, ren_sha], cwd=repo, text=True)
+    assert "evals/base.evalset.json" in mdt_ren.splitlines()
+
+    # Modifying an existing eval file DOES appear in --diff-filter=MDT.
+    (repo / "evals" / "renamed.evalset.json").write_text('{"cases": ["mutated"]}\n', encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "modify existing eval"], cwd=repo, check=True, capture_output=True, env=git_env)
+    mod_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+    mdt_mod = subprocess.check_output(["git", "diff", "--no-renames", "--diff-filter=MDT", "--name-only", ren_sha, mod_sha], cwd=repo, text=True)
+    assert "evals/renamed.evalset.json" in mdt_mod.splitlines()
+
+    # check_ai_bridge passes on greenfield repos with AGENTS.md + @AGENTS.md CLAUDE.md (no GEMINI.md),
+    # and still fails when a present sibling drifts without @AGENTS.md.
+    bridge_repo = tmp_path / "greenfield-bridge"
+    bridge_repo.mkdir()
+    (bridge_repo / "AGENTS.md").write_text("# Factory\n", encoding="utf-8")
+    (bridge_repo / "CLAUDE.md").write_text("@AGENTS.md\n", encoding="utf-8")
+    assert mod.check_ai_bridge(bridge_repo) == []
+    (bridge_repo / "GEMINI.md").write_text("# Diverged\n", encoding="utf-8")
+    assert len(mod.check_ai_bridge(bridge_repo)) == 1
+    assert "if [[ -f ge_manifest.json ]]; then" in (REPO_ROOT / "packs/adk/repo-scaffold/.github/workflows/adk-verdict-gate.yml").read_text(encoding="utf-8")
+
+    # Empirical stale-branch merge-base probe: unrelated .factory/factory.yaml commit on main must not poison PR diff.
+    stale_repo = tmp_path / "stale-branch-probe"
+    stale_repo.mkdir()
+    subprocess.run(["git", "init", "-b", "main"], cwd=stale_repo, check=True, capture_output=True)
+    (stale_repo / "README.md").write_text("# Demo\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=stale_repo, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=stale_repo, check=True, capture_output=True, env=git_env)
+    subprocess.run(["git", "checkout", "-b", "feat/docs-only"], cwd=stale_repo, check=True, capture_output=True)
+    (stale_repo / "docs").mkdir()
+    (stale_repo / "docs" / "note.md").write_text("docs change\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=stale_repo, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "docs change"], cwd=stale_repo, check=True, capture_output=True, env=git_env)
+    pr_head_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=stale_repo, text=True).strip()
+
+    subprocess.run(["git", "checkout", "main"], cwd=stale_repo, check=True, capture_output=True)
+    (stale_repo / ".factory").mkdir()
+    (stale_repo / ".factory" / "factory.yaml").write_text("schema_version: '2'\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=stale_repo, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "main edits factory.yaml"], cwd=stale_repo, check=True, capture_output=True, env=git_env)
+    new_base_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=stale_repo, text=True).strip()
+
+    # Two-dot diff falsely pulls .factory/factory.yaml from main; merge-base diff isolates docs/note.md strictly.
+    two_dot = subprocess.check_output(["git", "diff", "--no-renames", "--name-only", new_base_sha, pr_head_sha], cwd=stale_repo, text=True).splitlines()
+    assert ".factory/factory.yaml" in two_dot
+    merge_base = subprocess.check_output(["git", "merge-base", new_base_sha, pr_head_sha], cwd=stale_repo, text=True).strip()
+    three_dot_equiv = subprocess.check_output(["git", "diff", "--no-renames", "--name-only", merge_base, pr_head_sha], cwd=stale_repo, text=True).splitlines()
+    assert three_dot_equiv == ["docs/note.md"]
+
+
 @pytest.mark.regression("ADV-v0.8.0-H2")
 def test_adv_h2_m6_l1_l2_live_verdict_anti_forgery_hardening() -> None:
     """Locks ADV-H2 (Cloud Run readiness/AR image), ADV-M6 (CES fail-closed), ADV-L1 (newline), and ADV-L2 (PR boundary)."""

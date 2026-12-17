@@ -101,7 +101,7 @@ python3 core-gcp-fde/scripts/factory_onboard.py emit --repo /path/to/repo --prof
 
 `core-gcp-fde/scripts/ci_verdict_checks.py` ships as `/opt/gcp-fde/ci_verdict_checks.py` (`chmod 0555`) in every pack runtime image so all three pack workflows (`adk`, `gecx`, `generic`) remain 100% air-gap safe without duplicating inline Python:
 
-- `verify-label`: confirms a PR carries a required approval label (`eval-change-approved`, `no-verdict-approved`) using sanitized GitHub API calls.
+- `verify-label`: confirms a human maintainer applied a required approval label (`eval-change-approved` when modifying or deleting existing `evals/` or editing workflows, `no-verdict-approved` on docs-only PRs) using sanitized GitHub API calls. Rejects PR authors by default (recommended with the Scion GitHub App); accepts `--allow-same-author-admin` only when explicitly enabled via GitHub Repository Variable `VERDICT_ALLOW_SELF_LABEL=true` in solo-maintainer PAT setups (bots and non-maintainers remain rejected).
 - `scan-pii`: blocks synthetic or leaked PII/secret patterns in `.factory/verdicts/` files before upload.
 - `check-ai-bridge`: verifies `CLAUDE.md` and `GEMINI.md` retain the `@AGENTS.md` bridge.
 - `read-deploy-target`: reads `deploy_target` safely from `.factory/[<prefix>/]factory.yaml` for conditional Sandbox jobs.

@@ -110,7 +110,7 @@ jobs:
             docker pull "$GENERIC_RUNTIME_IMAGE" >/dev/null
           fi
 
-      - name: Block unapproved factory config, workflow, or evals/ edits without independent maintainer label
+      - name: Block unapproved factory config, workflow, or evals/ edits without maintainer label
         if: steps.detect-bootstrap.outputs.bootstrap != 'true'
         env:
           BASE_SHA: "${{ github.event.pull_request.base.sha }}"
@@ -119,17 +119,29 @@ jobs:
           PR_NUM: "${{ github.event.pull_request.number }}"
           PR_AUTHOR: "${{ github.event.pull_request.user.login }}"
           GH_TOKEN: "${{ github.token }}"
+          VERDICT_ALLOW_SELF_LABEL: "${{ vars.VERDICT_ALLOW_SELF_LABEL }}"
         run: |
-          CHANGED="$(git diff --no-renames --name-only "$BASE_SHA" "$PR_HEAD_SHA")"
-          if grep -Eq '(^|.*/)(evals/|\.factory/(.+/)?factory\.yaml$|\.factory/(.+/)?Dockerfile\.customer|\.github/workflows/)' <<< "$CHANGED"; then
+          MERGE_BASE="$(git merge-base "$BASE_SHA" "$PR_HEAD_SHA" 2>/dev/null || true)"
+          if [[ -z "$MERGE_BASE" ]]; then
+            echo "::error::Unable to compute git merge-base between BASE_SHA and PR_HEAD_SHA. Failing closed."
+            exit 1
+          fi
+          CHANGED="$(git diff --no-renames --name-only "$MERGE_BASE" "$PR_HEAD_SHA")"
+          MODIFIED_OR_DELETED="$(git diff --no-renames --diff-filter=MDT --name-only "$MERGE_BASE" "$PR_HEAD_SHA")"
+          LABEL_ARGS=()
+          if [[ "${VERDICT_ALLOW_SELF_LABEL:-}" == "true" ]]; then
+            LABEL_ARGS+=(--allow-same-author-admin)
+          fi
+          # Guard edits/deletions/renames of existing evals/ and any factory config or workflow change.
+          if grep -Eq '(^|.*/)evals/' <<< "$MODIFIED_OR_DELETED" || grep -Eq '(^|.*/)(\.factory/(.+/)?factory\.yaml$|\.factory/(.+/)?Dockerfile\.customer|\.github/workflows/)' <<< "$CHANGED"; then
             if ! tr ',' '\n' <<< "$PR_LABELS" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | grep -qx 'eval-change-approved'; then
-              echo "::error::PR modifies evals/, .factory/factory.yaml, customer Dockerfile, or workflows without human label 'eval-change-approved'."
+              echo "::error::PR modifies existing evals/, .factory/factory.yaml, customer Dockerfile, or workflows without human label 'eval-change-approved'."
               exit 1
             fi
             docker run --rm --entrypoint "" --user "$(id -u):$(id -g)" \
               -e GH_TOKEN -e GITHUB_REPOSITORY -e PR_NUM -e PR_AUTHOR \
               "$GENERIC_RUNTIME_IMAGE" \
-              python3 /opt/gcp-fde/ci_verdict_checks.py verify-label --label eval-change-approved
+              python3 /opt/gcp-fde/ci_verdict_checks.py verify-label --label eval-change-approved "${LABEL_ARGS[@]}"
           fi
 
       - name: Run isolated server-side Level 1 gate (--network none, read-only workspace, zero cloud credentials)
@@ -218,8 +230,18 @@ jobs:
           PR_AUTHOR: "${{ github.event.pull_request.user.login }}"
           GH_TOKEN: "${{ github.token }}"
           FACTORY_CONFIG: "${{ vars.GENERIC_FACTORY_CONFIG }}"
+          VERDICT_ALLOW_SELF_LABEL: "${{ vars.VERDICT_ALLOW_SELF_LABEL }}"
         run: |
-          CHANGED="$(git diff --no-renames --name-only "$BASE_SHA" "$PR_HEAD_SHA")"
+          MERGE_BASE="$(git merge-base "$BASE_SHA" "$PR_HEAD_SHA" 2>/dev/null || true)"
+          if [[ -z "$MERGE_BASE" ]]; then
+            echo "::error::Unable to compute git merge-base between BASE_SHA and PR_HEAD_SHA. Failing closed."
+            exit 1
+          fi
+          CHANGED="$(git diff --no-renames --name-only "$MERGE_BASE" "$PR_HEAD_SHA")"
+          LABEL_ARGS=()
+          if [[ "${VERDICT_ALLOW_SELF_LABEL:-}" == "true" ]]; then
+            LABEL_ARGS+=(--allow-same-author-admin)
+          fi
           NON_DOCS="$(grep -Ev '^(README\.md|CHANGELOG\.md|docs/.*|\.factory/verdicts/.*)$' <<< "$CHANGED" || true)"
           CFG_PATH="${FACTORY_CONFIG:-.factory/factory.yaml}"
           PROFILE_REF="$BASE_SHA"
@@ -264,7 +286,7 @@ jobs:
             docker run --rm --entrypoint "" --user "$(id -u):$(id -g)" \
               -e GH_TOKEN -e GITHUB_REPOSITORY -e PR_NUM -e PR_AUTHOR \
               "$GENERIC_RUNTIME_IMAGE" \
-              python3 /opt/gcp-fde/ci_verdict_checks.py verify-label --label no-verdict-approved
+              python3 /opt/gcp-fde/ci_verdict_checks.py verify-label --label no-verdict-approved "${LABEL_ARGS[@]}"
             echo "SKIP_VERDICT=true" >> "$GITHUB_ENV"
           fi
 

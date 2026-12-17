@@ -459,6 +459,9 @@ def build_blueprint_summary(
     )
     if ci_gate_plan["emit_workflow"] and ci_gate_plan["target_workflow"]:
         planned_outputs.append(str(ci_gate_plan["target_workflow"]))
+    will_emit_verdict_wf = bool(
+        ci_gate_plan["emit_workflow"] and ci_gate_plan.get("resolved_gate") == "verdict-gate"
+    )
     # Surface an explicit sign-off prompt when generic auto downgrades to l1-only despite a cloud deploy target (LOW-F1-f).
     if ci_gate_plan["downgraded_with_deploy_target"]:
         validation_warnings.append(
@@ -610,7 +613,13 @@ def build_blueprint_summary(
         "scion_platform_defaults": scion_platform_defaults,
         "gcp_prerequisites": gcp_prerequisites,
         "backlog": {
-            "wave_0_open": len([g for g in (effective.get("wave_0") or []) if isinstance(g, dict) and g.get("status", "open") != "done"]),
+            "wave_0_open": len([
+                g
+                for g in (effective.get("wave_0") or [])
+                if isinstance(g, dict)
+                and g.get("status", "open") != "done"
+                and not (will_emit_verdict_wf and g.get("id") == "GAP-VERDICT-CI")
+            ]),
             "wave_1_tasks": len(effective.get("waves") or []),
             "invariants": list(effective.get("invariants") or []),
         },
