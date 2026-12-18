@@ -10,7 +10,7 @@ import pathlib
 import re
 from typing import Any
 
-from scripts.lib.ci_gate import resolve_effective_ci_gate
+from scripts.lib.ci_gate import PR_HYGIENE_CHECK_NAME, SDD_GATE_CHECK_NAME, resolve_effective_ci_gate
 from scripts.lib.gcp_org_policies import filter_applicable_org_policies
 from scripts.lib.io_utils import load_yaml
 from scripts.lib.onboard_roles import PACK_PREFIXES
@@ -270,10 +270,20 @@ def generate_prereqs_plan(
     if pack == "generic" and clean_region != "us-central1":
         req_vars.append("GENERIC_SANDBOX_REGION")
     opt_vars = [f"{var_pfx}_FACTORY_CONFIG"] if mono_cfg.get("enabled") else []
+    recommended_hygiene_checks: list[str] = []
+    if git_tier.strip().lower() == "native_github":
+        _gf_cfg = profile.get("git_flow") if isinstance(profile.get("git_flow"), dict) else {}
+        if str(_gf_cfg.get("github_preset") or "none").strip().lower() == "issue-driven":
+            recommended_hygiene_checks.append(PR_HYGIENE_CHECK_NAME)
+        _sdd_cfg = profile.get("sdd") if isinstance(profile.get("sdd"), dict) else {}
+        _ci_plat = str(_gf_cfg.get("ci_platform") or "none").strip().lower()
+        if str(_sdd_cfg.get("mode") or "none").strip().lower() == "lite" and _ci_plat in ("", "none", "github-actions"):
+            recommended_hygiene_checks.append(SDD_GATE_CHECK_NAME)
     github_ci = {
         "enabled": flags["enable_github_wif"], "repository": clean_gh_repo, "required_variables": req_vars,
         "optional_variables": opt_vars,
         "labels": [],
+        "recommended_hygiene_checks": recommended_hygiene_checks,
         "ruleset_settings": [
             "dismiss_stale_reviews_on_push",
             "require_last_push_approval",
@@ -305,6 +315,7 @@ def generate_prereqs_plan(
             "existing_hub": existing_hub, "diversity_profile": diversity, "topology": resolved_topology,
             "runtime": eff_runtime, "region": clean_region, "zone": clean_zone, "name_prefix": eff_prefix,
             "resolved_ci_gate": resolved_ci_gate,
+            "recommended_hygiene_checks": recommended_hygiene_checks,
             "projects": {"hub": hub_p, "inference": inf_p, "sandbox": sbx_p},
             "using_default_runtime_and_janitor": using_default_rt_jan,
         },

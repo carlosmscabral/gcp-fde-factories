@@ -28,6 +28,7 @@ from scripts.lib.schema_validator import (
     find_schema_path,
     validate_against_schema,
 )
+from scripts.lib.sdd_preset import resolve_sdd_mode, resolve_sdd_specs_root
 
 __all__ = [
     "AGENTS_MD_MAX_BYTES",
@@ -255,6 +256,65 @@ def _merge_token_budgets_preserving_day2(
         else:
             merged[k] = profile_tb.get(k, preset_defaults[k])
     return merged
+
+
+def _merge_sdd_config(
+    *,
+    existing: dict[str, Any],
+    profile: dict[str, Any],
+    is_seeded_match: bool,
+    preserved_notes: list[str],
+) -> dict[str, Any] | None:
+    """Deep-merges optional sdd config and returns None when mode is 'none' or absent (ADR-019).
+
+    When the draft is seeded from the exact current factory.yaml bytes, applies it verbatim.
+    When unseeded, preserves Day-2 sdd and specs_root over omitted keys, clears specs_root on
+    explicit null, resets specs_root on mode change unless set, and opts out on explicit mode 'none'.
+    """
+    has_ex = isinstance(existing.get("sdd"), dict)
+    ex_sdd = dict(existing["sdd"]) if has_ex else {}
+    has_pr = "sdd" in profile and isinstance(profile.get("sdd"), dict)
+    pr_sdd = dict(profile["sdd"]) if has_pr else {}
+
+    if is_seeded_match or not has_ex:
+        merged: dict[str, Any] | None = dict(pr_sdd) if has_pr else None
+    elif not has_pr:
+        merged = dict(ex_sdd)
+        if str(ex_sdd.get("mode") or "none").strip().lower() != "none":
+            preserved_notes.append(f"sdd: kept Day-2 '{ex_sdd}' over omitted draft key")
+    else:
+        ex_mode = str(ex_sdd.get("mode") or "none").strip().lower()
+        pr_mode = str(pr_sdd.get("mode") or "").strip().lower()
+        if "mode" in pr_sdd and pr_mode == "none":
+            return None
+        eff_mode = pr_mode if ("mode" in pr_sdd and pr_mode) else ex_mode
+        merged = {"mode": eff_mode}
+        if eff_mode != ex_mode:
+            if "specs_root" in pr_sdd and pr_sdd["specs_root"] is not None:
+                merged["specs_root"] = pr_sdd["specs_root"]
+            elif ex_sdd.get("specs_root") is not None:
+                preserved_notes.append(
+                    f"sdd.specs_root: reset Day-2 '{ex_sdd['specs_root']}' because sdd.mode changed from '{ex_mode}' to '{eff_mode}'"
+                )
+        else:
+            if "specs_root" in pr_sdd:
+                if pr_sdd["specs_root"] is not None:
+                    merged["specs_root"] = pr_sdd["specs_root"]
+            elif ex_sdd.get("specs_root") is not None:
+                merged["specs_root"] = ex_sdd["specs_root"]
+                preserved_notes.append(
+                    f"sdd.specs_root: kept Day-2 '{ex_sdd['specs_root']}' over omitted draft key"
+                )
+
+    if not merged:
+        return None
+    final_mode = str(merged.get("mode") or "none").strip().lower()
+    if final_mode == "none":
+        return None
+    out: dict[str, Any] = {"mode": final_mode}
+    if merged.get("specs_root") is not None:
+        out["specs_root"] = merged["specs_root"]
+    return out
 
 
 def merge_factory_v2_config(
@@ -665,6 +725,17 @@ def merge_factory_v2_config(
     cmds_cfg = unified.get("commands") if isinstance(unified.get("commands"), dict) else {}
     if ep_cfg is not None and not str(ep_cfg.get("l1_offline") or "").strip() and str(cmds_cfg.get("test") or "").strip():
         unified["evaluation_pyramid"] = {**ep_cfg, "l1_offline": str(cmds_cfg["test"]).strip()}
+    merged_sdd = _merge_sdd_config(
+        existing=existing,
+        profile=profile,
+        is_seeded_match=is_seeded_match,
+        preserved_notes=preserved_notes,
+    )
+    # Omit sdd when mode is 'none' so untouched factories stay compatible with older Release Kits (ADR-019).
+    if merged_sdd is None:
+        unified.pop("sdd", None)
+    else:
+        unified["sdd"] = merged_sdd
     return unified, coordinator_name, preserved_notes, routing_errors
 
 
@@ -739,9 +810,30 @@ def render_surgical_agents_block(
         lines.append(("- Invariants: " if compact else "- Hard invariants: ") + " · ".join(invs))
     if non_goals:
         lines.append("- Non-goals: " + " · ".join(non_goals))
-    if issue_driven:
-        # Keep AGENTS.md compact by pointing to the conventions skill instead of duplicating rule text.
-        lines.append("- `issue-driven` (Skill §3)" if compact else "- GitHub preset: `issue-driven` (rules: Skill §3)")
+    sdd_mode = resolve_sdd_mode(profile)
+    if compact:
+        # Wrap compact preset pointers inside one code span so schema-max blocks stay within FACTORY_BLOCK_MAX_BYTES.
+        compact_tags: list[str] = []
+        if issue_driven:
+            compact_tags.append("issue-driven (Skill §3)")
+        if sdd_mode == "lite":
+            compact_tags.append(f"sdd:lite (Skill §{4 if issue_driven else 3})")
+        if compact_tags:
+            lines.append(f"- `{' | '.join(compact_tags)}`")
+    else:
+        if issue_driven:
+            # Keep AGENTS.md compact by pointing to the conventions skill instead of duplicating rule text.
+            lines.append("- GitHub preset: `issue-driven` (rules: Skill §3)")
+        if sdd_mode == "lite":
+            specs_root = resolve_sdd_specs_root(profile)
+            if specs_root:
+                lines.append(
+                    f"- SDD (`lite`): read `{specs_root}` and `knowledge_sources` first, update contracts with code, and add `## Mini-Spec` to every PR."
+                )
+            else:
+                lines.append(
+                    "- SDD (`lite`): read `knowledge_sources` first, update contracts with code, and add `## Mini-Spec` to every PR."
+                )
     return "\n".join(lines)
 
 

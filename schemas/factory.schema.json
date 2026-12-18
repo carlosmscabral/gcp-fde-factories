@@ -130,6 +130,25 @@
         "has_codeowners": { "type": "boolean" }
       }
     },
+    "sdd": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Optional Spec-Driven Development preset (ADR-019). Omitted from emitted factory.yaml when mode is 'none' so untouched factories stay compatible with older Release Kits.",
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": ["none", "lite"],
+          "default": "none"
+        },
+        "specs_root": {
+          "type": ["string", "null"],
+          "description": "Optional relative directory containing project specs (no '.', '..', leading '-', leading or trailing '/', or whitespace). When monorepo.enabled is true, must resolve inside monorepo.subdir.",
+          "pattern": "^(?!\\.{1,2}(?:/|$)|-)[A-Za-z0-9._-]+(?:/(?!\\.{1,2}(?:/|$)|-)[A-Za-z0-9._-]+)*$",
+          "maxLength": 160,
+          "default": null
+        }
+      }
+    },
     "commands": {
       "type": "object",
       "required": ["lint", "test"],

@@ -249,6 +249,19 @@ def render_access_request_markdown(plan: dict[str, Any]) -> str:
         elif finops.get("gemini_enterprise_optional"):
             lines.append("- **Gemini Enterprise License (Optional):** Required only if this ADK repository opts into Gemini Enterprise registration via `ge_manifest.json`. Standalone ADK agents (`adk eval`, Cloud Run, GKE, or optional Agent Engine) require zero Gemini Enterprise licenses.")
 
+    hygiene_checks = list(
+        (gh_ci.get("recommended_hygiene_checks") if isinstance(gh_ci, dict) else None)
+        or ident.get("recommended_hygiene_checks")
+        or []
+    )
+    hygiene_line = ""
+    if hygiene_checks:
+        checks_str = ", ".join(f"`{c}`" for c in hygiene_checks)
+        mq_note = " Note: `require-mini-spec` does not trigger on `merge_group` merge queues." if "require-mini-spec" in hygiene_checks else ""
+        hygiene_line = (
+            f"- **Optional PR Hygiene Checks (Ruleset Guidance):** Add {checks_str} as required status checks "
+            f"paired with `CODEOWNERS` or `verdict-gate` to enforce them (otherwise advisory only).{mq_note}"
+        )
     if gh_ci:
         ruleset_str = ", ".join(f"`{s}`" for s in (gh_ci.get("ruleset_settings") or []))
         lines.extend([
@@ -258,12 +271,14 @@ def render_access_request_markdown(plan: dict[str, Any]) -> str:
             f"- **Required Repository Variables:** {', '.join(f'`{v}`' for v in gh_ci['required_variables'])}",
             *(["- **Optional Monorepo Variables:** " + ", ".join(f"`{v}`" for v in gh_ci["optional_variables"])] if gh_ci.get("optional_variables") else []),
             f"- **Branch Protection & CODEOWNERS (SHA-Bound):** Configure a GitHub Ruleset on the default branch with {ruleset_str} protecting {', '.join(f'`{p}`' for p in gh_ci['protected_paths'])}. Keep the Hub GitHub App or PAT without `workflows: write` (`workflow` OAuth scope) so agents cannot push `.github/workflows/` edits directly.",
+            *([hygiene_line] if hygiene_line else []),
         ])
     elif ident.get("resolved_ci_gate") in ("l1-only", "none"):
         lines.extend([
             "",
             "## 4. GitHub & CI (Lightweight / No WIF)",
             f"- **Resolved CI Gate (`{ident.get('resolved_ci_gate')}`):** Zero GitHub Actions WIF pool, zero Evaluator/Janitor CI variables, and zero Stage 01 WIF IAM roles are required. Protect `.github/**`, `.github/CODEOWNERS`, and `.factory/**` with a SHA-bound GitHub Ruleset (`dismiss_stale_reviews_on_push`, `require_last_push_approval`, `require_code_owner_review`).",
+            *([hygiene_line] if hygiene_line else []),
         ])
 
     return "\n".join(lines) + "\n"

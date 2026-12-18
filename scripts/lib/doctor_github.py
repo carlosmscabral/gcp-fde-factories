@@ -22,6 +22,7 @@ import urllib.parse
 import urllib.request
 from typing import Any, Callable
 
+from scripts.lib.ci_gate import PR_HYGIENE_CHECK_NAME, SDD_GATE_CHECK_NAME
 from scripts.lib.doctor_probes import make_check
 from scripts.lib.iap_sa_auth import redact_auth_secrets
 from scripts.lib.io_utils import NoRedirectHandler, read_secret
@@ -220,6 +221,64 @@ def check_day2_ci_gate_deltas(ci_gate_plan: dict[str, Any] | None) -> list[dict[
     return checks
 
 
+def _expected_hygiene_checks(profile: dict[str, Any] | None) -> list[str]:
+    """Returns active PR-body hygiene check names expected on native_github for profile."""
+    if not isinstance(profile, dict):
+        return []
+    if str(profile.get("git_support_tier") or "native_github").strip().lower() != "native_github":
+        return []
+    expected: list[str] = []
+    gf = profile.get("git_flow") if isinstance(profile.get("git_flow"), dict) else {}
+    if str(gf.get("github_preset") or "none").strip().lower() == "issue-driven":
+        expected.append(PR_HYGIENE_CHECK_NAME)
+    sdd = profile.get("sdd") if isinstance(profile.get("sdd"), dict) else {}
+    ci_plat = str(gf.get("ci_platform") or "none").strip().lower()
+    if str(sdd.get("mode") or "none").strip().lower() == "lite" and ci_plat in ("", "none", "github-actions"):
+        expected.append(SDD_GATE_CHECK_NAME)
+    return expected
+
+
+def check_hygiene_ruleset_guidance(
+    profile: dict[str, Any] | None,
+    *,
+    required_contexts: set[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Reports ruleset enforcement status for active require-linked-issue and require-mini-spec checks."""
+    expected = _expected_hygiene_checks(profile)
+    if not expected:
+        return []
+    base_branch = "main"
+    if isinstance(profile, dict) and isinstance(profile.get("git_flow"), dict):
+        base_branch = str(profile["git_flow"].get("base_branch") or "main").strip() or "main"
+    mq_note = " Note: require-mini-spec does not run on merge_group merge queues." if SDD_GATE_CHECK_NAME in expected else ""
+    if required_contexts is not None:
+        missing = [name for name in expected if name not in required_contexts]
+        if not missing:
+            return [
+                make_check(
+                    "github_hygiene_ruleset_checks",
+                    "pass",
+                    f"Branch '{base_branch}' requires active PR hygiene check(s): {', '.join(expected)}.{mq_note}",
+                )
+            ]
+        return [
+            make_check(
+                "github_hygiene_ruleset_checks",
+                "warn",
+                f"Active PR hygiene check(s) [{', '.join(missing)}] are not required on '{base_branch}'. "
+                f"Add them to a GitHub Ruleset paired with CODEOWNERS or verdict-gate (otherwise advisory only).{mq_note}",
+            )
+        ]
+    return [
+        make_check(
+            "github_hygiene_ruleset_checks",
+            "warn",
+            f"Active PR hygiene check(s) [{', '.join(expected)}] are advisory until added to a GitHub Ruleset on '{base_branch}' "
+            f"paired with CODEOWNERS or verdict-gate.{mq_note}",
+        )
+    ]
+
+
 def check_github_control_plane(
     *,
     target_repo: pathlib.Path | None = None,
@@ -242,11 +301,13 @@ def check_github_control_plane(
     if not slug and target_repo is not None and target_repo.is_dir():
         slug = parse_github_slug(read_git_origin_url(target_repo.resolve()))
     if not slug or not _SLUG_RE.fullmatch(slug):
+        checks.extend(check_hygiene_ruleset_guidance(profile))
         return checks
 
     token, tok_err = _resolve_github_token(github_token)
     if tok_err:
         checks.append(make_check("github_token_workflow_scope", "fail", tok_err))
+        checks.extend(check_hygiene_ruleset_guidance(profile))
         return checks
     app_jwt, jwt_err = _resolve_github_app_jwt(
         explicit_jwt=github_app_jwt,
@@ -255,6 +316,7 @@ def check_github_control_plane(
     )
     if jwt_err:
         checks.append(make_check("github_token_workflow_scope", "fail", jwt_err))
+        checks.extend(check_hygiene_ruleset_guidance(profile))
         return checks
     if not token and not app_jwt and github_get_fn is None:
         # Never stay silent when no live GitHub credential is supplied (N3).
@@ -266,6 +328,7 @@ def check_github_control_plane(
                 "Export GH_TOKEN or GITHUB_APP_ID + GITHUB_APP_PRIVATE_KEY_PATH and re-run `fde-factory doctor`.",
             )
         )
+        checks.extend(check_hygiene_ruleset_guidance(profile))
         return checks
 
     getter = github_get_fn or default_github_get
@@ -346,6 +409,7 @@ def check_github_control_plane(
         )
 
     if not token and github_get_fn is None:
+        checks.extend(check_hygiene_ruleset_guidance(profile))
         return checks
 
     # N8: Verify GitHub parses CODEOWNERS without unknown-owner or syntax errors (catches invalid @org handles).
@@ -390,16 +454,24 @@ def check_github_control_plane(
     last_push = False
     code_owner = False
     inspected = False
+    required_contexts: set[str] = set()
     if rules_code == 200 and isinstance(rules_body, list):
         inspected = True
         for rule in rules_body:
-            if not isinstance(rule, dict) or rule.get("type") != "pull_request":
+            if not isinstance(rule, dict):
                 continue
             params = rule.get("parameters") if isinstance(rule.get("parameters"), dict) else {}
-            dismiss_stale = dismiss_stale or bool(params.get("dismiss_stale_reviews_on_push"))
-            last_push = last_push or bool(params.get("require_last_push_approval"))
-            code_owner = code_owner or bool(params.get("require_code_owner_review"))
-    if not (dismiss_stale and last_push and code_owner):
+            if rule.get("type") == "pull_request":
+                dismiss_stale = dismiss_stale or bool(params.get("dismiss_stale_reviews_on_push"))
+                last_push = last_push or bool(params.get("require_last_push_approval"))
+                code_owner = code_owner or bool(params.get("require_code_owner_review"))
+            elif rule.get("type") == "required_status_checks":
+                for entry in params.get("required_status_checks") or []:
+                    if isinstance(entry, dict) and entry.get("context"):
+                        required_contexts.add(str(entry["context"]).strip())
+    expected_hygiene = _expected_hygiene_checks(profile)
+    missing_hygiene = [name for name in expected_hygiene if name not in required_contexts]
+    if not (dismiss_stale and last_push and code_owner) or missing_hygiene:
         prot_code, _, prot_body = getter(f"https://api.github.com/repos/{slug}/branches/{quoted_branch}/protection", headers)
         if prot_code == 200 and isinstance(prot_body, dict):
             inspected = True
@@ -408,6 +480,11 @@ def check_github_control_plane(
                 dismiss_stale = dismiss_stale or bool(pr_rev.get("dismiss_stale_reviews"))
                 last_push = last_push or bool(pr_rev.get("require_last_push_approval"))
                 code_owner = code_owner or bool(pr_rev.get("require_code_owner_reviews"))
+            req_sc = prot_body.get("required_status_checks")
+            if isinstance(req_sc, dict):
+                for ctx in req_sc.get("contexts") or []:
+                    if ctx:
+                        required_contexts.add(str(ctx).strip())
     if inspected:
         missing_rules = [
             name
@@ -435,6 +512,7 @@ def check_github_control_plane(
                     f"Branch '{base_branch}' on {slug} enforces dismiss_stale_reviews_on_push, require_last_push_approval, and require_code_owner_review.",
                 )
             )
+    checks.extend(check_hygiene_ruleset_guidance(profile, required_contexts=required_contexts if inspected else None))
     return checks
 
 
@@ -442,6 +520,7 @@ __all__ = [
     "GithubGetFn",
     "check_day2_ci_gate_deltas",
     "check_github_control_plane",
+    "check_hygiene_ruleset_guidance",
     "check_local_codeowners",
     "default_github_get",
     "sign_github_app_jwt",

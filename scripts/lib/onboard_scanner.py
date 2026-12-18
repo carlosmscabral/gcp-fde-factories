@@ -23,6 +23,7 @@ from scripts.lib.onboard_parsers import (
     detect_git_and_ci,
     detect_knowledge_sources,
     detect_modernization_gaps,
+    detect_sdd_framework,
 )
 from scripts.lib.onboard_questions import select_grill_questions
 from scripts.lib.onboard_roles import (
@@ -126,6 +127,7 @@ def scan_repository_facts(
         and not monorepo["detected"]
     )
     knowledge = detect_knowledge_sources(repo, subdir=subdir_rel)
+    detected_sdd_framework = detect_sdd_framework(repo, subdir=subdir_rel)
     untrusted_hooks, ai_divergence, advisory_findings = detect_hooks_and_ai_divergence(repo)
     gaps = detect_modernization_gaps(
         repo,
@@ -214,6 +216,7 @@ def scan_repository_facts(
         "git_support_tier": tier_a["git_support_tier"],
         "tier_a": tier_a,
         "knowledge_sources": knowledge,
+        "detected_sdd_framework": detected_sdd_framework,
         "modernization_gaps": gaps,
     }
 

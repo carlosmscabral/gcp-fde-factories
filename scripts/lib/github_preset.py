@@ -16,13 +16,12 @@ from typing import Any
 
 import yaml
 
-from scripts.lib.ci_gate import inspect_managed_workflow, wrap_managed_workflow
+from scripts.lib.ci_gate import PR_HYGIENE_CHECK_NAME, inspect_managed_workflow, wrap_managed_workflow
 from scripts.lib.io_utils import assert_no_symlink_escape, find_core_data_file, load_yaml
 from scripts.lib.schema_validator import extract_schema_pattern, find_schema_path
 
 VALID_GITHUB_PRESETS: tuple[str, ...] = ("none", "issue-driven")
 PR_HYGIENE_WORKFLOW_REL = ".github/workflows/factory-pr-hygiene.yml"
-PR_HYGIENE_CHECK_NAME = "require-linked-issue"
 PR_HYGIENE_HEADER_PACK = "core"
 PR_TEMPLATE_REL = ".github/PULL_REQUEST_TEMPLATE.md"
 
@@ -110,15 +109,56 @@ _TASK_MD = (
     "- [ ] Concrete deliverable or decision.\n"
 )
 
-_PR_TEMPLATE_MD = (
-    "Closes #<issue_number>\n\n"
-    "> Link an existing GitHub Issue (`Closes #N`, `Fixes #N`, `Resolves #N`, or `Refs #N` for a partial slice).\n\n"
-    "## Summary\n\n"
-    "- Summarize what changed and why.\n\n"
-    "## Verification\n\n"
-    "- [ ] Lint, tests, and build checks pass.\n"
-    "- [ ] No secrets or restricted customer data were added.\n"
+MINI_SPEC_FIELDS: tuple[str, ...] = (
+    "Goal",
+    "Non-goals",
+    "Verified contracts",
+    "Acceptance criteria",
+    "Verification commands",
 )
+
+# Canonical 5-line PR-body Mini-Spec grammar shared across PR templates, repo-conventions, and sdd-gate output.
+MINI_SPEC_TEMPLATE = (
+    "## Mini-Spec\n"
+    "- **Goal:** <single-line objective>\n"
+    "- **Non-goals:** <single-line exclusions>\n"
+    "- **Verified contracts:** <single-line specs or schemas checked>\n"
+    "- **Acceptance criteria:** <single-line verifiable outcome>\n"
+    "- **Verification commands:** <single-line commands run on pushed HEAD>\n"
+)
+
+
+def render_pr_template(include_issue_link: bool, include_mini_spec: bool) -> str:
+    """Renders the canonical starter .github/PULL_REQUEST_TEMPLATE.md for any preset combination."""
+    parts: list[str] = []
+    if include_issue_link:
+        parts.append(
+            "Closes #<issue_number>\n\n"
+            "> Link an existing GitHub Issue (`Closes #N`, `Fixes #N`, `Resolves #N`, or `Refs #N` for a partial slice).\n"
+        )
+    if include_mini_spec:
+        parts.append(MINI_SPEC_TEMPLATE)
+    parts.append(
+        "## Summary\n\n"
+        "- Summarize what changed and why.\n\n"
+        "## Verification\n\n"
+        "- [ ] Lint, tests, and build checks pass.\n"
+        "- [ ] No secrets or restricted customer data were added.\n"
+    )
+    return "\n".join(parts)
+
+
+@functools.lru_cache(maxsize=1)
+def known_starter_pr_templates() -> frozenset[str]:
+    """Returns all four LF-normalized starter PR template variants emitted by factory presets."""
+    return frozenset(
+        render_pr_template(include_issue, include_sdd)
+        for include_issue in (False, True)
+        for include_sdd in (False, True)
+    )
+
+
+_PR_TEMPLATE_MD = render_pr_template(True, False)
 
 _PR_HYGIENE_BODY = """# Verify that every pull request links an existing GitHub Issue (not another PR).
 # Emitted when git_flow.github_preset is set to issue-driven. Edit freely to opt out
@@ -364,48 +404,203 @@ def _is_unchanged_starter_issue_bundle(repo: pathlib.Path, existing_issue: list[
     return True
 
 
-def _is_unchanged_starter_pr_template(repo: pathlib.Path, existing_pr: list[str]) -> bool:
-    """Returns True when the existing PR template matches the unchanged preset starter file."""
+def is_unchanged_starter_pr_template(repo: pathlib.Path, existing_pr: list[str]) -> bool:
+    """Returns True when the existing PR template matches any unchanged factory starter variant (CRLF-normalized)."""
     if existing_pr != [PR_TEMPLATE_REL]:
         return False
     cand = repo / PR_TEMPLATE_REL
     if not cand.is_file() or cand.is_symlink():
         return False
     try:
-        return cand.read_text(encoding="utf-8").replace("\r\n", "\n") == _PR_TEMPLATE_MD
+        norm = cand.read_text(encoding="utf-8").replace("\r\n", "\n").replace("\r", "\n")
     except (OSError, UnicodeDecodeError):
         return False
+    return norm in known_starter_pr_templates()
 
 
-def _has_other_issue_driven_sibling(repo: pathlib.Path, current_config_rel: str) -> bool:
-    """Returns True when another in-repo factory config still activates github_preset=issue-driven."""
+_is_unchanged_starter_pr_template = is_unchanged_starter_pr_template
+
+
+def iter_factory_configs(repo: pathlib.Path) -> list[tuple[str, dict[str, Any]]]:
+    """Loads readable, non-symlink root and monorepo sibling .factory/[<prefix>/]factory.yaml files."""
     factory_root = repo / ".factory"
     if not factory_root.is_dir() or factory_root.is_symlink():
-        return False
+        return []
     repo_root = repo.resolve()
-    cur_norm = pathlib.PurePosixPath((current_config_rel or ".factory/factory.yaml").strip()).as_posix()
     candidates: list[pathlib.Path] = []
     root_cfg = factory_root / "factory.yaml"
     if root_cfg.is_file() and not root_cfg.is_symlink():
         candidates.append(root_cfg)
-    candidates.extend(sorted(p for p in factory_root.glob("*/factory.yaml") if p.is_file() and not p.is_symlink()))
+    candidates.extend(
+        sorted(
+            p
+            for p in factory_root.glob("*/factory.yaml")
+            if p.is_file() and not p.is_symlink() and not p.parent.is_symlink()
+        )
+    )
+    loaded: list[tuple[str, dict[str, Any]]] = []
     for cand in candidates:
         try:
             rel = cand.resolve().relative_to(repo_root).as_posix()
         except (OSError, ValueError):
             continue
-        if rel == cur_norm:
-            continue
         try:
             data = load_yaml(cand)
         except (OSError, ValueError, yaml.YAMLError):
             continue
-        gf = data.get("git_flow") if isinstance(data.get("git_flow"), dict) else {}
-        preset = str(gf.get("github_preset") or "none").strip().lower()
-        tier = str(data.get("git_support_tier") or "native_github").strip().lower()
-        if preset == "issue-driven" and tier == "native_github":
-            return True
-    return False
+        if isinstance(data, dict):
+            loaded.append((rel, data))
+    return loaded
+
+
+def _cfg_uses_issue_driven(data: dict[str, Any]) -> bool:
+    """Returns True when data enables git_flow.github_preset='issue-driven' on native_github."""
+    gf = data.get("git_flow") if isinstance(data.get("git_flow"), dict) else {}
+    preset = str(gf.get("github_preset") or "none").strip().lower()
+    tier = str(data.get("git_support_tier") or "native_github").strip().lower()
+    return preset == "issue-driven" and tier == "native_github"
+
+
+def _cfg_uses_sdd(data: dict[str, Any]) -> bool:
+    """Returns True when data enables an active sdd.mode on native_github for PR template coordination."""
+    sdd = data.get("sdd") if isinstance(data.get("sdd"), dict) else {}
+    mode = str(sdd.get("mode") or "none").strip().lower()
+    tier = str(data.get("git_support_tier") or "native_github").strip().lower()
+    return mode not in ("", "none") and tier == "native_github"
+
+
+def _has_other_issue_driven_sibling(repo: pathlib.Path, current_config_rel: str) -> bool:
+    """Returns True when another in-repo factory config still activates github_preset=issue-driven."""
+    cur_norm = pathlib.PurePosixPath((current_config_rel or ".factory/factory.yaml").strip()).as_posix()
+    return any(_cfg_uses_issue_driven(data) for rel, data in iter_factory_configs(repo) if rel != cur_norm)
+
+
+def plan_shared_pr_template(
+    repo: pathlib.Path | None,
+    cfg: dict[str, Any],
+    *,
+    current_config_rel: str = ".factory/factory.yaml",
+    existing_github_preset: str = "",
+    existing_sdd_mode: str = "",
+) -> dict[str, Any]:
+    """Plans the single repo-wide .github/PULL_REQUEST_TEMPLATE.md from the sibling-wide preset union.
+
+    Rewrites an unchanged starter only when at least one preset was already active in an existing
+    config (own_pr_starter guard), and never strips Closes # or ## Mini-Spec required by a sibling.
+    """
+    has_repo = bool(repo and repo.is_dir())
+    cur_norm = pathlib.PurePosixPath((current_config_rel or ".factory/factory.yaml").strip()).as_posix()
+    siblings = [
+        (rel, data)
+        for rel, data in (iter_factory_configs(repo) if (has_repo and repo is not None) else [])
+        if rel != cur_norm
+    ]
+    current_issue = _cfg_uses_issue_driven(cfg)
+    current_sdd = _cfg_uses_sdd(cfg)
+    current_prev_issue = str(existing_github_preset or "").strip().lower() == "issue-driven"
+    current_prev_sdd = str(existing_sdd_mode or "").strip().lower() not in ("", "none")
+    current_was_active = current_prev_issue or current_prev_sdd
+    sib_issue = any(_cfg_uses_issue_driven(data) for _, data in siblings)
+    sib_sdd = any(_cfg_uses_sdd(data) for _, data in siblings)
+    prev_union_issue = current_prev_issue or sib_issue
+    prev_union_sdd = current_prev_sdd or sib_sdd
+    any_previously_active = prev_union_issue or prev_union_sdd
+    union_issue = current_issue or sib_issue
+    union_sdd = current_sdd or sib_sdd
+
+    existing_pr = find_existing_pr_templates(repo) if (has_repo and repo is not None) else []
+    safe_pr = select_safe_pr_template(existing_pr)
+    gf = cfg.get("git_flow") if isinstance(cfg.get("git_flow"), dict) else {}
+    effective_pr_template = safe_pr if safe_pr is not None else (gf.get("pr_template") or None)
+    git_tier = str(cfg.get("git_support_tier") or "native_github").strip().lower()
+
+    if not existing_pr:
+        if git_tier != "native_github" or not (current_issue or current_sdd):
+            return {
+                "emit_file": None,
+                "action": "none",
+                "preserved_files": [],
+                "effective_pr_template": effective_pr_template,
+                "union_issue": union_issue,
+                "union_sdd": union_sdd,
+            }
+        content = render_pr_template(union_issue, union_sdd).encode("utf-8")
+        if has_repo and repo is not None:
+            try:
+                pr_target: pathlib.Path | None = assert_no_symlink_escape(repo, repo / PR_TEMPLATE_REL)
+            except ValueError:
+                return {
+                    "emit_file": None,
+                    "action": "preserved",
+                    "preserved_files": [f"{PR_TEMPLATE_REL} (preserved existing symlink)"],
+                    "effective_pr_template": effective_pr_template,
+                    "union_issue": union_issue,
+                    "union_sdd": union_sdd,
+                }
+        else:
+            pr_target = None
+        return {
+            "emit_file": (pr_target, content, PR_TEMPLATE_REL),
+            "action": "emitted",
+            "preserved_files": [],
+            "effective_pr_template": PR_TEMPLATE_REL,
+            "union_issue": union_issue,
+            "union_sdd": union_sdd,
+        }
+
+    current_participates = current_was_active or (git_tier == "native_github" and (current_issue or current_sdd))
+    own_pr_starter = bool(
+        current_participates
+        and any_previously_active
+        and has_repo
+        and repo is not None
+        and is_unchanged_starter_pr_template(repo, existing_pr)
+    )
+    if own_pr_starter and repo is not None:
+        try:
+            pr_path = assert_no_symlink_escape(repo, repo / PR_TEMPLATE_REL)
+            # Read raw bytes so Python universal-newline translation does not erase CRLF detection.
+            existing_raw = pr_path.read_bytes().decode("utf-8")
+        except (OSError, UnicodeDecodeError, ValueError):
+            existing_raw = ""
+            pr_path = None
+        if pr_path is not None:
+            existing_norm = existing_raw.replace("\r\n", "\n").replace("\r", "\n")
+            expected_prev = render_pr_template(prev_union_issue, prev_union_sdd)
+            # Treat the template as factory-owned only when it matches the prior on-disk preset union.
+            if existing_norm == expected_prev:
+                desired = render_pr_template(union_issue, union_sdd)
+                if existing_norm != desired:
+                    eol = "\r\n" if "\r\n" in existing_raw else "\n"
+                    return {
+                        "emit_file": (pr_path, desired.replace("\n", eol).encode("utf-8"), PR_TEMPLATE_REL),
+                        "action": "updated",
+                        "preserved_files": [],
+                        "effective_pr_template": PR_TEMPLATE_REL,
+                        "union_issue": union_issue,
+                        "union_sdd": union_sdd,
+                    }
+                return {
+                    "emit_file": None,
+                    "action": "unchanged",
+                    "preserved_files": [],
+                    "effective_pr_template": PR_TEMPLATE_REL,
+                    "union_issue": union_issue,
+                    "union_sdd": union_sdd,
+                }
+
+    preserved: list[str] = []
+    if current_issue or current_sdd:
+        shown = ", ".join(_format_rel_for_note(p) for p in existing_pr)
+        preserved.append(f"{PR_TEMPLATE_REL} (preserved existing: {shown})")
+    return {
+        "emit_file": None,
+        "action": "preserved" if preserved else "none",
+        "preserved_files": preserved,
+        "effective_pr_template": effective_pr_template,
+        "union_issue": union_issue,
+        "union_sdd": union_sdd,
+    }
 
 
 def _inspect_hygiene_target(repo: pathlib.Path) -> tuple[pathlib.Path | None, dict[str, Any], bool]:
@@ -449,6 +644,7 @@ def plan_github_preset(
     *,
     existing_github_preset: str = "",
     current_config_rel: str = ".factory/factory.yaml",
+    manage_pr_template: bool = True,
 ) -> dict[str, Any]:
     """Computes the brownfield-safe file and workflow plan for git_flow.github_preset.
 
@@ -525,14 +721,15 @@ def plan_github_preset(
             target = assert_no_symlink_escape(repo, repo / rel) if (has_repo and repo is not None) else None
             emit_files.append((target, text.encode("utf-8"), rel))
 
-    if existing_pr:
-        if not own_pr_starter:
-            shown = ", ".join(_format_rel_for_note(p) for p in existing_pr)
-            preserved_files.append(f"{PR_TEMPLATE_REL} (preserved existing: {shown})")
-    else:
-        pr_target = assert_no_symlink_escape(repo, repo / PR_TEMPLATE_REL) if (has_repo and repo is not None) else None
-        emit_files.append((pr_target, _PR_TEMPLATE_MD.encode("utf-8"), PR_TEMPLATE_REL))
-        effective_pr_template = PR_TEMPLATE_REL
+    if manage_pr_template:
+        if existing_pr:
+            if not own_pr_starter:
+                shown = ", ".join(_format_rel_for_note(p) for p in existing_pr)
+                preserved_files.append(f"{PR_TEMPLATE_REL} (preserved existing: {shown})")
+        else:
+            pr_target = assert_no_symlink_escape(repo, repo / PR_TEMPLATE_REL) if (has_repo and repo is not None) else None
+            emit_files.append((pr_target, _PR_TEMPLATE_MD.encode("utf-8"), PR_TEMPLATE_REL))
+            effective_pr_template = PR_TEMPLATE_REL
 
     other_hygiene = [w for w in existing_hygiene if w != PR_HYGIENE_WORKFLOW_REL]
     if other_hygiene:

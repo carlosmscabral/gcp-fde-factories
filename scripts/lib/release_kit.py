@@ -62,6 +62,7 @@ RELEASE_KIT_LIB_ALLOWLIST: tuple[str, ...] = (
     "prereqs_renderer.py",
     "prereqs_tfvars.py",
     "schema_validator.py",
+    "sdd_preset.py",
     "verdict_checker.py",
 )
 
