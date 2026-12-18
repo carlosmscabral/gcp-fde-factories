@@ -23,7 +23,7 @@ This guide defines how maintainers upgrade pinned upstream dependencies, retire 
 
 ## 2. Two-Stage Safe Upgrade and Promotion Gate
 
-Every upstream bump (`scion`, `agent-team`, `agents-cli`, `addyosmani`, `cxas-scrapi`, or external skills) must pass two sequential promotion stages before merging into `main`. For vendored workflow skills (`vendor/addyosmani-agent-skills/`), `fde-factory bump --apply --component addyosmani` re-vendors `SKILL.md` and `references/` files verbatim alongside `UPSTREAM_PIN.yaml`, `skills.lock`, and `NOTICE` with zero local forks.
+Every upstream bump (`scion`, `agent-team`, `agents-cli`, `addyosmani`, or `cxas-scrapi`) must pass two sequential promotion stages before merging into `main`. For vendored repositories (`vendor/agent-team/`, `vendor/agents-cli/`, and `vendor/addyosmani-agent-skills/`), `fde-factory bump --apply` downloads the pinned commit tarball, replaces each tracked skill subtree and template prompt pair (`agents.md` and `system-prompt.md`) atomically (creating new reference files and removing deleted upstream files), refreshes `upstream_skills` in `UPSTREAM_PIN.yaml`, updates `sha256` and `tree_sha256` (computed via `scripts/lib/io_utils.py:sha256_tree`) in `skills.lock`, updates verbatim `LICENSE` files and `NOTICE`, and rolls back completely if full `verify_content=True` lock validation fails. Compiled Release Kits bundle all referenced vendor `LICENSE` files under `licenses/` alongside `NOTICE`.
 
 ### Stage 1 — Automated Pull Request CI (`$0`, `L0` + `L1`)
 

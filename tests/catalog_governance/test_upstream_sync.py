@@ -12,9 +12,11 @@ import pytest
 import yaml
 
 from scripts.lib.compat_checks import check_upstream_pin_consistency
+from scripts.lib.lock_verifier import VENDOR_ROOTS, verify_skills_lock
 from scripts.lib.release_kit import build_release_kit
 from scripts.lib.upstream_bump import (
     apply_upstream_bump,
+    extract_pinned_subtree_archive,
     find_impacted_workarounds,
     plan_upstream_drift,
     render_drift_issue_markdown,
@@ -49,12 +51,23 @@ def _copy_sync_fixture(tmp_path: pathlib.Path) -> pathlib.Path:
 
 
 def _collect_repo_skill_files(repo_root: pathlib.Path, repo_slug: str, suffix: str = "\n# bumped\n") -> dict[str, str]:
-    """Builds complete skill_files payloads for all skills.lock entries belonging to repo_slug."""
+    """Builds complete full-subtree skill_files payloads for all skills.lock entries belonging to repo_slug."""
     lock_cfg = yaml.safe_load((repo_root / "skills.lock").read_text(encoding="utf-8"))
+    vendor_rel = VENDOR_ROOTS.get(repo_slug)
     out: dict[str, str] = {}
     for entry in lock_cfg["skills"]:
-        if entry["repository"] == repo_slug:
-            out[str(entry["path"]).lstrip("/")] = f"---\nname: {entry['name']}\n---\n# Updated{suffix}"
+        if entry["repository"] != repo_slug:
+            continue
+        rel_md = str(entry["path"]).lstrip("/")
+        if vendor_rel is not None:
+            skill_dir = (repo_root / vendor_rel / rel_md).parent
+            if skill_dir.is_dir():
+                for fpath in sorted(p for p in skill_dir.rglob("*") if p.is_file()):
+                    rel = fpath.relative_to(repo_root / vendor_rel).as_posix()
+                    txt = fpath.read_text(encoding="utf-8")
+                    out[rel] = (txt + suffix) if rel == rel_md else txt
+                continue
+        out[rel_md] = f"---\nname: {entry['name']}\n---\n# Updated{suffix}"
     return out
 
 
@@ -62,6 +75,12 @@ def _collect_agent_team_templates(repo_root: pathlib.Path) -> dict[str, str]:
     """Reads all vendored agent-team templates for complete C1 re-vendoring fixtures."""
     base = repo_root / "vendor/agent-team"
     return {p.relative_to(base).as_posix(): p.read_text(encoding="utf-8") for p in sorted((base / "templates").rglob("*.md"))}
+
+
+def _read_pin_upstream_skills(repo_root: pathlib.Path, vendor_slug: str) -> list[str]:
+    """Reads the pinned upstream_skills list from vendor/<vendor_slug>/UPSTREAM_PIN.yaml for test fixtures."""
+    pin = yaml.safe_load((repo_root / "vendor" / vendor_slug / "UPSTREAM_PIN.yaml").read_text(encoding="utf-8"))
+    return list(pin.get("upstream_skills") or [])
 
 
 @pytest.mark.regression("ISSUE-1")
@@ -82,6 +101,8 @@ def test_transactional_bump_syncs_single_compat_and_all_pin_sites(tmp_path: path
             "repository": "scion-frontiers/agent-team",
             "commit": new_team_sha,
             "license": "Apache-2.0",
+            "subtree_complete": True,
+            "upstream_skills": _read_pin_upstream_skills(repo, "agent-team"),
             "skill_files": _collect_repo_skill_files(repo, "scion-frontiers/agent-team"),
             "template_files": _collect_agent_team_templates(repo),
         },
@@ -90,6 +111,8 @@ def test_transactional_bump_syncs_single_compat_and_all_pin_sites(tmp_path: path
             "tag": "v1.18.0",
             "commit": new_cli_sha,
             "license": "Apache-2.0",
+            "subtree_complete": True,
+            "upstream_skills": _read_pin_upstream_skills(repo, "agents-cli"),
             "skill_files": _collect_repo_skill_files(repo, "google/agents-cli"),
         },
         "cxas-scrapi": {
@@ -147,7 +170,18 @@ def test_upstream_bump_guards_partial_artifacts_downgrades_baselines_and_redirec
 
     before_compat = (repo / "compat.yaml").read_bytes()
     with pytest.raises(ValueError, match="template_files"):
-        apply_upstream_bump(repo, {"agent-team": {"repository": "scion-frontiers/agent-team", "commit": "1" * 40, "skill_files": _collect_repo_skill_files(repo, "scion-frontiers/agent-team")}})
+        apply_upstream_bump(
+            repo,
+            {
+                "agent-team": {
+                    "repository": "scion-frontiers/agent-team",
+                    "commit": "1" * 40,
+                    "subtree_complete": True,
+                    "upstream_skills": _read_pin_upstream_skills(repo, "agent-team"),
+                    "skill_files": _collect_repo_skill_files(repo, "scion-frontiers/agent-team"),
+                }
+            },
+        )
     assert (repo / "compat.yaml").read_bytes() == before_compat
 
     with pytest.raises(ValueError, match="tarball_sha256"):
@@ -157,7 +191,16 @@ def test_upstream_bump_guards_partial_artifacts_downgrades_baselines_and_redirec
     before_baselines = yaml.safe_load((repo / "skills.lock").read_text(encoding="utf-8"))["layer0_baseline_lines"]
     addy_res = apply_upstream_bump(
         repo,
-        {"addyosmani": {"repository": "addyosmani/agent-skills", "commit": "4" * 40, "license": "MIT", "skill_files": _collect_repo_skill_files(repo, "addyosmani/agent-skills")}},
+        {
+            "addyosmani": {
+                "repository": "addyosmani/agent-skills",
+                "commit": "4" * 40,
+                "license": "MIT",
+                "subtree_complete": True,
+                "upstream_skills": _read_pin_upstream_skills(repo, "addyosmani-agent-skills"),
+                "skill_files": _collect_repo_skill_files(repo, "addyosmani/agent-skills"),
+            }
+        },
         today_brt="2026-12-03",
     )
     assert addy_res["applied"] is True
@@ -267,16 +310,35 @@ def test_transactional_addyosmani_bump_revendors_skills_refs_and_rejects_label_o
     # Negative check: label-only bump omitting a vendored SKILL.md must fail closed.
     incomplete = dict(skill_files)
     incomplete.pop("skills/test-driven-development/SKILL.md")
-    with pytest.raises(ValueError, match="Refusing label-only addyosmani bump"):
+    addy_inv = _read_pin_upstream_skills(repo, "addyosmani-agent-skills")
+    with pytest.raises(ValueError, match="Refusing label-only addyosmani"):
         apply_upstream_bump(
             repo,
-            {"addyosmani": {"repository": "addyosmani/agent-skills", "commit": new_sha, "license": "MIT", "skill_files": incomplete}},
+            {
+                "addyosmani": {
+                    "repository": "addyosmani/agent-skills",
+                    "commit": new_sha,
+                    "license": "MIT",
+                    "subtree_complete": True,
+                    "upstream_skills": addy_inv,
+                    "skill_files": incomplete,
+                }
+            },
             today_brt="2026-12-17",
         )
 
     res = apply_upstream_bump(
         repo,
-        {"addyosmani": {"repository": "addyosmani/agent-skills", "commit": new_sha, "license": "MIT", "skill_files": skill_files}},
+        {
+            "addyosmani": {
+                "repository": "addyosmani/agent-skills",
+                "commit": new_sha,
+                "license": "MIT",
+                "subtree_complete": True,
+                "upstream_skills": addy_inv,
+                "skill_files": skill_files,
+            }
+        },
         today_brt="2026-12-17",
     )
     assert res["applied"] is True
@@ -288,5 +350,204 @@ def test_transactional_addyosmani_bump_revendors_skills_refs_and_rejects_label_o
     assert "# bumped-addy" in (addy_root / "skills/test-driven-development/SKILL.md").read_text(encoding="utf-8")
     assert "Updated Agent-First CLIs Reference" in (addy_root / ref_rel).read_text(encoding="utf-8")
     assert new_sha in (repo / "NOTICE").read_text(encoding="utf-8")
+
+
+@pytest.mark.regression("SUBTREE-BUMP-F03-R2-02")
+def test_atomic_subtree_bump_creates_deletes_refreshes_inventory_and_rolls_back(tmp_path: pathlib.Path) -> None:
+    """Verifies F-03 & R2-02: bump creates new references, deletes stale ones, refreshes upstream_skills, and rolls back cleanly."""
+    import io
+    import tarfile
+
+    repo = _copy_sync_fixture(tmp_path)
+    new_cli_sha = "5e" * 20
+    cli_files = _collect_repo_skill_files(repo, "google/agents-cli", suffix="\n# bumped-cli\n")
+
+    # Add a brand-new reference file and delete an existing upstream reference file in the incoming snapshot.
+    new_ref = "skills/google-agents-cli-deploy/references/new-gke-autopilot.md"
+    stale_ref = "skills/google-agents-cli-deploy/references/cloud-run.md"
+    assert stale_ref in cli_files
+    cli_files.pop(stale_ref)
+    cli_files[new_ref] = "# New GKE Autopilot Guide\n"
+
+    # Also test tarball extractor safety (skips symlinks, discovers upstream_skills, extracts LICENSE).
+    tar_buf = io.BytesIO()
+    with tarfile.open(fileobj=tar_buf, mode="w:gz") as tf:
+        for rel, content in sorted(cli_files.items()):
+            raw = content.encode("utf-8")
+            ti = tarfile.TarInfo(name=f"agents-cli-{new_cli_sha}/{rel}")
+            ti.size = len(raw)
+            tf.addfile(ti, io.BytesIO(raw))
+        # Extra unvendored upstream skill to test R2-02 upstream_skills discovery.
+        extra_raw = b"---\nname: google-agents-cli-new-skill\ndescription: x\n---\n"
+        ti_extra = tarfile.TarInfo(name=f"agents-cli-{new_cli_sha}/skills/google-agents-cli-new-skill/SKILL.md")
+        ti_extra.size = len(extra_raw)
+        tf.addfile(ti_extra, io.BytesIO(extra_raw))
+        # Symlink inside archive must be ignored cleanly.
+        ti_sym = tarfile.TarInfo(name=f"agents-cli-{new_cli_sha}/skills/google-agents-cli-deploy/references/evil.md")
+        ti_sym.type = tarfile.SYMTYPE
+        ti_sym.linkname = "/etc/passwd"
+        tf.addfile(ti_sym)
+        lic_raw = b"Apache License 2.0\n"
+        ti_lic = tarfile.TarInfo(name=f"agents-cli-{new_cli_sha}/LICENSE")
+        ti_lic.size = len(lic_raw)
+        tf.addfile(ti_lic, io.BytesIO(lic_raw))
+
+    extracted = extract_pinned_subtree_archive(
+        tar_buf.getvalue(),
+        {pathlib.PurePosixPath(k).parent.as_posix() for k in cli_files if k.endswith("SKILL.md")},
+    )
+    assert "google-agents-cli-new-skill" in extracted["upstream_skills"]
+    assert new_ref in extracted["skill_files"]
+    assert stale_ref not in extracted["skill_files"]
+    assert not any("evil.md" in k for k in extracted["skill_files"])
+
+    # Apply the extracted snapshot transactionally.
+    res = apply_upstream_bump(
+        repo,
+        {
+            "agents-cli": {
+                "repository": "google/agents-cli",
+                "tag": "v1.19.0",
+                "commit": new_cli_sha,
+                "license": "Apache-2.0",
+                "subtree_complete": extracted["subtree_complete"],
+                "skill_files": extracted["skill_files"],
+                "upstream_skills": extracted["upstream_skills"],
+                "license_text": extracted["license_text"],
+            }
+        },
+        today_brt="2026-12-18",
+    )
+    assert res["applied"] is True, res
+    assert res["validation_errors"] == []
+    assert f"vendor/agents-cli/{new_ref}" in res["updated_files"]
+    assert f"vendor/agents-cli/{stale_ref}" in res["deleted_files"]
+    assert (repo / "vendor/agents-cli" / new_ref).is_file()
+    assert not (repo / "vendor/agents-cli" / stale_ref).exists()
+    pin_data = yaml.safe_load((repo / "vendor/agents-cli/UPSTREAM_PIN.yaml").read_text(encoding="utf-8"))
+    assert "google-agents-cli-new-skill" in pin_data["upstream_skills"]
+    assert verify_skills_lock(repo / "skills.lock", repo / "compat.yaml", repo_root=repo, verify_content=True) == []
+
+    # Rollback test: delete LICENSE from another vendor root so post-write validation fails -> deleted file must be restored!
+    (repo / "vendor/agent-team/LICENSE").unlink()
+    next_sha = "6f" * 20
+    rollback_files = dict(extracted["skill_files"])
+    rollback_files.pop(new_ref)
+    rollback_files["skills/google-agents-cli-deploy/references/temp-added.md"] = "# temp\n"
+    rb_res = apply_upstream_bump(
+        repo,
+        {
+            "agents-cli": {
+                "repository": "google/agents-cli",
+                "tag": "v1.20.0",
+                "commit": next_sha,
+                "license": "Apache-2.0",
+                "subtree_complete": True,
+                "skill_files": rollback_files,
+                "upstream_skills": extracted["upstream_skills"],
+            }
+        },
+        today_brt="2026-12-18",
+    )
+    assert rb_res["applied"] is False
+    assert any("LICENSE" in e for e in rb_res["validation_errors"])
+    assert (repo / "vendor/agents-cli" / new_ref).is_file(), "Rollback must restore deleted reference file"
+    assert not (repo / "vendor/agents-cli/skills/google-agents-cli-deploy/references/temp-added.md").exists()
+
+
+@pytest.mark.regression("PR2-ADV-DIGEST-FIXEDPOINT-LEGACY")
+def test_pr2_prefix_digest_parity_template_fixed_point_legacy_snapshot_and_fetch_error_exit(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Locks PR2-01 (prefix dir digest parity), PR2-02 (template fixed point), PR2-03 (legacy snapshot refusal), and PR2-04 (non-zero fetch_errors)."""
+    import io
+    import tarfile
+
+    import scripts.lib.upstream_bump as ub
+    from scripts.lib.io_utils import sha256_tree
+
+    # PR2-01: directory name prefixing sibling file ('shared/' vs 'shared-notes.md') matches io_utils.sha256_tree.
+    tree_map = {"references/shared/a.md": b"1\n", "references/shared-notes.md": b"2\n"}
+    probe_dir = tmp_path / "prefix-tree"
+    for rel, raw in tree_map.items():
+        (probe_dir / rel).parent.mkdir(parents=True, exist_ok=True)
+        (probe_dir / rel).write_bytes(raw)
+    assert ub._sha256_tree_mapping(tree_map) == sha256_tree(probe_dir)
+
+    # PR2-02: agent-team tarball containing nested templates/web-builder/skills/*.md extracts ONLY agents.md & system-prompt.md (0 vendor changes on unchanged bump).
+    repo = _copy_sync_fixture(tmp_path)
+    team_files = _collect_repo_skill_files(repo, "scion-frontiers/agent-team", suffix="")
+    team_tpls = _collect_agent_team_templates(repo)
+    tar_buf = io.BytesIO()
+    with tarfile.open(fileobj=tar_buf, mode="w:gz") as tf:
+        for rel, txt in sorted({**team_files, **team_tpls}.items()):
+            raw = txt.encode("utf-8")
+            ti = tarfile.TarInfo(name=f"agent-team-new/{rel}")
+            ti.size = len(raw)
+            tf.addfile(ti, io.BytesIO(raw))
+        # Extra nested .md under templates/web-builder/skills/ AND weird unrelated path elsewhere in repo.
+        for extra_rel in (
+            "templates/web-builder/skills/gcs-static-site/SKILL.md",
+            "templates/web-builder/skills/gcs-auth-proxy/scripts/README.md",
+            "unrelated\\weird-file.txt",
+        ):
+            raw = b"# nested\n"
+            ti = tarfile.TarInfo(name=f"agent-team-new/{extra_rel}")
+            ti.size = len(raw)
+            tf.addfile(ti, io.BytesIO(raw))
+    extracted = extract_pinned_subtree_archive(
+        tar_buf.getvalue(),
+        {pathlib.PurePosixPath(k).parent.as_posix() for k in team_files if k.endswith("SKILL.md")},
+        template_dirs={pathlib.PurePosixPath(k).parent.as_posix() for k in team_tpls},
+    )
+    assert not any("web-builder/skills/" in k for k in extracted["template_files"])
+    res_fp = apply_upstream_bump(
+        repo,
+        {
+            "agent-team": {
+                "repository": "scion-frontiers/agent-team",
+                "commit": "7a" * 20,
+                "license": "Apache-2.0",
+                "subtree_complete": extracted["subtree_complete"],
+                "upstream_skills": _read_pin_upstream_skills(repo, "agent-team"),
+                "skill_files": extracted["skill_files"],
+                "template_files": extracted["template_files"],
+            }
+        },
+        today_brt="2026-12-18",
+    )
+    assert res_fp["applied"] is True
+    assert res_fp["deleted_files"] == []
+    assert not any(f.startswith("vendor/agent-team/templates/") or f.startswith("vendor/agent-team/skills/") for f in res_fp["updated_files"])
+
+    # PR2-03: legacy/partial snapshot missing subtree_complete or upstream_skills fails closed without deleting references.
+    legacy_snap = {
+        "agents-cli": {
+            "repository": "google/agents-cli",
+            "tag": "v1.19.0",
+            "commit": "8b" * 20,
+            "license": "Apache-2.0",
+            "skill_files": {
+                k: v for k, v in _collect_repo_skill_files(repo, "google/agents-cli").items() if k.endswith("SKILL.md")
+            },
+        }
+    }
+    with pytest.raises(ValueError, match="subtree_complete"):
+        apply_upstream_bump(repo, legacy_snap, today_brt="2026-12-18")
+    assert (repo / "vendor/agents-cli/skills/google-agents-cli-deploy/references/cloud-run.md").is_file()
+
+    # PR2-04: cli_main exits non-zero (4) when fetch_errors is non-empty instead of reporting exit 0.
+    monkeypatch.setattr(
+        ub,
+        "fetch_live_snapshot",
+        lambda _root, _comps, include_nightly=False: (
+            {"scion": ub.read_current_pins(_root)["scion"]},
+            {"addyosmani": "simulated fetch failure"},
+        ),
+    )
+    rc = ub.cli_main(["--check", "--repo-root", str(repo), "--component", "scion,addyosmani", "--fail-on-drift", "--json"])
+    assert rc == 4
+
+
 
 

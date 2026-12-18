@@ -1,6 +1,6 @@
-# Auto-generated pinned skill lockfile (40-char Git SHAs and SHA-256 digests).
+# Auto-generated pinned skill and template lockfile (40-char Git SHAs, SKILL.md SHA-256, and full-subtree tree_sha256).
 schema_version: '1'
-generated_date_brt: '2026-12-14'
+generated_date_brt: '2026-12-18'
 layer0_baseline_lines:
   coordinator: 258
   architect: 106
@@ -18,6 +18,7 @@ skills:
   license: Apache-2.0
   lines: 48
   sha256: 00211b5ae8352cfb0d6b10ef0d9f94948385730472d08ce23c153692eb070586
+  tree_sha256: 1d301ec37de6273d623231250f7b4119f887183e1e30b1ea019ca10a5c377e1d
 - name: artifact-durability
   upstream_uri: gh://scion-frontiers/agent-team/artifact-durability
   pinned_uri: gh://scion-frontiers/agent-team/artifact-durability@fa07e578d7b79b25ef9b9edddaebc5f0228989d3
@@ -27,6 +28,7 @@ skills:
   license: Apache-2.0
   lines: 129
   sha256: a869fbe990c74f7b063b0603693bbcd6fb73653832a6dece415c7057517832c9
+  tree_sha256: e8cd0a0e5a9e309fbb0d9c683b417bd22de0d3d5eb9b770372db7b7177e86689
 - name: code-review
   upstream_uri: gh://scion-frontiers/agent-team/code-review
   pinned_uri: gh://scion-frontiers/agent-team/code-review@fa07e578d7b79b25ef9b9edddaebc5f0228989d3
@@ -36,6 +38,7 @@ skills:
   license: Apache-2.0
   lines: 547
   sha256: 71aa540d6600d61249ace6b8a54df09f01f3c90a5fe360f330d36ae1fd2f1e9f
+  tree_sha256: c66625d98a26e0a818bbbd3bc1ab515d303f4a9dabbbda5f579acc88e380b789
 - name: release-notes-daily
   upstream_uri: gh://scion-frontiers/agent-team/release-notes-daily
   pinned_uri: gh://scion-frontiers/agent-team/release-notes-daily@fa07e578d7b79b25ef9b9edddaebc5f0228989d3
@@ -45,6 +48,7 @@ skills:
   license: Apache-2.0
   lines: 103
   sha256: ff1be93c81e5e99546664d2cb317375e7916829249518a89b3bba6f92139bf3c
+  tree_sha256: 1ad464f457796880644ba5219e9c88caaa68f51b44e3eeed9e4aaadb24cc74b8
 - name: software-engineering-process
   upstream_uri: gh://scion-frontiers/agent-team/software-engineering-process
   pinned_uri: gh://scion-frontiers/agent-team/software-engineering-process@fa07e578d7b79b25ef9b9edddaebc5f0228989d3
@@ -54,51 +58,7 @@ skills:
   license: Apache-2.0
   lines: 565
   sha256: 87db1d81f23e5c0bfc406eb1ef602c6541015a3a359c6a6790df1639aced6cbc
-- name: api-and-interface-design
-  upstream_uri: gh://addyosmani/agent-skills/api-and-interface-design
-  pinned_uri: gh://addyosmani/agent-skills/api-and-interface-design@57d90c8b288b6d87787e6451f24af6e095ef4488
-  repository: addyosmani/agent-skills
-  commit: 57d90c8b288b6d87787e6451f24af6e095ef4488
-  path: skills/api-and-interface-design/SKILL.md
-  license: MIT
-  lines: 369
-  sha256: cc5e2166c484b2c297e8253f56e7525e5031f81d66101ca4e760ef378ea6bad0
-- name: ci-cd-and-automation
-  upstream_uri: gh://addyosmani/agent-skills/ci-cd-and-automation
-  pinned_uri: gh://addyosmani/agent-skills/ci-cd-and-automation@57d90c8b288b6d87787e6451f24af6e095ef4488
-  repository: addyosmani/agent-skills
-  commit: 57d90c8b288b6d87787e6451f24af6e095ef4488
-  path: skills/ci-cd-and-automation/SKILL.md
-  license: MIT
-  lines: 395
-  sha256: db0d56d0c442442cc63bf7bc746ec71229535537e1c836309dfe5ece7c273b36
-- name: code-review-and-quality
-  upstream_uri: gh://addyosmani/agent-skills/code-review-and-quality
-  pinned_uri: gh://addyosmani/agent-skills/code-review-and-quality@57d90c8b288b6d87787e6451f24af6e095ef4488
-  repository: addyosmani/agent-skills
-  commit: 57d90c8b288b6d87787e6451f24af6e095ef4488
-  path: skills/code-review-and-quality/SKILL.md
-  license: MIT
-  lines: 403
-  sha256: 56a436f56ccc9863081f57ea779f7a8c5b043eab13c3031240d23582d849313d
-- name: code-simplification
-  upstream_uri: gh://addyosmani/agent-skills/code-simplification
-  pinned_uri: gh://addyosmani/agent-skills/code-simplification@57d90c8b288b6d87787e6451f24af6e095ef4488
-  repository: addyosmani/agent-skills
-  commit: 57d90c8b288b6d87787e6451f24af6e095ef4488
-  path: skills/code-simplification/SKILL.md
-  license: MIT
-  lines: 331
-  sha256: e13b433345e6bf425c3625442ac1b3507b371c18d7ea3e3db822da7a7f742a29
-- name: context-engineering
-  upstream_uri: gh://addyosmani/agent-skills/context-engineering
-  pinned_uri: gh://addyosmani/agent-skills/context-engineering@57d90c8b288b6d87787e6451f24af6e095ef4488
-  repository: addyosmani/agent-skills
-  commit: 57d90c8b288b6d87787e6451f24af6e095ef4488
-  path: skills/context-engineering/SKILL.md
-  license: MIT
-  lines: 355
-  sha256: aaa46e0956c9c46a303772134fde44aab75db05a36b851b0b72526fb545650a7
+  tree_sha256: 015f165d258719e3908c8ea97b3a4d36e8783825ffb87ceff6e8e2985ce798b1
 - name: debugging-and-error-recovery
   upstream_uri: gh://addyosmani/agent-skills/debugging-and-error-recovery
   pinned_uri: gh://addyosmani/agent-skills/debugging-and-error-recovery@57d90c8b288b6d87787e6451f24af6e095ef4488
@@ -108,69 +68,7 @@ skills:
   license: MIT
   lines: 302
   sha256: 1d3cf0730acb9d03f924689c9cde5f4f1afdc3d05cc6153a5e318299f8aa8db4
-- name: deprecation-and-migration
-  upstream_uri: gh://addyosmani/agent-skills/deprecation-and-migration
-  pinned_uri: gh://addyosmani/agent-skills/deprecation-and-migration@57d90c8b288b6d87787e6451f24af6e095ef4488
-  repository: addyosmani/agent-skills
-  commit: 57d90c8b288b6d87787e6451f24af6e095ef4488
-  path: skills/deprecation-and-migration/SKILL.md
-  license: MIT
-  lines: 252
-  sha256: 1896d7db836fc067e2856739664db9ff5bb642526fdff2126d08ec0d588da4b7
-- name: documentation-and-adrs
-  upstream_uri: gh://addyosmani/agent-skills/documentation-and-adrs
-  pinned_uri: gh://addyosmani/agent-skills/documentation-and-adrs@57d90c8b288b6d87787e6451f24af6e095ef4488
-  repository: addyosmani/agent-skills
-  commit: 57d90c8b288b6d87787e6451f24af6e095ef4488
-  path: skills/documentation-and-adrs/SKILL.md
-  license: MIT
-  lines: 324
-  sha256: e346deb22a9aa12f1983663a8c36b463f6a3ab4281d9005f3a03f86b99e5cad9
-- name: git-workflow-and-versioning
-  upstream_uri: gh://addyosmani/agent-skills/git-workflow-and-versioning
-  pinned_uri: gh://addyosmani/agent-skills/git-workflow-and-versioning@57d90c8b288b6d87787e6451f24af6e095ef4488
-  repository: addyosmani/agent-skills
-  commit: 57d90c8b288b6d87787e6451f24af6e095ef4488
-  path: skills/git-workflow-and-versioning/SKILL.md
-  license: MIT
-  lines: 360
-  sha256: eda099c54b9fd33ae280b315dba346d6ef56f3cba93f5f1940b71888ef794dd1
-- name: idea-refine
-  upstream_uri: gh://addyosmani/agent-skills/idea-refine
-  pinned_uri: gh://addyosmani/agent-skills/idea-refine@57d90c8b288b6d87787e6451f24af6e095ef4488
-  repository: addyosmani/agent-skills
-  commit: 57d90c8b288b6d87787e6451f24af6e095ef4488
-  path: skills/idea-refine/SKILL.md
-  license: MIT
-  lines: 195
-  sha256: c226c1cd369bef2671073f5fd1f4108731691f725ef28f8c8c01d247c214d0c3
-- name: incremental-implementation
-  upstream_uri: gh://addyosmani/agent-skills/incremental-implementation
-  pinned_uri: gh://addyosmani/agent-skills/incremental-implementation@57d90c8b288b6d87787e6451f24af6e095ef4488
-  repository: addyosmani/agent-skills
-  commit: 57d90c8b288b6d87787e6451f24af6e095ef4488
-  path: skills/incremental-implementation/SKILL.md
-  license: MIT
-  lines: 249
-  sha256: 91364c5768309c0787a17f017de877cab40d199f1c2f320b007fc1f05188da72
-- name: performance-optimization
-  upstream_uri: gh://addyosmani/agent-skills/performance-optimization
-  pinned_uri: gh://addyosmani/agent-skills/performance-optimization@57d90c8b288b6d87787e6451f24af6e095ef4488
-  repository: addyosmani/agent-skills
-  commit: 57d90c8b288b6d87787e6451f24af6e095ef4488
-  path: skills/performance-optimization/SKILL.md
-  license: MIT
-  lines: 267
-  sha256: 4faf8222e2f1adf55458501bb3ab16fee81b229041421a8b733feb545af26853
-- name: planning-and-task-breakdown
-  upstream_uri: gh://addyosmani/agent-skills/planning-and-task-breakdown
-  pinned_uri: gh://addyosmani/agent-skills/planning-and-task-breakdown@57d90c8b288b6d87787e6451f24af6e095ef4488
-  repository: addyosmani/agent-skills
-  commit: 57d90c8b288b6d87787e6451f24af6e095ef4488
-  path: skills/planning-and-task-breakdown/SKILL.md
-  license: MIT
-  lines: 259
-  sha256: 79a81f25f4e32ad94fb654e6fa85f63cc69455f1ff2edc8704647d4e0d6c23e1
+  tree_sha256: ad931434a05534c2adefe493a19aaa9557fe543e213e1e499e103ed6b3107e50
 - name: security-and-hardening
   upstream_uri: gh://addyosmani/agent-skills/security-and-hardening
   pinned_uri: gh://addyosmani/agent-skills/security-and-hardening@57d90c8b288b6d87787e6451f24af6e095ef4488
@@ -180,33 +78,7 @@ skills:
   license: MIT
   lines: 216
   sha256: 61eb8050566ffab5ab0f891c247cacae615f685b83f0d9e02283561761ea692b
-- name: shipping-and-launch
-  upstream_uri: gh://addyosmani/agent-skills/shipping-and-launch
-  pinned_uri: gh://addyosmani/agent-skills/shipping-and-launch@57d90c8b288b6d87787e6451f24af6e095ef4488
-  repository: addyosmani/agent-skills
-  commit: 57d90c8b288b6d87787e6451f24af6e095ef4488
-  path: skills/shipping-and-launch/SKILL.md
-  license: MIT
-  lines: 338
-  sha256: ba569d7e9252c3c946794fd310dff3adc5361ba16e8062a03a8ae73a9fe84b08
-- name: source-driven-development
-  upstream_uri: gh://addyosmani/agent-skills/source-driven-development
-  pinned_uri: gh://addyosmani/agent-skills/source-driven-development@57d90c8b288b6d87787e6451f24af6e095ef4488
-  repository: addyosmani/agent-skills
-  commit: 57d90c8b288b6d87787e6451f24af6e095ef4488
-  path: skills/source-driven-development/SKILL.md
-  license: MIT
-  lines: 218
-  sha256: 36d95022095067b424c533041132e03577be99d4eb8165d30d76f1bb719e04c8
-- name: spec-driven-development
-  upstream_uri: gh://addyosmani/agent-skills/spec-driven-development
-  pinned_uri: gh://addyosmani/agent-skills/spec-driven-development@57d90c8b288b6d87787e6451f24af6e095ef4488
-  repository: addyosmani/agent-skills
-  commit: 57d90c8b288b6d87787e6451f24af6e095ef4488
-  path: skills/spec-driven-development/SKILL.md
-  license: MIT
-  lines: 307
-  sha256: 516eaa5fbe8b1dd2e3a675f0a4361443d3828c41aec04750ae4b3143bb4f82ed
+  tree_sha256: b41fd8d629e60acdf2ab9404143b088ccb02b3743a3d58311547f14e35e2f404
 - name: test-driven-development
   upstream_uri: gh://addyosmani/agent-skills/test-driven-development
   pinned_uri: gh://addyosmani/agent-skills/test-driven-development@57d90c8b288b6d87787e6451f24af6e095ef4488
@@ -216,24 +88,7 @@ skills:
   license: MIT
   lines: 400
   sha256: e091e4569a448c03bce50e2eef565f10c04a24d58392b454ae625804132f2ac0
-- name: using-agent-skills
-  upstream_uri: gh://addyosmani/agent-skills/using-agent-skills
-  pinned_uri: gh://addyosmani/agent-skills/using-agent-skills@57d90c8b288b6d87787e6451f24af6e095ef4488
-  repository: addyosmani/agent-skills
-  commit: 57d90c8b288b6d87787e6451f24af6e095ef4488
-  path: skills/using-agent-skills/SKILL.md
-  license: MIT
-  lines: 194
-  sha256: 64480af1093a735cc8844ffe6157295a7920c4d5e4160b7c1967098a4545c5f3
-- name: playwright-cli
-  upstream_uri: gh://microsoft/playwright-cli/playwright-cli
-  pinned_uri: gh://microsoft/playwright-cli/playwright-cli@08f3db174ac08d6145de6de675a1837315724b27
-  repository: microsoft/playwright-cli
-  commit: 08f3db174ac08d6145de6de675a1837315724b27
-  path: skills/playwright-cli/SKILL.md
-  license: Apache-2.0
-  lines: 529
-  sha256: 5496dc89594cae778ee7b06d96a7ad494419e1d6a7cbead885737da4840f683b
+  tree_sha256: e9c5e7da4b582c2fb060d50294022911b8e76b80ecac43904befcadb3eb33e81
 - name: cxas-agent-foundry
   upstream_uri: https://github.com/GoogleCloudPlatform/cxas-scrapi/tree/main/.agents/skills/cxas-agent-foundry
   pinned_uri: https://github.com/GoogleCloudPlatform/cxas-scrapi/tree/2a9d1cf555e6085b2b5cefd2cd7771a1dcac0c7e/.agents/skills/cxas-agent-foundry
@@ -253,6 +108,7 @@ skills:
   license: Apache-2.0
   lines: 56
   sha256: 52eb452652591d3f9d209718fc35d715b659c0afee1314d45aa5f601e62b050f
+  tree_sha256: 152bcb8d7c2a5fb841dae738fac13edb3f135501ae17986969ad97bc8d8a3479
 - name: google-agents-cli-deploy
   upstream_uri: gh://google/agents-cli/skills/google-agents-cli-deploy
   pinned_uri: gh://google/agents-cli/skills/google-agents-cli-deploy@0a7dacd87a6785c8b842f3edf3110af2bccf256c
@@ -262,6 +118,7 @@ skills:
   license: Apache-2.0
   lines: 144
   sha256: fa9d19d40c59adaad502a49a33fa80cf246b2e80c8ddb13c1b5ad05197757ec1
+  tree_sha256: 899cb69bf4eac85ad4586bed4e8658706ef3ac0fefd6460484ddcdff00e97c32
 - name: google-agents-cli-eval
   upstream_uri: gh://google/agents-cli/skills/google-agents-cli-eval
   pinned_uri: gh://google/agents-cli/skills/google-agents-cli-eval@0a7dacd87a6785c8b842f3edf3110af2bccf256c
@@ -271,6 +128,7 @@ skills:
   license: Apache-2.0
   lines: 112
   sha256: 56a9f425b240d4150ea8ee04908a7e9f43d860bb5c7451dc5e9665b6b1670b31
+  tree_sha256: 281689b04fc0c1d4b38fd144a663be314e1bf73a3a58ee710e39be4e8bb155b9
 - name: google-agents-cli-observability
   upstream_uri: gh://google/agents-cli/skills/google-agents-cli-observability
   pinned_uri: gh://google/agents-cli/skills/google-agents-cli-observability@0a7dacd87a6785c8b842f3edf3110af2bccf256c
@@ -280,6 +138,7 @@ skills:
   license: Apache-2.0
   lines: 103
   sha256: bdbb7e2e149468cbc4f95c6a218355446f1cc53ce4dc69ec3a2c194f7b1bf9e8
+  tree_sha256: 5cca11e78818533b77a448abfc52cab468b1f845c2873e9e3abf69dc7b9b936c
 - name: google-agents-cli-publish
   upstream_uri: gh://google/agents-cli/skills/google-agents-cli-publish
   pinned_uri: gh://google/agents-cli/skills/google-agents-cli-publish@0a7dacd87a6785c8b842f3edf3110af2bccf256c
@@ -289,6 +148,7 @@ skills:
   license: Apache-2.0
   lines: 93
   sha256: 51fa2f858351db1a1099367312463a66ed5108d1f90237fe5b475ec9174b8697
+  tree_sha256: 66c260dd218557ba9b3b93271fbf1d2ee2671dcc6dffe35ad0bf1cfda535220f
 - name: google-agents-cli-scaffold
   upstream_uri: gh://google/agents-cli/skills/google-agents-cli-scaffold
   pinned_uri: gh://google/agents-cli/skills/google-agents-cli-scaffold@0a7dacd87a6785c8b842f3edf3110af2bccf256c
@@ -298,6 +158,7 @@ skills:
   license: Apache-2.0
   lines: 48
   sha256: 1e51b8c6f6ed2c4ab32b620b16950ef7d820d3548b82b1aef04b7808d4fe25f7
+  tree_sha256: 41945382ae33eeaa1fe81a342e8ad1bb795ea1d891d4c0c5dd2d39fd4de5e9b7
 - name: google-agents-cli-workflow
   upstream_uri: gh://google/agents-cli/skills/google-agents-cli-workflow
   pinned_uri: gh://google/agents-cli/skills/google-agents-cli-workflow@0a7dacd87a6785c8b842f3edf3110af2bccf256c
@@ -307,3 +168,83 @@ skills:
   license: Apache-2.0
   lines: 111
   sha256: 3339f2b9b3a9bab9d9c60ee0b4ec3c73e0f95e755a2c510686b40e98c18be13f
+  tree_sha256: 386ce449b812c4b16fc0f36693c3c3dae467acc48b04904dc5a24c082c0234bc
+templates:
+- name: architect
+  repository: scion-frontiers/agent-team
+  commit: fa07e578d7b79b25ef9b9edddaebc5f0228989d3
+  path: templates/architect
+  license: Apache-2.0
+  tree_sha256: 9be24cdefa680c2824eb769b3590feec6f741a926810f537a4d772ccf3a394b6
+- name: code-reviewer
+  repository: scion-frontiers/agent-team
+  commit: fa07e578d7b79b25ef9b9edddaebc5f0228989d3
+  path: templates/code-reviewer
+  license: Apache-2.0
+  tree_sha256: a9c97a8f930a09dd208bed911d6bf3f0b7fadf468cb2ab507578a7678bc5c85a
+- name: coordinator
+  repository: scion-frontiers/agent-team
+  commit: fa07e578d7b79b25ef9b9edddaebc5f0228989d3
+  path: templates/coordinator
+  license: Apache-2.0
+  tree_sha256: 066b5e4207b1dc0afc53ffbb59169dabe6213f72da2ae88c06853fa0e18d85a3
+- name: developer
+  repository: scion-frontiers/agent-team
+  commit: fa07e578d7b79b25ef9b9edddaebc5f0228989d3
+  path: templates/developer
+  license: Apache-2.0
+  tree_sha256: 67820a33d8cb4152792b7c3a6c41b7a562b8ac3bf4318d7fd40abb9d1d8e3925
+- name: doc-writer
+  repository: scion-frontiers/agent-team
+  commit: fa07e578d7b79b25ef9b9edddaebc5f0228989d3
+  path: templates/doc-writer
+  license: Apache-2.0
+  tree_sha256: 96bc9dba04a9808b9a06b59328b657ee50f4f0b04df4102d8c7686bd7f767dab
+- name: eng-manager
+  repository: scion-frontiers/agent-team
+  commit: fa07e578d7b79b25ef9b9edddaebc5f0228989d3
+  path: templates/eng-manager
+  license: Apache-2.0
+  tree_sha256: 5f0e3ec3688ee08c85560ab997932a8cc8075d8424886de7482b344c0880e06b
+- name: investigator
+  repository: scion-frontiers/agent-team
+  commit: fa07e578d7b79b25ef9b9edddaebc5f0228989d3
+  path: templates/investigator
+  license: Apache-2.0
+  tree_sha256: 6e01a36da657197af704d79ac2d6eda1ef61c0599219e9ca4ee98eed7bb341e9
+- name: qa-tester
+  repository: scion-frontiers/agent-team
+  commit: fa07e578d7b79b25ef9b9edddaebc5f0228989d3
+  path: templates/qa-tester
+  license: Apache-2.0
+  tree_sha256: 237ac9e3e5df5058cd17a1919c3f6d24bbd68766112963ddedd87405efa1ef24
+- name: release-notes
+  repository: scion-frontiers/agent-team
+  commit: fa07e578d7b79b25ef9b9edddaebc5f0228989d3
+  path: templates/release-notes
+  license: Apache-2.0
+  tree_sha256: fd86fed3570d067d1ec1e5e10231f331a3f768d2a920fc217988c0d1813cbd77
+- name: researcher
+  repository: scion-frontiers/agent-team
+  commit: fa07e578d7b79b25ef9b9edddaebc5f0228989d3
+  path: templates/researcher
+  license: Apache-2.0
+  tree_sha256: a817d5f05380f6c8e6bad8b56346700b43b67ea740df269ef7cc76d9bdc76c92
+- name: security-auditor
+  repository: scion-frontiers/agent-team
+  commit: fa07e578d7b79b25ef9b9edddaebc5f0228989d3
+  path: templates/security-auditor
+  license: Apache-2.0
+  tree_sha256: ac771adb2eec534f6bd5b0dc2805bef55017f056d4dc0b2dcae323752aaa97dc
+- name: test-engineer
+  repository: scion-frontiers/agent-team
+  commit: fa07e578d7b79b25ef9b9edddaebc5f0228989d3
+  path: templates/test-engineer
+  license: Apache-2.0
+  tree_sha256: f95df6ce49ab74ea3dfb17a06f86e61a41a6797df9ff1ab699788c0495c3b5d9
+- name: web-builder
+  repository: scion-frontiers/agent-team
+  commit: fa07e578d7b79b25ef9b9edddaebc5f0228989d3
+  path: templates/web-builder
+  license: Apache-2.0
+  tree_sha256: 7f83627e8929f8162b95140f4b5cd796c7ec57aeb47617d640ffe67abe298bcd

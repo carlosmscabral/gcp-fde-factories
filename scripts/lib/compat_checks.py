@@ -227,6 +227,14 @@ def check_upstream_pin_consistency(repo_root: pathlib.Path) -> list[str]:
             if addy_lock_commits and addy_lock_commits != {addy_commit}:
                 errors.append("Pin drift: vendor/addyosmani-agent-skills/UPSTREAM_PIN.yaml commit != skills.lock.")
 
+    # Verify every vendored OSS root ships its verbatim LICENSE file (F-15).
+    vendor_dir = repo_root / "vendor"
+    if vendor_dir.is_dir():
+        for pin_yaml in sorted(vendor_dir.glob("*/UPSTREAM_PIN.yaml")):
+            lic_file = pin_yaml.parent / "LICENSE"
+            if not lic_file.is_file():
+                errors.append(f"License compliance (F-15): missing verbatim LICENSE file at {lic_file.relative_to(repo_root)}.")
+
     # Verify NOTICE mentions the active pinned commits and Scion version.
     notice_path = repo_root / "NOTICE"
     if notice_path.is_file():

@@ -1,18 +1,22 @@
-"""Lean upstream pin drift checker and transactional bumper for `fde-factory bump` (W1-7).
+"""Lean upstream pin drift checker and transactional bumper for `fde-factory bump` (W1-7, F-03).
 
 Detects drift across pinned upstream dependencies, prevents Scion semver downgrades (H6),
-patches the single root compat.yaml plus lock/Dockerfile/Terraform/NOTICE sites in place
-while preserving comments, and rolls back disk mutations if parity validation fails.
+fetches pinned upstream commit tarballs for atomic full-subtree replacement (adding, updating,
+and deleting vendored skill/reference/template files plus refreshing upstream_skills listings),
+recalculates SKILL.md sha256 and subtree tree_sha256 in skills.lock, and rolls back all disk
+mutations (writes and deletes) if full verify_content=True validation fails.
 """
 from __future__ import annotations
 
 import argparse
 import datetime as dt
 import hashlib
+import io
 import json
 import pathlib
 import re
 import sys
+import tarfile
 import traceback
 import urllib.error
 import urllib.parse
@@ -20,8 +24,16 @@ import urllib.request
 from typing import Any
 
 from scripts.lib.compat_checks import check_cross_pack_compat_parity, check_upstream_pin_consistency
-from scripts.lib.io_utils import atomic_write_bytes, load_json, load_yaml, read_secret, redact_secrets
-from scripts.lib.lock_verifier import ALLOWED_LICENSES, SHA40_RE, SHA256_RE, verify_skills_lock
+from scripts.lib.io_utils import (
+    assert_no_symlink_escape,
+    atomic_write_bytes,
+    is_ignored_skill_path,
+    load_json,
+    load_yaml,
+    read_secret,
+    redact_secrets,
+)
+from scripts.lib.lock_verifier import ALLOWED_LICENSES, SHA40_RE, SHA256_RE, VENDOR_ROOTS, verify_skills_lock
 
 ALLOWED_HOSTS = {
     "api.github.com",
@@ -33,15 +45,28 @@ ALLOWED_HOSTS = {
 }
 SCION_SEMVER_RE = re.compile(r"^v(\d+)\.(\d+)\.(\d+)(?:-(preview|alpha|beta|rc)\.(\d+))?$")
 SCION_NIGHTLY_RE = re.compile(r"^nightly-(\d{8})$")
+SKILL_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 DEFAULT_TIMEOUT_S = 30
 MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024
+MAX_EXTRACTED_BYTES = 32 * 1024 * 1024
 
 COMPONENT_REPOS: dict[str, str] = {
-    "scion": "GoogleCloudPlatform/scion", "agent-team": "scion-frontiers/agent-team",
-    "agents-cli": "google/agents-cli", "addyosmani": "addyosmani/agent-skills",
-    "playwright-cli": "microsoft/playwright-cli", "cxas-scrapi": "GoogleCloudPlatform/cxas-scrapi",
+    "scion": "GoogleCloudPlatform/scion",
+    "agent-team": "scion-frontiers/agent-team",
+    "agents-cli": "google/agents-cli",
+    "addyosmani": "addyosmani/agent-skills",
+    "cxas-scrapi": "GoogleCloudPlatform/cxas-scrapi",
 }
 _PRE_RANK = {"alpha": 1, "beta": 2, "preview": 3, "rc": 4}
+BRT_TZ = dt.timezone(dt.timedelta(hours=-3))
+SCION_URL_TAG_RE = re.compile(r"/releases/download/([^/]+)/")
+WORKAROUND_PACKAGE_MAP: dict[str, tuple[str, ...]] = {
+    "scion": ("scion",),
+    "agent-team": ("agent-team", "scion-frontiers/agent-team"),
+    "agents-cli": ("agents-cli", "google/agents-cli"),
+    "cxas-scrapi": ("cxas-scrapi", "GoogleCloudPlatform/cxas-scrapi"),
+    "addyosmani": ("addyosmani", "addyosmani/agent-skills"),
+}
 
 
 def parse_scion_version(tag: str) -> tuple[int, int, int, int, int, int] | None:
@@ -155,6 +180,116 @@ def _parse_checksums_asset(text: str, asset_name: str) -> str:
     return ""
 
 
+def _validate_safe_rel_path(rel_path: str) -> str:
+    """Normalizes and validates a POSIX relative path, rejecting traversal or control characters."""
+    raw = str(rel_path or "")
+    if "\x00" in raw or "\\" in raw:
+        raise ValueError(f"Unsafe relative path in upstream snapshot: {rel_path!r}")
+    clean = raw.lstrip("/")
+    if not clean or clean.endswith("/"):
+        raise ValueError(f"Empty or directory-only relative path in upstream snapshot: {rel_path!r}")
+    parts = pathlib.PurePosixPath(clean).parts
+    if not parts or any(part in ("", ".", "..") for part in parts):
+        raise ValueError(f"Path traversal rejected in upstream snapshot: {rel_path!r}")
+    return "/".join(parts)
+
+
+def _sha256_tree_mapping(rel_to_bytes: dict[str, bytes]) -> str:
+    """Computes a tree_sha256 digest over in-memory subtree bytes matching io_utils.sha256_tree path-part order (PR2-01)."""
+    h = hashlib.sha256()
+    for rel in sorted(rel_to_bytes, key=lambda item: pathlib.PurePosixPath(item).parts):
+        if is_ignored_skill_path(pathlib.PurePosixPath(rel)):
+            continue
+        h.update(rel.encode("utf-8"))
+        h.update(b"\0")
+        h.update(rel_to_bytes[rel])
+        h.update(b"\0")
+    return h.hexdigest()
+
+
+def extract_pinned_subtree_archive(
+    tarball_bytes: bytes,
+    skill_dirs: set[str],
+    *,
+    template_dirs: set[str] | None = None,
+) -> dict[str, Any]:
+    """Extracts tracked skill subtrees, template prompt files (agents.md, system-prompt.md), upstream_skills, and LICENSE.
+
+    Ignores symlinks, hardlinks, and special files, rejects traversal paths inside tracked subtrees,
+    and caps total extracted bytes (PR2-02, PR2-04).
+    """
+    norm_skill_dirs = {d.strip("/") for d in skill_dirs if d.strip("/")}
+    norm_tpl_dirs = {d.strip("/") for d in (template_dirs or set()) if d.strip("/")}
+
+    skill_files: dict[str, str] = {}
+    template_files: dict[str, str] = {}
+    upstream_skills: set[str] = set()
+    license_text = ""
+    extracted_total = 0
+
+    with tarfile.open(fileobj=io.BytesIO(tarball_bytes), mode="r:gz") as tf:
+        for member in tf.getmembers():
+            if not member.isfile():
+                continue
+            raw_parts = pathlib.PurePosixPath(member.name.lstrip("/")).parts
+            if len(raw_parts) < 2:
+                continue
+            raw_rel = "/".join(raw_parts[1:])
+            raw_pure = pathlib.PurePosixPath(raw_rel)
+
+            # Record complete upstream skill directory inventory under skills/<name>/SKILL.md (R2-02).
+            if len(raw_pure.parts) == 3 and raw_pure.parts[0] == "skills" and raw_pure.parts[2] == "SKILL.md":
+                slug = raw_pure.parts[1]
+                if SKILL_SLUG_RE.match(slug):
+                    upstream_skills.add(slug)
+
+            # Check tracked subtree membership before strict path validation so unrelated repo files do not abort extraction (PR2-04).
+            candidate_skill = any(raw_rel.startswith(f"{sdir}/") for sdir in norm_skill_dirs)
+            # Extract exactly the two eager prompt files release_kit.py composes so vendor/agent-team/templates stays a fixed point (PR2-02).
+            candidate_tpl = (
+                bool(norm_tpl_dirs)
+                and raw_pure.parent.as_posix() in norm_tpl_dirs
+                and raw_pure.name in ("agents.md", "system-prompt.md")
+            )
+            is_lic = raw_rel in ("LICENSE", "LICENSE.txt", "LICENSE.md")
+            if not (candidate_skill or candidate_tpl or is_lic):
+                continue
+
+            rel = _validate_safe_rel_path(raw_rel)
+            rel_pure = pathlib.PurePosixPath(rel)
+            if is_ignored_skill_path(rel_pure):
+                continue
+
+            if member.size < 0 or extracted_total + member.size > MAX_EXTRACTED_BYTES:
+                raise ValueError(f"Extracted upstream subtree exceeded {MAX_EXTRACTED_BYTES} byte safety cap.")
+            fh = tf.extractfile(member)
+            if fh is None:
+                continue
+            raw_bytes = fh.read(MAX_EXTRACTED_BYTES - extracted_total + 1)
+            extracted_total += len(raw_bytes)
+            if extracted_total > MAX_EXTRACTED_BYTES:
+                raise ValueError(f"Extracted upstream subtree exceeded {MAX_EXTRACTED_BYTES} byte safety cap.")
+            try:
+                text = raw_bytes.decode("utf-8")
+            except UnicodeDecodeError as exc:
+                raise ValueError(f"Non-UTF-8 file '{rel}' found inside tracked upstream subtree.") from exc
+
+            if candidate_skill:
+                skill_files[rel] = text
+            if candidate_tpl:
+                template_files[rel] = text
+            if is_lic and (not license_text or rel == "LICENSE"):
+                license_text = text
+
+    return {
+        "skill_files": skill_files,
+        "template_files": template_files,
+        "upstream_skills": sorted(upstream_skills),
+        "license_text": license_text,
+        "subtree_complete": True,
+    }
+
+
 def fetch_latest_scion_release(*, include_nightly: bool = False) -> dict[str, str]:
     """Paginates Scion releases and selects the highest semver tag rather than newest date (H6)."""
     candidates: list[tuple[tuple[int, int, int, int, int, int], dict[str, Any]]] = []
@@ -233,23 +368,20 @@ def fetch_pinned_files(repo_slug: str, commit: str, paths: list[str]) -> dict[st
 
 
 def fetch_live_snapshot(repo_root: pathlib.Path, components: list[str], *, include_nightly: bool = False) -> tuple[dict[str, Any], dict[str, str]]:
-    """Collects live upstream pins and raw artifacts per component, isolating individual failures (H6)."""
+    """Collects live upstream pins and full vendored subtrees per component from pinned commit tarballs (H6, F-03)."""
     lock_cfg = load_yaml(repo_root / "skills.lock")
     paths_by_repo: dict[str, list[str]] = {}
+    skill_dirs_by_repo: dict[str, set[str]] = {}
     for entry in lock_cfg.get("skills", []):
-        paths_by_repo.setdefault(str(entry["repository"]), []).append(str(entry["path"]).lstrip("/"))
-    tpl_root = repo_root / "vendor" / "agent-team"
-    team_tpl_paths = [p.relative_to(tpl_root).as_posix() for p in sorted((tpl_root / "templates").rglob("*.md"))] if (tpl_root / "templates").is_dir() else []
-    addy_root = repo_root / "vendor" / "addyosmani-agent-skills"
-    addy_ref_paths = (
-        [
-            p.relative_to(addy_root).as_posix()
-            for p in sorted((addy_root / "skills").rglob("*.md"))
-            if "references" in p.relative_to(addy_root).parts
-        ]
-        if (addy_root / "skills").is_dir()
-        else []
-    )
+        repo_slug = str(entry["repository"])
+        rel = str(entry["path"]).lstrip("/")
+        paths_by_repo.setdefault(repo_slug, []).append(rel)
+        skill_dirs_by_repo.setdefault(repo_slug, set()).add(pathlib.PurePosixPath(rel).parent.as_posix())
+    team_tpl_dirs = {
+        str(tpl["path"]).lstrip("/")
+        for tpl in (lock_cfg.get("templates") or [])
+        if isinstance(tpl, dict) and tpl.get("repository") == "scion-frontiers/agent-team" and tpl.get("path")
+    }
 
     snapshot: dict[str, Any] = {}
     fetch_errors: dict[str, str] = {}
@@ -257,42 +389,37 @@ def fetch_live_snapshot(repo_root: pathlib.Path, components: list[str], *, inclu
         try:
             if comp == "scion":
                 snapshot["scion"] = fetch_latest_scion_release(include_nightly=include_nightly)
-            elif comp == "agents-cli":
-                info = fetch_latest_tag_release(COMPONENT_REPOS[comp])
-                info["skill_files"] = fetch_pinned_files(info["repository"], info["commit"], paths_by_repo.get(info["repository"], []))
+            elif comp in ("agents-cli", "agent-team", "addyosmani"):
+                info = (
+                    fetch_latest_tag_release(COMPONENT_REPOS[comp])
+                    if comp == "agents-cli"
+                    else fetch_default_branch_head(COMPONENT_REPOS[comp])
+                )
+                repo_slug, commit = info["repository"], info["commit"]
+                tar_bytes = fetch_bytes(f"https://github.com/{repo_slug}/archive/{commit}.tar.gz", timeout=60)
+                extracted = extract_pinned_subtree_archive(
+                    tar_bytes,
+                    skill_dirs_by_repo.get(repo_slug, set()),
+                    template_dirs=team_tpl_dirs if comp == "agent-team" else None,
+                )
+                info["skill_files"] = extracted["skill_files"]
+                info["upstream_skills"] = extracted["upstream_skills"]
+                info["subtree_complete"] = True
+                if extracted["license_text"]:
+                    info["license_text"] = extracted["license_text"]
+                if comp == "agent-team":
+                    info["template_files"] = extracted["template_files"]
                 snapshot[comp] = info
-            elif comp in COMPONENT_REPOS:
+            elif comp == "cxas-scrapi":
                 info = fetch_default_branch_head(COMPONENT_REPOS[comp])
-                comp_paths = list(paths_by_repo.get(info["repository"], []))
-                if comp == "addyosmani" and addy_ref_paths:
-                    comp_paths = sorted(set(comp_paths) | set(addy_ref_paths))
-                info["skill_files"] = fetch_pinned_files(info["repository"], info["commit"], comp_paths)
-                if comp == "agent-team" and team_tpl_paths:
-                    info["template_files"] = fetch_pinned_files(info["repository"], info["commit"], team_tpl_paths)
-                if comp == "cxas-scrapi":
-                    info["tarball_sha256"] = _sha256_url(f"https://github.com/GoogleCloudPlatform/cxas-scrapi/archive/{info['commit']}.tar.gz")
+                info["skill_files"] = fetch_pinned_files(info["repository"], info["commit"], paths_by_repo.get(info["repository"], []))
+                info["tarball_sha256"] = _sha256_url(f"https://github.com/GoogleCloudPlatform/cxas-scrapi/archive/{info['commit']}.tar.gz")
                 snapshot[comp] = info
             else:
                 raise ValueError(f"Unknown upstream component: {comp}")
         except Exception as exc:  # noqa: BLE001
             fetch_errors[comp] = str(exc)
     return snapshot, fetch_errors
-
-BRT_TZ = dt.timezone(dt.timedelta(hours=-3))
-SCION_URL_TAG_RE = re.compile(r"/releases/download/([^/]+)/")
-VENDOR_ROOTS: dict[str, pathlib.Path] = {
-    "scion-frontiers/agent-team": pathlib.Path("vendor/agent-team"),
-    "google/agents-cli": pathlib.Path("vendor/agents-cli"),
-    "addyosmani/agent-skills": pathlib.Path("vendor/addyosmani-agent-skills"),
-}
-WORKAROUND_PACKAGE_MAP: dict[str, tuple[str, ...]] = {
-    "scion": ("scion",),
-    "agent-team": ("agent-team", "scion-frontiers/agent-team"),
-    "agents-cli": ("agents-cli", "google/agents-cli"),
-    "cxas-scrapi": ("cxas-scrapi", "GoogleCloudPlatform/cxas-scrapi"),
-    "addyosmani": ("addyosmani", "addyosmani/agent-skills"),
-    "playwright-cli": ("playwright-cli", "microsoft/playwright-cli"),
-}
 
 
 def _sub_required(pattern: str, repl: Any, text: str, label: str, *, count: int = 1) -> str:
@@ -348,7 +475,6 @@ def read_current_pins(repo_root: pathlib.Path) -> dict[str, dict[str, Any]]:
         "agent-team": {"repository": "scion-frontiers/agent-team", "commit": str(team_pin.get("commit") or (compat.get("agent_team") or {}).get("commit") or "")},
         "agents-cli": {"repository": "google/agents-cli", "tag": str(cli_pin.get("tag") or ""), "commit": str(cli_pin.get("commit") or repo_commits.get("google/agents-cli", ""))},
         "addyosmani": {"repository": "addyosmani/agent-skills", "commit": str(addy_pin.get("commit") or repo_commits.get("addyosmani/agent-skills", ""))},
-        "playwright-cli": {"repository": "microsoft/playwright-cli", "commit": repo_commits.get("microsoft/playwright-cli", "")},
         "cxas-scrapi": {"repository": "GoogleCloudPlatform/cxas-scrapi", "commit": cxas_commit},
     }
 
@@ -470,6 +596,31 @@ def _patch_root_compat(raw: str, snapshot: dict[str, Any]) -> str:
     return out
 
 
+def _patch_upstream_pin_yaml(
+    raw: str,
+    *,
+    label: str,
+    commit: str,
+    tag: str | None = None,
+    upstream_skills: list[str] | None = None,
+) -> str:
+    """Updates commit, optional tag, and optional upstream_skills inventory in UPSTREAM_PIN.yaml (R2-02)."""
+    out = _sub_required(r'(^commit:\s*"?)([0-9a-f]{40})("?)', lambda m: f"{m.group(1)}{commit}{m.group(3)}", raw, f"{label} commit")
+    if tag is not None:
+        out = _sub_required(r'(^tag:\s*"?)([^"\n]+)("?)', lambda m: f"{m.group(1)}{tag}{m.group(3)}", out, f"{label} tag")
+    if upstream_skills is not None:
+        clean_skills = sorted({str(s).strip() for s in upstream_skills if str(s).strip()})
+        if not clean_skills or any(not SKILL_SLUG_RE.match(s) for s in clean_skills):
+            raise ValueError(f"Invalid upstream_skills list for {label}: {clean_skills!r}")
+        rendered = "upstream_skills:\n" + "".join(f"  - {s}\n" for s in clean_skills)
+        # Match optional trailing newline on the final bullet so files lacking a trailing LF never leave stale items (PR2-09).
+        if re.search(r"^upstream_skills:\n(?:  - [^\n]+(?:\n|$))*", out, flags=re.MULTILINE):
+            out = re.sub(r"^upstream_skills:\n(?:  - [^\n]+(?:\n|$))*", rendered, out, count=1, flags=re.MULTILINE)
+        else:
+            out = out.rstrip("\n") + "\n" + rendered
+    return out
+
+
 def _patch_pack_yaml(raw: str, snapshot: dict[str, Any], changed: set[str]) -> str:
     """Surgically updates vendored commits and skill versions in packs/*/pack.yaml."""
     out = raw
@@ -488,48 +639,60 @@ def _patch_pack_yaml(raw: str, snapshot: dict[str, Any], changed: set[str]) -> s
 
 
 def _patch_notice(raw: str, snapshot: dict[str, Any]) -> str:
-    """Updates pinned versions and 40-char commits inside NOTICE."""
+    """Updates pinned versions and 40-char commits inside NOTICE regardless of item numbering."""
     out = raw
     if "scion" in snapshot:
         tag = str(snapshot["scion"]["tag"])
-        out = _sub_required(r"(1\. GoogleCloudPlatform/scion\n   - License: [^\n]+\n   - Version: )([^\s(]+)", lambda m: f"{m.group(1)}{tag}", out, "NOTICE scion")
+        out = _sub_required(r"(\d+\. GoogleCloudPlatform/scion\n   - License: [^\n]+\n   - Version: )([^\s(]+)", lambda m: f"{m.group(1)}{tag}", out, "NOTICE scion")
     if "agent-team" in snapshot:
         c = str(snapshot["agent-team"]["commit"]).lower()
-        out = _sub_required(r"(2\. scion-frontiers/agent-team\n   - License: [^\n]+\n   - Commit: )([0-9a-f]{40})", lambda m: f"{m.group(1)}{c}", out, "NOTICE agent-team")
+        out = _sub_required(r"(\d+\. scion-frontiers/agent-team\n   - License: [^\n]+\n   - Commit: )([0-9a-f]{40})", lambda m: f"{m.group(1)}{c}", out, "NOTICE agent-team")
     if "cxas-scrapi" in snapshot:
         c = str(snapshot["cxas-scrapi"]["commit"]).lower()
-        out = _sub_required(r"(3\. GoogleCloudPlatform/cxas-scrapi[^\n]*\n   - License: [^\n]+\n   - Version: [^\n]+\(Commit )([0-9a-f]{40})(\))", lambda m: f"{m.group(1)}{c}{m.group(3)}", out, "NOTICE cxas-scrapi")
+        out = _sub_required(r"(\d+\. GoogleCloudPlatform/cxas-scrapi[^\n]*\n   - License: [^\n]+\n   - Version: [^\n]+\(Commit )([0-9a-f]{40})(\))", lambda m: f"{m.group(1)}{c}{m.group(3)}", out, "NOTICE cxas-scrapi")
     if "addyosmani" in snapshot:
         c = str(snapshot["addyosmani"]["commit"]).lower()
-        out = _sub_required(r"(4\. addyosmani/agent-skills\n   - License: [^\n]+\n   - Commit: )([0-9a-f]{40})", lambda m: f"{m.group(1)}{c}", out, "NOTICE addyosmani")
-    if "playwright-cli" in snapshot:
-        c = str(snapshot["playwright-cli"]["commit"]).lower()
-        out = _sub_required(r"(5\. microsoft/playwright-cli\n   - License: [^\n]+\n   - Commit: )([0-9a-f]{40})", lambda m: f"{m.group(1)}{c}", out, "NOTICE playwright-cli")
+        out = _sub_required(r"(\d+\. addyosmani/agent-skills\n   - License: [^\n]+\n   - Commit: )([0-9a-f]{40})", lambda m: f"{m.group(1)}{c}", out, "NOTICE addyosmani")
     if "agents-cli" in snapshot and snapshot["agents-cli"].get("tag"):
         c, tag = str(snapshot["agents-cli"]["commit"]).lower(), str(snapshot["agents-cli"]["tag"])
-        out = _sub_required(r"(6\. google/agents-cli[^\n]*\n   - License: [^\n]+\n   - Version: )([^\s]+)( \(Commit )([0-9a-f]{40})(\))", lambda m: f"{m.group(1)}{tag}{m.group(3)}{c}{m.group(5)}", out, "NOTICE agents-cli")
+        out = _sub_required(r"(\d+\. google/agents-cli[^\n]*\n   - License: [^\n]+\n   - Version: )([^\s]+)( \(Commit )([0-9a-f]{40})(\))", lambda m: f"{m.group(1)}{tag}{m.group(3)}{c}{m.group(5)}", out, "NOTICE agents-cli")
     return out
 
 
-def _patch_skills_lock(raw: str, repo_updates: dict[str, dict[str, Any]], today_brt: str, new_baselines: dict[str, int] | None) -> str:
-    """Updates changed skills.lock blocks in place with recalculated SHA-256 digests and line counts."""
+def _patch_skills_lock(
+    raw: str,
+    repo_updates: dict[str, dict[str, Any]],
+    today_brt: str,
+    new_baselines: dict[str, int] | None,
+    *,
+    skill_tree_digests: dict[tuple[str, str], str] | None = None,
+    template_tree_digests: dict[str, str] | None = None,
+) -> str:
+    """Updates changed skills.lock skill and template blocks in place with recalculated sha256 and tree_sha256."""
     out = _sub_required(r"(^generated_date_brt:\s*')([^']+)(')", lambda m: f"{m.group(1)}{today_brt}{m.group(3)}", raw, "skills.lock generated_date_brt")
     for role, count in (new_baselines or {}).items():
         out = _sub_required(rf"(^  {re.escape(role)}:\s*)(\d+)", lambda m, c=count: f"{m.group(1)}{c}", out, f"skills.lock baseline {role}")
 
-    blocks = re.split(r"(?=^- name: )", out, flags=re.MULTILINE)
+    m_tpl = re.search(r"^templates:\n", out, flags=re.MULTILINE)
+    skills_part = out[: m_tpl.start()] if m_tpl else out
+    templates_part = out[m_tpl.start() :] if m_tpl else ""
+
+    tree_map = skill_tree_digests or {}
+    blocks = re.split(r"(?=^- name: )", skills_part, flags=re.MULTILINE)
     patched: list[str] = [blocks[0]]
     for blk in blocks[1:]:
+        m_name = re.search(r"^- name:\s*([^\n]+)$", blk, re.MULTILINE)
         m_repo = re.search(r"^  repository:\s*([^\n]+)$", blk, re.MULTILINE)
         m_path = re.search(r"^  path:\s*([^\n]+)$", blk, re.MULTILINE)
         m_up = re.search(r"^  upstream_uri:\s*([^\n]+)$", blk, re.MULTILINE)
         repo_slug = m_repo.group(1).strip() if m_repo else ""
-        if repo_slug not in repo_updates or not m_path or not m_up:
+        if repo_slug not in repo_updates or not m_path or not m_up or not m_name:
             patched.append(blk)
             continue
         upd = repo_updates[repo_slug]
+        skill_name = m_name.group(1).strip().strip("'\"")
         rel_path = m_path.group(1).strip().lstrip("/")
-        skill_files = {k.lstrip("/"): v for k, v in (upd.get("skill_files") or {}).items()}
+        skill_files = {_validate_safe_rel_path(k): v for k, v in (upd.get("skill_files") or {}).items()}
         if rel_path not in skill_files:
             raise ValueError(f"Missing skill_files content for changed lock entry '{repo_slug}:{rel_path}'.")
         content = str(skill_files[rel_path])
@@ -538,19 +701,120 @@ def _patch_skills_lock(raw: str, repo_updates: dict[str, dict[str, Any]], today_
         new_sha = hashlib.sha256(content.encode("utf-8")).hexdigest()
         up_uri = m_up.group(1).strip()
         pinned = f"{up_uri}@{new_commit}" if up_uri.startswith("gh://") else re.sub(r"/tree/[^/]+/", f"/tree/{new_commit}/", up_uri)
-        # Bind loop values as default arguments so each regex replacement captures the current entry.
         blk = _sub_required(r"(^  pinned_uri:\s*)([^\n]+)", lambda m, v=pinned: f"{m.group(1)}{v}", blk, f"{rel_path} pinned_uri")
         blk = _sub_required(r"(^  commit:\s*)([0-9a-f]{40})", lambda m, v=new_commit: f"{m.group(1)}{v}", blk, f"{rel_path} commit")
         blk = _sub_required(r"(^  lines:\s*)(\d+)", lambda m, v=new_lines: f"{m.group(1)}{v}", blk, f"{rel_path} lines")
         blk = _sub_required(r"(^  sha256:\s*)([0-9a-f]{64})", lambda m, v=new_sha: f"{m.group(1)}{v}", blk, f"{rel_path} sha256")
+        if (repo_slug, skill_name) in tree_map:
+            new_tree = tree_map[(repo_slug, skill_name)]
+            blk = _sub_required(r"(^  tree_sha256:\s*)([0-9a-f]{64})", lambda m, v=new_tree: f"{m.group(1)}{v}", blk, f"{rel_path} tree_sha256")
         patched.append(blk)
-    return "".join(patched)
+
+    patched_templates = templates_part
+    if templates_part and "scion-frontiers/agent-team" in repo_updates:
+        team_commit = str(repo_updates["scion-frontiers/agent-team"]["commit"]).lower()
+        tpl_digests = template_tree_digests or {}
+        t_blocks = re.split(r"(?=^- name: )", templates_part, flags=re.MULTILINE)
+        t_out: list[str] = [t_blocks[0]]
+        for tblk in t_blocks[1:]:
+            m_tname = re.search(r"^- name:\s*([^\n]+)$", tblk, re.MULTILINE)
+            if not m_tname:
+                t_out.append(tblk)
+                continue
+            tname = m_tname.group(1).strip().strip("'\"")
+            if tname not in tpl_digests:
+                raise ValueError(f"Missing computed template tree_sha256 for changed template '{tname}'.")
+            tblk = _sub_required(r"(^  commit:\s*)([0-9a-f]{40})", lambda m, v=team_commit: f"{m.group(1)}{v}", tblk, f"template {tname} commit")
+            tblk = _sub_required(r"(^  tree_sha256:\s*)([0-9a-f]{64})", lambda m, v=tpl_digests[tname]: f"{m.group(1)}{v}", tblk, f"template {tname} tree_sha256")
+            t_out.append(tblk)
+        patched_templates = "".join(t_out)
+
+    return "".join(patched) + patched_templates
 
 
-def _stage_writes(repo_root: pathlib.Path, snapshot: dict[str, Any], changed: set[str], today_brt: str) -> list[tuple[pathlib.Path, bytes, str]]:
-    """Computes all planned pin updates in memory and enforces full artifact parity before any write."""
+def _plan_vendored_subtree_replacement(
+    repo_root: pathlib.Path,
+    vendor_rel: pathlib.Path,
+    managed_subdirs: dict[str, str],
+    incoming_files: dict[str, str],
+    *,
+    required_files_per_subdir: dict[str, tuple[str, ...]],
+    label: str,
+) -> tuple[list[tuple[pathlib.Path, bytes, str]], list[tuple[pathlib.Path, str]], dict[str, str]]:
+    """Computes atomic writes, stale-file deletes, and exact tree_sha256 per managed vendored subtree (F-03)."""
+    norm_incoming: dict[str, bytes] = {}
+    for raw_rel, content in incoming_files.items():
+        clean = _validate_safe_rel_path(raw_rel)
+        if not any(clean.startswith(f"{sdir}/") for sdir in managed_subdirs.values()):
+            raise ValueError(
+                f"Refusing unexpected file '{clean}' outside managed {label} subtrees ({sorted(managed_subdirs.values())})."
+            )
+        norm_incoming[clean] = str(content).encode("utf-8")
+
     writes: list[tuple[pathlib.Path, bytes, str]] = []
+    deletes: list[tuple[pathlib.Path, str]] = []
+    tree_digests: dict[str, str] = {}
+    vendor_root = repo_root / vendor_rel
+
+    for item_name, subdir_rel in sorted(managed_subdirs.items()):
+        prefix = f"{subdir_rel}/"
+        subtree_incoming = {
+            rel[len(prefix) :]: data
+            for rel, data in norm_incoming.items()
+            if rel.startswith(prefix)
+        }
+        for req_name in required_files_per_subdir.get(item_name, ()):
+            if req_name not in subtree_incoming:
+                raise ValueError(
+                    f"Refusing label-only {label} bump without re-vendored '{subdir_rel}/{req_name}'."
+                )
+
+        tree_digests[item_name] = _sha256_tree_mapping(subtree_incoming)
+
+        for rel_inside, payload in sorted(subtree_incoming.items()):
+            rel_under_vendor = f"{subdir_rel}/{rel_inside}"
+            abs_dst = assert_no_symlink_escape(repo_root, vendor_root / rel_under_vendor)
+            writes.append((abs_dst, payload, (vendor_rel / rel_under_vendor).as_posix()))
+
+        disk_subdir = vendor_root / subdir_rel
+        if disk_subdir.is_dir():
+            for existing in sorted(p for p in disk_subdir.rglob("*") if p.is_file()):
+                rel_inside = existing.relative_to(disk_subdir).as_posix()
+                if is_ignored_skill_path(pathlib.PurePosixPath(rel_inside)):
+                    continue
+                if rel_inside not in subtree_incoming:
+                    abs_del = assert_no_symlink_escape(repo_root, existing)
+                    deletes.append((abs_del, existing.relative_to(repo_root).as_posix()))
+
+    return writes, deletes, tree_digests
+
+
+def _require_complete_vendored_snapshot(comp: str, snap: dict[str, Any]) -> list[str]:
+    """Refuses legacy or partial offline snapshots lacking subtree_complete=True and upstream_skills (PR2-03)."""
+    if snap.get("subtree_complete") is not True:
+        raise ValueError(
+            f"Refusing incomplete or legacy snapshot for '{comp}' (missing subtree_complete: true). "
+            "Re-fetch the snapshot with `fde-factory bump --check --snapshot-out` so nested references are not deleted."
+        )
+    raw_inv = snap.get("upstream_skills")
+    if not isinstance(raw_inv, list) or not raw_inv:
+        raise ValueError(
+            f"Refusing snapshot for '{comp}' missing non-empty 'upstream_skills' inventory (R2-02, PR2-03)."
+        )
+    return [str(s) for s in raw_inv]
+
+
+def _stage_writes(
+    repo_root: pathlib.Path,
+    snapshot: dict[str, Any],
+    changed: set[str],
+    today_brt: str,
+) -> tuple[list[tuple[pathlib.Path, bytes, str]], list[tuple[pathlib.Path, str]]]:
+    """Computes all planned pin and subtree updates in memory before touching disk."""
+    writes: list[tuple[pathlib.Path, bytes, str]] = []
+    deletes: list[tuple[pathlib.Path, str]] = []
     filtered = {k: snapshot[k] for k in changed if k in snapshot}
+    lock_cfg = load_yaml(repo_root / "skills.lock")
 
     compat_path = repo_root / "compat.yaml"
     orig_compat = compat_path.read_text(encoding="utf-8")
@@ -567,37 +831,66 @@ def _stage_writes(repo_root: pathlib.Path, snapshot: dict[str, Any], changed: se
             writes.append((contract_path, (json.dumps(contract, indent=2) + "\n").encode("utf-8"), "canaries/scion/cli_contract.json"))
 
     new_baselines: dict[str, int] | None = None
+    template_tree_digests: dict[str, str] = {}
     if "agent-team" in changed:
         team_snap = snapshot["agent-team"]
+        team_inv = _require_complete_vendored_snapshot("agent-team", team_snap)
         commit = str(team_snap["commit"]).lower()
-        tpl_root = repo_root / "vendor/agent-team"
-        expected_tpls = [p.relative_to(tpl_root).as_posix() for p in sorted((tpl_root / "templates").rglob("*.md"))] if (tpl_root / "templates").is_dir() else []
-        fetched_tpls = {k.lstrip("/"): v for k, v in (team_snap.get("template_files") or {}).items()}
-        missing_tpls = [rel for rel in expected_tpls if rel not in fetched_tpls]
-        if missing_tpls:
-            raise ValueError(f"Refusing label-only agent-team bump without re-vendored template_files ({len(missing_tpls)} missing, first: {missing_tpls[0]}).")
-        for rel, text in sorted(fetched_tpls.items()):
-            writes.append((tpl_root / rel, str(text).encode("utf-8"), f"vendor/agent-team/{rel}"))
-        lock_baselines = load_yaml(repo_root / "skills.lock").get("layer0_baseline_lines") or {}
+        tpl_root = repo_root / VENDOR_ROOTS["scion-frontiers/agent-team"]
+        locked_tpls = {
+            str(t["name"]): str(t["path"]).lstrip("/")
+            for t in (lock_cfg.get("templates") or [])
+            if isinstance(t, dict) and t.get("repository") == "scion-frontiers/agent-team"
+        }
+        req_tpl_files = {name: ("agents.md", "system-prompt.md") for name in locked_tpls}
+        fetched_tpls = dict(team_snap.get("template_files") or {})
+        t_writes, t_deletes, template_tree_digests = _plan_vendored_subtree_replacement(
+            repo_root,
+            VENDOR_ROOTS["scion-frontiers/agent-team"],
+            locked_tpls,
+            fetched_tpls,
+            required_files_per_subdir=req_tpl_files,
+            label="agent-team template_files",
+        )
+        writes.extend(t_writes)
+        deletes.extend(t_deletes)
+
+        norm_tpls = {_validate_safe_rel_path(k): str(v) for k, v in fetched_tpls.items()}
+        lock_baselines = lock_cfg.get("layer0_baseline_lines") or {}
         new_baselines = {
             str(role): total
             for role in lock_baselines
-            if (total := sum(len(str(fetched_tpls.get(f"templates/{role}/{fn}", "")).splitlines()) for fn in ("agents.md", "system-prompt.md"))) > 0
+            if (total := sum(len(norm_tpls.get(f"templates/{role}/{fn}", "").splitlines()) for fn in ("agents.md", "system-prompt.md"))) > 0
         }
         pin_path = tpl_root / "UPSTREAM_PIN.yaml"
-        pin_out = _sub_required(r'(^commit:\s*"?)([0-9a-f]{40})("?)', lambda m: f"{m.group(1)}{commit}{m.group(3)}", pin_path.read_text(encoding="utf-8"), "agent-team UPSTREAM_PIN.yaml")
+        pin_out = _patch_upstream_pin_yaml(
+            pin_path.read_text(encoding="utf-8"),
+            label="agent-team UPSTREAM_PIN.yaml",
+            commit=commit,
+            upstream_skills=team_inv,
+        )
         writes.append((pin_path, pin_out.encode("utf-8"), "vendor/agent-team/UPSTREAM_PIN.yaml"))
+        if team_snap.get("license_text"):
+            writes.append((tpl_root / "LICENSE", str(team_snap["license_text"]).encode("utf-8"), "vendor/agent-team/LICENSE"))
 
     if "agents-cli" in changed:
         cli = snapshot["agents-cli"]
+        cli_inv = _require_complete_vendored_snapshot("agents-cli", cli)
         cli_ver = str(cli.get("tag") or "").lstrip("v")
         if not cli_ver:
-            raise ValueError("agents-cli snapshot requires a release tag (for example 'v1.17.0').")
-        pin_path = repo_root / "vendor/agents-cli/UPSTREAM_PIN.yaml"
-        pin_raw = pin_path.read_text(encoding="utf-8")
-        pin_raw = _sub_required(r'(^commit:\s*"?)([0-9a-f]{40})("?)', lambda m: f"{m.group(1)}{str(cli['commit']).lower()}{m.group(3)}", pin_raw, "agents-cli commit")
-        pin_raw = _sub_required(r'(^tag:\s*"?)([^"\n]+)("?)', lambda m: f"{m.group(1)}{cli['tag']}{m.group(3)}", pin_raw, "agents-cli tag")
-        writes.append((pin_path, pin_raw.encode("utf-8"), "vendor/agents-cli/UPSTREAM_PIN.yaml"))
+            raise ValueError("agents-cli snapshot requires a release tag (for example 'v1.18.0').")
+        cli_root = repo_root / VENDOR_ROOTS["google/agents-cli"]
+        pin_path = cli_root / "UPSTREAM_PIN.yaml"
+        pin_out = _patch_upstream_pin_yaml(
+            pin_path.read_text(encoding="utf-8"),
+            label="agents-cli UPSTREAM_PIN.yaml",
+            commit=str(cli["commit"]).lower(),
+            tag=str(cli["tag"]),
+            upstream_skills=cli_inv,
+        )
+        writes.append((pin_path, pin_out.encode("utf-8"), "vendor/agents-cli/UPSTREAM_PIN.yaml"))
+        if cli.get("license_text"):
+            writes.append((cli_root / "LICENSE", str(cli["license_text"]).encode("utf-8"), "vendor/agents-cli/LICENSE"))
         adk_df = repo_root / "packs/adk/Dockerfile"
         if adk_df.is_file():
             df_out = _sub_required(r"(^ARG\s+AGENTS_CLI_VERSION=)([^\s]+)", lambda m: f"{m.group(1)}{cli_ver}", adk_df.read_text(encoding="utf-8"), "adk Dockerfile AGENTS_CLI_VERSION")
@@ -605,29 +898,19 @@ def _stage_writes(repo_root: pathlib.Path, snapshot: dict[str, Any], changed: se
 
     if "addyosmani" in changed:
         addy_snap = snapshot["addyosmani"]
-        addy_commit = str(addy_snap["commit"]).lower()
-        addy_root = repo_root / "vendor/addyosmani-agent-skills"
+        addy_inv = _require_complete_vendored_snapshot("addyosmani", addy_snap)
+        addy_root = repo_root / VENDOR_ROOTS["addyosmani/agent-skills"]
         addy_pin_path = addy_root / "UPSTREAM_PIN.yaml"
         if addy_pin_path.is_file():
-            # Refuse label-only addyosmani bumps without re-vendored SKILL.md payloads.
-            expected_skills = [
-                p.relative_to(addy_root).as_posix()
-                for p in sorted((addy_root / "skills").glob("*/SKILL.md"))
-            ] if (addy_root / "skills").is_dir() else []
-            fetched_skills = {k.lstrip("/"): v for k, v in (addy_snap.get("skill_files") or {}).items()}
-            missing_skills = [rel for rel in expected_skills if rel not in fetched_skills]
-            if missing_skills:
-                raise ValueError(
-                    f"Refusing label-only addyosmani bump without re-vendored skill_files "
-                    f"({len(missing_skills)} missing, first: {missing_skills[0]})."
-                )
-            addy_pin_out = _sub_required(
-                r'(^commit:\s*"?)([0-9a-f]{40})("?)',
-                lambda m: f"{m.group(1)}{addy_commit}{m.group(3)}",
+            addy_pin_out = _patch_upstream_pin_yaml(
                 addy_pin_path.read_text(encoding="utf-8"),
-                "addyosmani UPSTREAM_PIN.yaml",
+                label="addyosmani UPSTREAM_PIN.yaml",
+                commit=str(addy_snap["commit"]).lower(),
+                upstream_skills=addy_inv,
             )
             writes.append((addy_pin_path, addy_pin_out.encode("utf-8"), "vendor/addyosmani-agent-skills/UPSTREAM_PIN.yaml"))
+        if addy_snap.get("license_text"):
+            writes.append((addy_root / "LICENSE", str(addy_snap["license_text"]).encode("utf-8"), "vendor/addyosmani-agent-skills/LICENSE"))
 
     if "cxas-scrapi" in changed:
         cx = snapshot["cxas-scrapi"]
@@ -656,19 +939,71 @@ def _stage_writes(repo_root: pathlib.Path, snapshot: dict[str, Any], changed: se
             writes.append((notice_path, patched_notice.encode("utf-8"), "NOTICE"))
 
     repo_updates = {str(snapshot[c].get("repository") or ""): snapshot[c] for c in changed if c != "scion" and c in snapshot}
+    skill_tree_digests: dict[tuple[str, str], str] = {}
     if repo_updates:
-        lock_path = repo_root / "skills.lock"
-        patched_lock = _patch_skills_lock(lock_path.read_text(encoding="utf-8"), repo_updates, today_brt, new_baselines)
-        writes.append((lock_path, patched_lock.encode("utf-8"), "skills.lock"))
         for repo_slug, upd in repo_updates.items():
-            vendor_base = VENDOR_ROOTS.get(repo_slug)
-            if vendor_base is None:
+            vendor_rel = VENDOR_ROOTS.get(repo_slug)
+            if vendor_rel is None:
                 continue
-            for rel_path, content in sorted((upd.get("skill_files") or {}).items()):
-                clean = rel_path.lstrip("/")
-                if (repo_root / vendor_base / clean).is_file():
-                    writes.append((repo_root / vendor_base / clean, str(content).encode("utf-8"), (vendor_base / clean).as_posix()))
-    return writes
+            managed_skills: dict[str, str] = {}
+            req_per_skill: dict[str, tuple[str, ...]] = {}
+            for entry in lock_cfg.get("skills", []):
+                if str(entry.get("repository") or "") != repo_slug:
+                    continue
+                sname = str(entry["name"])
+                rel_md = pathlib.PurePosixPath(str(entry["path"]).lstrip("/"))
+                managed_skills[sname] = rel_md.parent.as_posix()
+                req_per_skill[sname] = (rel_md.name,)
+            s_writes, s_deletes, s_digests = _plan_vendored_subtree_replacement(
+                repo_root,
+                vendor_rel,
+                managed_skills,
+                dict(upd.get("skill_files") or {}),
+                required_files_per_subdir=req_per_skill,
+                label=f"{repo_slug} skill_files",
+            )
+            writes.extend(s_writes)
+            deletes.extend(s_deletes)
+            for sname, td in s_digests.items():
+                skill_tree_digests[(repo_slug, sname)] = td
+
+        lock_path = repo_root / "skills.lock"
+        patched_lock = _patch_skills_lock(
+            lock_path.read_text(encoding="utf-8"),
+            repo_updates,
+            today_brt,
+            new_baselines,
+            skill_tree_digests=skill_tree_digests,
+            template_tree_digests=template_tree_digests,
+        )
+        writes.append((lock_path, patched_lock.encode("utf-8"), "skills.lock"))
+
+    return writes, deletes
+
+
+def _prune_empty_dirs(start_dir: pathlib.Path, stop_root: pathlib.Path) -> None:
+    """Removes empty directories upward from start_dir while staying strictly below stop_root."""
+    cur = start_dir
+    stop = stop_root.resolve()
+    while cur.exists() and cur.is_dir() and cur.resolve() != stop and cur.resolve().is_relative_to(stop):
+        try:
+            cur.rmdir()
+        except OSError:
+            break
+        cur = cur.parent
+
+
+def _rollback_fs(originals: dict[pathlib.Path, tuple[bytes, int] | None], repo_root: pathlib.Path) -> None:
+    """Restores overwritten or deleted files with original modes and removes newly created files plus empty dirs (PR2-05)."""
+    vendor_base = repo_root / "vendor"
+    for path, orig_entry in originals.items():
+        if orig_entry is not None:
+            orig_bytes, orig_mode = orig_entry
+            atomic_write_bytes(path, orig_bytes, mode=orig_mode)
+        elif path.exists():
+            path.unlink()
+            if vendor_base.is_dir():
+                _prune_empty_dirs(path.parent, vendor_base)
 
 
 def apply_upstream_bump(
@@ -678,35 +1013,68 @@ def apply_upstream_bump(
     today_brt: str | None = None,
     fetch_errors: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    """Stages all pin updates in memory, commits atomically, and rolls back if validation fails."""
+    """Stages all pin and full-subtree updates in memory, commits atomically, and rolls back if validation fails."""
     plan = plan_upstream_drift(repo_root, snapshot, fetch_errors=fetch_errors)
     if not plan["has_drift"]:
-        return {**plan, "applied": False, "updated_files": [], "validation_errors": []}
+        return {**plan, "applied": False, "updated_files": [], "deleted_files": [], "validation_errors": []}
 
     changed = set(plan["changed_components"])
     date_str = today_brt or dt.datetime.now(BRT_TZ).strftime("%Y-%m-%d")
-    writes = _stage_writes(repo_root, snapshot, changed, date_str)
-    originals = {path: (path.read_bytes() if path.exists() else None) for path, _, _ in writes}
+    writes, deletes = _stage_writes(repo_root, snapshot, changed, date_str)
+    effective_writes: list[tuple[pathlib.Path, bytes, str, int]] = []
+    originals: dict[pathlib.Path, tuple[bytes, int] | None] = {}
+    for path, payload, rel in writes:
+        if path.is_file():
+            cur_bytes = path.read_bytes()
+            cur_mode = path.stat().st_mode & 0o777
+            # Skip no-op writes so unchanged vendored files keep exact mtime/mode and are not misreported (PR2-05).
+            if cur_bytes == payload:
+                continue
+            originals.setdefault(path, (cur_bytes, cur_mode))
+            effective_writes.append((path, payload, rel, cur_mode))
+        else:
+            originals.setdefault(path, None)
+            effective_writes.append((path, payload, rel, 0o644))
+    for path, _ in deletes:
+        if path.is_file():
+            originals.setdefault(path, (path.read_bytes(), path.stat().st_mode & 0o777))
+        else:
+            originals.setdefault(path, None)
 
+    vendor_base = repo_root / "vendor"
     try:
-        for path, payload, _ in writes:
-            atomic_write_bytes(path, payload)
+        for path, payload, _, mode in effective_writes:
+            atomic_write_bytes(path, payload, mode=mode)
+        for path, _ in deletes:
+            if path.exists():
+                path.unlink()
+                if vendor_base.is_dir():
+                    _prune_empty_dirs(path.parent, vendor_base)
         val_errors = (
-            verify_skills_lock(repo_root / "skills.lock", repo_root / "compat.yaml")
+            verify_skills_lock(
+                repo_root / "skills.lock",
+                repo_root / "compat.yaml",
+                repo_root=repo_root,
+                verify_content=True,
+            )
             + check_cross_pack_compat_parity(repo_root)
             + check_upstream_pin_consistency(repo_root)
         )
     except Exception:
-        for path, orig_bytes in originals.items():
-            atomic_write_bytes(path, orig_bytes) if orig_bytes is not None else (path.unlink() if path.exists() else None)
+        _rollback_fs(originals, repo_root)
         raise
 
     if val_errors:
-        for path, orig_bytes in originals.items():
-            atomic_write_bytes(path, orig_bytes) if orig_bytes is not None else (path.unlink() if path.exists() else None)
-        return {**plan, "applied": False, "updated_files": [], "validation_errors": val_errors}
+        _rollback_fs(originals, repo_root)
+        return {**plan, "applied": False, "updated_files": [], "deleted_files": [], "validation_errors": val_errors}
 
-    return {**plan, "applied": True, "updated_files": sorted({rel for _, _, rel in writes}), "validation_errors": []}
+    return {
+        **plan,
+        "applied": True,
+        "updated_files": sorted({rel for _, _, rel, _ in effective_writes}),
+        "deleted_files": sorted({rel for _, rel in deletes}),
+        "validation_errors": [],
+    }
 
 
 def render_drift_issue_markdown(report: dict[str, Any]) -> str:
@@ -816,11 +1184,15 @@ def cli_main(argv: list[str] | None = None, *, default_repo_root: pathlib.Path |
             print(f"  [{marker}] {item['component']:15s} {item['current']} -> {item['latest']}")
         if report.get("updated_files"):
             print(f"Updated files ({len(report['updated_files'])}): {', '.join(report['updated_files'])}")
+        if report.get("deleted_files"):
+            print(f"Deleted stale files ({len(report['deleted_files'])}): {', '.join(report['deleted_files'])}")
         for err in report.get("validation_errors") or []:
             print(f"  [FAIL] {err}")
 
     if report.get("validation_errors"):
         return 1
+    if report.get("fetch_errors"):
+        return 4
     if args.check and args.fail_on_drift and report.get("has_drift"):
         return 3
     return 0
