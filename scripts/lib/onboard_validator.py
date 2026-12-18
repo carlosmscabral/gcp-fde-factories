@@ -27,11 +27,13 @@ from scripts.lib.onboard_roles import (
 )
 from scripts.lib.onboard_tier_a import scan_tier_a_signals
 from scripts.lib.schema_validator import validate_against_schema
+from scripts.lib.sdd_preset import validate_sdd_preset
 
 AGENTS_MD_MAX_BYTES = 6144
 FACTORY_BLOCK_MAX_BYTES = 2048
 ADVISORY_OVERLAY_SKILL_LINES = 500
 _FRONTMATTER_RE = re.compile(r"^---\s*\n(.*?)\n---\s*(?:\n|$)", re.DOTALL)
+_LEADING_KNOWLEDGE_ID_RE = re.compile(r"^(?:##\s+|-\s+\*\*)((?:ADR|REQ)-\d{3,})\b")
 FORBIDDEN_PROVENANCE_TOKENS = frozenset({
     "llm",
     "ai",
@@ -202,6 +204,7 @@ def check_v2_readiness(profile: dict[str, Any], schema_path: pathlib.Path) -> di
     issues.extend(validate_confirmed_by(profile))
     issues.extend(validate_ci_gate_and_commands(profile))
     issues.extend(validate_github_preset(profile))
+    issues.extend(validate_sdd_preset(profile))
 
     cmds = profile.get("commands") or {}
     if "configure lint command" in str(cmds.get("lint", "")):
@@ -397,6 +400,46 @@ def _validate_single_config(
 
     # Cross-model premise (ADR-025, INV-24): fail closed when a reviewer shares the author family.
     errors.extend(validate_factory_routing(raw))
+    errors.extend(validate_sdd_preset(raw, repo=repo))
+
+    # Warn (non-blocking) when leading ADR/REQ definitions in .factory/[<prefix>/]knowledge/*.md drift from factory.yaml.
+    knowledge_dir = cfg_path.parent / "knowledge"
+    if knowledge_dir.is_dir() and not knowledge_dir.is_symlink():
+        for fname, list_key, id_prefix in (
+            ("requirements.md", "requirements", "REQ-"),
+            ("decisions.md", "decisions", "ADR-"),
+        ):
+            doc_path = knowledge_dir / fname
+            if not doc_path.is_file() or doc_path.is_symlink():
+                continue
+            try:
+                safe_doc = assert_read_path_inside_repo(repo, doc_path)
+                doc_text = safe_doc.read_text(encoding="utf-8", errors="ignore")
+            except (OSError, ValueError):
+                continue
+            doc_ids: set[str] = set()
+            for line in doc_text.splitlines():
+                hit = _LEADING_KNOWLEDGE_ID_RE.match(line)
+                if hit and hit.group(1).startswith(id_prefix):
+                    doc_ids.add(hit.group(1))
+            cfg_ids = {
+                str(item.get("id") or "").strip()
+                for item in (raw.get(list_key) or [])
+                if isinstance(item, dict) and str(item.get("id") or "").strip().startswith(id_prefix)
+            }
+            if doc_ids != cfg_ids:
+                only_doc = sorted(doc_ids - cfg_ids)
+                only_cfg = sorted(cfg_ids - doc_ids)
+                diff_parts: list[str] = []
+                if only_doc:
+                    diff_parts.append(f"only in {fname}: {', '.join(only_doc)}")
+                if only_cfg:
+                    diff_parts.append(f"only in factory.yaml: {', '.join(only_cfg)}")
+                repo_res = repo.resolve()
+                warnings.append(
+                    f"Knowledge Plane ID drift between {safe_doc.relative_to(repo_res).as_posix()} and "
+                    f"{cfg_path.resolve().relative_to(repo_res).as_posix()} ({', '.join(diff_parts)})."
+                )
 
     for src in raw.get("knowledge_sources") or []:
         try:

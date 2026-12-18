@@ -13,7 +13,7 @@ import unicodedata
 from typing import Any
 
 from scripts.lib.ci_gate import resolve_effective_ci_gate
-from scripts.lib.github_preset import plan_github_preset
+from scripts.lib.github_preset import plan_github_preset, plan_shared_pr_template
 from scripts.lib.io_utils import load_yaml
 from scripts.lib.model_routing import build_default_harnesses_and_routing
 from scripts.lib.onboard_factory_v2 import (
@@ -28,11 +28,12 @@ from scripts.lib.onboard_factory_v2 import (
     resolve_conventions_skill_dir,
     resolve_factory_dir_rel,
 )
-from scripts.lib.onboard_parsers import detect_binaries_and_commands
+from scripts.lib.onboard_parsers import detect_binaries_and_commands, detect_knowledge_sources, detect_sdd_framework
 from scripts.lib.onboard_roles import PACK_PREFIXES, normalize_overlay_role
 from scripts.lib.onboard_tier_a import read_git_origin_url, scan_tier_a_signals
 from scripts.lib.onboard_validator import check_monorepo_sibling_collisions
 from scripts.lib.prereqs_renderer import build_summary_gcp_prerequisites
+from scripts.lib.sdd_preset import plan_sdd_preset, resolve_sdd_mode
 
 _BACKTICK_RUN_RE = re.compile(r"`+")
 
@@ -451,6 +452,7 @@ def build_blueprint_summary(
         planned_outputs.append(".github/CODEOWNERS")
     existing_listed_wfs: set[str] = set()
     existing_github_preset = ""
+    existing_sdd_mode = ""
     cfg_rel = f"{factory_dir_rel}/factory.yaml"
     if repo_dir is not None and repo_dir.is_dir():
         ex_cfg_path = repo_dir / cfg_rel
@@ -464,35 +466,76 @@ def build_blueprint_summary(
                     str(w).strip() for w in (ex_loaded["git_flow"].get("workflows") or []) if str(w).strip()
                 )
                 existing_github_preset = str(ex_loaded["git_flow"].get("github_preset") or "").strip().lower()
+            existing_sdd_mode = resolve_sdd_mode(ex_loaded)
+    resolved_repo_dir = repo_dir.resolve() if (repo_dir and repo_dir.is_dir()) else None
     ci_gate_plan = resolve_effective_ci_gate(
-        repo_dir.resolve() if (repo_dir and repo_dir.is_dir()) else None,
+        resolved_repo_dir,
         effective,
         known_listed_workflows=existing_listed_wfs,
     )
     if ci_gate_plan["emit_workflow"] and ci_gate_plan["target_workflow"]:
         planned_outputs.append(str(ci_gate_plan["target_workflow"]))
     gp_plan = plan_github_preset(
-        repo_dir.resolve() if (repo_dir and repo_dir.is_dir()) else None,
+        resolved_repo_dir,
         effective,
         existing_github_preset=existing_github_preset,
         current_config_rel=cfg_rel,
+        manage_pr_template=False,
     )
     for _, _, rel in gp_plan["emit_files"]:
         planned_outputs.append(rel)
     if gp_plan["emit_workflow"] is not None:
         planned_outputs.append(str(gp_plan["emit_workflow"][2]))
-    if gp_plan["superseded_managed_workflows"]:
+    mono_sub_eff = str(mono.get("subdir") or "") if mono_enabled else ""
+    det_sdd_specs = detect_knowledge_sources(resolved_repo_dir, subdir=mono_sub_eff) if (resolved_repo_dir and resolve_sdd_mode(effective) != "none") else []
+    det_sdd_fw = detect_sdd_framework(resolved_repo_dir, subdir=mono_sub_eff) if resolved_repo_dir else None
+    sdd_plan = plan_sdd_preset(
+        resolved_repo_dir,
+        effective,
+        existing_sdd_mode=existing_sdd_mode,
+        current_config_rel=cfg_rel,
+        detected_specs=det_sdd_specs,
+        detected_sdd_framework=det_sdd_fw,
+    )
+    pr_tpl_plan = plan_shared_pr_template(
+        resolved_repo_dir,
+        effective,
+        current_config_rel=cfg_rel,
+        existing_github_preset=existing_github_preset,
+        existing_sdd_mode=existing_sdd_mode,
+    )
+    if pr_tpl_plan["emit_file"] is not None:
+        planned_outputs.append(str(pr_tpl_plan["emit_file"][2]))
+    if sdd_plan["emit_workflow"] is not None:
+        planned_outputs.append(str(sdd_plan["emit_workflow"][2]))
+    if gp_plan["superseded_managed_workflows"] or sdd_plan["superseded_managed_workflows"]:
         ci_gate_plan = {
             **ci_gate_plan,
             "superseded_managed_workflows": [
                 *(ci_gate_plan.get("superseded_managed_workflows") or []),
                 *gp_plan["superseded_managed_workflows"],
+                *sdd_plan["superseded_managed_workflows"],
             ],
         }
-    if gp_plan["active"] and (gp_plan["preserved_files"] or gp_plan["preserved_workflows"]):
+    gp_preserved_all = [*gp_plan["preserved_files"], *pr_tpl_plan["preserved_files"], *gp_plan["preserved_workflows"]]
+    if gp_plan["active"] and gp_preserved_all:
         validation_warnings.append(
             "git_flow.github_preset='issue-driven' preserved existing brownfield repository files/workflows untouched: "
-            + ", ".join([*gp_plan["preserved_files"], *gp_plan["preserved_workflows"]])
+            + ", ".join(gp_preserved_all)
+        )
+    sdd_preserved_all = [*sdd_plan["preserved_workflows"], *(pr_tpl_plan["preserved_files"] if not gp_plan["active"] else [])]
+    if sdd_plan["active"] and sdd_preserved_all:
+        validation_warnings.append(
+            "sdd.mode='lite' preserved existing brownfield repository files/workflows untouched: "
+            + ", ".join(sdd_preserved_all)
+        )
+    if pr_tpl_plan["action"] == "updated":
+        validation_warnings.append(
+            "Existing unchanged starter .github/PULL_REQUEST_TEMPLATE.md will be updated in place to match the repository-wide preset union."
+        )
+    if sdd_plan["active"] and sdd_plan["check_name"]:
+        validation_warnings.append(
+            f"SDD check '{sdd_plan['check_name']}' is advisory until added to a GitHub Ruleset (paired with CODEOWNERS or verdict-gate) and does not trigger on merge_group merge queues."
         )
     will_emit_verdict_wf = bool(
         ci_gate_plan["emit_workflow"] and ci_gate_plan.get("resolved_gate") == "verdict-gate"
@@ -652,10 +695,23 @@ def build_blueprint_summary(
                 "recommended_preset": gp_plan["recommended_preset"],
                 "emit_files": [rel for _, _, rel in gp_plan["emit_files"]],
                 "emit_workflow": gp_plan["emit_workflow"][2] if gp_plan["emit_workflow"] is not None else "",
-                "preserved_files": gp_plan["preserved_files"],
+                "preserved_files": [*gp_plan["preserved_files"], *pr_tpl_plan["preserved_files"]],
                 "preserved_workflows": gp_plan["preserved_workflows"],
                 "superseded_managed_workflows": gp_plan["superseded_managed_workflows"],
                 "check_name": gp_plan["check_name"],
+            },
+            "sdd": {
+                "requested": sdd_plan["requested"],
+                "active": sdd_plan["active"],
+                "specs_root": sdd_plan["specs_root"],
+                "emit_workflow": sdd_plan["emit_workflow"][2] if sdd_plan["emit_workflow"] is not None else "",
+                "preserved_workflows": sdd_plan["preserved_workflows"],
+                "preserved_files": pr_tpl_plan["preserved_files"],
+                "pr_template_action": pr_tpl_plan["action"],
+                "superseded_managed_workflows": sdd_plan["superseded_managed_workflows"],
+                "check_name": sdd_plan["check_name"],
+                "detected_specs": sdd_plan["detected_specs"],
+                "detected_sdd_framework": sdd_plan["detected_sdd_framework"],
             },
             "l1_toolchain_caveat": l1_toolchain_caveat,
             "evaluation_pyramid": effective.get("evaluation_pyramid") or {},
@@ -957,6 +1013,26 @@ def render_blueprint_markdown(summary: dict[str, Any]) -> str:
             if gp_info.get("check_name"):
                 gp_parts.append(f"link `Closes #N` in onboarding PR for `{gp_info['check_name']}`")
         ci_gate_lines.append(f"- **GitHub Preset (`git_flow.github_preset`):** {' · '.join(gp_parts)}")
+    sdd_info = vt.get("sdd") if isinstance(vt.get("sdd"), dict) else {}
+    if sdd_info and (sdd_info.get("active") or sdd_info.get("requested") not in ("", "none") or sdd_info.get("superseded_managed_workflows") or sdd_info.get("preserved_workflows") or sdd_info.get("detected_sdd_framework")):
+        sdd_parts = [f"mode {_md_code(sdd_info.get('requested') or 'none')}"]
+        if sdd_info.get("specs_root"):
+            sdd_parts.append(f"specs_root {_md_code(sdd_info['specs_root'])}")
+        if sdd_info.get("detected_sdd_framework"):
+            sdd_parts.append(f"detected {_md_code(sdd_info['detected_sdd_framework'])} (preserved untouched)")
+        if sdd_info.get("pr_template_action") == "updated":
+            sdd_parts.append("starter PR template updated in place")
+        elif sdd_info.get("preserved_files") or sdd_info.get("preserved_workflows"):
+            sdd_parts.append("existing brownfield SDD files/workflows preserved")
+        if sdd_info.get("active"):
+            if sdd_info.get("check_name"):
+                sdd_parts.append(f"check `{sdd_info['check_name']}` (no `merge_group` trigger)")
+            elif sdd_info.get("preserved_workflows"):
+                sdd_parts.append("enforced by preserved existing workflow (no managed workflow emitted)")
+            else:
+                sdd_parts.append("verified by `code-reviewer` Stage 1 only (no CI workflow emitted)")
+            sdd_parts.append("restage updated Release Kit before `bootstrap-hub-project.sh overlay-sync`")
+        ci_gate_lines.append(f"- **SDD (`sdd.mode`):** {' · '.join(sdd_parts)}")
     lines.extend([
         "",
         "## 6. Commands, Toolchain, Backlog, and Planned Outputs",

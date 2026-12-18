@@ -17,6 +17,7 @@ import stat
 import subprocess
 from typing import Any
 
+from scripts.lib.ci_gate import HYGIENE_CHECK_NAMES
 from scripts.lib.io_utils import safe_write_text_no_symlink
 from scripts.lib.schema_validator import validate_against_schema
 
@@ -160,6 +161,9 @@ def _pr_ci_checks_passed(pr: dict[str, Any]) -> bool | None:
     seen_any = 0
     for item in rollup:
         if not isinstance(item, dict):
+            continue
+        check_name = str(item.get("name") or item.get("context") or "").strip().lower()
+        if check_name in HYGIENE_CHECK_NAMES:
             continue
         concl = str(item.get("conclusion") or "").strip().upper()
         state = str(item.get("state") or item.get("status") or "").strip().upper()

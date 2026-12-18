@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 
 import yaml
 
+from scripts.lib.ci_gate import HYGIENE_CHECK_NAMES
 from scripts.lib.io_utils import parse_iso_utc
 
 RunCmdFn = Callable[[list[str], pathlib.Path | None], tuple[int, str, str]]
@@ -67,6 +68,9 @@ def _pr_status_rollup_passed(pr: dict[str, Any]) -> bool | None:
     seen_any = 0
     for item in rollup:
         if not isinstance(item, dict):
+            continue
+        check_name = str(item.get("name") or item.get("context") or "").strip().lower()
+        if check_name in HYGIENE_CHECK_NAMES:
             continue
         concl = str(item.get("conclusion") or "").strip().upper()
         state = str(item.get("state") or item.get("status") or "").strip().upper()

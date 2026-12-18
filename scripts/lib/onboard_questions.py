@@ -110,6 +110,8 @@ def _prefill_for_field(field_path: str, scan_facts: dict[str, Any], pack: str, r
             "ai_files_detected": scan_facts.get("ai_files_detected", []),
             "skill_collisions": scan_facts.get("skill_collisions", []),
             "advisory_findings": scan_facts.get("advisory_findings", []),
+            "detected_sdd_framework": scan_facts.get("detected_sdd_framework"),
+            "recommended_sdd_mode": "lite" if scan_facts.get("is_greenfield") else "none",
         },
         "mode": {
             "mode": "sandbox-direct",

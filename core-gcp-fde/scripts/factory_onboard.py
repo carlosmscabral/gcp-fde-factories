@@ -419,6 +419,7 @@ def main(argv: list[str] | None = None) -> int:
                 base_branch,
                 list(dict.fromkeys([*result["emitted_files"], *extra_stage])),
                 git_support_tier=str(profile.get("git_support_tier") or "native_github"),
+                sdd_mode=str(result.get("sdd_mode") or "none"),
             )
             check_name = str(result.get("github_preset_check_name") or "")
             if check_name and (result["pr_landing"] or {}).get("status") == "pr_opened":

@@ -25,8 +25,18 @@ VALID_CI_GATES: tuple[str, ...] = ("auto", "l1-only", "verdict-gate", "none")
 STRICT_VERDICT_PACKS: frozenset[str] = frozenset()
 MANAGED_WORKFLOW_PREFIX = "# gcp-fde-managed-workflow:"
 MANAGED_HEADER_RE = re.compile(
-    r"^# gcp-fde-managed-workflow:\s*(?P<pack>[a-z0-9-]+)/(?P<gate>l1-only|verdict-gate|pr-hygiene)\s+sha256:(?P<sha>[0-9a-f]{64})\s*$"
+    r"^# gcp-fde-managed-workflow:\s*(?P<pack>[a-z0-9-]+)/(?P<gate>l1-only|verdict-gate|pr-hygiene|sdd-gate)\s+sha256:(?P<sha>[0-9a-f]{64})\s*$"
 )
+PR_HYGIENE_CHECK_NAME = "require-linked-issue"
+SDD_GATE_CHECK_NAME = "require-mini-spec"
+# Body-text PR hygiene checks are excluded from Kaizen CI pass-rate rollups so a passing body check never masks missing build CI.
+HYGIENE_CHECK_NAMES: frozenset[str] = frozenset({PR_HYGIENE_CHECK_NAME, SDD_GATE_CHECK_NAME})
+# Non-CI-gate managed workflows never count as unmanaged build CI when resolving git_flow.ci_gate=auto.
+NON_CI_GATE_KINDS: frozenset[str] = frozenset({"pr-hygiene", "sdd-gate"})
+NON_CI_GATE_PATHS: frozenset[str] = frozenset({
+    ".github/workflows/factory-pr-hygiene.yml",
+    ".github/workflows/factory-sdd-gate.yml",
+})
 ACTIONS_CHECKOUT_REF = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
 ACTIONS_SETUP_NODE_REF = "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1"
 ACTIONS_SETUP_PYTHON_REF = "actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0"
@@ -99,7 +109,7 @@ def wrap_managed_workflow(pack: str, gate_kind: str, body: bytes | str) -> bytes
     The emitter uses this marker on Day-2 re-runs to distinguish unmodified factory workflows
     from human-authored or human-edited CI files (INV-12).
     """
-    if gate_kind not in ("l1-only", "verdict-gate", "pr-hygiene"):
+    if gate_kind not in ("l1-only", "verdict-gate", "pr-hygiene", "sdd-gate"):
         raise ValueError(f"Unsupported managed workflow gate_kind '{gate_kind}'.")
     raw_text = body.decode("utf-8") if isinstance(body, bytes) else str(body)
     lines = raw_text.splitlines(keepends=True)
@@ -238,10 +248,10 @@ def _scan_existing_workflows(
         if info["is_managed"]:
             managed.append({**info, "rel_path": rel})
         elif (
-            (info.get("has_marker") and info.get("gate_kind") == "pr-hygiene")
-            or rel == ".github/workflows/factory-pr-hygiene.yml"
+            (info.get("has_marker") and info.get("gate_kind") in NON_CI_GATE_KINDS)
+            or rel in NON_CI_GATE_PATHS
         ):
-            # Exclude PR-hygiene workflows from unmanaged CI gates so editing one does not flip ci_gate=auto to none.
+            # Exclude PR-hygiene and SDD-gate workflows from unmanaged CI gates so editing one never flips ci_gate=auto to none.
             continue
         else:
             unmanaged.append(rel)
@@ -665,11 +675,16 @@ __all__ = [
     "ACTIONS_SETUP_NODE_REF",
     "ACTIONS_SETUP_PYTHON_REF",
     "GATE_CHECK_NAMES",
+    "HYGIENE_CHECK_NAMES",
     "LEGACY_MANAGED_WORKFLOW_SHA256S",
     "LEGACY_WORKFLOW_PACKS",
     "MANAGED_HEADER_RE",
     "MANAGED_WORKFLOW_PREFIX",
+    "NON_CI_GATE_KINDS",
+    "NON_CI_GATE_PATHS",
     "PACK_PREFIXES",
+    "PR_HYGIENE_CHECK_NAME",
+    "SDD_GATE_CHECK_NAME",
     "STRICT_VERDICT_PACKS",
     "VALID_CI_GATES",
     "inspect_managed_workflow",

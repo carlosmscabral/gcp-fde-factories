@@ -18,8 +18,18 @@ from scripts.lib.ci_gate import (
     wrap_managed_workflow,
 )
 from scripts.lib.dockerfile_linter import render_conditional_dockerfile
-from scripts.lib.github_preset import PR_HYGIENE_WORKFLOW_REL, plan_github_preset, validate_github_preset
-from scripts.lib.io_utils import assert_no_symlink_escape, atomic_write_bytes
+from scripts.lib.github_preset import (
+    PR_HYGIENE_WORKFLOW_REL,
+    plan_github_preset,
+    plan_shared_pr_template,
+    validate_github_preset,
+)
+from scripts.lib.io_utils import (
+    assert_no_symlink_escape,
+    atomic_write_bytes,
+    normalize_relative_subdir,
+    validate_safe_relative_path,
+)
 from scripts.lib.onboard_factory_v2 import (
     GENERATED_DOCKERFILE_HEADER,
     build_unified_factory_yaml,
@@ -31,6 +41,7 @@ from scripts.lib.onboard_factory_v2 import (
     resolve_factory_dir_rel,
 )
 from scripts.lib.onboard_git_ops import compute_unified_diffs
+from scripts.lib.onboard_parsers import detect_knowledge_sources, detect_sdd_framework
 from scripts.lib.onboard_security import compute_hazard_digests, detect_hooks_and_ai_divergence
 from scripts.lib.onboard_summary import build_blueprint_summary
 from scripts.lib.onboard_tier_a import read_git_origin_url
@@ -42,6 +53,13 @@ from scripts.lib.onboard_validator import (
 )
 from scripts.lib.prereqs_tfvars import parse_github_slug
 from scripts.lib.schema_validator import validate_against_schema
+from scripts.lib.sdd_preset import (
+    SDD_GATE_WORKFLOW_REL,
+    plan_sdd_preset,
+    render_sdd_conventions_section,
+    resolve_sdd_mode,
+    validate_sdd_preset,
+)
 
 START_MARKER = "<!-- gcp-fde-factory:start -->"
 END_MARKER = "<!-- gcp-fde-factory:end -->"
@@ -111,7 +129,8 @@ def _render_conventions_skill(profile: dict[str, Any], *, skill_name: str = "") 
     )
     issue_driven_section = ""
     git_tier = str(profile.get("git_support_tier") or "native_github").strip().lower()
-    if str(gf.get("github_preset") or "none").strip().lower() == "issue-driven" and git_tier == "native_github":
+    issue_driven_active = str(gf.get("github_preset") or "none").strip().lower() == "issue-driven" and git_tier == "native_github"
+    if issue_driven_active:
         intake = profile.get("intake") if isinstance(profile.get("intake"), dict) else {}
         intake_enabled = bool(intake.get("enabled"))
         rel_lbl = str(intake.get("release_label") or "factory:ready").strip()
@@ -139,6 +158,7 @@ def _render_conventions_skill(profile: dict[str, Any], *, skill_name: str = "") 
             f"{boundary_rule}"
             "- source: https://github.com/GoogleCloudPlatform/scion\n"
         )
+    sdd_section = render_sdd_conventions_section(profile, section_number=4 if issue_driven_active else 3)
     return (
         f"---\nname: {resolved_name}\n"
         f"description: Repository commands, Git Flow rules, and absorbed conventions for {slug}.\n---\n\n"
@@ -158,6 +178,7 @@ def _render_conventions_skill(profile: dict[str, Any], *, skill_name: str = "") 
         f"{absorbed_lines}"
         f"- source: https://github.com/scion-frontiers/agent-team\n"
         f"{issue_driven_section}"
+        f"{sdd_section}"
     )
 
 
@@ -324,6 +345,7 @@ def emit_layer3_overlay(
     # Resolve before planning the Coordinator brief so GAP-VERDICT-CI status stays in sync.
     existing_listed_wfs: set[str] = set()
     existing_github_preset = ""
+    existing_sdd_mode = ""
     cfg_rel = f"{factory_dir_rel}/factory.yaml"
     existing_cfg_file = assert_no_symlink_escape(repo, repo / cfg_rel)
     if existing_cfg_file.is_file():
@@ -331,11 +353,14 @@ def emit_layer3_overlay(
             loaded_ex = yaml.safe_load(existing_cfg_file.read_text(encoding="utf-8"))
         except (OSError, yaml.YAMLError):
             loaded_ex = None
-        if isinstance(loaded_ex, dict) and isinstance(loaded_ex.get("git_flow"), dict):
-            existing_listed_wfs.update(
-                str(w).strip() for w in (loaded_ex["git_flow"].get("workflows") or []) if str(w).strip()
-            )
-            existing_github_preset = str(loaded_ex["git_flow"].get("github_preset") or "").strip().lower()
+        if isinstance(loaded_ex, dict):
+            if isinstance(loaded_ex.get("git_flow"), dict):
+                existing_listed_wfs.update(
+                    str(w).strip() for w in (loaded_ex["git_flow"].get("workflows") or []) if str(w).strip()
+                )
+                existing_github_preset = str(loaded_ex["git_flow"].get("github_preset") or "").strip().lower()
+            # Capture on-disk sdd.mode before replacement so --replace-existing still emits git rm hints.
+            existing_sdd_mode = resolve_sdd_mode(loaded_ex)
 
     ci_gate_plan = resolve_effective_ci_gate(repo, unified_cfg, known_listed_workflows=existing_listed_wfs)
     ci_wf_write: tuple[pathlib.Path, bytes, str] | None = None
@@ -383,21 +408,19 @@ def emit_layer3_overlay(
         unified_cfg,
         existing_github_preset=existing_github_preset,
         current_config_rel=cfg_rel,
+        manage_pr_template=False,
     )
     preserved_github_files: list[str] = list(gp_plan["preserved_files"])
     preserved_workflows.extend(w for w in gp_plan["preserved_workflows"] if w not in preserved_workflows)
     superseded_managed_workflows.extend(gp_plan["superseded_managed_workflows"])
-    if gp_plan["effective_pr_template"] or gp_plan["emit_workflow"] is not None:
+    if gp_plan["emit_workflow"] is not None:
         gf_gp = dict(unified_cfg.get("git_flow") or {}) if isinstance(unified_cfg.get("git_flow"), dict) else {}
-        if gp_plan["effective_pr_template"] and not gf_gp.get("pr_template"):
-            gf_gp["pr_template"] = gp_plan["effective_pr_template"]
-        if gp_plan["emit_workflow"] is not None:
-            gp_wfs = list(gf_gp.get("workflows") or [])
-            if PR_HYGIENE_WORKFLOW_REL not in gp_wfs:
-                gp_wfs.append(PR_HYGIENE_WORKFLOW_REL)
-            gf_gp["workflows"] = sorted(set(gp_wfs))
-            if str(gf_gp.get("ci_platform") or "none") in ("", "none"):
-                gf_gp["ci_platform"] = "github-actions"
+        gp_wfs = list(gf_gp.get("workflows") or [])
+        if PR_HYGIENE_WORKFLOW_REL not in gp_wfs:
+            gp_wfs.append(PR_HYGIENE_WORKFLOW_REL)
+        gf_gp["workflows"] = sorted(set(gp_wfs))
+        if str(gf_gp.get("ci_platform") or "none") in ("", "none"):
+            gf_gp["ci_platform"] = "github-actions"
         unified_cfg["git_flow"] = gf_gp
 
     # Emit starter .github/CODEOWNERS on native GitHub repos when no CODEOWNERS exists yet (C2, INV-12).
@@ -423,17 +446,72 @@ def emit_layer3_overlay(
         force_knowledge=force_knowledge,
     )
 
-    # Re-render the conventions skill after ci_gate, github_preset, and CODEOWNERS finalize git_flow fields.
+    mono_eff = unified_cfg.get("monorepo") if isinstance(unified_cfg.get("monorepo"), dict) else {}
+    raw_mono_sub = str(mono_eff.get("subdir") or "") if mono_eff.get("enabled") else ""
+    eff_subdir = (
+        normalize_relative_subdir(raw_mono_sub)
+        if raw_mono_sub and not validate_safe_relative_path(raw_mono_sub, "monorepo.subdir")
+        else ""
+    )
+    detected_ks = detect_knowledge_sources(repo, subdir=eff_subdir) if resolve_sdd_mode(unified_cfg) != "none" else []
+    detected_sdd_fw = detect_sdd_framework(repo, subdir=eff_subdir) if resolve_sdd_mode(unified_cfg) != "none" else None
+    sdd_plan = plan_sdd_preset(
+        repo,
+        unified_cfg,
+        existing_sdd_mode=existing_sdd_mode,
+        current_config_rel=cfg_rel,
+        detected_specs=detected_ks,
+        detected_sdd_framework=detected_sdd_fw,
+    )
+    preserved_workflows.extend(w for w in sdd_plan["preserved_workflows"] if w not in preserved_workflows)
+    superseded_managed_workflows.extend(sdd_plan["superseded_managed_workflows"])
+    if sdd_plan["emit_workflow"] is not None:
+        gf_sdd = dict(unified_cfg.get("git_flow") or {}) if isinstance(unified_cfg.get("git_flow"), dict) else {}
+        sdd_wfs = list(gf_sdd.get("workflows") or [])
+        if SDD_GATE_WORKFLOW_REL not in sdd_wfs:
+            sdd_wfs.append(SDD_GATE_WORKFLOW_REL)
+        gf_sdd["workflows"] = sorted(set(sdd_wfs))
+        if str(gf_sdd.get("ci_platform") or "none") in ("", "none"):
+            gf_sdd["ci_platform"] = "github-actions"
+        unified_cfg["git_flow"] = gf_sdd
+    if sdd_plan["active"] and detected_ks:
+        cur_ks = [str(x) for x in (unified_cfg.get("knowledge_sources") or []) if str(x).strip()]
+        for src in detected_ks:
+            if src not in cur_ks and len(src) <= 160 and not any(ch in src for ch in ("\r", "\n", "`")):
+                cur_ks.append(src)
+        unified_cfg["knowledge_sources"] = cur_ks
+
+    pr_tpl_plan = plan_shared_pr_template(
+        repo,
+        unified_cfg,
+        current_config_rel=cfg_rel,
+        existing_github_preset=existing_github_preset,
+        existing_sdd_mode=existing_sdd_mode,
+    )
+    for note in pr_tpl_plan["preserved_files"]:
+        if note not in preserved_github_files:
+            preserved_github_files.append(note)
+    if pr_tpl_plan["effective_pr_template"]:
+        gf_tpl = dict(unified_cfg.get("git_flow") or {}) if isinstance(unified_cfg.get("git_flow"), dict) else {}
+        if not gf_tpl.get("pr_template"):
+            gf_tpl["pr_template"] = pr_tpl_plan["effective_pr_template"]
+            unified_cfg["git_flow"] = gf_tpl
+
+    if resolve_sdd_mode(unified_cfg) == "none":
+        unified_cfg.pop("sdd", None)
+
+    # Re-render the conventions skill after ci_gate, github_preset, sdd_preset, and CODEOWNERS finalize git_flow fields.
     skill_text = _render_conventions_skill(unified_cfg, skill_name=pathlib.PurePosixPath(conv_dir_rel).name)
     skill_ver = _content_semver(skill_text)
     for ov in unified_cfg.get("overlay_skills") or []:
         if isinstance(ov, dict) and ov.get("dir") == conv_dir_rel:
             ov["version"] = skill_ver
 
-    # Re-validate unified_cfg after ci_gate, github_preset, CODEOWNERS, and skill_ver mutations before committing Phase 2.
+    # Re-validate unified_cfg after ci_gate, github_preset, sdd_preset, CODEOWNERS, and skill_ver mutations before Phase 2.
     if effective_schema.is_file():
         post_errs = validate_against_schema(unified_cfg, effective_schema)
         post_errs.extend(validate_github_preset(unified_cfg))
+        post_errs.extend(validate_sdd_preset(unified_cfg, repo=repo))
         if post_errs:
             raise ValueError("Generated factory.yaml failed post-mutation validation: " + " | ".join(post_errs))
 
@@ -530,6 +608,10 @@ def emit_layer3_overlay(
             writes.append((gp_path, gp_bytes, gp_rel))
     if gp_plan["emit_workflow"] is not None and gp_plan["emit_workflow"][0] is not None:
         writes.append((gp_plan["emit_workflow"][0], gp_plan["emit_workflow"][1], gp_plan["emit_workflow"][2]))
+    if pr_tpl_plan["emit_file"] is not None and pr_tpl_plan["emit_file"][0] is not None:
+        writes.append((pr_tpl_plan["emit_file"][0], pr_tpl_plan["emit_file"][1], pr_tpl_plan["emit_file"][2]))
+    if sdd_plan["emit_workflow"] is not None and sdd_plan["emit_workflow"][0] is not None:
+        writes.append((sdd_plan["emit_workflow"][0], sdd_plan["emit_workflow"][1], sdd_plan["emit_workflow"][2]))
 
     writes.append((agents_path, merged_agents_bytes, "AGENTS.md"))
     if updated_gi_bytes is not None:
@@ -575,6 +657,10 @@ def emit_layer3_overlay(
             "resolved_ci_gate": ci_gate_plan["resolved_gate"],
             "github_preset": gp_plan["requested"] if gp_plan["active"] else "none",
             "github_preset_check_name": gp_plan["check_name"],
+            "sdd_mode": sdd_plan["requested"] if sdd_plan["active"] else "none",
+            "sdd_check_name": sdd_plan["check_name"],
+            "preserved_sdd_workflows": list(sdd_plan["preserved_workflows"]),
+            "pr_template_action": pr_tpl_plan["action"],
             "superseded_managed_workflows": superseded_managed_workflows,
             "coordinator_agent": coordinator_name,
             "agents_md_compacted": used_compact,
@@ -600,6 +686,10 @@ def emit_layer3_overlay(
         "resolved_ci_gate": ci_gate_plan["resolved_gate"],
         "github_preset": gp_plan["requested"] if gp_plan["active"] else "none",
         "github_preset_check_name": gp_plan["check_name"],
+        "sdd_mode": sdd_plan["requested"] if sdd_plan["active"] else "none",
+        "sdd_check_name": sdd_plan["check_name"],
+        "preserved_sdd_workflows": list(sdd_plan["preserved_workflows"]),
+        "pr_template_action": pr_tpl_plan["action"],
         "superseded_managed_workflows": superseded_managed_workflows,
         "acknowledged_hazards": detected_hazards,
         "hazard_digests": hazard_digests,
