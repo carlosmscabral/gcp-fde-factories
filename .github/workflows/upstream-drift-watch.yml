@@ -70,7 +70,13 @@ jobs:
             exit 0
           fi
           title="[Upstream Drift] Pinned upstream updates available"
-          if [[ "$rc" -ne 3 ]]; then
+          if [[ "$rc" -eq 4 ]]; then
+            title="[Upstream Drift] Partial fetch failure"
+            if [[ ! -s /tmp/upstream-drift.md ]]; then
+              printf 'Weekly upstream drift check exited with code %s (partial fetch failure).\n\n- Run: %s/%s/actions/runs/%s\n' \
+                "$rc" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" > /tmp/upstream-drift.md
+            fi
+          elif [[ "$rc" -ne 3 ]]; then
             title="[Upstream Drift] Weekly check failed"
             printf 'Weekly upstream drift check exited with code %s.\n\n- Run: %s/%s/actions/runs/%s\n' \
               "$rc" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" > /tmp/upstream-drift.md

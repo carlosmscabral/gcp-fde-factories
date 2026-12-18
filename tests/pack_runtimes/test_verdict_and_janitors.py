@@ -6,6 +6,7 @@ import importlib.util
 import json
 import pathlib
 import re
+import subprocess
 import sys
 from typing import Any
 
@@ -331,20 +332,127 @@ def test_hc10_f8_verdict_checker_supports_numeric_project_number_and_workflow_wi
     assert "SANDBOX_PROJECT_NUMBER" in wf and "--sandbox-project-number" in wf
 
 
-def test_adk_verdict_gate_matches_both_root_and_monorepo_subagent_paths() -> None:
-    """Confirms adk-verdict-gate.yml protects evals/ and uses BASE_SHA:.gcloudignore-gated NON_RUNTIME diff."""
-    wf = (REPO_ROOT / "packs/adk/repo-scaffold/.github/workflows/adk-verdict-gate.yml").read_text(encoding="utf-8")
+def test_adk_verdict_gate_matches_both_root_and_monorepo_subagent_paths(tmp_path: pathlib.Path) -> None:
+    """Confirms adk-verdict-gate.yml protects evals/ + tests/eval/ + extensions (PR3-01), parses bash cleanly, extracts non-ASCII rubrics (PR3-07), and matches EVALS_DIR (PR3-11)."""
+    import yaml
+    from packs.adk.scripts.adk_sandbox_gate import _resolve_eval_layouts
+
+    wf_path = REPO_ROOT / "packs/adk/repo-scaffold/.github/workflows/adk-verdict-gate.yml"
+    wf = wf_path.read_text(encoding="utf-8")
     assert "(^|.*/)evals/" in wf
+    assert "(^|.*/)tests/eval/" in wf
+    assert r"(^|.*/)tests/eval/(.*/)?([^/]*config[^/]*\.(ya?ml|json)|[^/]+\.py)$" in wf
+    assert r"(^|.*/)(\.?agents-cli-extensions?\.ya?ml$|\.agents-cli/extensions/)" in wf
+    assert "-e AGENTS_CLI_DISABLE_OVERRIDES=1" in wf
+    assert "default_eval_config.yaml" in wf
+    assert "--legacy-eval-config" in wf
     assert "git diff --no-renames --name-only" in wf
     assert r'grep -Ev "^(README\.md|CHANGELOG\.md|LICENSE|NOTICE|knowledge-plane/.*|AGENTS\.md|CLAUDE\.md|GEMINI\.md|\.factory/verdicts/.*${EXTRA_NON_RT})$"' in wf
 
+    # Every run: step in adk-verdict-gate.yml must parse cleanly under bash -n.
+    wf_doc = yaml.safe_load(wf)
+    for job_name, job in wf_doc["jobs"].items():
+        for step in job["steps"]:
+            if "run" in step:
+                chk = subprocess.run(["bash", "-n"], input=step["run"], text=True, capture_output=True, check=False)
+                assert chk.returncode == 0, f"bash -n failed in {job_name}/{step.get('name')}: {chk.stderr}"
+
     eval_pat = re.compile(r"(^|.*/)evals/")
+    native_eval_pat = re.compile(r"(^|.*/)tests/eval/")
+    native_cfg_py_pat = re.compile(r"(^|.*/)tests/eval/(.*/)?([^/]*config[^/]*\.(ya?ml|json)|[^/]+\.py)$")
+    ext_pat = re.compile(r"(^|.*/)(\.?agents-cli-extensions?\.ya?ml$|\.agents-cli/extensions/)")
     live_pat = re.compile(r"(^|.*/)(app/|agent/|Dockerfile$)")
     assert eval_pat.search("evals/synthetic/smoke.evalset.json")
     assert eval_pat.search("agents/ciudadano-documentos/evals/synthetic/smoke.evalset.json")
+    assert native_eval_pat.search("tests/eval/datasets/basic-dataset.json")
+    assert native_cfg_py_pat.search("tests/eval/eval_config.yaml")
+    assert native_cfg_py_pat.search("tests/eval/response_quality.py")
+    assert not native_cfg_py_pat.search("tests/eval/datasets/new-case.json")
+    for ext_candidate in (
+        "agents-cli-extension.yaml",
+        "agents-cli-extensions.yml",
+        ".agents-cli-extension.yaml",
+        "sub/agents-cli-extension.yaml",
+        ".agents-cli/extensions/override.yaml",
+    ):
+        assert ext_pat.search(ext_candidate), f"PR3-01 guard missed {ext_candidate}"
+    assert not ext_pat.search("app/extensions/retry_plugin.py"), "R2-03: ordinary app/extensions/ must not require approval"
     assert live_pat.search("app/agent.py") and live_pat.search("Dockerfile")
     assert live_pat.search("agents/ciudadano-documentos/app/agent.py") and live_pat.search("agents/ciudadano-documentos/Dockerfile")
     assert not live_pat.search("README.md")
+
+    # PR3-07: Execute the real python3 -I blob extractor from adk-verdict-gate.yml on rubrics, spaces, non-ASCII, datasets, and symlinks.
+    repo = tmp_path / "git-eval"
+    (repo / "tests" / "eval" / "metrics" / "prompts").mkdir(parents=True)
+    (repo / "tests" / "eval" / "datasets").mkdir(parents=True)
+    (repo / "tests" / "eval" / "eval_config.yaml").write_text("metrics_to_run: [multi_turn_task_success]\n", encoding="utf-8")
+    (repo / "tests" / "eval" / "metrics" / "judge.py").write_text("def evaluate(i): return {'score': 1.0}\n", encoding="utf-8")
+    (repo / "tests" / "eval" / "metrics" / "rubric.txt").write_text("score strictly\n", encoding="utf-8")
+    (repo / "tests" / "eval" / "metrics" / "my helper.py").write_text("X = 1\n", encoding="utf-8")
+    (repo / "tests" / "eval" / "metrics" / "métrica.py").write_text("Y = 2\n", encoding="utf-8")
+    (repo / "tests" / "eval" / "metrics" / "prompts" / "judge_prompt.md").write_text("# Rubric\n", encoding="utf-8")
+    (repo / "tests" / "eval" / "datasets" / "base.json").write_text('{"eval_cases": []}\n', encoding="utf-8")
+    (repo / "tests" / "eval" / "evil_link.py").symlink_to("/etc/passwd")
+    subprocess.run(["git", "init", "-b", "main"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "base"], cwd=repo, check=True, capture_output=True)
+    base_sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, text=True, check=True, capture_output=True).stdout.strip()
+
+    l2_step = [s["run"] for s in wf_doc["jobs"]["l2-adk-eval"]["steps"] if "Classify runtime changes" in s.get("name", "")][0]
+    m_py = re.search(r"python3 -I -c '\n(.*?)\n' \"\$BASE_SHA\" /tmp/trusted-eval/native", l2_step, re.S)
+    assert m_py is not None, "Could not locate python3 -I blob extractor in adk-verdict-gate.yml"
+    out_dir = tmp_path / "trusted-eval-native"
+    out_dir.mkdir()
+    proc = subprocess.run(
+        [sys.executable, "-I", "-c", m_py.group(1), base_sha, str(out_dir)],
+        cwd=repo, text=True, capture_output=True, check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    for expected_rel in (
+        "eval_config.yaml",
+        "metrics/judge.py",
+        "metrics/rubric.txt",
+        "metrics/my helper.py",
+        "metrics/métrica.py",
+        "metrics/prompts/judge_prompt.md",
+    ):
+        assert (out_dir / expected_rel).is_file(), f"PR3-07 missing extracted file: {expected_rel}"
+    assert not (out_dir / "datasets" / "base.json").exists()
+    assert not (out_dir / "evil_link.py").exists()
+
+    # PR3-11: Verify EVALS_DIR selection in adk-verdict-gate.yml matches adk_sandbox_gate._resolve_eval_layouts across all 6 layouts.
+    evals_dir_step = [s["run"] for s in wf_doc["jobs"]["l2-adk-eval"]["steps"] if "Validate optional PR Verdict" in s.get("name", "")][0]
+    m_dir = re.search(r'(export EVALS_DIR="evals".*?^fi)', evals_dir_step, re.S | re.M)
+    assert m_dir is not None
+    layouts = [
+        ("both", True, True),
+        ("native_only", True, False),
+        ("legacy_only_with_empty_native", False, True),
+        ("both_empty", False, False),
+        ("native_empty_only", False, False),
+        ("neither", False, False),
+    ]
+    for idx, (label, has_nat_ds, has_leg_es) in enumerate(layouts):
+        lay = tmp_path / f"layout-{idx}-{label}"
+        lay.mkdir()
+        if label in ("both", "native_only", "legacy_only_with_empty_native", "both_empty", "native_empty_only"):
+            (lay / "tests" / "eval").mkdir(parents=True)
+        if has_nat_ds:
+            (lay / "tests" / "eval" / "datasets").mkdir(parents=True)
+            (lay / "tests" / "eval" / "datasets" / "a.json").write_text("{}\n", encoding="utf-8")
+        if label in ("both", "legacy_only_with_empty_native", "both_empty"):
+            (lay / "evals").mkdir(parents=True)
+        if has_leg_es:
+            (lay / "evals" / "synthetic").mkdir(parents=True)
+            (lay / "evals" / "synthetic" / "s.evalset.json").write_text("{}\n", encoding="utf-8")
+        wf_dir = subprocess.run(
+            ["bash", "-euo", "pipefail", "-c", f"{m_dir.group(1)}\nprintf '%s' \"$EVALS_DIR\""],
+            cwd=lay, text=True, capture_output=True, check=True,
+        ).stdout.strip()
+        gate_dir, _, _ = _resolve_eval_layouts(lay)
+        assert wf_dir == gate_dir.relative_to(lay).as_posix(), f"Layout {label}: workflow={wf_dir} != gate={gate_dir}"
 
 
 @pytest.mark.regression("ADV-v0.7.0-H2")
@@ -1061,10 +1169,11 @@ def test_adr005_r2_host_python_isolation_wif_triggers_role_name_and_workflow_gua
                 continue
             assert re.search(r"python3\s+-I\b", line), f"Unisolated host python3 without -I at {wf_rel}:{lineno}: {line.strip()}"
 
-    # N5 + N6 + N9: ADK workflow protects added evals/*config*.json, passes --no-repo-eval-config, finds nested tests, gates docs/skills on BASE .gcloudignore.
+    # N5 + N6 + N9 + PR3-05: ADK workflow protects added evals/*config*.json, passes read-only host default_eval_config.yaml + --no-repo-legacy-eval-config, finds nested tests, gates docs/skills on BASE .gcloudignore.
     adk_wf = (REPO_ROOT / "packs/adk/repo-scaffold/.github/workflows/adk-verdict-gate.yml").read_text(encoding="utf-8")
     assert "[^/]*config[^/]*\\.json$" in adk_wf
-    assert "--no-repo-eval-config" in adk_wf
+    assert "--eval-config /trusted-eval/native/default_eval_config.yaml" in adk_wf
+    assert "--no-repo-legacy-eval-config" in adk_wf
     assert "find tests -type f -name 'test_*.py'" in adk_wf
     assert "PR removed all unit tests under tests/" in adk_wf
     assert 'BASE_GI="$(git show "${BASE_SHA}:.gcloudignore"' in adk_wf

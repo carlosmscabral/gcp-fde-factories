@@ -13,7 +13,11 @@ ARG AGENTS_CLI_VERSION=1.18.0
 ARG FASTAPI_VERSION=0.141.0
 ARG PYTEST_VERSION=9.2.0
 
-ENV ADK_FACTORY_DIR=/opt/adk-factory
+# Disable google-agents-cli telemetry, project-root extension command overrides (PR3-01), and background npx skills drift checks (F-07, WK-010).
+ENV ADK_FACTORY_DIR=/opt/adk-factory \
+    AGENTS_CLI_TELEMETRY=0 \
+    AGENTS_CLI_DISABLE_OVERRIDES=1 \
+    BUILD_ID=scion
 
 # Install resolved ADK runtime with [eval,a2a,mcp] extras, google-agents-cli, Agent Platform adapter, Vertex AI SDK, and test tools.
 RUN uv pip install --python "${VIRTUAL_ENV}/bin/python" --no-cache \
@@ -34,6 +38,6 @@ RUN chmod 0555 "${ADK_FACTORY_DIR}/ge_export.py" "${ADK_FACTORY_DIR}/adk_sandbox
     && chmod 0444 "${GCP_FDE_DIR}/adk-toolchain-manifest.json" "${ADK_FACTORY_DIR}/NOTICE" \
     && chown -R root:root "${GCP_FDE_DIR}" "${ADK_FACTORY_DIR}" \
     && chmod -R a+rX,go-w "${GCP_FDE_DIR}" "${ADK_FACTORY_DIR}" \
-    && su -s /bin/sh scion -c 'PATH="/opt/gcp-fde/.venv/bin:$PATH" adk --version >/dev/null && PATH="/opt/gcp-fde/.venv/bin:$PATH" adk eval --help >/dev/null && PATH="/opt/gcp-fde/.venv/bin:$PATH" python3 -c "import mcp; from google.adk.tools.mcp_tool import McpToolset" && PATH="/opt/gcp-fde/.venv/bin:$PATH" agents-cli --version >/dev/null && PATH="/opt/gcp-fde/.venv/bin:$PATH" python3 /opt/adk-factory/ge_export.py --help >/dev/null && PATH="/opt/gcp-fde/.venv/bin:$PATH" python3 /opt/adk-factory/sandbox_janitor.py --help >/dev/null'
+    && su -s /bin/sh scion -c 'PATH="/opt/gcp-fde/.venv/bin:$PATH" adk --version >/dev/null && PATH="/opt/gcp-fde/.venv/bin:$PATH" adk eval --help >/dev/null && PATH="/opt/gcp-fde/.venv/bin:$PATH" python3 -c "import mcp, uvicorn; from google.adk.tools.mcp_tool import McpToolset" && PATH="/opt/gcp-fde/.venv/bin:$PATH" agents-cli --version >/dev/null && PATH="/opt/gcp-fde/.venv/bin:$PATH" agents-cli eval run --help >/dev/null && PATH="/opt/gcp-fde/.venv/bin:$PATH" python3 /opt/adk-factory/adk_sandbox_gate.py --help >/dev/null && PATH="/opt/gcp-fde/.venv/bin:$PATH" python3 /opt/adk-factory/ge_export.py --help >/dev/null && PATH="/opt/gcp-fde/.venv/bin:$PATH" python3 /opt/adk-factory/sandbox_janitor.py --help >/dev/null'
 
 USER ${FINAL_USER}

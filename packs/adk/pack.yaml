@@ -8,7 +8,7 @@ pack:
   prefix: adk
   version: "0.12.0"
   status: active
-  description: "Google ADK (2.16+) Dockerfile-first factory pack with upstream google/agents-cli skills, CI-executed adk eval, and optional Agent Engine or Gemini Enterprise export."
+  description: "Google ADK (2.16+) Dockerfile-first factory pack with upstream google/agents-cli skills, CI-executed agents-cli eval, and optional Agent Engine or Gemini Enterprise export."
 
 upstream:
   agent_team_repo: "scion-frontiers/agent-team"
@@ -26,7 +26,6 @@ specialist_templates:
     hub_role: full
     sandbox_sa_slot: coordinator
     delta_dir: templates/coordinator
-    strip_hardcoded_model: true
     role_skills:
       - software-engineering-process
       - agent-state-continuity
@@ -37,7 +36,6 @@ specialist_templates:
     hub_role: full
     sandbox_sa_slot: worker
     delta_dir: templates/eng-manager
-    strip_hardcoded_model: true
     role_skills:
       - software-engineering-process
       - agent-state-continuity
@@ -48,7 +46,6 @@ specialist_templates:
     hub_role: baseline
     sandbox_sa_slot: worker
     delta_dir: templates/architect
-    strip_hardcoded_model: true
     role_skills:
       - artifact-durability
       - google-agents-cli-workflow
@@ -64,7 +61,6 @@ specialist_templates:
     hub_role: baseline
     sandbox_sa_slot: worker
     delta_dir: templates/investigator
-    strip_hardcoded_model: true
     role_skills:
       - software-engineering-process
       - artifact-durability
@@ -82,7 +78,6 @@ specialist_templates:
     hub_role: baseline
     sandbox_sa_slot: worker
     delta_dir: templates/developer
-    strip_hardcoded_model: true
     role_skills:
       - artifact-durability
       - test-driven-development
@@ -100,7 +95,6 @@ specialist_templates:
     hub_role: baseline
     sandbox_sa_slot: worker
     delta_dir: templates/code-reviewer
-    strip_hardcoded_model: true
     role_skills:
       - software-engineering-process
       - code-review
@@ -118,7 +112,6 @@ specialist_templates:
     hub_role: baseline
     sandbox_sa_slot: worker
     delta_dir: templates/test-engineer
-    strip_hardcoded_model: true
     role_skills:
       - artifact-durability
       - test-driven-development
@@ -136,17 +129,16 @@ specialist_templates:
     hub_role: baseline
     sandbox_sa_slot: worker
     delta_dir: templates/security-auditor
-    strip_hardcoded_model: true
     role_skills:
       - artifact-durability
       - security-and-hardening
 
   - name: adk-deployer
     base_role: developer
+    include_upstream_base: false
     hub_role: baseline
     sandbox_sa_slot: deployer
     delta_dir: templates/adk-deployer
-    strip_hardcoded_model: true
     role_skills:
       - artifact-durability
       - google-agents-cli-workflow
@@ -162,7 +154,6 @@ specialist_templates:
     hub_role: baseline
     sandbox_sa_slot: evaluator
     delta_dir: templates/adk-eval-tester
-    strip_hardcoded_model: true
     role_skills:
       - artifact-durability
       - google-agents-cli-workflow
@@ -175,10 +166,10 @@ specialist_templates:
 
   - name: kaizen-analyst
     base_role: investigator
+    include_upstream_base: false
     hub_role: baseline
     sandbox_sa_slot: worker
     delta_dir: templates/kaizen-analyst
-    strip_hardcoded_model: true
     role_skills:
       - artifact-durability
       - gcp-kaizen-analyst
@@ -194,7 +185,6 @@ specialist_templates:
     base_role: qa-tester
     hub_role: baseline
     sandbox_sa_slot: worker
-    strip_hardcoded_model: true
     role_skills:
       - artifact-durability
 
@@ -202,7 +192,6 @@ specialist_templates:
     base_role: researcher
     hub_role: baseline
     sandbox_sa_slot: worker
-    strip_hardcoded_model: true
     role_skills:
       - artifact-durability
 
@@ -210,7 +199,6 @@ specialist_templates:
     base_role: doc-writer
     hub_role: baseline
     sandbox_sa_slot: worker
-    strip_hardcoded_model: true
     role_skills:
       - artifact-durability
 
@@ -218,7 +206,6 @@ specialist_templates:
     base_role: release-notes
     hub_role: baseline
     sandbox_sa_slot: worker
-    strip_hardcoded_model: true
     role_skills:
       - release-notes-daily
       - artifact-durability
@@ -227,7 +214,6 @@ specialist_templates:
     base_role: web-builder
     hub_role: baseline
     sandbox_sa_slot: worker
-    strip_hardcoded_model: true
     role_skills:
       - artifact-durability
 
@@ -394,10 +380,6 @@ skill_reference_waivers:
     kind: "skill"
     reason: "Upstream agent-team developer prose cites SEP finding dispositions without mounting SEP."
   - role: "developer"
-    target: "using-agent-skills"
-    kind: "skill"
-    reason: "Pending PR 3 anchored compile-time patch removing unvendored using-agent-skills mention (F-10)."
-  - role: "developer"
     target: "browser-testing-with-devtools"
     kind: "skill"
     reason: "Vendored test-driven-development cites Chrome DevTools MCP skill; core developer delta overrides it for headless containers."
@@ -433,31 +415,7 @@ skill_reference_waivers:
     target: "observability-and-instrumentation"
     kind: "skill"
     reason: "Vendored security-and-hardening cites observability-and-instrumentation; observability is covered by GCP guardrails."
-  - role: "adk-deployer"
-    target: "software-engineering-process"
-    kind: "skill"
-    reason: "Pending PR 3 base-role cleanup for deployer template (F-09)."
-  - role: "adk-deployer"
-    target: "using-agent-skills"
-    kind: "skill"
-    reason: "Pending PR 3 anchored patch and base-role cleanup for deployer template (F-09, F-10)."
-  - role: "kaizen-analyst"
-    target: "software-engineering-process"
-    kind: "skill"
-    reason: "Pending PR 3 base-role cleanup for kaizen-analyst template (F-09)."
   - role: "release-notes"
     target: "changelog-parallel-backfill"
     kind: "skill"
-    reason: "Pending PR 3 anchored patch removing unvendored changelog-parallel-backfill mention (F-10)."
-  - role: "web-builder"
-    target: "gcs-auth-proxy"
-    kind: "skill"
-    reason: "Pending PR 3 anchored patch removing unvendored gcs-auth-proxy mention (F-10)."
-  - role: "web-builder"
-    target: "gcs-static-site"
-    kind: "skill"
-    reason: "Pending PR 3 anchored patch removing unvendored gcs-static-site mention (F-10)."
-  - role: "web-builder"
-    target: "using-agent-skills"
-    kind: "skill"
-    reason: "Pending PR 3 anchored patch removing unvendored using-agent-skills mention (F-10)."
+    reason: "Vendored release-notes-daily/SKILL.md frontmatter notes changelog-parallel-backfill for multi-day orchestrator backfills (unmounted on single-day worker)."

@@ -4,7 +4,7 @@ Verifies end-to-end session creation (async_create_session) and streamed model/t
 execution (async_stream_query) against the live ReasoningEngine endpoint using the
 Evaluator OAuth token. Catches both regional session misconfiguration (HC-10 F9)
 and missing runtime SA session IAM permissions (HC-11 F1) that local in-process
-adk eval runs cannot detect.
+agents-cli eval runs cannot detect.
 """
 from __future__ import annotations
 

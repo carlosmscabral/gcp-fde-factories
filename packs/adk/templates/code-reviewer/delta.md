@@ -5,4 +5,4 @@
 3. Block any PR that breaks the root non-root `Dockerfile` contract (`uvicorn app.fast_api_app:app`), adds duplicate `deployment/terraform/`, or removes pinned ranges from `pyproject.toml`.
 4. Block any PR that configures `McpToolset` without `tool_list_cache_ttl_seconds` or introduces un-gated per-step memory calls.
 5. If `ge_manifest.json` is present, verify it omits undefined `toolSettings`, includes `tags` on A2A skills, and uses `agent_authorization` for A2A OAuth.
-6. Verify `evals/` contains synthetic data only and requires SHA-bound CODEOWNERS maintainer approval when existing eval files are modified.
+6. Verify `tests/eval/` (and legacy `evals/` if present) contains synthetic data only, declares explicit `thresholds` in `eval_config.yaml`, and requires SHA-bound CODEOWNERS maintainer approval when existing eval files or metric scripts are modified.

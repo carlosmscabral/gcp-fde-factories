@@ -67,7 +67,7 @@
             "type": "array",
             "items": { "type": "string", "pattern": "^[a-z0-9-]+$" }
           },
-          "strip_hardcoded_model": { "type": "boolean", "default": true }
+          "include_upstream_base": { "type": "boolean", "default": true }
         }
       }
     },

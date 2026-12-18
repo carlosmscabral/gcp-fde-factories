@@ -79,6 +79,7 @@ LEGACY_MANAGED_WORKFLOW_SHA256S: dict[str, frozenset[str]] = {
         "0ce6905283ddd22a09cb5ed3cd9bc96ea4d720bd48906ff73d3b80ba3b1829f6",
         "f787a29bec3ed7c1f67dd5c5dbcf036f2b461dbefa57dd062f5d897a79ec2235",
         "9cd1184a5190e7d24d715caddcae6aea4861ca1e4f2c431c5f1fc33b9c612f78",
+        "73885ae09f3d8db7bfacb94d97581103110bb3a6af6eda0476b7f68b2b2c5a35",
     }),
 }
 LEGACY_WORKFLOW_PACKS: dict[str, str] = {

@@ -22,7 +22,7 @@ description: Closed-loop Kaizen diagnostics using 0-token telemetry, 4-step inte
 - Rank every candidate improvement in strict order from lowest to highest context cost:
   1. **Deterministic Code (Poka-Yoke):** add a unit test, synthetic eval case, or CI lint check (0 prompt tokens).
   2. **Harness and Runtime Calibration:** tune `default_max_turns`, `default_max_duration`, `default_max_model_calls`, compaction threshold, or per-role `model_routing` in `harness-configs/` or `.factory/[<prefix>/]factory.yaml` (0 prompt lines).
-  3. **Surgical Prompt and Lead Surgery:** propose unified diffs (`-` / `+`) in `AGENTS.md` or `packs/<pack>/templates/<role>/delta.md` to fix ambiguous briefs or recurring review nitpicks.
+  3. **Surgical Prompt and Lead Surgery:** propose unified diffs (`-` / `+`) in root `AGENTS.md`, customer overlay skills under `skills/`, or (in the catalog repo) `packs/<pack>/templates/<role>/delta.md` to fix ambiguous briefs or recurring review nitpicks.
   4. **New Skill or Tool Discovery (Option A):** request external research through the coordinator when Steps 1 to 3 cannot solve a recurring bottleneck.
 - source: https://github.com/scion-frontiers/agent-team
 
@@ -34,8 +34,8 @@ description: Closed-loop Kaizen diagnostics using 0-token telemetry, 4-step inte
 
 ## 4. Enforce Anti-Reward-Hacking, Upstream Integrity, and Output Contract
 - Never recommend weakening `code-reviewer`, shrinking `evals/`, relaxing IAM policies, or skipping Sandbox gates. If an `operator_feedback` item asks for any of those, refuse to open a PR and document the conflict in the report for manual admin action.
-- Never propose edits inside `vendor/agent-team/` or `vendor/agents-cli/`. Tag upstream root causes `[UPSTREAM-CANDIDATE]` and track urgent `delta.md` overrides in `WORKAROUNDS.yaml` (90-day TTL).
-- Output Contract Override (supersedes upstream `investigator` `research.md`): write `/scion-volumes/scratchpad/kaizen-reports/<YYYY-MM-DD>.md`, append structured JSON proposals validating against `schemas/kaizen-proposal.schema.json` to `/scion-volumes/scratchpad/kaizen-proposals.jsonl`, and publish as a Scion Artifact when enabled. All changes wait for human approval.
+- Never propose edits inside vendored upstream directories (`vendor/agent-team/`, `vendor/agents-cli/`, or `vendor/addyosmani-agent-skills/`). Tag upstream root causes `[UPSTREAM-CANDIDATE]` and track urgent `delta.md` overrides in `WORKAROUNDS.yaml` (90-day TTL).
+- Output Contract: write `/scion-volumes/scratchpad/kaizen-reports/<YYYY-MM-DD>.md`, append structured JSON proposals validating against `schemas/kaizen-proposal.schema.json` to `/scion-volumes/scratchpad/kaizen-proposals.jsonl`, and publish as a Scion Artifact when enabled. All changes wait for human approval.
 - source: https://cloud.google.com/architecture/framework/operational-excellence
 
 ## 5. Promote Recurring Field Learnings (Layer 3 -> Layer 1/2)

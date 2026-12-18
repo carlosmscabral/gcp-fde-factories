@@ -1,0 +1,10 @@
+# Native google-agents-cli evaluation configuration (ADR-005, ADR-014).
+# Uses managed Vertex Evaluation Service built-ins that accept both single-turn and multi-turn traces
+# with explicit pass thresholds so `agents-cli eval run` fails closed on quality regressions.
+metrics_to_run:
+  - multi_turn_task_success
+  - multi_turn_tool_use_quality
+
+thresholds:
+  multi_turn_task_success: 0.8
+  multi_turn_tool_use_quality: 0.8

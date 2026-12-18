@@ -9,7 +9,7 @@ Modular Google Cloud Agent Development Kit (ADK) repository following the native
 - `app/fast_api_app.py` & `app/app_utils/` — Unified FastAPI entrypoint serving ADK HTTP (`/apps/app/...`, `/run_sse`), dynamic A2A (`/a2a/app/.well-known/agent-card.json` and `/a2a/app`), and Agent Engine Playground routes (`/api/reasoning_engine`, `/api/stream_reasoning_engine`).
 - `agents-cli-manifest.yaml` & `pyproject.toml` — Native `google-agents-cli` metadata and pinned dependencies.
 - `Dockerfile` — Non-root (`USER appuser`) container running `uvicorn app.fast_api_app:app`.
-- `.factory/`, `.github/workflows/adk-verdict-gate.yml`, `evals/`, `ge_manifest.json` — Factory governance, anti-forgery Verdict Gate, and Gemini Enterprise export contract.
+- `.factory/`, `.github/workflows/adk-verdict-gate.yml`, `tests/eval/`, `ge_manifest.json` — Factory governance, anti-forgery Verdict Gate (`agents-cli eval run`), and optional Gemini Enterprise export contract.
 
 ## Local Verification
 
