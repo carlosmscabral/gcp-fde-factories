@@ -120,7 +120,7 @@ jobs:
             echo "::error::vars.GECX_RUNTIME_IMAGE_DIGEST is empty and PR does not add ${PACK_GATE_WORKFLOW}."
             exit 1
           fi
-          DISALLOWED="$(grep -Ev '^(\.factory/.*|\.github/workflows/gecx-verdict-gate\.yml|\.github/CODEOWNERS|AGENTS\.md|CLAUDE\.md|GEMINI\.md|\.gitignore|skills/[^/]+-repo-conventions/.*|docs/.*)$' <<< "$CHANGED" || true)"
+          DISALLOWED="$(grep -Ev '^(\.factory/.*|\.github/workflows/gecx-verdict-gate\.yml|\.github/workflows/factory-pr-hygiene\.yml|\.github/PULL_REQUEST_TEMPLATE\.md|\.github/ISSUE_TEMPLATE/(config\.yml|feature\.md|bug\.md|task\.md)|\.github/CODEOWNERS|AGENTS\.md|CLAUDE\.md|GEMINI\.md|\.gitignore|skills/[^/]+-repo-conventions/.*|docs/.*)$' <<< "$CHANGED" || true)"
           if [[ -n "$DISALLOWED" ]]; then
             echo "::error::vars.GECX_RUNTIME_IMAGE_DIGEST is empty and PR modifies non-onboarding files: ${DISALLOWED}"
             exit 1

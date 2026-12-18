@@ -140,7 +140,10 @@ jobs:
   require-linked-issue:
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    if: github.actor != 'dependabot[bot]' && github.actor != 'renovate[bot]'
+    # Key the bot skip on the PR author, not github.actor (avoids confused-deputy skips and human edits on bot PRs).
+    # Note: commits pushed by a human onto a bot-authored PR also skip this check because user.login stays the bot.
+    # Never skip on user.type == 'Bot' because that would exempt the factory GitHub App identity.
+    if: github.event.pull_request.user.login != 'dependabot[bot]' && github.event.pull_request.user.login != 'renovate[bot]'
     permissions:
       issues: read
     steps:

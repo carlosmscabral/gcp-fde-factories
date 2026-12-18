@@ -701,27 +701,47 @@ def build_unified_factory_yaml(
     return unified, coordinator_name
 
 
-def render_surgical_agents_block(profile: dict[str, Any], factory_dir_rel: str, conv_dir_rel: str) -> str:
-    """Renders a compact, non-discoverable AGENTS.md overlay block (well under the 6 KB budget)."""
+def render_surgical_agents_block(
+    profile: dict[str, Any],
+    factory_dir_rel: str,
+    conv_dir_rel: str,
+    *,
+    compact: bool = False,
+) -> str:
+    """Renders a compact, non-discoverable AGENTS.md overlay block (well under the 6 KB budget).
+
+    When compact is True, shortens heading and pointer labels and omits the Fast checks line
+    (commands remain in SKILL.md) so borderline blocks fit inside FACTORY_BLOCK_MAX_BYTES without
+    dropping any hard invariant or non-goal.
+    """
     cmds = profile.get("commands") or {}
     invs = list(profile.get("invariants") or [])[:5]
     non_goals = list(profile.get("non_goals") or [])[:3]
+    if any("```" in str(item) for item in (*invs, *non_goals)):
+        raise ValueError("invariants and non_goals must not contain triple backticks.")
     preset = str((profile.get("roster") or {}).get("preset") or "lean")
-    lines = [
-        f"## Factory Overlay (`{profile['slug']}` · `{profile['pack']}@{profile['pack_version']}` · roster `{preset}`)",
-        f"- Config: `{factory_dir_rel}/factory.yaml` | Brief: `{factory_dir_rel}/coordinator-bootstrap-brief.md` | Skill: `{conv_dir_rel}/SKILL.md`",
-        f"- Fast checks: lint `{cmds.get('lint', '')}` | test `{cmds.get('test', '')}`"
-        + (f" | build `{cmds['build']}`" if cmds.get("build") else ""),
-    ]
-    if invs:
-        lines.append("- Hard invariants: " + " · ".join(invs))
-    if non_goals:
-        lines.append("- Non-goals: " + " · ".join(non_goals))
     gf = profile.get("git_flow") if isinstance(profile.get("git_flow"), dict) else {}
     git_tier = str(profile.get("git_support_tier") or "native_github").strip().lower()
-    if str(gf.get("github_preset") or "none").strip().lower() == "issue-driven" and git_tier == "native_github":
+    issue_driven = str(gf.get("github_preset") or "none").strip().lower() == "issue-driven" and git_tier == "native_github"
+    if compact:
+        lines = [
+            f"## `{profile['slug']}` · `{profile['pack']}@{profile['pack_version']}` · `{preset}`",
+            f"- `{factory_dir_rel}/factory.yaml` | `{factory_dir_rel}/coordinator-bootstrap-brief.md` | `{conv_dir_rel}/SKILL.md`",
+        ]
+    else:
+        lines = [
+            f"## Factory Overlay (`{profile['slug']}` · `{profile['pack']}@{profile['pack_version']}` · roster `{preset}`)",
+            f"- Config: `{factory_dir_rel}/factory.yaml` | Brief: `{factory_dir_rel}/coordinator-bootstrap-brief.md` | Skill: `{conv_dir_rel}/SKILL.md`",
+            f"- Fast checks: lint `{cmds.get('lint', '')}` | test `{cmds.get('test', '')}`"
+            + (f" | build `{cmds['build']}`" if cmds.get("build") else ""),
+        ]
+    if invs:
+        lines.append(("- Invariants: " if compact else "- Hard invariants: ") + " · ".join(invs))
+    if non_goals:
+        lines.append("- Non-goals: " + " · ".join(non_goals))
+    if issue_driven:
         # Keep AGENTS.md compact by pointing to the conventions skill instead of duplicating rule text.
-        lines.append("- GitHub preset: `issue-driven` (rules: Skill §3)")
+        lines.append("- `issue-driven` (Skill §3)" if compact else "- GitHub preset: `issue-driven` (rules: Skill §3)")
     return "\n".join(lines)
 
 

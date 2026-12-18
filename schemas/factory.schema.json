@@ -35,6 +35,7 @@
     "mission": { "type": "string", "minLength": 10, "maxLength": 400 },
     "non_goals": {
       "type": "array",
+      "description": "Up to 3 items render in AGENTS.md alongside invariants inside a combined 2048-byte UTF-8 prose cap (excluding code spans). Must not contain triple backticks.",
       "items": { "type": "string", "minLength": 5, "maxLength": 240 },
       "default": []
     },
@@ -44,7 +45,13 @@
       "properties": {
         "enabled": { "type": "boolean", "default": false },
         "tool": { "type": ["string", "null"], "pattern": "^[a-z0-9_-]{1,32}$" },
-        "subdir": { "type": "string", "pattern": "^[^\\r\\n`]{0,160}$", "default": "" },
+        "subdir": {
+          "type": "string",
+          "description": "Relative monorepo subdirectory. Allows '@', '+', internal spaces, non-ASCII names, and optional './' or trailing '/' wrappers. Python validation also rejects trailing newlines, invisible Unicode, and leading or trailing whitespace.",
+          "pattern": "^(?:(?:\\./)*(?!\\.{1,2}(?:/|$)|-)[^\\x00-\\x1f\\x7f`\\\\${}*?\\[\\]!#/]+(?:/(?!\\.{1,2}(?:/|$)|-)[^\\x00-\\x1f\\x7f`\\\\${}*?\\[\\]!#/]+)*/?)?$",
+          "maxLength": 160,
+          "default": ""
+        },
         "agent_prefix": { "type": "string", "pattern": "^([a-z][a-z0-9-]{1,15})?$" }
       }
     },
@@ -200,6 +207,7 @@
     },
     "invariants": {
       "type": "array",
+      "description": "Up to 5 items render in AGENTS.md alongside non_goals inside a combined 2048-byte UTF-8 prose cap (excluding code spans). Must not contain triple backticks.",
       "items": { "type": "string", "minLength": 10, "maxLength": 240 },
       "default": []
     },

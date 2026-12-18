@@ -34,7 +34,12 @@ from scripts.lib.onboard_git_ops import compute_unified_diffs
 from scripts.lib.onboard_security import compute_hazard_digests, detect_hooks_and_ai_divergence
 from scripts.lib.onboard_summary import build_blueprint_summary
 from scripts.lib.onboard_tier_a import read_git_origin_url
-from scripts.lib.onboard_validator import check_monorepo_sibling_collisions
+from scripts.lib.onboard_validator import (
+    FACTORY_BLOCK_MAX_BYTES,
+    check_monorepo_sibling_collisions,
+    inspect_factory_blocks,
+    measure_factory_block_bytes,
+)
 from scripts.lib.prereqs_tfvars import parse_github_slug
 from scripts.lib.schema_validator import validate_against_schema
 
@@ -437,17 +442,52 @@ def emit_layer3_overlay(
     if sibling_errs:
         raise ValueError("Sibling factory collision detected: " + " | ".join(sibling_errs))
     writes.append((assert_no_symlink_escape(repo, repo / cfg_rel), yaml.safe_dump(unified_cfg, sort_keys=False).encode("utf-8"), cfg_rel))
-    block = render_surgical_agents_block(unified_cfg, factory_dir_rel, conv_dir_rel)
-
     agents_scope = (
-        str((profile.get("monorepo") or {}).get("agent_prefix") or "").strip()
-        if isinstance(profile.get("monorepo"), dict) and profile["monorepo"].get("enabled")
+        str((unified_cfg.get("monorepo") or {}).get("agent_prefix") or "").strip()
+        if isinstance(unified_cfg.get("monorepo"), dict) and unified_cfg["monorepo"].get("enabled")
         else ""
     )
     agents_path = assert_no_symlink_escape(repo, repo / "AGENTS.md")
     existing_agents_raw = agents_path.read_bytes() if agents_path.exists() else None
     existing_agents_str = existing_agents_raw.decode("utf-8") if existing_agents_raw is not None else None
-    merged_agents_bytes = compute_merged_agents_md(existing_agents_str, block, scope_id=agents_scope).encode("utf-8")
+    # Measure both the merged AGENTS.md and the freshly wrapped block using the validator's exact helper.
+    # Compact labels and drop the Fast checks line first, then fail closed on hidden, unbalanced, or oversized blocks.
+    merged_agents_str = ""
+    measured_bytes: int | None = None
+    used_compact = False
+    for compact in (False, True):
+        block = render_surgical_agents_block(unified_cfg, factory_dir_rel, conv_dir_rel, compact=compact)
+        merged_agents_str = compute_merged_agents_md(existing_agents_str, block, scope_id=agents_scope)
+        all_tags, blocks, _ = inspect_factory_blocks(merged_agents_str)
+        if len(all_tags) != len(blocks) * 2:
+            raise ValueError(
+                "Merged AGENTS.md has unbalanced or malformed gcp-fde-factory markers outside code spans "
+                f"(found {len(all_tags)} marker tag(s) for {len(blocks)} complete block(s)). "
+                "Repair existing AGENTS.md markers or remove stray triple backticks before emit."
+            )
+        merged_size = measure_factory_block_bytes(merged_agents_str, scope_id=agents_scope)
+        wrapped_only = compute_merged_agents_md(None, block, scope_id=agents_scope)
+        wrapped_size = measure_factory_block_bytes(wrapped_only, scope_id=agents_scope)
+        if merged_size is None or wrapped_size is None:
+            raise ValueError(
+                "Emitted AGENTS.md factory block could not be measured after merge "
+                "(likely hidden by an unclosed triple-backtick fence in existing AGENTS.md). "
+                "Repair the fence in AGENTS.md before emit."
+            )
+        measured_bytes = max(merged_size, wrapped_size)
+        used_compact = compact
+        if measured_bytes <= FACTORY_BLOCK_MAX_BYTES:
+            break
+    if measured_bytes is None or measured_bytes > FACTORY_BLOCK_MAX_BYTES:
+        inv_bytes = sum(len(str(x).encode("utf-8")) for x in (unified_cfg.get("invariants") or [])[:5])
+        ng_bytes = sum(len(str(x).encode("utf-8")) for x in (unified_cfg.get("non_goals") or [])[:3])
+        raise ValueError(
+            f"Rendered AGENTS.md factory block measures {measured_bytes} UTF-8 prose bytes "
+            f"(excluding fenced and inline code spans, max {FACTORY_BLOCK_MAX_BYTES} bytes) even in compact mode "
+            f"(invariants: {inv_bytes} UTF-8 bytes, non_goals: {ng_bytes} UTF-8 bytes). "
+            "Shorten 'invariants' or 'non_goals' in .factory/factory.yaml instead of dropping hard invariants."
+        )
+    merged_agents_bytes = merged_agents_str.encode("utf-8")
     mirror_siblings = (
         existing_agents_raw is not None
         and (repo / "CLAUDE.md").is_file()
@@ -537,6 +577,7 @@ def emit_layer3_overlay(
             "github_preset_check_name": gp_plan["check_name"],
             "superseded_managed_workflows": superseded_managed_workflows,
             "coordinator_agent": coordinator_name,
+            "agents_md_compacted": used_compact,
             "diffs": diffs,
             "blueprint_summary": build_blueprint_summary(unified_cfg, repo_dir=repo),
         }
@@ -564,6 +605,7 @@ def emit_layer3_overlay(
         "hazard_digests": hazard_digests,
         "skipped_bridges": skipped_bridges,
         "coordinator_agent": coordinator_name,
+        "agents_md_compacted": used_compact,
         "custom_dockerfile": core_df_rel,
         "tester_dockerfile": tester_df_rel,
         "conventions_skill_version": skill_ver,

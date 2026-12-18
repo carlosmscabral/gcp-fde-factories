@@ -815,3 +815,234 @@ def test_r2_low_fixes_extensions_workflow_escaping_inline_backticks_and_empty_st
     ):
         with pytest.raises(ValueError, match="exit 1"):
             sync_github_labels("octo/demo", prof_on, catalog_root=REPO_ROOT)
+
+
+@pytest.mark.regression("GITHUB-PRESET")
+def test_pr_hygiene_bot_skip_keys_on_pr_author_not_actor() -> None:
+    """Confirm factory-pr-hygiene.yml skips bots by pull_request.user.login, not github.actor."""
+    doc = yaml.safe_load(render_pr_hygiene_workflow().decode("utf-8"))
+    cond = str(doc["jobs"][PR_HYGIENE_CHECK_NAME]["if"])
+    assert "github.event.pull_request.user.login != 'dependabot[bot]'" in cond
+    assert "github.event.pull_request.user.login != 'renovate[bot]'" in cond
+    assert "github.actor" not in cond
+    assert "user.type" not in cond
+
+
+@pytest.mark.regression("GITHUB-PRESET")
+def test_verdict_gate_bootstrap_allowlists_match_and_accept_issue_driven(tmp_path: pathlib.Path) -> None:
+    """Confirm all 5 DISALLOWED bootstrap allowlists stay identical and accept issue-driven emits."""
+    import re as _re
+
+    wf_paths = {
+        "generic": REPO_ROOT / "packs/generic/repo-scaffold/.github/workflows/generic-verdict-gate.yml",
+        "adk": REPO_ROOT / "packs/adk/repo-scaffold/.github/workflows/adk-verdict-gate.yml",
+        "gecx": REPO_ROOT / "packs/gecx/repo-scaffold/.github/workflows/gecx-verdict-gate.yml",
+    }
+    normalized: list[tuple[str, str]] = []
+    for pack, path in wf_paths.items():
+        text = path.read_text(encoding="utf-8")
+        matches = _re.findall(r"DISALLOWED=\"\$\(grep -Ev '([^']+)'", text)
+        expected_count = 1 if pack == "gecx" else 2
+        assert len(matches) == expected_count, (pack, len(matches))
+        for pat in matches:
+            normalized.append((pack, pat.replace(f"{pack}-verdict-gate\\.yml", "PACK-verdict-gate\\.yml")))
+
+    assert len({pat for _, pat in normalized}) == 1, normalized
+
+    for pack_name, deploy_target in (("generic", "none"), ("adk", "cloud-run"), ("gecx", "ces")):
+        repo = tmp_path / f"repo-{pack_name}"
+        repo.mkdir()
+        prof = _base_profile(pack=pack_name, deploy_target=deploy_target)
+        prof["git_flow"]["ci_gate"] = "verdict-gate"
+        prof["git_flow"]["github_preset"] = "issue-driven"
+        res = emit_layer3_overlay(repo, prof, profile_schema_path=SCHEMA_PATH, dry_run=True)
+        emitted = [str(p) for p in res["would_emit_files"]]
+        assert PR_HYGIENE_WORKFLOW_REL in emitted
+        assert PR_TEMPLATE_REL in emitted
+        for tpl_name in ("config.yml", "feature.md", "bug.md", "task.md"):
+            assert f".github/ISSUE_TEMPLATE/{tpl_name}" in emitted
+        pack_pat = _re.compile(normalized[0][1].replace("PACK-verdict-gate\\.yml", f"{pack_name}-verdict-gate\\.yml"))
+        for rel in emitted:
+            assert pack_pat.search(rel), f"{pack_name} bootstrap allowlist rejected emitted file: {rel}"
+        for hostile in ("src/app.py", ".github/workflows/evil.yml", ".github/ISSUE_TEMPLATE/evil.yml"):
+            assert not pack_pat.search(hostile), f"{pack_name} bootstrap allowlist accepted hostile file: {hostile}"
+
+
+@pytest.mark.regression("GITHUB-PRESET")
+@pytest.mark.parametrize(
+    ("bad_subdir", "expect_schema_reject"),
+    [
+        ("apps/${{ secrets.TOKEN }}", True),
+        ("apps/../etc", True),
+        ("apps/./web", True),
+        (".", True),
+        ("..", True),
+        ("./", True),
+        ("./..", True),
+        ("-rf", True),
+        ("apps/-flag", True),
+        ("/apps/web", True),
+        ("apps//web", True),
+        ("apps/web//", True),
+        ("apps/*", True),
+        ("apps/a?b", True),
+        ("apps/[a]", True),
+        ("apps/!a", True),
+        ("apps/#a", True),
+        ("apps\\web", True),
+        ("apps/`id`", True),
+        ("a" * 161, True),
+        # Python jsonschema regex '$' allows a single trailing newline; Python helper catches it plus whitespace/Cf.
+        ("apps/web\n", False),
+        ("apps/web ", False),
+        (" apps/web", False),
+        ("apps /web", False),
+        ("apps/web\u200b", False),
+    ],
+)
+def test_monorepo_subdir_rejects_injection_traversal_and_flags(
+    tmp_path: pathlib.Path, bad_subdir: str, expect_schema_reject: bool
+) -> None:
+    """Confirm schema, validator, scanner, and L1 renderer reject unsafe monorepo.subdir values."""
+    from scripts.lib.ci_gate import render_generic_l1_ci_workflow
+    from scripts.lib.io_utils import SAFE_REL_PATH_PATTERN
+    from scripts.lib.onboard_scanner import scan_repository_facts
+    from scripts.lib.onboard_validator import check_v2_readiness
+    from scripts.lib.schema_validator import extract_schema_pattern, validate_against_schema
+
+    assert extract_schema_pattern(SCHEMA_PATH, "monorepo.subdir") == SAFE_REL_PATH_PATTERN
+
+    prof = _base_profile()
+    prof["monorepo"] = {"enabled": True, "tool": "pnpm", "subdir": bad_subdir, "agent_prefix": "web"}
+    schema_errs = validate_against_schema(prof, SCHEMA_PATH)
+    if expect_schema_reject:
+        assert schema_errs, f"Expected schema rejection for {bad_subdir!r}"
+    readiness = check_v2_readiness(prof, SCHEMA_PATH)
+    assert readiness["ready"] is False, bad_subdir
+    assert readiness["missing_or_weak"], bad_subdir
+    with pytest.raises(ValueError, match="monorepo.subdir"):
+        render_generic_l1_ci_workflow(prof)
+    with pytest.raises(ValueError, match="monorepo.subdir"):
+        scan_repository_facts(tmp_path, pack="generic", subdir=bad_subdir)
+
+
+@pytest.mark.regression("GITHUB-PRESET")
+@pytest.mark.parametrize(
+    ("subdir", "expected_norm"),
+    [
+        ("packages/@acme/web", "packages/@acme/web"),
+        ("apps/web+api", "apps/web+api"),
+        ("apps/my app", "apps/my app"),
+        ("apps/café", "apps/café"),
+        ("apps/web/", "apps/web"),
+        ("./apps/web", "apps/web"),
+    ],
+)
+def test_monorepo_subdir_preserves_legacy_valid_paths_and_normalizes(
+    tmp_path: pathlib.Path, subdir: str, expected_norm: str
+) -> None:
+    """Confirm legitimate monorepo subdir paths (including npm scopes and './' or '/' wrappers) survive Day-2."""
+    from scripts.lib.ci_gate import render_generic_l1_ci_workflow
+    from scripts.lib.onboard_scanner import scan_repository_facts
+
+    repo = tmp_path / "mono"
+    (repo / expected_norm).mkdir(parents=True)
+    scan = scan_repository_facts(repo, pack="generic", subdir=subdir)
+    assert scan["monorepo"]["subdir"] == expected_norm
+
+    prof = _base_profile(monorepo={"enabled": True, "tool": "pnpm", "subdir": subdir, "agent_prefix": "web"})
+    emit_layer3_overlay(repo, prof, profile_schema_path=SCHEMA_PATH, dry_run=False)
+    assert validate_factory_repo(repo, schemas_dir=SCHEMAS_DIR)["ok"] is True
+
+    wf_doc = yaml.safe_load(render_generic_l1_ci_workflow(prof, repo_dir=repo).decode("utf-8"))
+    assert wf_doc["jobs"]["l1-ci"]["defaults"]["run"]["working-directory"] == expected_norm
+
+
+@pytest.mark.regression("GITHUB-PRESET")
+def test_agents_md_block_compacts_or_fails_closed_without_dropping_invariants(tmp_path: pathlib.Path) -> None:
+    """Confirm emit shares validator byte measurement, compacts borderline blocks, and fails closed on overflow."""
+    from scripts.lib.onboard_emitter import compute_merged_agents_md
+    from scripts.lib.onboard_factory_v2 import render_surgical_agents_block
+    from scripts.lib.onboard_validator import FACTORY_BLOCK_MAX_BYTES, check_v2_readiness, measure_factory_block_bytes
+
+    # 0. Missing block returns None (never 0) and prefers the max block when an earlier mention appears.
+    assert measure_factory_block_bytes("# No factory block here\n") is None
+    assert measure_factory_block_bytes("```md\n<!-- gcp-fde-factory:web:start -->\nx\n<!-- gcp-fde-factory:web:end -->\n```\n", scope_id="web") is None
+    mention_plus_big = (
+        "Between <!-- gcp-fde-factory:start --> and <!-- gcp-fde-factory:end -->.\n"
+        "<!-- gcp-fde-factory:start -->\n" + ("z" * 2500) + "\n<!-- gcp-fde-factory:end -->\n"
+    )
+    assert (measure_factory_block_bytes(mention_plus_big) or 0) > 2500
+
+    # 1. Borderline CRLF block fits only after compacting labels, preserving every invariant and non-goal.
+    invs = [f"Invariant {i} " + ("a" * 205) for i in range(5)]
+    ngs = [f"NonGoal {i} " + ("b" * 230) for i in range(3)]
+    for label, prefix_bytes in (
+        ("plain", b"# Customer\r\n"),
+        ("prose-mention", b"# Customer\n\nBetween <!-- gcp-fde-factory:start --> and <!-- gcp-fde-factory:end -->.\n"),
+        ("tilde-fence", b"# Customer\n\n~~~markdown\n<!-- gcp-fde-factory:start -->\n<!-- gcp-fde-factory:end -->\n~~~\n"),
+    ):
+        repo_ok = tmp_path / f"ok-{label}"
+        repo_ok.mkdir()
+        (repo_ok / "AGENTS.md").write_bytes(prefix_bytes)
+        prof_ok = _base_profile(invariants=invs, non_goals=ngs)
+        prof_ok["git_flow"]["github_preset"] = "issue-driven"
+        verbose_block = render_surgical_agents_block(prof_ok, ".factory", "skills/demo-app-repo-conventions", compact=False)
+        verbose_merged = compute_merged_agents_md(None, verbose_block)
+        assert (measure_factory_block_bytes(verbose_merged) or 0) > FACTORY_BLOCK_MAX_BYTES
+
+        res = emit_layer3_overlay(repo_ok, prof_ok, profile_schema_path=SCHEMA_PATH, dry_run=False)
+        assert res["agents_md_compacted"] is True, label
+        merged = (repo_ok / "AGENTS.md").read_text(encoding="utf-8")
+        assert "- Fast checks:" not in merged
+        measured = measure_factory_block_bytes(merged)
+        assert measured is not None and measured <= FACTORY_BLOCK_MAX_BYTES
+        for item in (*invs, *ngs):
+            assert item in merged
+        assert validate_factory_repo(repo_ok, schemas_dir=SCHEMAS_DIR)["ok"] is True, label
+
+    # 2. Scoped monorepo block compacts with CRLF preserved and reports agents_md_compacted=True.
+    repo_scoped = tmp_path / "ok-scoped"
+    repo_scoped.mkdir()
+    (repo_scoped / "AGENTS.md").write_bytes(b"# Customer\r\n")
+    prof_scoped = _base_profile(
+        invariants=invs,
+        non_goals=ngs,
+        monorepo={"enabled": True, "tool": "pnpm", "subdir": "apps/web", "agent_prefix": "web"},
+    )
+    prof_scoped["git_flow"]["github_preset"] = "issue-driven"
+    res_scoped = emit_layer3_overlay(repo_scoped, prof_scoped, profile_schema_path=SCHEMA_PATH, dry_run=False)
+    assert res_scoped["agents_md_compacted"] is True
+    assert validate_factory_repo(repo_scoped, schemas_dir=SCHEMAS_DIR)["ok"] is True
+
+    # 3. Odd triple backtick before a Day-2 block plus a fenced block after it hides the block and fails emit closed.
+    repo_hidden = tmp_path / "hidden"
+    repo_hidden.mkdir()
+    hidden_agents = (
+        "Always wrap commands in ``` fences.\n\n"
+        "<!-- gcp-fde-factory:start -->\nold\n<!-- gcp-fde-factory:end -->\n\n"
+        "```bash\necho ok\n```\n"
+    )
+    (repo_hidden / "AGENTS.md").write_text(hidden_agents, encoding="utf-8")
+    with pytest.raises(ValueError, match="unclosed triple-backtick fence|unbalanced"):
+        emit_layer3_overlay(repo_hidden, _base_profile(), profile_schema_path=SCHEMA_PATH, dry_run=False)
+    assert (repo_hidden / "AGENTS.md").read_text(encoding="utf-8") == hidden_agents
+
+    # 4. Triple backticks inside invariants or non_goals are rejected by readiness gate and renderer.
+    prof_bt = _base_profile(invariants=["Never emit ``` fences inside invariants."])
+    assert check_v2_readiness(prof_bt, SCHEMA_PATH)["ready"] is False
+    with pytest.raises(ValueError, match="triple backticks"):
+        render_surgical_agents_block(prof_bt, ".factory", "skills/demo-app-repo-conventions")
+
+    # 5. Oversized UTF-8 invariants + non-goals + issue-driven fail emit closed without writing AGENTS.md.
+    repo_big = tmp_path / "big"
+    repo_big.mkdir()
+    prof_big = _base_profile(
+        invariants=[f"Inv{i} " + ("é" * 235) for i in range(5)],
+        non_goals=[f"Ng{i} " + ("b" * 235) for i in range(3)],
+    )
+    prof_big["git_flow"]["github_preset"] = "issue-driven"
+    with pytest.raises(ValueError, match="UTF-8 prose bytes.*2048 bytes"):
+        emit_layer3_overlay(repo_big, prof_big, profile_schema_path=SCHEMA_PATH, dry_run=False)
+    assert not (repo_big / "AGENTS.md").exists()
+

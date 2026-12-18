@@ -17,7 +17,7 @@ import yaml
 from scripts.lib.ci_gate import validate_ci_gate_and_commands
 from scripts.lib.dockerfile_linter import validate_customer_dockerfile
 from scripts.lib.github_preset import validate_github_preset
-from scripts.lib.io_utils import assert_no_symlink_escape, assert_read_path_inside_repo
+from scripts.lib.io_utils import assert_no_symlink_escape, assert_read_path_inside_repo, validate_safe_relative_path
 from scripts.lib.model_routing import validate_factory_routing
 from scripts.lib.onboard_roles import (
     PACK_PREFIXES,
@@ -56,6 +56,33 @@ FACTORY_BLOCK_RE = re.compile(
     r"<!-- gcp-fde-factory(?::[a-z0-9-]+)?:start -->.*?<!-- gcp-fde-factory(?::[a-z0-9-]+)?:end -->",
     re.DOTALL,
 )
+
+
+def inspect_factory_blocks(agents_text: str) -> tuple[list[str], list[str], list[int]]:
+    """Strip fenced and inline code spans and return factory marker tags, blocks, and UTF-8 byte lengths.
+
+    Why: Both validate_factory_repo and onboard_emitter must measure per-factory AGENTS.md blocks
+    with the exact same rule (including scope markers and CRLF) so emit never writes an invalid block.
+    """
+    prose_without_code = re.sub(r"```.*?```", "", agents_text, flags=re.DOTALL)
+    prose_without_code = re.sub(r"`[^`\n]+`", "", prose_without_code)
+    all_marker_tags = re.findall(r"<!--\s*gcp-fde-factory\b[^>]*-->", prose_without_code, re.IGNORECASE)
+    blocks = FACTORY_BLOCK_RE.findall(prose_without_code)
+    block_sizes = [len(b.encode("utf-8")) for b in blocks]
+    return all_marker_tags, blocks, block_sizes
+
+
+def measure_factory_block_bytes(agents_text: str, scope_id: str = "") -> int | None:
+    """Return the maximum UTF-8 prose byte size of blocks for scope_id, or None when absent.
+
+    Why: Returning the maximum avoids under-counting when an earlier prose mention or tilde fence
+    appears before the real block, and returning None prevents callers from treating a hidden block as 0 bytes.
+    """
+    _, blocks, block_sizes = inspect_factory_blocks(agents_text)
+    start_tag = f"<!-- gcp-fde-factory:{scope_id}:start -->" if scope_id else "<!-- gcp-fde-factory:start -->"
+    end_tag = f"<!-- gcp-fde-factory:{scope_id}:end -->" if scope_id else "<!-- gcp-fde-factory:end -->"
+    matching = [sz for blk, sz in zip(blocks, block_sizes, strict=True) if blk.startswith(start_tag) and blk.endswith(end_tag)]
+    return max(matching) if matching else None
 
 
 def _load_pack_skill_names(pack: str) -> set[str]:
@@ -191,7 +218,19 @@ def check_v2_readiness(profile: dict[str, Any], schema_path: pathlib.Path) -> di
         elif dt in ("agent-engine", "ces"):
             issues.append(f"Pack 'generic' does not support deploy_target '{dt}'. Use cloud-run, gke, custom, or none.")
 
+    for list_key in ("invariants", "non_goals"):
+        for idx, item in enumerate(profile.get(list_key) or []):
+            if isinstance(item, str) and "```" in item:
+                issues.append(
+                    f"{list_key}[{idx}] must not contain triple backticks because they break AGENTS.md marker scanning."
+                )
+
     mono = profile.get("monorepo") if isinstance(profile.get("monorepo"), dict) else {}
+    raw_subdir = mono.get("subdir")
+    if isinstance(raw_subdir, str) and raw_subdir:
+        subdir_err = validate_safe_relative_path(raw_subdir, "monorepo.subdir")
+        if subdir_err:
+            issues.append(subdir_err)
     if mono.get("enabled"):
         prefix = str(mono.get("agent_prefix") or "").strip()
         if not prefix or prefix == pack_prefix:
@@ -462,16 +501,12 @@ def validate_factory_repo(
         agents_bytes = agents_path.read_bytes()
         agents_text = agents_bytes.decode("utf-8", errors="ignore")
         # Fail closed on unbalanced or malformed gcp-fde-factory markers outside code spans so blocks cannot bypass the 2 KB cap (L3, R3).
-        prose_without_code = re.sub(r"```.*?```", "", agents_text, flags=re.DOTALL)
-        prose_without_code = re.sub(r"`[^`\n]+`", "", prose_without_code)
-        all_marker_tags = re.findall(r"<!--\s*gcp-fde-factory\b[^>]*-->", prose_without_code, re.IGNORECASE)
-        blocks = FACTORY_BLOCK_RE.findall(prose_without_code)
+        all_marker_tags, blocks, block_sizes = inspect_factory_blocks(agents_text)
         if len(all_marker_tags) != len(blocks) * 2:
             errors.append(
                 f"Malformed or unbalanced gcp-fde-factory marker tags in AGENTS.md "
                 f"(found {len(all_marker_tags)} marker tag(s) for {len(blocks)} complete block(s))."
             )
-        block_sizes = [len(b.encode("utf-8")) for b in blocks]
         factory_total_bytes = sum(block_sizes)
         max_block_bytes = max(block_sizes, default=0)
         customer_bytes = len(FACTORY_BLOCK_RE.sub("", agents_text).strip().encode("utf-8"))

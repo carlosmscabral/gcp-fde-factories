@@ -11,6 +11,7 @@ import os
 import pathlib
 import re
 import tempfile
+import unicodedata
 import urllib.request
 from typing import Any
 
@@ -94,6 +95,53 @@ def assert_read_path_inside_repo(repo: pathlib.Path, target: pathlib.Path) -> pa
     except ValueError as exc:
         raise ValueError(f"Refusing path escaping repository root: {target}") from exc
     return resolved
+
+
+# Threat-matched relative subdirectory pattern kept identical to schemas/factory.schema.json (monorepo.subdir).
+# Allows npm-scoped '@', '+', internal spaces, and non-ASCII names while blocking Actions expressions, globs,
+# backticks, backslashes, control chars, leading '/', empty segments, '.', '..', and leading-hyphen segments.
+SAFE_REL_PATH_PATTERN = (
+    r"^(?:(?:\./)*(?!\.{1,2}(?:/|$)|-)[^\x00-\x1f\x7f`\\${}*?\[\]!#/]+"
+    r"(?:/(?!\.{1,2}(?:/|$)|-)[^\x00-\x1f\x7f`\\${}*?\[\]!#/]+)*/?)?$"
+)
+SAFE_REL_PATH_RE = re.compile(SAFE_REL_PATH_PATTERN)
+_LEADING_DOT_SLASH_RE = re.compile(r"^(?:\./)+")
+
+
+def normalize_relative_subdir(raw_path: str) -> str:
+    """Strips optional leading './' prefixes and trailing '/' from a relative subdirectory path."""
+    if not raw_path:
+        return ""
+    return _LEADING_DOT_SLASH_RE.sub("", raw_path).rstrip("/")
+
+
+def validate_safe_relative_path(raw_path: str, field_name: str = "path", *, max_length: int = 160) -> str | None:
+    """Return an error string if raw_path violates relative-path safety rules for CI workflows and tooling."""
+    if not raw_path:
+        return None
+    if len(raw_path) > max_length:
+        return f"{field_name} exceeds maximum length of {max_length} characters (got {len(raw_path)})."
+    if "\r" in raw_path or "\n" in raw_path:
+        return f"{field_name} '{raw_path!r}' must not contain CR or LF characters."
+    if any(unicodedata.category(ch) in ("Cc", "Cf", "Zl", "Zp") for ch in raw_path):
+        return f"{field_name} contains forbidden control or invisible Unicode characters."
+    if raw_path != raw_path.strip():
+        return f"{field_name} '{raw_path}' must not have leading or trailing whitespace."
+    if "${{" in raw_path or not SAFE_REL_PATH_RE.fullmatch(raw_path):
+        return (
+            f"{field_name} '{raw_path}' must be a relative path without leading '/', empty segments, "
+            "'.', '..', leading '-' segments, backticks, backslashes, '${{' expressions, or glob characters "
+            "('*', '?', '[', ']', '!', '#', '$', '{', '}')."
+        )
+    normalized = normalize_relative_subdir(raw_path)
+    if not normalized:
+        return f"{field_name} '{raw_path}' must not point to '.' alone (use '' for repository root)."
+    segs = normalized.split("/")
+    if any(seg in (".", "..") or seg.startswith("-") for seg in segs):
+        return f"{field_name} '{raw_path}' must not contain '.', '..', or segments starting with '-'."
+    if any(seg != seg.strip() for seg in segs):
+        return f"{field_name} '{raw_path}' must not have leading or trailing whitespace inside a path segment."
+    return None
 
 
 def atomic_write_bytes(path: pathlib.Path, data: bytes, *, mode: int | None = None) -> None:
