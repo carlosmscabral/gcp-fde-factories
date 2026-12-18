@@ -11,7 +11,13 @@ import pathlib
 from typing import Any
 
 from scripts.lib.dockerfile_linter import INSTALL_RECIPES
-from scripts.lib.io_utils import assert_read_path_inside_repo, load_json, load_yaml
+from scripts.lib.io_utils import (
+    assert_read_path_inside_repo,
+    load_json,
+    load_yaml,
+    normalize_relative_subdir,
+    validate_safe_relative_path,
+)
 from scripts.lib.onboard_parsers import (
     detect_binaries_and_commands,
     detect_git_and_ci,
@@ -64,9 +70,12 @@ def scan_repository_facts(
     repo = repo_dir.resolve()
     subdir_rel = ""
     scan_root = repo
-    if subdir and subdir.strip():
-        clean_sub = pathlib.PurePosixPath(subdir.strip().strip("/")).as_posix()
-        if clean_sub not in ("", "."):
+    if subdir:
+        subdir_err = validate_safe_relative_path(subdir, "monorepo.subdir")
+        if subdir_err:
+            raise ValueError(subdir_err)
+        clean_sub = normalize_relative_subdir(subdir)
+        if clean_sub:
             scan_root = assert_read_path_inside_repo(repo, repo / clean_sub)
             if not scan_root.is_dir():
                 raise ValueError(f"Declared --subdir does not exist in repository: {clean_sub}")

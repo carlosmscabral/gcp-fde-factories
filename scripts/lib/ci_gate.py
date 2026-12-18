@@ -13,7 +13,11 @@ from typing import Any
 
 import yaml
 
-from scripts.lib.io_utils import assert_no_symlink_escape, validate_safe_relative_path
+from scripts.lib.io_utils import (
+    assert_no_symlink_escape,
+    normalize_relative_subdir,
+    validate_safe_relative_path,
+)
 from scripts.lib.onboard_roles import PACK_PREFIXES
 
 VALID_CI_GATES: tuple[str, ...] = ("auto", "l1-only", "verdict-gate", "none")
@@ -509,7 +513,7 @@ def render_generic_l1_ci_workflow(
     subdir_err = validate_safe_relative_path(raw_subdir, "monorepo.subdir") if raw_subdir else None
     if subdir_err:
         raise ValueError(subdir_err)
-    subdir = raw_subdir
+    subdir = normalize_relative_subdir(raw_subdir)
     slug = str(cfg.get("slug") or f"{pack}-factory").strip()
     needs_node, needs_python, install_cmd = _detect_l1_toolchain(cfg, repo_dir, subdir)
 

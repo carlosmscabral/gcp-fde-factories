@@ -72,20 +72,17 @@ def inspect_factory_blocks(agents_text: str) -> tuple[list[str], list[str], list
     return all_marker_tags, blocks, block_sizes
 
 
-def measure_factory_block_bytes(agents_text: str, scope_id: str = "") -> int:
-    """Return the measured UTF-8 byte size of one scoped factory block (or max across all blocks)."""
+def measure_factory_block_bytes(agents_text: str, scope_id: str = "") -> int | None:
+    """Return the maximum UTF-8 prose byte size of blocks for scope_id, or None when absent.
+
+    Why: Returning the maximum avoids under-counting when an earlier prose mention or tilde fence
+    appears before the real block, and returning None prevents callers from treating a hidden block as 0 bytes.
+    """
     _, blocks, block_sizes = inspect_factory_blocks(agents_text)
-    if not scope_id:
-        start_tag = "<!-- gcp-fde-factory:start -->"
-        for blk, sz in zip(blocks, block_sizes, strict=True):
-            if blk.startswith(start_tag):
-                return sz
-        return max(block_sizes, default=0)
-    scoped_tag = f"<!-- gcp-fde-factory:{scope_id}:start -->"
-    for blk, sz in zip(blocks, block_sizes, strict=True):
-        if blk.startswith(scoped_tag):
-            return sz
-    return 0
+    start_tag = f"<!-- gcp-fde-factory:{scope_id}:start -->" if scope_id else "<!-- gcp-fde-factory:start -->"
+    end_tag = f"<!-- gcp-fde-factory:{scope_id}:end -->" if scope_id else "<!-- gcp-fde-factory:end -->"
+    matching = [sz for blk, sz in zip(blocks, block_sizes, strict=True) if blk.startswith(start_tag) and blk.endswith(end_tag)]
+    return max(matching) if matching else None
 
 
 def _load_pack_skill_names(pack: str) -> set[str]:
@@ -220,6 +217,13 @@ def check_v2_readiness(profile: dict[str, Any], schema_path: pathlib.Path) -> di
             issues.append("Pack 'generic' requires an explicit 'deploy_target' (cloud-run, gke, custom, or none).")
         elif dt in ("agent-engine", "ces"):
             issues.append(f"Pack 'generic' does not support deploy_target '{dt}'. Use cloud-run, gke, custom, or none.")
+
+    for list_key in ("invariants", "non_goals"):
+        for idx, item in enumerate(profile.get(list_key) or []):
+            if isinstance(item, str) and "```" in item:
+                issues.append(
+                    f"{list_key}[{idx}] must not contain triple backticks because they break AGENTS.md marker scanning."
+                )
 
     mono = profile.get("monorepo") if isinstance(profile.get("monorepo"), dict) else {}
     raw_subdir = mono.get("subdir")
