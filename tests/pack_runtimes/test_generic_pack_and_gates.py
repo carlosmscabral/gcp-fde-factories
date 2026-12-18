@@ -52,7 +52,8 @@ def test_generic_pack_release_kit_and_template_composition(tmp_path: pathlib.Pat
     assert "generic-runtime" in manifest["images"]
     assert set(manifest["harness_configs"]) == {"sw-claude-vertex", "sw-antigravity-vertex"}
     assert len(manifest["templates"]) == 15
-    assert len(manifest["skills"]) == 14
+    assert len(manifest["skills"]) == 13
+    assert "spec-driven-development" not in {s["name"] for s in manifest["skills"]}
     assert (out_dir / "core-gcp-fde" / "data" / "grill-questions.yaml").is_file()
     assert (out_dir / "packs" / "generic" / "scripts" / "generic_sandbox_gate.py").is_file()
 

@@ -2,3 +2,11 @@ repository: "google/agents-cli"
 tag: "v1.18.0"
 commit: "0a7dacd87a6785c8b842f3edf3110af2bccf256c"
 license: "Apache-2.0"
+upstream_skills:
+  - google-agents-cli-adk-code
+  - google-agents-cli-deploy
+  - google-agents-cli-eval
+  - google-agents-cli-observability
+  - google-agents-cli-publish
+  - google-agents-cli-scaffold
+  - google-agents-cli-workflow

@@ -1,6 +1,6 @@
 ---
 name: generic-software-guardrails
-description: Operational guardrails for packs/generic (sw-*) factories covering Knowledge Plane traceability, brownfield container adaptation, non-GitHub Wave-1 queues, and honest L1/L2 verification.
+description: Operational guardrails for packs/generic (sw-*) factories covering Knowledge Plane traceability, brownfield container adaptation, non-GitHub Wave-1 queues, and honest L1/L2 verification. Use when working on any repository in a packs/generic factory, editing Dockerfiles, or executing L1/L2 verification gates.
 ---
 
 # Generic Software Guardrails (`packs/generic`)

@@ -71,15 +71,15 @@ sequenceDiagram
 
 ---
 
-## 3. Roles & Hub Skill Bank Breakdown (16 Templates, 22 Skills)
+## 3. Roles & Hub Skill Bank Breakdown (16 Templates, 21 Skills)
 
 | Category | Count | Included Items | Context Strategy |
 | :--- | :--- | :--- | :--- |
-| **Templates (`adk-*`)** | **16** | 13 SEP roles (`scion-frontiers/agent-team@fa07e578`) + `adk-deployer` + `adk-eval-tester` + `adk-kaizen-analyst` | All 16 roles strictly `<= 1,800` lines |
+| **Templates (`adk-*`)** | **16** | 13 SEP roles (`scion-frontiers/agent-team@fa07e578`) + `adk-deployer` + `adk-eval-tester` + `adk-kaizen-analyst` | All 16 roles strictly `<= 45 KB` eager context (`max_eager_bytes_per_role`) + G1/G2 closure |
 | **Project-Attached Skills** | **5** | `gcp-fde-guardrails`, `gcp-sandbox-contract`, `gcp-kaizen-light`, `adk-domain-guardrails`, `adk-ge-export-contract` | Attached to every role via `scion project skills add` |
 | **SEP & Kaizen Role Skills** | **6** | `software-engineering-process`, `code-review`, `artifact-durability`, `agent-state-continuity`, `release-notes-daily`, `gcp-kaizen-analyst` | Role-scoped via `skill://scion/global/<name>` |
-| **Vendored `addyosmani/agent-skills`** | **4** | `spec-driven-development`, `test-driven-development`, `debugging-and-error-recovery`, `security-and-hardening` (MIT, synced via `fde-factory bump`) | Role-scoped to `developer`, `architect`, `eng-manager`, `test-engineer`, `investigator`, `security-auditor`, `web-builder` |
-| **Vendored `google/agents-cli` Skills** | **7** | `google-agents-cli-workflow`, `scaffold`, `adk-code`, `eval`, `deploy`, `publish`, `observability` (Apache-2.0 `v1.18.0` @ `0a7dacd8`) | Role-scoped strictly to matching roles (`architect`, `developer`, `test-engineer`, `adk-deployer`, `adk-eval-tester`) |
+| **Vendored `addyosmani/agent-skills`** | **3** | `test-driven-development`, `debugging-and-error-recovery`, `security-and-hardening` (MIT, synced via `fde-factory bump`) | Role-scoped to `developer`, `code-reviewer`, `test-engineer`, `investigator`, `security-auditor` |
+| **Vendored `google/agents-cli` Skills** | **7** | `google-agents-cli-workflow`, `scaffold`, `adk-code`, `eval`, `deploy`, `publish`, `observability` (Apache-2.0 `v1.18.0` @ `0a7dacd8`) | Co-mounted as one coherent set on every ADK role that uses `agents-cli` (`architect`, `investigator`, `developer`, `code-reviewer`, `test-engineer`, `adk-deployer`, `adk-eval-tester`, `kaizen-analyst`) |
 
 ---
 

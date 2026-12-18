@@ -103,7 +103,7 @@ resolve_managed_skills_file() {
 
 sync_project_template_rendered() {
   # Single unified template sync path for apply, overlay-sync, and rollback (ADR-019, H2).
-  local src_tpl_dir="$1" tname="$2" extra_uris_json="$3" existing_hub="$4" max_dur="$5" max_turns="$6" max_calls="$7" full_roles_json="$8"
+  local src_tpl_dir="$1" tname="$2" extra_uris_json="$3" existing_hub="$4" max_dur="$5" max_turns="$6" max_calls="$7" full_roles_json="$8" exclude_skills_json="${9:-[]}"
   local is_exempt="false" stage_root="" staged_tpl=""
   is_exempt="$(jq -r --arg t "$tname" 'index($t) != null' <<< "${full_roles_json:-[]}")"
   stage_root="$(mktemp -d)"
@@ -114,6 +114,7 @@ sync_project_template_rendered() {
     --render-template-src "$src_tpl_dir"
     --render-template-dst "$staged_tpl"
     --extra-skill-uris-json "${extra_uris_json:-[]}"
+    --exclude-skills-json "${exclude_skills_json:-[]}"
   )
   if [[ "$existing_hub" == "true" ]]; then
     render_args+=(
@@ -583,7 +584,8 @@ do_apply() {
         "$max_dur" \
         "$max_turns" \
         "$max_calls" \
-        "$KIT_FULL_ROLE_TEMPLATES_JSON"
+        "$KIT_FULL_ROLE_TEMPLATES_JSON" \
+        "$exclude_json"
     done
   fi
 
@@ -717,12 +719,12 @@ do_apply() {
 do_overlay_sync() {
   [[ -n "$TARGET_REPO" ]] || { echo "--repo is required for overlay-sync" >&2; exit 2; }
   local KIT_PACK="" KIT_PACK_PREFIX="" KIT_PACK_SKILLS_JSON="[]" KIT_FULL_ROLE_TEMPLATES_JSON="[]"
-  local CFG_DISABLED_ROLES_JSON="[]" CFG_EXISTING_HUB="false" CFG_MAX_DURATION="2h" CFG_MAX_TURNS="60" CFG_MAX_MODEL_CALLS="150"
+  local CFG_DISABLED_ROLES_JSON="[]" CFG_EXCLUDE_SKILLS_JSON="[]" CFG_EXISTING_HUB="false" CFG_MAX_DURATION="2h" CFG_MAX_TURNS="60" CFG_MAX_MODEL_CALLS="150"
   local repo_cfg proj_id existing_skills_json count=0
   eval "$(load_manifest_env "$KIT_DIR/manifest.json" "KIT_PACK,KIT_PACK_PREFIX,KIT_PACK_SKILLS_JSON,KIT_FULL_ROLE_TEMPLATES_JSON")"
   local pack_name="$KIT_PACK" pack_prefix="$KIT_PACK_PREFIX" pack_skills_json="$KIT_PACK_SKILLS_JSON"
   repo_cfg="$(parse_repo_cfg "$pack_name")"
-  eval "$(load_cfg_env "$repo_cfg" "$pack_prefix" "CFG_DISABLED_ROLES_JSON,CFG_EXISTING_HUB,CFG_MAX_DURATION,CFG_MAX_TURNS,CFG_MAX_MODEL_CALLS")"
+  eval "$(load_cfg_env "$repo_cfg" "$pack_prefix" "CFG_DISABLED_ROLES_JSON,CFG_EXCLUDE_SKILLS_JSON,CFG_EXISTING_HUB,CFG_MAX_DURATION,CFG_MAX_TURNS,CFG_MAX_MODEL_CALLS")"
   local disabled_roles_json="$CFG_DISABLED_ROLES_JSON"
 
   # Scion v0.4 requires the Hub project UUID in project-scoped skill URIs:
@@ -857,7 +859,8 @@ PYEOF
       "$CFG_MAX_DURATION" \
       "$CFG_MAX_TURNS" \
       "$CFG_MAX_MODEL_CALLS" \
-      "$KIT_FULL_ROLE_TEMPLATES_JSON"
+      "$KIT_FULL_ROLE_TEMPLATES_JSON" \
+      "$CFG_EXCLUDE_SKILLS_JSON"
     if [[ "$uris_json" != "[]" ]]; then
       echo "ATTACHED ROLE-SCOPED OVERLAY SKILLS: ${tname} <- ${uris_json}"
     fi
@@ -871,7 +874,7 @@ do_rollback() {
   local KIT_PACK="" KIT_PACK_PREFIX="" KIT_FULL_ROLE_TEMPLATES_JSON="[]"
   eval "$(load_manifest_env "$KIT_DIR/manifest.json" "KIT_PACK,KIT_PACK_PREFIX,KIT_FULL_ROLE_TEMPLATES_JSON")"
   local rb_proj_id="" manifest_pid="" effective_rb_pid=""
-  local rb_existing_hub="false" rb_has_existing_hub_field="false" rb_max_dur="" rb_max_turns="" rb_max_calls=""
+  local rb_existing_hub="false" rb_has_existing_hub_field="false" rb_max_dur="" rb_max_turns="" rb_max_calls="" rb_exclude_json="[]"
   if [[ -f "$BACKUP_DIR/backup-manifest.json" ]]; then
     manifest_pid="$(jq -r '.project_id // empty' "$BACKUP_DIR/backup-manifest.json" 2>/dev/null || true)"
     rb_has_existing_hub_field="$(jq -r 'has("existing_hub")' "$BACKUP_DIR/backup-manifest.json" 2>/dev/null || echo "false")"
@@ -881,13 +884,14 @@ do_rollback() {
     rb_max_calls="$(jq -r '.max_model_calls // empty' "$BACKUP_DIR/backup-manifest.json" 2>/dev/null || true)"
   fi
   if [[ -n "$TARGET_REPO" && ( -n "$CONFIG_PATH" || -f "$TARGET_REPO/.factory/factory.yaml" || -f "$TARGET_REPO/.factory/hub-project.yaml" ) ]]; then
-    local rb_cfg CFG_EXISTING_HUB="false" CFG_MAX_DURATION="" CFG_MAX_TURNS="" CFG_MAX_MODEL_CALLS=""
+    local rb_cfg CFG_EXISTING_HUB="false" CFG_MAX_DURATION="" CFG_MAX_TURNS="" CFG_MAX_MODEL_CALLS="" CFG_EXCLUDE_SKILLS_JSON="[]"
     rb_cfg="$(parse_repo_cfg "$KIT_PACK")"
-    eval "$(load_cfg_env "$rb_cfg" "$KIT_PACK_PREFIX" "CFG_EXISTING_HUB,CFG_MAX_DURATION,CFG_MAX_TURNS,CFG_MAX_MODEL_CALLS")"
+    eval "$(load_cfg_env "$rb_cfg" "$KIT_PACK_PREFIX" "CFG_EXISTING_HUB,CFG_MAX_DURATION,CFG_MAX_TURNS,CFG_MAX_MODEL_CALLS,CFG_EXCLUDE_SKILLS_JSON")"
     rb_existing_hub="$CFG_EXISTING_HUB"
     rb_max_dur="$CFG_MAX_DURATION"
     rb_max_turns="$CFG_MAX_TURNS"
     rb_max_calls="$CFG_MAX_MODEL_CALLS"
+    rb_exclude_json="$CFG_EXCLUDE_SKILLS_JSON"
     rb_proj_id="$(resolve_project_id "$rb_cfg")"
   else
     if [[ "$rb_has_existing_hub_field" != "true" ]]; then
@@ -936,7 +940,8 @@ do_rollback() {
       "${rb_max_dur:-2h}" \
       "${rb_max_turns:-60}" \
       "${rb_max_calls:-150}" \
-      "$KIT_FULL_ROLE_TEMPLATES_JSON"
+      "$KIT_FULL_ROLE_TEMPLATES_JSON" \
+      "$rb_exclude_json"
     restored=$((restored + 1))
   done
   if [[ "$restored" -eq 0 ]]; then

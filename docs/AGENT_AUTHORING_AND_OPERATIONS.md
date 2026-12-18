@@ -343,7 +343,7 @@ Agora que você domina o Scion e o fluxo com AI Coding Agent, aqui está o mapa 
 ### 7.1 Visão de Alto Nível: 4 Camadas, 3 Packs e Topologias GCP
 
 **Arquitetura em 4 Camadas (sem forkar upstream):**
-- **L0 — Upstream Vendored (`vendor/`):** templates SEP (`scion-frontiers/agent-team@fa07e578`), skills de execução SDD/TDD/Debugging/Security (`addyosmani/agent-skills`, MIT, sincronizadas por `fde-factory bump`) e scaffold ADK (`agents-cli v1.18.0`) pinados por commit SHA em `compat.yaml` e `skills.lock`.
+- **L0 — Upstream Vendored (`vendor/`):** templates SEP (`scion-frontiers/agent-team@fa07e578`), skills de execução TDD/Debugging/Security (`addyosmani/agent-skills`, MIT, sincronizadas por `fde-factory bump`) e scaffold ADK (`agents-cli v1.18.0`) pinados por commit SHA em `compat.yaml` e `skills.lock`. O protocolo de Mini-Spec headless (5 linhas no topo do PR e do log de evidência) vive diretamente em `core-gcp-fde/templates/{developer,coordinator}/delta.md`.
 - **L1 — Core Compartilhado (`core-gcp-fde/`):** skills de governança (`gcp-fde-guardrails`, `gcp-sandbox-contract`, `factory-onboard`), CLI `factory_onboard.py` e motor Kaizen.
 - **L2 — Packs de Domínio (`packs/*`):** 3 packs prontos que compilam via `./build.sh --release-kit` em **Release Kits 100% offline** (zero download em tempo de execução no cliente):
 

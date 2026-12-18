@@ -1,6 +1,6 @@
 ---
 name: factory-onboard
-description: Wave 2 lean 80/20 onboarding skill (1 Hub -> N Factories) with pre-scan greenfield/brownfield framing, <2s Tier-A scan, streamlined 2-block /grill-me, role-scoped overlay_skills, mandatory Blueprint Summary sign-off loop, unified .factory/[<prefix>/]factory.yaml, surgical <6 KB AGENTS.md, LLM Dockerfile.customer 4-rule linter, and unified validate().
+description: Wave 2 lean 80/20 onboarding skill (1 Hub -> N Factories) with pre-scan greenfield/brownfield framing, <2s Tier-A scan, streamlined 2-block /grill-me, role-scoped overlay_skills, mandatory Blueprint Summary sign-off loop, unified .factory/[<prefix>/]factory.yaml, surgical <6 KB AGENTS.md, LLM Dockerfile.customer 4-rule linter, and unified validate(). Use when onboarding a new or brownfield customer repository onto a Scion factory or updating .factory/factory.yaml.
 ---
 
 # Factory Onboard (`Wave 2` — `1 Hub → N Factories`, Lean 80/20 `/grill-me`)

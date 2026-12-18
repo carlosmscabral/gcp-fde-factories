@@ -278,7 +278,7 @@ def test_rule8_issue_commentary_contract_and_pack_budgets(tmp_path) -> None:
         assert errs == [], f"Budget errors in packs/{pack_name}: {errs}"
         for role_name, stats in report["roles"].items():
             assert stats["delta_rules"] <= 15, f"{pack_name}:{role_name} exceeded max_delta_rules=15"
-            assert stats["total_lines"] <= 1800, f"{pack_name}:{role_name} exceeded max_total_lines_per_role=1800"
+            assert stats["eager_bytes"] <= 45000, f"{pack_name}:{role_name} exceeded max_eager_bytes_per_role=45000"
 
         # Verify compiled Release Kits actually ship gcp-fde-guardrails alongside the coordinator prompt (M3).
         kit_out = tmp_path / f"kit-{pack_name}"
@@ -290,8 +290,8 @@ def test_rule8_issue_commentary_contract_and_pack_budgets(tmp_path) -> None:
 
 
 @pytest.mark.regression("SDD-EXECUTION-DISCIPLINE")
-def test_vendored_sdd_tdd_skills_two_stage_review_and_zero_line_caps(tmp_path) -> None:
-    """Locks vendored addyosmani workflow skills, core override deltas, two-stage review, and removal of artificial line caps."""
+def test_vendored_workflow_skills_minispec_two_stage_review_and_zero_line_caps(tmp_path) -> None:
+    """Locks headless Mini-Spec, two-stage review, security-and-hardening on code-reviewer, and removal of artificial line caps."""
     import yaml
     from scripts.lib.budget_engine import check_context_budget
     from scripts.lib.release_kit import build_release_kit
@@ -305,13 +305,11 @@ def test_vendored_sdd_tdd_skills_two_stage_review_and_zero_line_caps(tmp_path) -
             assert token not in txt, f"Stale line cap or retired v1 path '{token}' found in {delta_path.relative_to(REPO_ROOT)}"
 
     expected_role_skills = {
-        "developer": {"spec-driven-development", "test-driven-development", "debugging-and-error-recovery"},
-        "architect": {"spec-driven-development"},
-        "eng-manager": {"spec-driven-development"},
+        "developer": {"test-driven-development", "debugging-and-error-recovery"},
+        "code-reviewer": {"security-and-hardening"},
         "test-engineer": {"test-driven-development", "debugging-and-error-recovery"},
         "investigator": {"debugging-and-error-recovery"},
         "security-auditor": {"security-and-hardening"},
-        "web-builder": {"spec-driven-development", "test-driven-development", "debugging-and-error-recovery"},
     }
 
     for pack_name, prefix in (("generic", "sw"), ("adk", "adk"), ("gecx", "gecx")):
@@ -319,11 +317,12 @@ def test_vendored_sdd_tdd_skills_two_stage_review_and_zero_line_caps(tmp_path) -
         assert errs == [], f"Budget errors in packs/{pack_name}: {errs}"
         for role_name, stats in report["roles"].items():
             assert stats["delta_rules"] <= 15, f"{pack_name}:{role_name} exceeded max_delta_rules=15"
-            assert stats["total_lines"] <= 1800, f"{pack_name}:{role_name} exceeded max_total_lines_per_role=1800"
+            assert stats["eager_bytes"] <= 45000, f"{pack_name}:{role_name} exceeded max_eager_bytes_per_role=45000"
 
         kit_out = tmp_path / f"sdd-kit-{pack_name}"
         manifest = build_release_kit(REPO_ROOT, REPO_ROOT / "packs" / pack_name, kit_out)
         assert manifest["external_uris_remaining"] == 0
+        assert not any(s["name"] == "spec-driven-development" for s in manifest["skills"])
 
         for role, req_skills in expected_role_skills.items():
             agent_yaml = yaml.safe_load(
@@ -332,18 +331,25 @@ def test_vendored_sdd_tdd_skills_two_stage_review_and_zero_line_caps(tmp_path) -
             mounted = {ref["uri"].split("/")[-1].split("@", 1)[0] for ref in agent_yaml.get("skills", [])}
             assert req_skills.issubset(mounted), f"{pack_name}:{role} missing vendored skills {req_skills - mounted}"
 
-        # Verify composed Core Override precedence, Two-Stage Review, Lean Mini-Spec, and Git-versioned ADRs.
+        # Verify composed Core Override precedence, Two-Stage Review, enforceable Mini-Spec, and Git-versioned ADRs.
         coord_md = (kit_out / "templates" / f"{prefix}-coordinator" / "agents.md").read_text(encoding="utf-8")
-        assert "Core and Pack Override Rules take precedence" in coord_md
+        assert "Core and Pack Override Rules override" in coord_md
         assert "LIMITS_EXCEEDED" in coord_md
+        assert "## Mini-Spec" in coord_md
         assert coord_md.index("Core FDE Override Rules") < coord_md.index("Upstream Role Instructions")
+
+        em_md = (kit_out / "templates" / f"{prefix}-eng-manager" / "agents.md").read_text(encoding="utf-8")
+        assert "## Mini-Spec" in em_md
 
         rev_md = (kit_out / "templates" / f"{prefix}-code-reviewer" / "agents.md").read_text(encoding="utf-8")
         assert "Stage 1 (Spec Compliance)" in rev_md
+        assert "## Mini-Spec" in rev_md
         assert "Stage 2 (Code Quality, Architecture, and Security)" in rev_md
+        assert "security-and-hardening" in rev_md
 
         dev_md = (kit_out / "templates" / f"{prefix}-developer" / "agents.md").read_text(encoding="utf-8")
-        assert "Mini-Spec" in dev_md and "Red-Green-Refactor" in dev_md and "3 fix attempts" in dev_md
+        assert "## Mini-Spec" in dev_md and "Red-Green-Refactor" in dev_md and "3 fix attempts" in dev_md
+        assert "spec-driven-development" not in dev_md
 
         arch_md = (kit_out / "templates" / f"{prefix}-architect" / "agents.md").read_text(encoding="utf-8")
         assert "knowledge/decisions.md" in arch_md and "docs/adr/" in arch_md

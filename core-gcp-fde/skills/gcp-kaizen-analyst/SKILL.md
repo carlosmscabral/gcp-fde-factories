@@ -1,6 +1,6 @@
 ---
 name: gcp-kaizen-analyst
-description: Closed-loop Kaizen diagnostics using 0-token telemetry, 4-step intervention ladder, surgical prompt/harness diffs with rollback criteria, and Option A Researcher delegation.
+description: Closed-loop Kaizen diagnostics using 0-token telemetry, 4-step intervention ladder, surgical prompt/harness diffs with rollback criteria, and Option A Researcher delegation. Use when running the daily or manual Kaizen analysis cycle, verifying prior proposals, or proposing standing invariants.
 ---
 
 # GCP Kaizen Analyst

@@ -1,6 +1,6 @@
 ---
 name: adk-ge-export-contract
-description: Deterministic Gemini Enterprise (GE App) export and registration contract supporting Vertex AI Agent Engine and A2A v0.3.0 modes.
+description: Deterministic Gemini Enterprise (GE App) export and registration contract supporting Vertex AI Agent Engine and A2A v0.3.0 modes. Use when the repository opts into Gemini Enterprise via ge_manifest.json or exports an ADK agent for GE App registration.
 ---
 
 # Gemini Enterprise (`GE App`) Export Contract (Optional)
