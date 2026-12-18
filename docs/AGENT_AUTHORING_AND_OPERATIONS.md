@@ -399,7 +399,7 @@ sequenceDiagram
 
 **Destaques específicos de cada pack (detalhes práticos):**
 - **`packs/generic`:** `generic_sandbox_gate.py --base-ref origin/main` lê os comandos de teste do commit base (impedindo que um PR apague seus próprios testes) e roda Level 1 sem credenciais GCP.
-- **`packs/adk` (`ADR-014`, `ADR-005`):** `adk-verdict-gate.yml` separa `l1-ci` (zero WIF: `pytest` e contrato `Dockerfile` `USER appuser` / `uvicorn app.fast_api_app:app`) de `l2-adk-eval` (executa `adk eval` direto no CI sob `<prefix>-eval@`); tanto Vertex AI Agent Engine (`ReasoningEngine`) quanto Gemini Enterprise (`ge_manifest.json` / `ge_export.py`) são 100% opcionais, com limpeza de recursos efêmeros (`[CI]` / `factory_ci=true`) no `always()`.
+- **`packs/adk` (`ADR-014`, `ADR-005`):** `adk-verdict-gate.yml` separa `l1-ci` (zero WIF: `pytest` e contrato `Dockerfile` `USER appuser` / `uvicorn app.fast_api_app:app`) de `l2-adk-eval` (executa `agents-cli eval run` direto no CI sob `<prefix>-eval@`, com fallback Day-2 para `adk eval` legado); tanto Vertex AI Agent Engine (`ReasoningEngine`) quanto Gemini Enterprise (`ge_manifest.json` / `ge_export.py`) são 100% opcionais, com limpeza de recursos efêmeros (`[CI]` / `factory_ci=true`) no `always()`.
 - **`packs/gecx`:** suporta CX Agent Studio (texto e áudio `BidiRunSession`), separa `gecx-deployer` (push `[CI]`) de `gecx-eval-tester` (execução de `evaluationRuns`) e sinaliza dependências externas (ex.: CCaaS) como `not-verifiable-in-sandbox`.
 
 #### Convenção Recomendada: Ancoragem de Work-Item & Etiquetagem de Workers (`ADR-026`)

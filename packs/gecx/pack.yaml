@@ -26,7 +26,6 @@ specialist_templates:
       - "software-engineering-process"
       - "agent-state-continuity"
       - "artifact-durability"
-    strip_hardcoded_model: true
 
   - name: "eng-manager"
     base_role: "eng-manager"
@@ -37,7 +36,6 @@ specialist_templates:
       - "software-engineering-process"
       - "agent-state-continuity"
       - "artifact-durability"
-    strip_hardcoded_model: true
 
   # --- Discovery, architecture, implementation, review, and security (--role baseline) ---
   - name: "architect"
@@ -47,7 +45,6 @@ specialist_templates:
     sandbox_sa_slot: "worker"
     role_skills:
       - "artifact-durability"
-    strip_hardcoded_model: true
 
   - name: "investigator"
     base_role: "investigator"
@@ -58,7 +55,6 @@ specialist_templates:
       - "artifact-durability"
       - "software-engineering-process"
       - "debugging-and-error-recovery"
-    strip_hardcoded_model: true
 
   - name: "developer"
     base_role: "developer"
@@ -69,7 +65,6 @@ specialist_templates:
       - "artifact-durability"
       - "test-driven-development"
       - "debugging-and-error-recovery"
-    strip_hardcoded_model: true
 
   - name: "code-reviewer"
     base_role: "code-reviewer"
@@ -80,7 +75,6 @@ specialist_templates:
       - "code-review"
       - "software-engineering-process"
       - "security-and-hardening"
-    strip_hardcoded_model: true
 
   - name: "test-engineer"
     base_role: "test-engineer"
@@ -91,7 +85,6 @@ specialist_templates:
       - "artifact-durability"
       - "test-driven-development"
       - "debugging-and-error-recovery"
-    strip_hardcoded_model: true
 
   - name: "security-auditor"
     base_role: "security-auditor"
@@ -101,17 +94,16 @@ specialist_templates:
     role_skills:
       - "artifact-durability"
       - "security-and-hardening"
-    strip_hardcoded_model: true
 
   # --- GECX split-SA Sandbox verification lane (--role baseline) ---
   - name: "gecx-deployer"
     base_role: "developer"
+    include_upstream_base: false
     delta_dir: "templates/gecx-deployer"
     hub_role: "baseline"
     sandbox_sa_slot: "deployer"
     role_skills:
       - "artifact-durability"
-    strip_hardcoded_model: true
 
   - name: "gecx-eval-tester"
     base_role: "qa-tester"
@@ -120,18 +112,17 @@ specialist_templates:
     sandbox_sa_slot: "evaluator"
     role_skills:
       - "artifact-durability"
-    strip_hardcoded_model: true
 
   # --- Closed-loop Kaizen diagnostics (--role baseline, Option A via coordinator) ---
   - name: "kaizen-analyst"
     base_role: "investigator"
+    include_upstream_base: false
     delta_dir: "templates/kaizen-analyst"
     hub_role: "baseline"
     sandbox_sa_slot: "worker"
     role_skills:
       - "gcp-kaizen-analyst"
       - "artifact-durability"
-    strip_hardcoded_model: true
 
   # --- Supporting roles inherited cleanly from pinned agent-team@fa07e578 ---
   - name: "qa-tester"
@@ -140,7 +131,6 @@ specialist_templates:
     sandbox_sa_slot: "worker"
     role_skills:
       - "artifact-durability"
-    strip_hardcoded_model: true
 
   - name: "researcher"
     base_role: "researcher"
@@ -148,7 +138,6 @@ specialist_templates:
     sandbox_sa_slot: "worker"
     role_skills:
       - "artifact-durability"
-    strip_hardcoded_model: true
 
   - name: "doc-writer"
     base_role: "doc-writer"
@@ -156,7 +145,6 @@ specialist_templates:
     sandbox_sa_slot: "worker"
     role_skills:
       - "artifact-durability"
-    strip_hardcoded_model: true
 
   - name: "release-notes"
     base_role: "release-notes"
@@ -165,7 +153,6 @@ specialist_templates:
     role_skills:
       - "artifact-durability"
       - "release-notes-daily"
-    strip_hardcoded_model: true
 
   - name: "web-builder"
     base_role: "web-builder"
@@ -173,7 +160,6 @@ specialist_templates:
     sandbox_sa_slot: "worker"
     role_skills:
       - "artifact-durability"
-    strip_hardcoded_model: true
 
 project_skills:
   # Attached project-wide to every agent (guardrails + GECX foundry contract)
@@ -313,10 +299,6 @@ skill_reference_waivers:
     kind: "skill"
     reason: "Upstream agent-team developer prose cites SEP finding dispositions without mounting SEP."
   - role: "developer"
-    target: "using-agent-skills"
-    kind: "skill"
-    reason: "Pending PR 3 anchored compile-time patch removing unvendored using-agent-skills mention (F-10)."
-  - role: "developer"
     target: "browser-testing-with-devtools"
     kind: "skill"
     reason: "Vendored test-driven-development cites Chrome DevTools MCP skill; core developer delta overrides it for headless containers."
@@ -352,31 +334,7 @@ skill_reference_waivers:
     target: "observability-and-instrumentation"
     kind: "skill"
     reason: "Vendored security-and-hardening cites observability-and-instrumentation; observability is covered by GCP guardrails."
-  - role: "gecx-deployer"
-    target: "software-engineering-process"
-    kind: "skill"
-    reason: "Pending PR 3 base-role cleanup for deployer template (F-09)."
-  - role: "gecx-deployer"
-    target: "using-agent-skills"
-    kind: "skill"
-    reason: "Pending PR 3 anchored patch and base-role cleanup for deployer template (F-09, F-10)."
-  - role: "kaizen-analyst"
-    target: "software-engineering-process"
-    kind: "skill"
-    reason: "Pending PR 3 base-role cleanup for kaizen-analyst template (F-09)."
   - role: "release-notes"
     target: "changelog-parallel-backfill"
     kind: "skill"
-    reason: "Pending PR 3 anchored patch removing unvendored changelog-parallel-backfill mention (F-10)."
-  - role: "web-builder"
-    target: "gcs-auth-proxy"
-    kind: "skill"
-    reason: "Pending PR 3 anchored patch removing unvendored gcs-auth-proxy mention (F-10)."
-  - role: "web-builder"
-    target: "gcs-static-site"
-    kind: "skill"
-    reason: "Pending PR 3 anchored patch removing unvendored gcs-static-site mention (F-10)."
-  - role: "web-builder"
-    target: "using-agent-skills"
-    kind: "skill"
-    reason: "Pending PR 3 anchored patch removing unvendored using-agent-skills mention (F-10)."
+    reason: "Vendored release-notes-daily/SKILL.md frontmatter notes changelog-parallel-backfill for multi-day orchestrator backfills (unmounted on single-day worker)."

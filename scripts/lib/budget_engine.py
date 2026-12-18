@@ -21,6 +21,7 @@ import yaml
 
 from scripts.lib.io_utils import load_yaml
 from scripts.lib.lock_verifier import verify_vendored_skill_dir
+from scripts.lib.upstream_patches import load_patched_upstream_template
 
 NUMBERED_RULE_RE = re.compile(r"^\s*\d+\.\s+")
 FRONTMATTER_RE = re.compile(r"^---\r?\n(.*?)\r?\n---", re.DOTALL)
@@ -84,21 +85,31 @@ def _skill_lazy_tree_metrics(skill_dir: pathlib.Path) -> tuple[int, int]:
     return total_lines, total_bytes
 
 
-def _upstream_template_metrics(repo_root: pathlib.Path, base_role: str) -> tuple[int, int, bool]:
-    """Returns (lines, bytes, found) for vendored upstream agents.md and system-prompt.md."""
+def _upstream_template_metrics(
+    repo_root: pathlib.Path,
+    base_role: str,
+    *,
+    include_upstream_base: bool = True,
+) -> tuple[int, int, bool, str | None]:
+    """Returns (lines, bytes, found, patch_error) for patched vendored upstream templates."""
+    if not include_upstream_base:
+        return 0, 0, True, None
     tpl_dir = repo_root / "vendor" / "agent-team" / "templates" / base_role
     if not tpl_dir.is_dir():
-        return 0, 0, False
+        return 0, 0, False, None
     lines = 0
     nbytes = 0
     found = False
     for fname in ("agents.md", "system-prompt.md"):
-        fpath = tpl_dir / fname
-        if fpath.is_file():
+        try:
+            text, exists = load_patched_upstream_template(repo_root, base_role, fname, include_upstream_base=True)
+        except ValueError as exc:
+            return 0, 0, True, str(exc)
+        if exists:
             found = True
-            lines += count_lines(fpath)
-            nbytes += count_bytes(fpath)
-    return lines, nbytes, found
+            lines += len(text.splitlines())
+            nbytes += len(text.encode("utf-8"))
+    return lines, nbytes, found, None
 
 
 def check_context_budget(
@@ -206,6 +217,7 @@ def check_context_budget(
     for tpl in pack_cfg.get("specialist_templates", []):
         role_name = str(tpl["name"])
         base_role = str(tpl["base_role"])
+        include_upstream_base = bool(tpl.get("include_upstream_base", True))
         delta_dir_rel = tpl.get("delta_dir")
 
         delta_lines = 0
@@ -224,6 +236,10 @@ def check_context_budget(
             delta_lines += count_lines(delta_md)
             delta_bytes += count_bytes(delta_md)
             delta_rules += count_delta_rules(delta_md)
+        if not include_upstream_base and delta_bytes == 0:
+            errors.append(
+                f"Standalone specialist '{role_name}' sets include_upstream_base=false without core or pack delta.md."
+            )
         if delta_rules > max_delta_rules:
             errors.append(
                 f"Specialist '{role_name}' defines {delta_rules} rules, exceeding max_delta_rules ({max_delta_rules})."
@@ -237,7 +253,11 @@ def check_context_budget(
             role_skills.append(str(rskill))
 
         mounted_skills = list(dict.fromkeys([*attached_skills, *role_skills]))
-        base_lines, base_bytes, base_found = _upstream_template_metrics(repo_root, base_role)
+        base_lines, base_bytes, base_found, patch_err = _upstream_template_metrics(
+            repo_root, base_role, include_upstream_base=include_upstream_base
+        )
+        if patch_err:
+            errors.append(patch_err)
         if not base_found:
             errors.append(
                 f"Specialist '{role_name}' references missing upstream base template directory "

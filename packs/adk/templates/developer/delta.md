@@ -6,4 +6,4 @@
 4. Set `tool_list_cache_ttl_seconds` on `McpToolset` and pass static headers with `header_provider`.
 5. If `ge_manifest.json` is present, update it whenever agent capabilities, A2A skills (`tags` mandatory), or OAuth authorizations change.
 6. Run `pytest tests/ -q` (and `python3 /opt/adk-factory/ge_export.py validate --manifest ge_manifest.json` when `ge_manifest.json` exists) before requesting review.
-7. Treat the dispatch brief as the approved spec. Write the PR body `## Mini-Spec`, do not create `.agents-cli-spec.md` or pause for interactive approval, and keep new evaluation suites in `adk eval` format (`evals/synthetic/*.evalset.json`) matching CI.
+7. Treat the dispatch brief as the approved spec. Write the PR body `## Mini-Spec`, do not create `.agents-cli-spec.md` or pause for interactive approval, and author new evaluation suites in `agents-cli eval run` format (`tests/eval/datasets/*.json` + `tests/eval/eval_config.yaml`) matching CI.

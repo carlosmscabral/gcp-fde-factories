@@ -1,0 +1,25 @@
+{
+  "eval_cases": [
+    {
+      "eval_case_id": "health_ping_check",
+      "prompt": {
+        "role": "user",
+        "parts": [
+          {
+            "text": "Check the health status of billing-api."
+          }
+        ]
+      },
+      "reference": {
+        "response": {
+          "role": "model",
+          "parts": [
+            {
+              "text": "billing-api status is ok."
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

@@ -179,6 +179,15 @@ def _filter_excluded_guardrails_in_system_prompt(sys_prompt_path: pathlib.Path, 
         sys_prompt_path.write_text("".join(updated), encoding="utf-8")
 
 
+def _skill_name_from_uri(uri: str) -> str:
+    """Extracts the canonical skill name from a global or project Scion skill URI (F-11)."""
+    _ensure_scripts_lib_on_path()
+    from scripts.lib.io_utils import skill_base_uri
+
+    base = skill_base_uri(uri).rstrip("/")
+    return base.rsplit("/", 1)[-1].strip() if base else ""
+
+
 def render_project_template_dir(
     src_tpl_dir: pathlib.Path,
     dst_tpl_dir: pathlib.Path,
@@ -193,10 +202,11 @@ def render_project_template_dir(
 ) -> dict[str, Any]:
     """Unified renderer staging one project-scoped Scion template for apply, overlay-sync, and rollback (H2).
 
-    Appends deduped role-scoped overlay skill URIs, strips excluded guardrail skill names from
-    system-prompt.md, and when stamp_worker_limits=True on a non-exempt template, fills only
-    unset max_duration, max_turns, and max_model_calls fields so hub_role='full' orchestrators
-    (coordinator and eng-manager) stay exempt (ADR-019).
+    Strips excluded skill names from both compiled system-prompt.md guardrails and base
+    scion-agent.yaml role_skills before appending deduped role-scoped overlay skill URIs
+    (allowing a customer overlay skill to replace an excluded pack skill cleanly, F-11).
+    When stamp_worker_limits=True on a non-exempt template, fills only unset max_duration,
+    max_turns, and max_model_calls fields so hub_role='full' orchestrators stay exempt (ADR-019).
     """
     if dst_tpl_dir.exists():
         shutil.rmtree(dst_tpl_dir)
@@ -210,7 +220,13 @@ def render_project_template_dir(
     if excluded_set:
         _filter_excluded_guardrails_in_system_prompt(dst_tpl_dir / "system-prompt.md", excluded_set)
 
-    existing_skills = list(data.get("skills") or [])
+    raw_existing_skills = list(data.get("skills") or [])
+    existing_skills: list[Any] = []
+    for item in raw_existing_skills:
+        uri = str(item.get("uri") if isinstance(item, dict) else item).strip()
+        if excluded_set and _skill_name_from_uri(uri) in excluded_set:
+            continue
+        existing_skills.append(item)
     seen_uris = {
         str(item.get("uri") if isinstance(item, dict) else item)
         for item in existing_skills

@@ -1,7 +1,7 @@
 # ADR-014: Native `google-agents-cli` Dockerfile-First ADK Pack and Dual GE Export
 
 - **Status:** Accepted (consolidates former ADR-009)
-- **Date:** 2026-11-24 (Consolidated: 2026-12-04)
+- **Date:** 2026-11-24 (Consolidated: 2026-12-04, Amended: 2026-12-18)
 - **Invariants:** [INV-12](../INVARIANTS.md#inv-12-non-destructive-brownfield-onboarding-unified-factoryyaml-and-strict-day-0-validators)
 
 ## Context
@@ -17,7 +17,7 @@ Static `agent/agent.json` layouts also drift from runtime Cloud Run URLs (`APP_U
    - Package agents via a non-root `Dockerfile` (`uv` + `uvicorn app.fast_api_app:app --host 0.0.0.0 --port ${PORT:-8080}` under `USER appuser` UID 1000) serving ADK HTTP, dynamic A2A `AgentCard`, and Agent Engine Playground routes. Never default to `cloudpickle`.
    - Omit duplicate `deployment/terraform/` from the scaffold because Stage 01 (`deploy/01-landing-zone/`) owns VPCs, Zero-PII custom roles, Split-SA IAM, and WIF.
 2. **Preserve factory governance overlay and brownfield ADK adoption:**
-   - Retain unified `.factory/factory.yaml`, `.github/workflows/adk-verdict-gate.yml`, `evals/`, `ge_manifest.json`, `knowledge-plane/INDEX.md`, and root `AGENTS.md` with `@AGENTS.md` bridges in `CLAUDE.md` and `GEMINI.md`.
+   - Retain unified `.factory/factory.yaml`, `.github/workflows/adk-verdict-gate.yml`, `tests/eval/` (`datasets/basic-dataset.json` + declarative `eval_config.yaml` with explicit `thresholds` for `agents-cli eval run`, keeping legacy `evals/synthetic/*.evalset.json` Day-2 fallback in `adk_sandbox_gate.py`), `ge_manifest.json`, `knowledge-plane/INDEX.md`, and root `AGENTS.md` with `@AGENTS.md` bridges in `CLAUDE.md` and `GEMINI.md`.
    - Auto-detect `app/` first and fall back to `agent/` in `packs/adk/scripts/adk_sandbox_gate.py` so brownfield ADK repositories keep working without forced rewrites.
 3. **Provide dual Gemini Enterprise export targeting Discovery Engine `v1alpha`:**
    - `packs/adk/scripts/ge_export.py` emits both `ge_export_manifest.json` (with `dry_run_curl` and SHA-256 digest) and `ge_registration_payload.json` using numeric project numbers and Discovery Engine `v1alpha` endpoints, validated by `canaries/adk/check_ge_contract.py`.

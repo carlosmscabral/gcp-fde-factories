@@ -25,6 +25,7 @@ from scripts.lib.io_utils import (
     sha256_file,
 )
 from scripts.lib.lock_verifier import scan_for_floating_uris
+from scripts.lib.upstream_patches import load_patched_upstream_template
 
 # Explicit runtime-only allowlist copied into offline Release Kits (W2-M).
 # Enforced against AST transitive imports by test_release_kit_lib_allowlist_closure.
@@ -145,6 +146,7 @@ def compose_specialist_template(
     out_tpl_dir.mkdir(parents=True, exist_ok=True)
     full_name = _prefixed_name(pack_prefix, str(tpl_spec["name"]))
     base_role = str(tpl_spec["base_role"])
+    include_upstream_base = bool(tpl_spec.get("include_upstream_base", True))
     hub_role = str(tpl_spec["hub_role"])
     sa_slot = str(tpl_spec["sandbox_sa_slot"])
     role_skills = [str(s) for s in tpl_spec.get("role_skills", [])]
@@ -161,7 +163,10 @@ def compose_specialist_template(
         else:
             skill_refs.append({"uri": f"skill://scion/global/{skill_name}"})
 
-    description = f"{full_name} specialist (base: {base_role}, hub role: {hub_role}, SA slot: {sa_slot})"
+    base_note = (
+        f"base: {base_role}" if include_upstream_base else f"standalone FDE role (schema base_role: {base_role})"
+    )
+    description = f"{full_name} specialist ({base_note}, hub role: {hub_role}, SA slot: {sa_slot})"
     agent_yaml: dict[str, Any] = {
         "schema_version": "1",
         "description": description,
@@ -176,9 +181,14 @@ def compose_specialist_template(
         agent_yaml["max_duration"] = "0s"
         agent_yaml["max_turns"] = 400
         agent_yaml["max_model_calls"] = 800
+    base_header = (
+        f"# Base upstream role: {base_role} @ {agent_team_commit} (compile-time anchored patches applied).\n"
+        if include_upstream_base
+        else f"# Standalone GCP FDE specialist role (upstream {base_role} base omitted).\n"
+    )
     header = (
         f"# Composed offline Scion v0.4 template for {full_name}.\n"
-        f"# Base upstream role: {base_role} @ {agent_team_commit}.\n"
+        f"{base_header}"
         "# Model, harness_config, and environment keys are omitted for spawn-time diversity.\n"
     )
     (out_tpl_dir / "scion-agent.yaml").write_text(
@@ -186,18 +196,25 @@ def compose_specialist_template(
         encoding="utf-8",
     )
 
-    upstream_dir = repo_root / "vendor" / "agent-team" / "templates" / base_role
-    upstream_sys = _read_optional_text(upstream_dir / "system-prompt.md")
+    upstream_sys_raw, _ = load_patched_upstream_template(
+        repo_root, base_role, "system-prompt.md", include_upstream_base=include_upstream_base
+    )
+    upstream_sys = upstream_sys_raw.strip()
     attached_list = [str(s) for s in (project_attached_skills or []) if str(s).strip()]
     attached_line = (
         f"- Always read and enforce your project-attached guardrail skills: {', '.join(f'`{s}`' for s in attached_list)}.\n"
         if attached_list
         else ""
     )
+    persona_origin = (
+        f"Composed from upstream role `{base_role}` (pinned commit `{agent_team_commit}`)."
+        if include_upstream_base
+        else f"Standalone GCP FDE specialist role `{full_name}` (no upstream `{base_role}` base instructions)."
+    )
     sys_sections = [
         f"# Role Persona: {full_name}",
         (
-            f"Composed from upstream role `{base_role}` (pinned commit `{agent_team_commit}`).\n"
+            f"{persona_origin}\n"
             f"- Required Hub role at spawn: `{hub_role}`.\n"
             f"- Required Sandbox SA slot at spawn: `{sa_slot}`.\n"
             f"{attached_line}"
@@ -208,9 +225,16 @@ def compose_specialist_template(
         sys_sections.append(f"## Upstream Base Persona (`{base_role}`)\n\n{upstream_sys}")
     (out_tpl_dir / "system-prompt.md").write_text("\n\n".join(sys_sections) + "\n", encoding="utf-8")
 
-    upstream_agents = _read_optional_text(upstream_dir / "agents.md")
+    upstream_agents_raw, _ = load_patched_upstream_template(
+        repo_root, base_role, "agents.md", include_upstream_base=include_upstream_base
+    )
+    upstream_agents = upstream_agents_raw.strip()
     core_delta_text = _read_optional_text(core_delta_md_path)
     delta_text = _read_optional_text(delta_md_path)
+    if not include_upstream_base and not (core_delta_text or delta_text):
+        raise ValueError(
+            f"Standalone template '{full_name}' sets include_upstream_base=false without core or pack delta.md."
+        )
 
     agent_sections = [
         f"# Operational Instructions: {full_name}",
@@ -224,9 +248,12 @@ def compose_specialist_template(
             "## Core FDE Override Rules (`core-gcp-fde`)\n\n" + core_delta_text
         )
     if delta_text:
-        agent_sections.append(
-            "## Pack Override Rules (Precedence over Upstream Base)\n\n" + delta_text
+        heading = (
+            "## Pack Override Rules (Precedence over Upstream Base)"
+            if include_upstream_base
+            else "## Pack Override Rules (Standalone Specialist)"
         )
+        agent_sections.append(f"{heading}\n\n" + delta_text)
     if upstream_agents:
         agent_sections.append(
             f"## Upstream Role Instructions (`scion-frontiers/agent-team/{base_role}` @ `{agent_team_commit[:7]}`)\n\n"
@@ -237,6 +264,7 @@ def compose_specialist_template(
     return {
         "name": full_name,
         "base_role": base_role,
+        "include_upstream_base": include_upstream_base,
         "hub_role": hub_role,
         "sandbox_sa_slot": sa_slot,
         "role_skills": role_skills,

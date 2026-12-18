@@ -157,6 +157,7 @@ def _render_codeowners_scaffold(repo: pathlib.Path) -> tuple[bytes, bool]:
         + f"/.github/CODEOWNERS {owner}\n"
         + f"/.factory/ {owner}\n"
         + f"/evals/ {owner}\n"
+        + f"/tests/eval/ {owner}\n"
     )
     return body.encode("utf-8"), False
 

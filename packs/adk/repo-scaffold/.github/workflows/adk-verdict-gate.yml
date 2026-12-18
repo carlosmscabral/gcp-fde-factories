@@ -2,7 +2,7 @@
 # Job 1 (l1-ci) runs pytest and Dockerfile non-root checks with ZERO cloud WIF credentials.
 # Job 2 (l2-adk-eval) runs independently (no Job 1 outputs trusted), enforces SHA-bound
 # maintainer approval on protected paths, runs offline AI-bridge/PII/optional GE checks,
-# executes CI-driven adk eval (ReasoningEngine and Gemini Enterprise are 100% optional),
+# executes CI-driven agents-cli eval run (running both engines if legacy evals/synthetic/*.evalset.json also exists; ReasoningEngine and Gemini Enterprise are 100% optional),
 # logs optional PR verdicts as informational, and runs always() Janitor teardown.
 name: ADK CI & Eval Gate
 
@@ -39,24 +39,24 @@ jobs:
           PACK_GATE_WORKFLOW: ".github/workflows/adk-verdict-gate.yml"
         run: |
           if [[ -f Dockerfile ]]; then
-            python3 -I - Dockerfile <<'PY'
-            import pathlib, sys
-            lines = [ln.strip() for ln in pathlib.Path(sys.argv[1]).read_text(encoding="utf-8").splitlines() if ln.strip() and not ln.strip().startswith("#")]
-            stages = []
-            for ln in lines:
-                if ln.upper().startswith("FROM "):
-                    stages.append([ln])
-                elif stages:
-                    stages[-1].append(ln)
-            if not stages:
-                sys.exit("Dockerfile missing FROM instruction.")
-            final = stages[-1]
-            users = [ln.split(None, 1)[1].strip() for ln in final if ln.upper().startswith("USER ") and len(ln.split(None, 1)) > 1]
-            if not users or "$" in users[-1] or users[-1].split(":", 1)[0].strip().lower() in ("root", "0", ""):
-                sys.exit(f"Final Dockerfile stage must declare a literal non-root USER, got {users[-1:]!r}.")
-            if not any(ln.upper().startswith(("CMD ", "CMD[", "ENTRYPOINT ", "ENTRYPOINT[")) for ln in final):
-                sys.exit("Final Dockerfile stage missing CMD or ENTRYPOINT instruction.")
-            PY
+            python3 -I -c '
+          import pathlib, sys
+          lines = [ln.strip() for ln in pathlib.Path(sys.argv[1]).read_text(encoding="utf-8").splitlines() if ln.strip() and not ln.strip().startswith("#")]
+          stages = []
+          for ln in lines:
+              if ln.upper().startswith("FROM "):
+                  stages.append([ln])
+              elif stages:
+                  stages[-1].append(ln)
+          if not stages:
+              sys.exit("Dockerfile missing FROM instruction.")
+          final = stages[-1]
+          users = [ln.split(None, 1)[1].strip() for ln in final if ln.upper().startswith("USER ") and len(ln.split(None, 1)) > 1]
+          if not users or "$" in users[-1] or users[-1].split(":", 1)[0].strip().lower() in ("root", "0", ""):
+              sys.exit(f"Final Dockerfile stage must declare a literal non-root USER, got {users[-1:]!r}.")
+          if not any(ln.upper().startswith(("CMD ", "CMD[", "ENTRYPOINT ", "ENTRYPOINT[")) for ln in final):
+              sys.exit("Final Dockerfile stage missing CMD or ENTRYPOINT instruction.")
+          ' Dockerfile
           fi
           MERGE_BASE="$(git merge-base "$BASE_SHA" "$PR_HEAD_SHA" 2>/dev/null || true)"
           if [[ -n "$MERGE_BASE" ]] && ! git ls-tree -r --name-only "$BASE_SHA" -- .factory | grep -Eq '(^|/)factory\.yaml$'; then
@@ -222,7 +222,10 @@ jobs:
           CHANGED="$(git diff --no-renames --name-only "$MERGE_BASE" "$PR_HEAD_SHA")"
           MODIFIED_OR_DELETED="$(git diff --no-renames --diff-filter=MDT --name-only "$MERGE_BASE" "$PR_HEAD_SHA")"
           if grep -Eq '(^|.*/)evals/' <<< "$MODIFIED_OR_DELETED" \
+            || grep -Eq '(^|.*/)tests/eval/' <<< "$MODIFIED_OR_DELETED" \
             || grep -Eq '(^|.*/)evals/(.*/)?[^/]*config[^/]*\.json$' <<< "$CHANGED" \
+            || grep -Eq '(^|.*/)tests/eval/(.*/)?([^/]*config[^/]*\.(ya?ml|json)|[^/]+\.py)$' <<< "$CHANGED" \
+            || grep -Eq '(^|.*/)(\.?agents-cli-extensions?\.ya?ml$|\.agents-cli/extensions/)' <<< "$CHANGED" \
             || grep -Eq '(^|.*/)(\.factory/(.+/)?factory\.yaml$|\.factory/(.+/)?Dockerfile\.customer|\.github/workflows/|\.github/CODEOWNERS$)' <<< "$CHANGED"; then
             if docker run --rm --entrypoint "" --user "$(id -u):$(id -g)" \
               -e GH_TOKEN -e GITHUB_REPOSITORY -e PR_NUM -e PR_AUTHOR \
@@ -241,7 +244,7 @@ jobs:
               echo "EVALS_EDIT_APPROVED=true" >> "$GITHUB_ENV"
               exit 0
             fi
-            echo "::error::PR modifies protected evals/, eval config JSON, .factory/factory.yaml, customer Dockerfile, .github/CODEOWNERS, or workflows without a SHA-bound maintainer APPROVED review on ${PR_HEAD_SHA}. Submit an APPROVED review on HEAD and click 'Re-run failed jobs'."
+            echo "::error::PR modifies protected tests/eval/, evals/, eval config or metric files, agents-cli extension files, .factory/factory.yaml, customer Dockerfile, .github/CODEOWNERS, or workflows without a SHA-bound maintainer APPROVED review on ${PR_HEAD_SHA}. Submit an APPROVED review on HEAD and click 'Re-run failed jobs'."
             exit 1
           fi
           echo "EVALS_EDIT_APPROVED=false" >> "$GITHUB_ENV"
@@ -254,14 +257,14 @@ jobs:
             -v "$PWD:/workspace:ro" -v "/tmp/ge-export:/out" -w /workspace \
             "$ADK_RUNTIME_IMAGE" bash -euo pipefail -c '
               python3 /opt/gcp-fde/ci_verdict_checks.py check-ai-bridge --root /workspace
-              python3 /opt/gcp-fde/ci_verdict_checks.py scan-pii --paths evals ge_manifest.json
+              python3 /opt/gcp-fde/ci_verdict_checks.py scan-pii --paths tests/eval evals ge_manifest.json
               if [[ -f ge_manifest.json ]]; then
                 python3 /opt/adk-factory/ge_export.py validate --manifest ge_manifest.json
                 python3 /opt/adk-factory/ge_export.py export --manifest ge_manifest.json --out /out
               fi
             '
 
-      - name: Classify runtime changes and execute CI-driven adk eval
+      - name: Classify runtime changes and execute CI-driven agents-cli eval (or legacy adk eval)
         if: steps.detect-bootstrap.outputs.bootstrap != 'true'
         env:
           BASE_SHA: "${{ github.event.pull_request.base.sha }}"
@@ -304,32 +307,95 @@ jobs:
           fi
 
           if [[ -z "$NON_RUNTIME" ]]; then
-            echo "::notice::Non-runtime diff only. Skipping CI adk eval."
+            echo "::notice::Non-runtime diff only. Skipping CI ADK eval."
             exit 0
           fi
-          if [[ ! -d evals/synthetic ]] || ! compgen -G "evals/synthetic/*.evalset.json" >/dev/null; then
-            echo "::notice::No evals/synthetic/*.evalset.json found (early spike). Skipping optional CI adk eval; add synthetic evalsets via adk-eval-tester skill when ready."
+          HAS_AGENTS_CLI_EVALS=false
+          HAS_LEGACY_ADK_EVALS=false
+          if [[ -d tests/eval/datasets ]] && compgen -G "tests/eval/datasets/*.json" >/dev/null; then
+            HAS_AGENTS_CLI_EVALS=true
+          fi
+          if [[ -d evals/synthetic ]] && compgen -G "evals/synthetic/*.evalset.json" >/dev/null; then
+            HAS_LEGACY_ADK_EVALS=true
+          fi
+          if [[ "$HAS_AGENTS_CLI_EVALS" != "true" && "$HAS_LEGACY_ADK_EVALS" != "true" ]]; then
+            echo "::notice::No tests/eval/datasets/*.json (or legacy evals/synthetic/*.evalset.json) found (early spike). Skipping optional CI eval; add synthetic datasets via google-agents-cli-eval when ready."
             exit 0
           fi
           if [[ -z "${SANDBOX_PROJECT:-}" || -z "${EVAL_ACCESS_TOKEN:-}" ]]; then
-            echo "::error::ADK_SANDBOX_PROJECT_ID and WIF Evaluator access token are required to execute CI adk eval."
+            echo "::error::ADK_SANDBOX_PROJECT_ID and WIF Evaluator access token are required to execute CI ADK eval."
             exit 1
           fi
 
-          mkdir -p /tmp/trusted-eval /tmp/ci-verdict
+          mkdir -p /tmp/trusted-eval/native /tmp/trusted-eval/legacy /tmp/ci-verdict
           EVAL_CFG_ARGS=()
           if [[ "${EVALS_EDIT_APPROVED:-false}" != "true" ]]; then
-            if git cat-file -e "${BASE_SHA}:evals/eval_config.json" 2>/dev/null; then
-              git show "${BASE_SHA}:evals/eval_config.json" > /tmp/trusted-eval/eval_config.json
-              EVAL_CFG_ARGS=(--eval-config /trusted-eval/eval_config.json)
-            else
-              # Never let an unapproved PR add evals/eval_config.json to lower ADK default thresholds (N5).
-              EVAL_CFG_ARGS=(--no-repo-eval-config)
+            if [[ "$HAS_AGENTS_CLI_EVALS" == "true" ]]; then
+              # Extract all regular non-symlink non-dataset blobs from BASE_SHA:tests/eval/ safely (supports rubrics, prompts, and non-ASCII names).
+              python3 -I -c '
+          import pathlib, subprocess, sys
+          base_sha, out_root = sys.argv[1], pathlib.Path(sys.argv[2]).resolve()
+          raw = subprocess.check_output(
+              ["git", "-c", "core.quotepath=false", "ls-tree", "-r", "-z", base_sha, "--", "tests/eval"]
+          )
+          for entry in raw.split(b"\0"):
+              if not entry:
+                  continue
+              meta, _, rel_b = entry.partition(b"\t")
+              parts = meta.decode("ascii", errors="strict").split()
+              if len(parts) < 3 or parts[0] not in ("100644", "100755") or parts[1] != "blob":
+                  continue
+              rel = rel_b.decode("utf-8", errors="surrogateescape")
+              if not rel.startswith("tests/eval/"):
+                  continue
+              sub = rel[len("tests/eval/"):]
+              if not sub or sub == "datasets" or sub.startswith("datasets/"):
+                  continue
+              sub_path = pathlib.PurePosixPath(sub)
+              if sub_path.is_absolute() or ".." in sub_path.parts:
+                  continue
+              dest = (out_root / pathlib.Path(*sub_path.parts)).resolve()
+              try:
+                  dest.relative_to(out_root)
+              except ValueError:
+                  continue
+              dest.parent.mkdir(parents=True, exist_ok=True)
+              dest.write_bytes(subprocess.check_output(["git", "cat-file", "blob", parts[2]]))
+          ' "$BASE_SHA" /tmp/trusted-eval/native
+              BASE_CFG_NAME=""
+              if [[ -f /tmp/trusted-eval/native/eval_config.yaml ]]; then
+                BASE_CFG_NAME="eval_config.yaml"
+              elif [[ -f /tmp/trusted-eval/native/eval_config.json ]]; then
+                BASE_CFG_NAME="eval_config.json"
+              fi
+              if [[ -n "$BASE_CFG_NAME" ]]; then
+                EVAL_CFG_ARGS+=(--eval-config "/trusted-eval/native/${BASE_CFG_NAME}")
+              else
+                # Write the built-in declarative default config on the runner host so the container receives it read-only (PR3-05, N5).
+                printf '%s\n' \
+                  'metrics_to_run:' \
+                  '  - multi_turn_task_success' \
+                  '  - multi_turn_tool_use_quality' \
+                  'thresholds:' \
+                  '  multi_turn_task_success: 0.8' \
+                  '  multi_turn_tool_use_quality: 0.8' \
+                  > /tmp/trusted-eval/native/default_eval_config.yaml
+                EVAL_CFG_ARGS+=(--eval-config /trusted-eval/native/default_eval_config.yaml)
+              fi
+            fi
+            if [[ "$HAS_LEGACY_ADK_EVALS" == "true" ]]; then
+              if [[ "$(git ls-tree "$BASE_SHA" -- evals/eval_config.json 2>/dev/null | awk '{print $1}')" =~ ^100(644|755)$ ]]; then
+                git show "${BASE_SHA}:evals/eval_config.json" > /tmp/trusted-eval/legacy/eval_config.json
+                EVAL_CFG_ARGS+=(--legacy-eval-config /trusted-eval/legacy/eval_config.json)
+              else
+                # Never let an unapproved PR add evals/eval_config.json to lower ADK default thresholds (N5).
+                EVAL_CFG_ARGS+=(--no-repo-legacy-eval-config)
+              fi
             fi
           fi
 
-          # Canonical ADK L2 executes adk eval directly under the least-privilege Evaluator SA.
-          # Copies read-only /workspace into writable /tmp/work so adk eval history and pytest caches stay isolated.
+          # Canonical ADK L2 executes agents-cli eval run (and legacy adk eval if evals/synthetic/*.evalset.json also exists) under the Evaluator SA.
+          # Copies read-only /workspace into writable /tmp/work so eval artifacts and pytest caches stay isolated.
           # Neither Vertex AI Agent Engine (ReasoningEngine) nor Gemini Enterprise (ge_manifest.json) is required.
           docker run --rm --entrypoint "" --user "$(id -u):$(id -g)" \
             -v "$PWD:/workspace:ro" \
@@ -338,6 +404,9 @@ jobs:
             -w /tmp \
             -e HOME=/tmp/home \
             -e PYTHONDONTWRITEBYTECODE=1 \
+            -e AGENTS_CLI_TELEMETRY=0 \
+            -e AGENTS_CLI_DISABLE_OVERRIDES=1 \
+            -e BUILD_ID=scion \
             -e ADK_EVALUATOR_OAUTH_TOKEN="$EVAL_ACCESS_TOKEN" \
             -e SANDBOX_PROJECT -e SANDBOX_PROJECT_NUMBER -e EVALUATOR_SA -e PR_NUM -e PR_HEAD_SHA \
             "$ADK_RUNTIME_IMAGE" bash -euo pipefail -c '
@@ -370,9 +439,17 @@ jobs:
               export SANDBOX_PROJECT_NUMBER="$CAND_NUM"
             fi
           fi
+          export EVALS_DIR="evals"
+          if [[ -d tests/eval/datasets ]] && compgen -G "tests/eval/datasets/*.json" >/dev/null; then
+            export EVALS_DIR="tests/eval"
+          elif [[ -d evals/synthetic ]] && compgen -G "evals/synthetic/*.evalset.json" >/dev/null; then
+            export EVALS_DIR="evals"
+          elif [[ -d tests/eval ]]; then
+            export EVALS_DIR="tests/eval"
+          fi
           if ! docker run --rm --entrypoint "" --user "$(id -u):$(id -g)" \
             -v "$PWD:/workspace:ro" -v "/tmp/verdict-check:/verdict:ro" -w /workspace \
-            -e EVAL_ACCESS_TOKEN -e EXPECTED_CODE_SHA -e PR_NUM \
+            -e EVAL_ACCESS_TOKEN -e EXPECTED_CODE_SHA -e PR_NUM -e EVALS_DIR \
             -e SANDBOX_PROJECT -e SANDBOX_PROJECT_NUMBER -e EVALUATOR_SA -e ALLOWED_SURFACES \
             "$ADK_RUNTIME_IMAGE" bash -euo pipefail -c '
               EXTRA_ARGS=()
@@ -384,7 +461,7 @@ jobs:
                 --expected-pack adk \
                 --expected-pr-number "$PR_NUM" \
                 --expected-commit "$EXPECTED_CODE_SHA" \
-                --evals-dir evals \
+                --evals-dir "$EVALS_DIR" \
                 --sandbox-project "$SANDBOX_PROJECT" \
                 --expected-evaluator-sa "$EVALUATOR_SA" \
                 "${EXTRA_ARGS[@]}"

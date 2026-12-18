@@ -7,7 +7,7 @@ description: Core Google Cloud FDE factory guardrails overriding periodic sweeps
 
 ## Rule 1 — Wake Only on External Delta Events or Daily Kaizen
 - Do not schedule frequent coordinator sweeps every 15 to 30 minutes.
-- Wait for the external Delta Watcher (`scripts/delta-watcher`), the scheduled `daily-kaizen` message (`--wake`), or a human message to wake the coordinator.
+- Wait for the External Delta Watcher, the scheduled `daily-kaizen` message (`--wake`), or a human message to wake the coordinator.
 - source: https://github.com/GoogleCloudPlatform/scion
 
 ## Rule 2 — Enforce Model Diversity at Spawn
@@ -54,13 +54,13 @@ description: Core Google Cloud FDE factory guardrails overriding periodic sweeps
 - By default on `native_github` repositories (`intake.post_issue_updates: true`), post structured, low-noise updates on the tracked GitHub Issue `#N` via `gh issue comment <N>`:
   - **Kickoff Comment on Pickup (exactly 1 comment per Issue `#N`):** Before posting a Kickoff, run `gh issue view <N> --json comments` and skip if any comment already contains `### Factory Kickoff — Issue #<N>` and `<!-- scion-factory -->`. For Depth-1 issues, the Coordinator posts the Kickoff. For Depth-3 issues, only the delegated issue owner posts the Kickoff after dispatch, while the top-level Coordinator posts only milestone (c) if `autonomy` is `supervised` and human approval is pending on `web.decisions`. Include Sizing & Owner (`Depth-1 (Small)` or `Depth-3 (Chunky/Large)` plus assigned issue owner slug), a 3-to-5 bullet Execution Plan referencing relevant repo specs or ADRs, Dispatched Team & Routing (spawned roles with routed harnesses and model tiers from `factory_onboard.py routing`, ADR-025 — on public repositories, omit internal harness names and model tiers and list roles only), and the canonical Verification Plan (`lint`, `test`, `build`, `e2e`).
   - **Bounded Milestone Comments (at most 1 comment per major transition, zero per-turn chatter):** Post only on (a) **PR Opened** (link to PR `#<M>`, brief summary, and verification status), (b) **Review / Security Verdict** (independent `APPROVE` citing the cross-vendor or cross-model reviewer, or a concise rework summary), and (c) **Blocked / Human Decision Needed** (concise blocker and pointer to the `web.decisions` prompt or explicit PO question).
-- **Mandatory Anti-Echo and Label Hygiene (`INV-19`):** Include `<!-- scion-factory -->` on its own line in every bot-posted GitHub Issue or PR comment (Rule 8 templates place it on the final line) so `scripts/delta-watcher/intake_filter.py` ignores it at zero LLM tokens. Never invent non-SEP status labels (for example `status:in-progress` or `status:in-review`) and never apply `factory:ready` to Coordinator self-created tracking Issues.
+- **Mandatory Anti-Echo and Label Hygiene (`INV-19`):** Include `<!-- scion-factory -->` on its own line in every bot-posted GitHub Issue or PR comment (Rule 8 templates place it on the final line) so the External Delta Watcher intake filter ignores it at zero LLM tokens. Never invent non-SEP status labels (for example `status:in-progress` or `status:in-review`) and never apply `factory:ready` to Coordinator self-created tracking Issues.
 - **Graceful Degradation:** Skip silently and keep updates in Scion Web Chat when `intake.post_issue_updates` is `false`, when `git_support_tier` is `best_effort`, when no tracking Issue `#N` exists (pure Q&A or status lookups), or when `gh issue comment` is denied by token scope.
 - **Reference Kickoff Comment Template:**
 ```markdown
 ### Factory Kickoff — Issue #<N>
 
-- **Sizing & Owner:** Depth-1 (Small) · `sw-coordinator`
+- **Sizing & Owner:** Depth-1 (Small) · `<prefix>-coordinator`
 - **Plan:**
   - <step 1>
   - <step 2>

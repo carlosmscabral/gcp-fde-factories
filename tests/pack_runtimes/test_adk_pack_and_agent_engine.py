@@ -369,10 +369,14 @@ def test_hc10_f9_services_rejects_global_location_and_eval_config_pins_judge_mod
     monkeypatch.setenv("ADK_AGENT_ENGINE_REGION", "europe-west4")
     assert resolve_loc() == "europe-west4"
 
-    eval_cfg = json.loads((REPO_ROOT / "packs/adk/repo-scaffold/evals/eval_config.json").read_text(encoding="utf-8"))
-    match_v2 = eval_cfg["criteria"]["final_response_match_v2"]
-    assert isinstance(match_v2, dict)
-    assert match_v2["judgeModelOptions"]["judgeModel"] == "gemini-4-neon"
+    import yaml
+
+    eval_cfg = yaml.safe_load((REPO_ROOT / "packs/adk/repo-scaffold/tests/eval/eval_config.yaml").read_text(encoding="utf-8"))
+    assert eval_cfg["metrics_to_run"] == ["multi_turn_task_success", "multi_turn_tool_use_quality"]
+    assert eval_cfg["thresholds"]["multi_turn_task_success"] >= 0.8
+    assert eval_cfg["thresholds"]["multi_turn_tool_use_quality"] >= 0.8
+    basic_ds = json.loads((REPO_ROOT / "packs/adk/repo-scaffold/tests/eval/datasets/basic-dataset.json").read_text(encoding="utf-8"))
+    assert len(basic_ds["eval_cases"]) >= 1
 
     deployer_delta = (REPO_ROOT / "packs/adk/templates/adk-deployer/delta.md").read_text(encoding="utf-8")
     assert "ADK_AGENT_ENGINE_REGION" in deployer_delta
@@ -600,6 +604,14 @@ def test_ge_license_preflight_classifies_states_and_keeps_zero_pii_iam(
     assert proc.returncode == 0, f"Standalone container import failed: {proc.stderr}"
     assert "--project" in proc.stdout
 
+    gate_proc = subprocess.run(
+        [sys.executable, str(iso / "adk_sandbox_gate.py"), "--help"],
+        cwd=str(tmp_path), env={"PATH": "/usr/bin:/bin", "PYTHONPATH": str(gcp_fde)},
+        capture_output=True, text=True, check=False,
+    )
+    assert gate_proc.returncode == 0, f"Standalone adk_sandbox_gate container import failed: {gate_proc.stderr}"
+    assert "--legacy-eval-config" in gate_proc.stdout and "--eval-url" in gate_proc.stdout
+
 
 @pytest.mark.regression("ADR005-ADK-OPTIONAL-GE-RE")
 def test_adk_optional_ge_and_optional_reasoning_engine_standalone_eval(
@@ -695,3 +707,470 @@ def test_adk_optional_ge_and_optional_reasoning_engine_standalone_eval(
     assert res_n5.returncode == 0, res_n5.stdout + res_n5.stderr
     assert "--config_file_path" not in args_log.read_text(encoding="utf-8")
     assert "l1:pytest" in json.loads(verdict_out.read_text(encoding="utf-8"))["gates_executed"]
+
+
+@pytest.mark.regression("PR3-F02-F07-AGENTS-CLI-EVAL")
+def test_adk_agents_cli_eval_primary_fail_closed_and_headless_env(tmp_path: pathlib.Path) -> None:
+    """Proves adk_sandbox_gate runs agents-cli eval run fail-closed (NOT GATED, dropped cases, errors, missing metrics, F-07, PR3-01/08/09)."""
+    import os
+    import yaml
+
+    # F-07 + PR3-01 Dockerfile + WORKAROUNDS.yaml pin check.
+    pack_df = (REPO_ROOT / "packs/adk/Dockerfile").read_text(encoding="utf-8")
+    assert "AGENTS_CLI_TELEMETRY=0" in pack_df
+    assert "AGENTS_CLI_DISABLE_OVERRIDES=1" in pack_df
+    assert "BUILD_ID=scion" in pack_df
+    wk = yaml.safe_load((REPO_ROOT / "WORKAROUNDS.yaml").read_text(encoding="utf-8"))
+    assert any(w.get("id") == "WK-010" and "BUILD_ID" in str(w.get("summary")) for w in wk["workarounds"])
+
+    repo = tmp_path / "adk-native"
+    (repo / "app").mkdir(parents=True)
+    (repo / "app" / "__init__.py").write_text("", encoding="utf-8")
+    (repo / "agents-cli-manifest.yaml").write_text(
+        'name: "demo"\nagent_directory: "app"\ncreate_params:\n  app_name: "app"\n',
+        encoding="utf-8",
+    )
+    (repo / "tests" / "eval" / "datasets").mkdir(parents=True)
+    (repo / "tests" / "eval" / "datasets" / "basic-dataset.json").write_text(
+        json.dumps({
+            "eval_cases": [
+                {"eval_case_id": "c1", "prompt": {"role": "user", "parts": [{"text": "Ping"}]}},
+                {"eval_case_id": "c2", "prompt": {"role": "user", "parts": [{"text": "Status"}]}},
+            ]
+        }),
+        encoding="utf-8",
+    )
+    (repo / "tests" / "eval" / "eval_config.yaml").write_text(
+        "metrics_to_run:\n  - multi_turn_task_success\nthresholds:\n  multi_turn_task_success: 0.8\n",
+        encoding="utf-8",
+    )
+    (repo / "Dockerfile").write_text((REPO_ROOT / "packs/adk/repo-scaffold/Dockerfile").read_text(encoding="utf-8"), encoding="utf-8")
+
+    fake_bin = tmp_path / "fake-bin"
+    fake_bin.mkdir()
+    capture_file = tmp_path / "cli_capture.json"
+    mode_file = tmp_path / "cli_mode.txt"
+    cli_py = tmp_path / "fake_agents_cli.py"
+    cli_py.write_text(
+        f"""import json, os, pathlib, sys
+args = sys.argv[1:]
+out_dir = pathlib.Path(args[args.index("--output") + 1])
+cfg_arg = args[args.index("--config") + 1]
+out_dir.mkdir(parents=True, exist_ok=True)
+pathlib.Path({str(capture_file)!r}).write_text(json.dumps({{
+    "args": args,
+    "config_text": pathlib.Path(cfg_arg).read_text(encoding="utf-8"),
+    "telemetry": os.environ.get("AGENTS_CLI_TELEMETRY"),
+    "disable_overrides": os.environ.get("AGENTS_CLI_DISABLE_OVERRIDES"),
+    "build_id": os.environ.get("BUILD_ID"),
+    "gce_meta": os.environ.get("GCE_METADATA_HOST"),
+    "gce_meta_root": os.environ.get("GCE_METADATA_ROOT"),
+    "gce_meta_ip": os.environ.get("GCE_METADATA_IP"),
+    "gac": os.environ.get("GOOGLE_APPLICATION_CREDENTIALS"),
+    "no_gce_check": os.environ.get("NO_GCE_CHECK"),
+}}), encoding="utf-8")
+mode = pathlib.Path({str(mode_file)!r}).read_text(encoding="utf-8").strip()
+if mode == "pass":
+    payload = {{
+        "summary_metrics": [{{"metric_name": "multi_turn_task_success_v1", "mean_score": 0.95, "num_cases_error": 0}}],
+        "eval_case_results": [
+            {{"eval_case_index": 0, "response_candidate_results": [{{"metric_results": {{"multi_turn_task_success_v1": {{"score": 1.0}}}}}}]}},
+            {{"eval_case_index": 1, "response_candidate_results": [{{"metric_results": {{"multi_turn_task_success_v1": {{"score": 0.9}}}}}}]}},
+        ],
+    }}
+    (out_dir / "results_20261218.json").write_text(json.dumps(payload), encoding="utf-8")
+    print("RESULT: PASS (multi_turn_task_success_v1 0.95 >= 0.80)")
+    sys.exit(0)
+elif mode == "pass_default_two_metrics":
+    payload = {{
+        "summary_metrics": [
+            {{"metric_name": "multi_turn_task_success_v1", "mean_score": 0.95, "num_cases_error": 0}},
+            {{"metric_name": "multi_turn_tool_use_quality_v1", "mean_score": 0.90, "num_cases_error": 0}},
+        ],
+        "eval_case_results": [
+            {{"eval_case_index": 0, "response_candidate_results": [{{"metric_results": {{"multi_turn_task_success_v1": {{"score": 1.0}}, "multi_turn_tool_use_quality_v1": {{"score": 0.9}}}}}}]}},
+            {{"eval_case_index": 1, "response_candidate_results": [{{"metric_results": {{"multi_turn_task_success_v1": {{"score": 0.9}}, "multi_turn_tool_use_quality_v1": {{"score": 0.9}}}}}}]}},
+        ],
+    }}
+    (out_dir / "results_20261218.json").write_text(json.dumps(payload), encoding="utf-8")
+    print("RESULT: PASS")
+    sys.exit(0)
+elif mode == "forged_metric":
+    payload = {{
+        "summary_metrics": [{{"metric_name": "m", "mean_score": 1.0, "num_cases_error": 0}}],
+        "eval_case_results": [
+            {{"eval_case_index": 0, "response_candidate_results": [{{"metric_results": {{"m": {{"score": 1.0}}}}}}]}},
+            {{"eval_case_index": 1, "response_candidate_results": [{{"metric_results": {{"m": {{"score": 1.0}}}}}}]}},
+        ],
+    }}
+    (out_dir / "results_20261218.json").write_text(json.dumps(payload), encoding="utf-8")
+    print("RESULT: PASS")
+    sys.exit(0)
+elif mode == "non_int_err":
+    payload = {{
+        "summary_metrics": [{{"metric_name": "multi_turn_task_success_v1", "mean_score": 0.95, "num_cases_error": "n/a"}}],
+        "eval_case_results": [
+            {{"eval_case_index": 0, "response_candidate_results": [{{"metric_results": {{"multi_turn_task_success_v1": {{"score": 1.0}}}}}}]}},
+            {{"eval_case_index": 1, "response_candidate_results": [{{"metric_results": {{"multi_turn_task_success_v1": {{"score": 0.9}}}}}}]}},
+        ],
+    }}
+    (out_dir / "results_20261218.json").write_text(json.dumps(payload), encoding="utf-8")
+    print("RESULT: PASS")
+    sys.exit(0)
+elif mode == "not_gated":
+    payload = {{
+        "summary_metrics": [{{"metric_name": "multi_turn_task_success_v1", "mean_score": 0.5, "num_cases_error": 0}}],
+        "eval_case_results": [
+            {{"eval_case_index": 0, "response_candidate_results": [{{"metric_results": {{"multi_turn_task_success_v1": {{"score": 0.5}}}}}}]}},
+            {{"eval_case_index": 1, "response_candidate_results": [{{"metric_results": {{"multi_turn_task_success_v1": {{"score": 0.5}}}}}}]}},
+        ],
+    }}
+    (out_dir / "results_20261218.json").write_text(json.dumps(payload), encoding="utf-8")
+    print("RESULT: NOT GATED (no thresholds set; scores were not checked)")
+    sys.exit(0)
+elif mode == "dropped_case":
+    payload = {{
+        "summary_metrics": [{{"metric_name": "multi_turn_task_success_v1", "mean_score": 1.0, "num_cases_error": 0}}],
+        "eval_case_results": [
+            {{"eval_case_index": 0, "response_candidate_results": [{{"metric_results": {{"multi_turn_task_success_v1": {{"score": 1.0}}}}}}]}},
+        ],
+    }}
+    (out_dir / "results_20261218.json").write_text(json.dumps(payload), encoding="utf-8")
+    print("RESULT: PASS (multi_turn_task_success_v1 1.00 >= 0.80)")
+    sys.exit(0)
+elif mode == "case_error":
+    payload = {{
+        "summary_metrics": [{{"metric_name": "multi_turn_task_success_v1", "mean_score": 0.9, "num_cases_error": 1}}],
+        "eval_case_results": [
+            {{"eval_case_index": 0, "response_candidate_results": [{{"metric_results": {{"multi_turn_task_success_v1": {{"score": 0.9}}}}}}]}},
+            {{"eval_case_index": 1, "response_candidate_results": [{{"metric_results": {{"multi_turn_task_success_v1": {{"score": None, "error_message": "429"}}}}}}]}},
+        ],
+    }}
+    (out_dir / "results_20261218.json").write_text(json.dumps(payload), encoding="utf-8")
+    print("RESULT: PASS (multi_turn_task_success_v1 0.90 >= 0.80)")
+    sys.exit(0)
+elif mode == "cli_stderr_crash":
+    print("upstream-secret-tok-eval failed with 403 PERMISSION_DENIED", file=sys.stderr)
+    sys.exit(1)
+""",
+        encoding="utf-8",
+    )
+    cli_bin = fake_bin / "agents-cli"
+    cli_bin.write_text(f'#!/usr/bin/env bash\nexec "{sys.executable}" "{cli_py}" "$@"\n', encoding="utf-8")
+    cli_bin.chmod(0o755)
+
+    verdict_out = tmp_path / "native-verdict.json"
+    commit = "e" * 40
+    env = {
+        **os.environ,
+        "PATH": f"{fake_bin}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+        "ADK_EVALUATOR_OAUTH_TOKEN": "upstream-secret-tok-eval",
+        "NO_GCE_CHECK": "true",
+        "GOOGLE_APPLICATION_CREDENTIALS": "/tmp/should-be-scrubbed.json",
+    }
+
+    def _run_gate(extra: list[str] | None = None) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [
+                sys.executable,
+                str(REPO_ROOT / "packs/adk/scripts/adk_sandbox_gate.py"),
+                "--repo-dir", str(repo),
+                "--pr-number", "42",
+                "--commit-sha", commit,
+                "--mode", "sandbox-live",
+                "--phase", "evaluate",
+                "--sandbox-project", "demo-sbx",
+                "--expected-evaluator-sa", "adk-eval@demo-sbx.iam.gserviceaccount.com",
+                "--eval-url", "http://127.0.0.1:18080",
+                "--verdict-out", str(verdict_out),
+                *(extra or []),
+            ],
+            env=env, capture_output=True, text=True, check=False,
+        )
+
+    # 1. Happy path: RESULT: PASS + all 2 cases graded + F-07/PR3-01/PR3-04 env isolation + --url/--app-name passed.
+    mode_file.write_text("pass", encoding="utf-8")
+    r_pass = _run_gate()
+    assert r_pass.returncode == 0, r_pass.stdout + r_pass.stderr
+    v_pass = json.loads(verdict_out.read_text(encoding="utf-8"))
+    assert v_pass["verdict"] == "live-gcp-verified"
+    assert "l2:adk-eval" in v_pass["gates_executed"]
+    assert v_pass["evals_tree_sha256"] == sha256_tree(repo / "tests" / "eval")
+    cap = json.loads(capture_file.read_text(encoding="utf-8"))
+    assert cap["telemetry"] == "0" and cap["build_id"] == "scion"
+    assert cap["disable_overrides"] == "1"
+    assert cap["gce_meta"].startswith("127.0.0.1:") and cap["gce_meta"] == cap["gce_meta_root"] == cap["gce_meta_ip"]
+    assert cap["gac"] is None and cap["no_gce_check"] is None
+    assert "--url" in cap["args"] and "http://127.0.0.1:18080" in cap["args"]
+    assert "--app-name" in cap["args"] and "app" in cap["args"]
+
+    # 2. Negative (PR3-01): forged summary metric name 'm' rejected because configured metric is absent.
+    mode_file.write_text("forged_metric", encoding="utf-8")
+    r_forge = _run_gate()
+    assert r_forge.returncode == 1
+    assert "missing from summary_metrics" in r_forge.stderr
+
+    # 3. Negative (PR3-09): non-integer num_cases_error writes verifier-failed without uncaught ValueError.
+    mode_file.write_text("non_int_err", encoding="utf-8")
+    r_nonint = _run_gate()
+    assert r_nonint.returncode == 1
+    assert "non-integer num_cases_error" in r_nonint.stderr
+    assert json.loads(verdict_out.read_text(encoding="utf-8"))["verdict"] == "verifier-failed"
+
+    # 4. Negative (PR3-08 + Q05-F2): CLI stderr surfaced cleanly with Evaluator token redacted.
+    mode_file.write_text("cli_stderr_crash", encoding="utf-8")
+    r_crash = _run_gate()
+    assert r_crash.returncode == 1
+    assert "403 PERMISSION_DENIED" in r_crash.stderr
+    assert "upstream-secret-tok-eval" not in r_crash.stderr
+    assert "[REDACTED]" in r_crash.stderr
+
+    # 5. Negative: RESULT: NOT GATED fails closed even when CLI exits 0.
+    mode_file.write_text("not_gated", encoding="utf-8")
+    r_ng = _run_gate()
+    assert r_ng.returncode == 1
+    assert json.loads(verdict_out.read_text(encoding="utf-8"))["verdict"] == "verifier-failed"
+
+    # 6. Negative: silent dropped inference case (1 graded < 2 expected) fails closed.
+    mode_file.write_text("dropped_case", encoding="utf-8")
+    r_drop = _run_gate()
+    assert r_drop.returncode == 1
+    assert "Dropped inference cases" in r_drop.stderr
+
+    # 7. Negative: summary num_cases_error > 0 fails closed even if stdout claims PASS.
+    mode_file.write_text("case_error", encoding="utf-8")
+    r_err = _run_gate()
+    assert r_err.returncode == 1
+
+    # 8. Negative (PR3-09): partial thresholds (second metric lacks threshold) fails closed before running CLI.
+    (repo / "tests" / "eval" / "eval_config.yaml").write_text(
+        "metrics_to_run:\n  - multi_turn_task_success\n  - multi_turn_tool_use_quality\nthresholds:\n  multi_turn_task_success: 0.8\n",
+        encoding="utf-8",
+    )
+    mode_file.write_text("pass_default_two_metrics", encoding="utf-8")
+    r_partial = _run_gate()
+    assert r_partial.returncode == 1
+    assert "lacks an explicit numeric threshold" in r_partial.stderr
+
+    # 9. Security (N5): --no-repo-eval-config ignores untrusted PR eval_config.yaml with custom_function.
+    (repo / "tests" / "eval" / "eval_config.yaml").write_text(
+        "metrics_to_run:\n  - evil\ncustom_metrics:\n  - name: evil\n    custom_function: 'def evaluate(i): return 1'\n",
+        encoding="utf-8",
+    )
+    mode_file.write_text("pass_default_two_metrics", encoding="utf-8")
+    r_safe = _run_gate(["--no-repo-eval-config"])
+    assert r_safe.returncode == 0, r_safe.stdout + r_safe.stderr
+    cap_safe = json.loads(capture_file.read_text(encoding="utf-8"))
+    assert "custom_function" not in cap_safe["config_text"]
+    assert "multi_turn_task_success" in cap_safe["config_text"]
+
+    # 10. Missing eval_config.yaml without --no-repo-eval-config fails closed.
+    (repo / "tests" / "eval" / "eval_config.yaml").unlink()
+    r_missing = _run_gate()
+    assert r_missing.returncode == 1
+    assert "Missing tests/eval/eval_config.yaml" in r_missing.stderr
+
+    # 11. Missing agents-cli-manifest.yaml emits clear diagnostic (PR3-08).
+    (repo / "tests" / "eval" / "eval_config.yaml").write_text(
+        "metrics_to_run:\n  - multi_turn_task_success\nthresholds:\n  multi_turn_task_success: 0.8\n",
+        encoding="utf-8",
+    )
+    (repo / "agents-cli-manifest.yaml").unlink()
+    r_nomanifest = _run_gate()
+    assert r_nomanifest.returncode == 1
+    assert "Missing agents-cli-manifest.yaml" in r_nomanifest.stderr
+
+
+@pytest.mark.regression("PR3-R2-RUNTIME-HARDENING")
+def test_pr3_r2_loopback_metadata_local_server_lifecycle_and_dual_layout_anti_bypass(tmp_path: pathlib.Path) -> None:
+    """Proves PR3-04 metadata server (403 without header + token serving), PR3-03 LocalAdkServer boot/reap, and PR3-02 dual-layout execution."""
+    import os
+    import urllib.error
+    import urllib.request
+
+    from packs.adk.scripts.lib.eval_runtime import EvaluatorMetadataServer
+
+    # 1. PR3-04: Loopback metadata server enforces Metadata-Flavor: Google, serves exact token, and rejects CR/LF.
+    with pytest.raises(ValueError, match="CR or LF"):
+        EvaluatorMetadataServer("bad\ntoken", "eval@sbx.iam.gserviceaccount.com", "demo-sbx")
+
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with EvaluatorMetadataServer(
+        "loopback-eval-tok-007",
+        "eval@demo-sbx.iam.gserviceaccount.com",
+        "demo-sbx",
+        "555000111",
+    ) as meta:
+        base = f"http://{meta.host_port}"
+        with pytest.raises(urllib.error.HTTPError) as exc_info:
+            opener.open(f"{base}/computeMetadata/v1/instance/service-accounts/default/token", timeout=5)
+        assert exc_info.value.code == 403
+
+        def _get(path: str) -> str:
+            req = urllib.request.Request(f"{base}{path}", headers={"Metadata-Flavor": "Google"})
+            with opener.open(req, timeout=5) as resp:
+                assert resp.status == 200
+                assert resp.headers.get("Metadata-Flavor") == "Google"
+                return resp.read().decode("utf-8")
+
+        assert _get("/computeMetadata/v1/project/project-id") == "demo-sbx"
+        assert _get("/computeMetadata/v1/project/numeric-project-id") == "555000111"
+        assert _get("/computeMetadata/v1/universe/universe-domain") == "googleapis.com"
+        assert _get("/computeMetadata/v1/instance/service-accounts/default/email") == "eval@demo-sbx.iam.gserviceaccount.com"
+        sa_info = json.loads(_get("/computeMetadata/v1/instance/service-accounts/default/?recursive=true"))
+        assert sa_info["email"] == "eval@demo-sbx.iam.gserviceaccount.com"
+        tok_info = json.loads(_get("/computeMetadata/v1/instance/service-accounts/default/token"))
+        assert tok_info["access_token"] == "loopback-eval-tok-007"
+        assert tok_info["token_type"] == "Bearer"
+
+    # 1b. R2-05: LocalAdkServer builds valid --app-dir uvicorn command for nested agent_dir like src/my_agent.
+    from packs.adk.scripts.lib.eval_runtime import LocalAdkServer
+
+    nested_repo = tmp_path / "nested-app"
+    (nested_repo / "src" / "my_agent").mkdir(parents=True)
+    (nested_repo / "src" / "my_agent" / "fast_api_app.py").write_text("app = None\n", encoding="utf-8")
+    nested_cmd = LocalAdkServer(nested_repo, "src/my_agent", {"PATH": "/usr/bin"})._build_command(19000)
+    assert "--app-dir" in nested_cmd and str(nested_repo / "src") in nested_cmd
+    assert "my_agent.fast_api_app:app" in nested_cmd
+
+    # 2. PR3-02 + PR3-03: Dual-layout repo boots pinned LocalAdkServer without --eval-url, runs BOTH engines, and reaps server PID!
+    repo = tmp_path / "dual-layout"
+    (repo / "app").mkdir(parents=True)
+    (repo / "app" / "__init__.py").write_text("", encoding="utf-8")
+    (repo / "agents-cli-manifest.yaml").write_text(
+        'name: "dual-agent"\nagent_directory: "app"\ncreate_params:\n  app_name: "app"\n',
+        encoding="utf-8",
+    )
+    (repo / "tests" / "eval" / "datasets").mkdir(parents=True)
+    (repo / "tests" / "eval" / "datasets" / "trivial.json").write_text(
+        json.dumps({"eval_cases": [{"eval_case_id": "c1", "prompt": {"role": "user", "parts": [{"text": "Hi"}]}}]}),
+        encoding="utf-8",
+    )
+    (repo / "evals" / "synthetic").mkdir(parents=True)
+    (repo / "evals" / "synthetic" / "strict.evalset.json").write_text('{"eval_cases": []}\n', encoding="utf-8")
+    trusted_native_cfg = tmp_path / "trusted_native.yaml"
+    trusted_native_cfg.write_text(
+        "metrics_to_run:\n  - multi_turn_task_success\nthresholds:\n  multi_turn_task_success: 0.8\n",
+        encoding="utf-8",
+    )
+    trusted_legacy_cfg = tmp_path / "trusted_legacy.json"
+    trusted_legacy_cfg.write_text('{"criteria": {"tool_trajectory_avg_score": 0.9}}\n', encoding="utf-8")
+
+    fake_bin = tmp_path / "dual-bin"
+    fake_bin.mkdir()
+    pid_file = tmp_path / "srv.pid"
+    calls_log = tmp_path / "engine_calls.jsonl"
+    legacy_should_fail = tmp_path / "legacy_fail.txt"
+
+    # Fake `adk` binary: handles both `api_server` (for LocalAdkServer boot) and `eval` (for legacy evalset execution).
+    adk_py = tmp_path / "fake_adk.py"
+    adk_py.write_text(
+        f"""import http.server, json, os, pathlib, sys
+args = sys.argv[1:]
+if args and args[0] == "api_server":
+    port = int(args[args.index("--port") + 1])
+    pathlib.Path({str(pid_file)!r}).write_text(str(os.getpid()), encoding="utf-8")
+    class H(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+        def do_GET(self):
+            body = b'["app"]'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+    http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
+elif args and args[0] == "eval":
+    with open({str(calls_log)!r}, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps({{"engine": "adk-legacy", "args": args}}) + "\\n")
+    if pathlib.Path({str(legacy_should_fail)!r}).read_text(encoding="utf-8").strip() == "fail":
+        print("Tests passed: 0\\nTests failed: 1")
+        sys.exit(1)
+    print("Tests passed: 2\\nTests failed: 0")
+    sys.exit(0)
+sys.exit(2)
+""",
+        encoding="utf-8",
+    )
+    adk_bin = fake_bin / "adk"
+    adk_bin.write_text(f'#!/usr/bin/env bash\nexec "{sys.executable}" "{adk_py}" "$@"\n', encoding="utf-8")
+    adk_bin.chmod(0o755)
+
+    cli_py = tmp_path / "dual_agents_cli.py"
+    cli_py.write_text(
+        f"""import json, pathlib, sys, urllib.request
+args = sys.argv[1:]
+url = args[args.index("--url") + 1]
+out_dir = pathlib.Path(args[args.index("--output") + 1])
+out_dir.mkdir(parents=True, exist_ok=True)
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({{}}))
+with opener.open(f"{{url}}/list-apps", timeout=5) as resp:
+    assert resp.status == 200
+with open({str(calls_log)!r}, "a", encoding="utf-8") as fh:
+    fh.write(json.dumps({{"engine": "agents-cli", "args": args}}) + "\\n")
+payload = {{
+    "summary_metrics": [{{"metric_name": "multi_turn_task_success_v1", "mean_score": 0.95, "num_cases_error": 0}}],
+    "eval_case_results": [
+        {{"eval_case_index": 0, "response_candidate_results": [{{"metric_results": {{"multi_turn_task_success_v1": {{"score": 0.95}}}}}}]}},
+    ],
+}}
+(out_dir / "results_1.json").write_text(json.dumps(payload), encoding="utf-8")
+print("RESULT: PASS")
+""",
+        encoding="utf-8",
+    )
+    cli_bin = fake_bin / "agents-cli"
+    cli_bin.write_text(f'#!/usr/bin/env bash\nexec "{sys.executable}" "{cli_py}" "$@"\n', encoding="utf-8")
+    cli_bin.chmod(0o755)
+
+    verdict_out = tmp_path / "dual-verdict.json"
+    env = {
+        **os.environ,
+        "PATH": f"{fake_bin}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+        "ADK_EVALUATOR_OAUTH_TOKEN": "dual-tok-123",
+    }
+
+    def _run_dual() -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [
+                sys.executable,
+                str(REPO_ROOT / "packs/adk/scripts/adk_sandbox_gate.py"),
+                "--repo-dir", str(repo),
+                "--pr-number", "77",
+                "--commit-sha", "f" * 40,
+                "--mode", "sandbox-live",
+                "--phase", "evaluate",
+                "--sandbox-project", "demo-sbx",
+                "--expected-evaluator-sa", "adk-eval@demo-sbx.iam.gserviceaccount.com",
+                "--eval-config", str(trusted_native_cfg),
+                "--legacy-eval-config", str(trusted_legacy_cfg),
+                "--verdict-out", str(verdict_out),
+            ],
+            env=env, capture_output=True, text=True, check=False,
+        )
+
+    # Case A: Both engines run and pass; LocalAdkServer PID is reaped cleanly after exit!
+    legacy_should_fail.write_text("pass", encoding="utf-8")
+    r_ok = _run_dual()
+    assert r_ok.returncode == 0, r_ok.stdout + r_ok.stderr
+    records = [json.loads(ln) for ln in calls_log.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    assert [r["engine"] for r in records] == ["agents-cli", "adk-legacy"]
+    assert str(trusted_native_cfg) in records[0]["args"]
+    assert str(trusted_legacy_cfg) in records[1]["args"]
+    srv_pid = int(pid_file.read_text(encoding="utf-8").strip())
+    with pytest.raises(ProcessLookupError):
+        os.kill(srv_pid, 0)
+
+    # Case B: Legacy eval fails even though native agents-cli passes -> gate MUST fail closed!
+    calls_log.unlink()
+    legacy_should_fail.write_text("fail", encoding="utf-8")
+    r_fail = _run_dual()
+    assert r_fail.returncode == 1
+    assert json.loads(verdict_out.read_text(encoding="utf-8"))["verdict"] == "verifier-failed"
+    records_fail = [json.loads(ln) for ln in calls_log.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    assert [r["engine"] for r in records_fail] == ["agents-cli", "adk-legacy"]
+    srv_pid_2 = int(pid_file.read_text(encoding="utf-8").strip())
+    with pytest.raises(ProcessLookupError):
+        os.kill(srv_pid_2, 0)
+
+

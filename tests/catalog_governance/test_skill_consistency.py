@@ -49,7 +49,7 @@ def _load_harness_renderer():
 def _copy_pack_fixture(tmp_path: pathlib.Path, pack_name: str) -> tuple[pathlib.Path, pathlib.Path]:
     """Creates an isolated miniature repo tree in tmp_path for negative closure and budget probes."""
     repo = tmp_path / "repo"
-    repo.mkdir()
+    repo.mkdir(parents=True)
     shutil.copy2(REPO_ROOT / "skills.lock", repo / "skills.lock")
     shutil.copytree(REPO_ROOT / "canaries" / "scion", repo / "canaries" / "scion")
     shutil.copytree(REPO_ROOT / "core-gcp-fde", repo / "core-gcp-fde")
@@ -219,15 +219,23 @@ def test_guardrail_prompts_exclude_skills_adk_headless_and_trigger_hardening(tmp
     none_sys = (staged_all_excluded / "system-prompt.md").read_text(encoding="utf-8")
     assert "Always read and enforce your project-attached guardrail skills" not in none_sys
 
-    # P1-04 & R2-01: ADK prompts cancel .agents-cli-spec.md waits and align with the CI-gated eval format.
+    # P1-04 & F-02: ADK prompts cancel .agents-cli-spec.md waits, align on agents-cli eval run, and match F-13 location rule.
     adk_dev = (kit_out / "templates" / "adk-developer" / "agents.md").read_text(encoding="utf-8")
     adk_arch = (kit_out / "templates" / "adk-architect" / "agents.md").read_text(encoding="utf-8")
+    adk_eval = (kit_out / "templates" / "adk-eval-tester" / "agents.md").read_text(encoding="utf-8")
+    adk_te = (kit_out / "templates" / "adk-test-engineer" / "agents.md").read_text(encoding="utf-8")
     adk_guard = (kit_out / "skills" / "adk-domain-guardrails" / "SKILL.md").read_text(encoding="utf-8")
     adk_gate = (REPO_ROOT / "packs" / "adk" / "scripts" / "adk_sandbox_gate.py").read_text(encoding="utf-8")
+    adk_wf = (REPO_ROOT / "packs" / "adk" / "repo-scaffold" / ".github" / "workflows" / "adk-verdict-gate.yml").read_text(encoding="utf-8")
     for txt in (adk_dev, adk_arch, adk_guard):
         assert ".agents-cli-spec.md" in txt
-        assert "adk eval" in txt and "evalset.json" in txt
-    assert '"adk", "eval"' in adk_gate and ".evalset.json" in adk_gate
+        assert "agents-cli eval run" in txt and "tests/eval/datasets/" in txt and "eval_config.yaml" in txt
+        assert "adk eval app" not in txt
+    for txt in (adk_eval, adk_te):
+        assert "agents-cli eval run" in txt and "tests/eval/datasets/" in txt and "eval_config.yaml" in txt
+    assert "GOOGLE_CLOUD_LOCATION=global" in adk_guard and "ADK_AGENT_ENGINE_REGION" in adk_guard
+    assert '"agents-cli",\n                            "eval",\n                            "run",' in adk_gate
+    assert "tests/eval/datasets/*.json" in adk_wf
 
     # P1-13: F-08 rejects missing, negated ("do not use when"), and list-typed descriptions.
     repo, pdir = _copy_pack_fixture(tmp_path, "generic")
@@ -321,4 +329,140 @@ def test_g3_subtree_tamper_g4_lock_closure_and_release_kit_licenses(tmp_path: pa
     (stray / "SKILL.md").write_text("---\nname: stray-skill\ndescription: x\n---\n", encoding="utf-8")
     errs_stray = verify_skills_lock(lock_path, repo / "compat.yaml", repo_root=repo, verify_content=True)
     assert any("G4 lock closure" in e and "stray-skill" in e for e in errs_stray)
+
+
+@pytest.mark.regression("PR3-PATCHES-BASE-EXCLUDE-LOWS")
+def test_anchored_patches_standalone_roles_exclude_role_skills_and_low_cleanups(tmp_path: pathlib.Path) -> None:
+    """Proves F-09 standalone roles, F-10 fail-closed patches, F-11 role_skills exclude, and F-18..F-21 cleanups."""
+    # 1. Zero 'Pending PR 3' waivers and zero dead strip_hardcoded_model across all packs (F-09, F-10, F-18).
+    for pack_name in ALL_PACKS:
+        raw_pack = (REPO_ROOT / "packs" / pack_name / "pack.yaml").read_text(encoding="utf-8")
+        assert "Pending PR 3" not in raw_pack
+        assert "strip_hardcoded_model" not in raw_pack
+
+    # 2. Compiled Release Kits strip upstream contradictions (F-10) and isolate deployer/kaizen-analyst (F-09).
+    for pack_name, prefix, deployer_name in (
+        ("generic", "sw", "sw-generic-deployer"),
+        ("adk", "adk", "adk-deployer"),
+        ("gecx", "gecx", "gecx-deployer"),
+    ):
+        kit_out = tmp_path / f"kit-{pack_name}"
+        build_release_kit(REPO_ROOT, REPO_ROOT / "packs" / pack_name, kit_out)
+
+        coord_md = (kit_out / "templates" / f"{prefix}-coordinator" / "agents.md").read_text(encoding="utf-8")
+        assert "printf 'model: MODEL_NAME'" not in coord_md
+        assert "Do NOT use `--harness-config`" not in coord_md
+        assert "every 15-30 minutes" not in coord_md
+        assert '`LIMITS_EXCEEDED` state | `scion message' not in coord_md
+
+        dev_md = (kit_out / "templates" / f"{prefix}-developer" / "agents.md").read_text(encoding="utf-8")
+        assert "using-agent-skills" not in dev_md
+
+        rn_md = (kit_out / "templates" / f"{prefix}-release-notes" / "agents.md").read_text(encoding="utf-8")
+        assert "changelog-parallel-backfill" not in rn_md
+
+        wb_md = (kit_out / "templates" / f"{prefix}-web-builder" / "agents.md").read_text(encoding="utf-8")
+        for forbidden in ("gcs-static-site", "gcs-auth-proxy", "using-agent-skills", "chronicler"):
+            assert forbidden not in wb_md
+
+        dep_md = (kit_out / "templates" / deployer_name / "agents.md").read_text(encoding="utf-8")
+        dep_sys = (kit_out / "templates" / deployer_name / "system-prompt.md").read_text(encoding="utf-8")
+        assert "## Upstream Role Instructions" not in dep_md
+        assert "## Upstream Base Persona" not in dep_sys
+        assert "using-agent-skills" not in dep_md
+
+        kz_md = (kit_out / "templates" / f"{prefix}-kaizen-analyst" / "agents.md").read_text(encoding="utf-8")
+        assert "## Upstream Role Instructions" not in kz_md
+        assert "research.md" not in kz_md
+
+        # PR3-14: Verify CLAUDE.md and .design/ pointers patched across code-reviewer, security-auditor, test-engineer, eng-manager.
+        cr_md = (kit_out / "templates" / f"{prefix}-code-reviewer" / "agents.md").read_text(encoding="utf-8")
+        sa_md = (kit_out / "templates" / f"{prefix}-security-auditor" / "agents.md").read_text(encoding="utf-8")
+        te_md = (kit_out / "templates" / f"{prefix}-test-engineer" / "agents.md").read_text(encoding="utf-8")
+        em_md = (kit_out / "templates" / f"{prefix}-eng-manager" / "agents.md").read_text(encoding="utf-8")
+        assert "Consult\n  `CLAUDE.md`" not in cr_md
+        assert "Consult `CLAUDE.md`" not in sa_md
+        assert "(see `CLAUDE.md`" not in te_md and "Consult `CLAUDE.md`" not in te_md
+        assert "3. Consult `.design/` for" not in em_md and "Consult the relevant `.design/` spec" not in em_md
+
+    # 3. F-10 fail-closed anchor drift: mutating one upstream anchor fails budget, closure, and release_kit.
+    repo, pdir = _copy_pack_fixture(tmp_path, "generic")
+    shutil.copy2(REPO_ROOT / "compat.yaml", repo / "compat.yaml")
+    coord_up = repo / "vendor" / "agent-team" / "templates" / "coordinator" / "agents.md"
+    coord_up.write_text(
+        coord_up.read_text(encoding="utf-8").replace(
+            '| `LIMITS_EXCEEDED` state | `scion message <agent> "continue"` |',
+            "| `LIMITS_EXCEEDED` state | changed upstream |",
+        ),
+        encoding="utf-8",
+    )
+    b_errs, _ = check_context_budget(repo, pdir)
+    c_errs = check_pack_skill_closure(repo, pdir)
+    assert any("COORD-LIMITS-EXCEEDED-ROW" in e for e in b_errs)
+    assert any("COORD-LIMITS-EXCEEDED-ROW" in e for e in c_errs)
+    with pytest.raises(ValueError, match="COORD-LIMITS-EXCEEDED-ROW"):
+        build_release_kit(repo, pdir, tmp_path / "drift-kit")
+
+    # 4. F-09 fail-closed: standalone template without core or pack delta fails budget and release_kit.
+    repo2, pdir2 = _copy_pack_fixture(tmp_path / "standalone", "generic")
+    cfg2 = yaml.safe_load((pdir2 / "pack.yaml").read_text(encoding="utf-8"))
+    for tpl in cfg2["specialist_templates"]:
+        if tpl["name"] == "qa-tester":
+            tpl["include_upstream_base"] = False
+            tpl.pop("delta_dir", None)
+    (pdir2 / "pack.yaml").write_text(yaml.safe_dump(cfg2, sort_keys=False), encoding="utf-8")
+    b_errs2, _ = check_context_budget(repo2, pdir2)
+    assert any("include_upstream_base=false" in e and "qa-tester" in e for e in b_errs2)
+
+    # 5. F-11: exclude_skills strips role_skills from scion-agent.yaml, preserves replacement overlays, and restores cleanly.
+    renderer = _load_harness_renderer()
+    dev_src = tmp_path / "kit-generic" / "templates" / "sw-developer"
+    staged_excl = tmp_path / "staged-role-excl"
+    renderer.render_project_template_dir(
+        dev_src,
+        staged_excl,
+        exclude_skills=["test-driven-development"],
+    )
+    excl_uris = [s["uri"] for s in yaml.safe_load((staged_excl / "scion-agent.yaml").read_text(encoding="utf-8"))["skills"]]
+    assert not any("test-driven-development" in u for u in excl_uris)
+    assert any("debugging-and-error-recovery" in u for u in excl_uris)
+
+    # Customer replacing excluded pack skill with a custom role-scoped overlay skill of the same name keeps the overlay.
+    replacement_uri = "skill://scion/project/proj-uuid/test-driven-development@1.0.0-cdeadbeef"
+    staged_replace = tmp_path / "staged-role-replace"
+    renderer.render_project_template_dir(
+        dev_src,
+        staged_replace,
+        extra_skill_uris=[replacement_uri],
+        exclude_skills=["test-driven-development"],
+    )
+    repl_uris = [s["uri"] for s in yaml.safe_load((staged_replace / "scion-agent.yaml").read_text(encoding="utf-8"))["skills"]]
+    assert replacement_uri in repl_uris
+    assert not any(u.startswith("skill://scion/global/test-driven-development") for u in repl_uris)
+
+    # Removing skill from exclude_skills restores the global pack skill cleanly.
+    staged_restored = tmp_path / "staged-role-restored"
+    renderer.render_project_template_dir(dev_src, staged_restored, exclude_skills=[])
+    restored_uris = [s["uri"] for s in yaml.safe_load((staged_restored / "scion-agent.yaml").read_text(encoding="utf-8"))["skills"]]
+    assert any(u.startswith("skill://scion/global/test-driven-development@") for u in restored_uris)
+
+    # 6. F-19, F-20, F-21 cleanups.
+    assert "commit 8333e761" in (REPO_ROOT / "NOTICE").read_text(encoding="utf-8")
+    assert "ff5fe2d0" not in (REPO_ROOT / "NOTICE").read_text(encoding="utf-8")
+    guard_md = (REPO_ROOT / "core-gcp-fde" / "skills" / "gcp-fde-guardrails" / "SKILL.md").read_text(encoding="utf-8")
+    assert "<prefix>-coordinator" in guard_md
+    assert "scripts/delta-watcher/intake_filter.py" not in guard_md
+    assert "vendor/addyosmani-agent-skills/" in (REPO_ROOT / "core-gcp-fde" / "skills" / "gcp-kaizen-analyst" / "SKILL.md").read_text(encoding="utf-8")
+    assert "vendor/addyosmani-agent-skills/" in (REPO_ROOT / "core-gcp-fde" / "templates" / "kaizen-analyst" / "delta.md").read_text(encoding="utf-8")
+    gecx_guard = (REPO_ROOT / "packs" / "gecx" / "skills" / "gecx-domain-guardrails" / "SKILL.md").read_text(encoding="utf-8")
+    assert "2a9d1cf555e6085b2b5cefd2cd7771a1dcac0c7e" in gecx_guard
+    assert "f55e877638dfc07879aad4082abc35c34f18359c" not in gecx_guard
+    assert "5ed000c973ad02f008eb6b6d1cf2b6c6590c8dfe" not in gecx_guard
+
+    # PR3-06 + PR3-12: falsifiable marker-file npx shim + migration docs.
+    smoke_sh = (REPO_ROOT / "scripts" / "ci-l1-smoke.sh").read_text(encoding="utf-8")
+    assert "npx-shim-hit" in smoke_sh and "env -u BUILD_ID" in smoke_sh and "AGENTS_CLI_DISABLE_OVERRIDES" in smoke_sh
+    upgrade_doc = (REPO_ROOT / "docs" / "UPGRADE_AND_MAINTENANCE.md").read_text(encoding="utf-8")
+    assert "strip_hardcoded_model" in upgrade_doc and "include_upstream_base" in upgrade_doc
+
 

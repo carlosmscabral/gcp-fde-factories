@@ -15,12 +15,13 @@ upstream:
   skills_lock: "skills.lock"
 
 specialist_templates:
+  # Set include_upstream_base: false on standalone specialists (such as deployers or kaizen-analyst)
+  # to compile strictly from core/pack delta files without appending upstream agent-team prompts.
   - name: "coordinator"
     base_role: "coordinator"
     delta_dir: "templates/coordinator"
     hub_role: "full"
     sandbox_sa_slot: "coordinator"
-    strip_hardcoded_model: true
     role_skills:
       - "software-engineering-process"
       - "agent-state-continuity"

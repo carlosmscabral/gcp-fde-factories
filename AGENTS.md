@@ -40,7 +40,7 @@ Update affected canonical docs and dry-run paths proactively before opening or m
 
 ## Verification Gates
 
-1. Run `./build.sh --check` across `packs/{gecx,adk,generic,_template-pack}`, `./build.sh --test --cov`, `ruff check`, and `./scripts/ci-l1-smoke.sh --live-scion` (plus `--containers` with Docker) before spending cloud quota.
+1. Run `./build.sh --check` across `packs/{gecx,adk,generic,_template-pack}`, `./build.sh --test --cov`, `ruff check`, and `./scripts/ci-l1-smoke.sh --live-scion` (plus `--containers` with Docker) before spending cloud quota. When a PR changes external CLI or runtime-gate integration (`agents-cli`, `adk`, `cxas`, `scion`, `*_sandbox_gate.py`, or CI workflows), run at least one local probe against the pinned real binary/venv (for example via `uvx` or container) before requesting adversarial review instead of relying only on mocked CLI unit tests.
 2. Place new regression tests in `tests/<domain>/test_*.py` tagged with `@pytest.mark.regression("<ID>")` instead of flat `tests/test_hc*.py` files.
 3. Run `terraform validate` and `terraform test` across `deploy/01-landing-zone`, `deploy/02-factory-runtime/lite-vm`, and `deploy/modules/delta-watcher` after any Terraform edit.
 4. Keep `AGENTS.md` as the single source of truth in `packs/*/repo-scaffold/` (`CLAUDE.md` and `GEMINI.md` import `@AGENTS.md`).
@@ -49,4 +49,4 @@ Update affected canonical docs and dry-run paths proactively before opening or m
 7. Test optional Stage 01 outputs end-to-end through `fde-factory doctor` without mocking `check_iam_inventory` (`Q05-F1`). Avoid stacked PRs on this squash-merge repo because `docs.yml` runs only on `main`.
 8. Test schema, CLI flag, and Stage 03 toggle changes on fresh setup and Day-2 transitions (`true -> false`, post-squash re-run, `v0.9.0` compatibility), preserving `scripts/lib/`-to-`deploy/03-hub-bootstrap/` parity.
 9. Import real formatters and reuse schema defaults instead of duplicating marker strings or `""` fallbacks. For stateful collectors, cursors, or two-phase acks, run the multi-cycle loop checklist in [CONTRIBUTING.md](CONTRIBUTING.md#stateful-and-upstream-integration-checks) and re-trace blast radius after each review fix.
-10. **Adversarial review convergence:** Require zero unresolved `CRITICAL`, `HIGH`, or blocking `MEDIUM` findings before `APPROVE`. After Round 2, record non-blocking residual `LOW` findings for follow-up instead of forcing another full round.
+10. **Adversarial review convergence:** Require zero unresolved `CRITICAL`, `HIGH`, or blocking `MEDIUM` findings before `APPROVE`. Keep Round 2+ re-checks scoped to the fixed findings, the inter-round delta diff, and direct regressions of the fixes (skip re-auditing unchanged approved sections or re-running the full repo suite when local gates already passed on the same commit). After Round 2, record non-blocking residual `LOW` findings for follow-up instead of forcing another full round.

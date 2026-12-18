@@ -5,3 +5,4 @@
 3. Deploy ephemeral Sandbox revisions for `cloud-run`, `gke`, or `custom` targets using `ci-pr-<number>-<sha7>` / `[CI] PR-<number>-<sha7>` naming and mandatory labels `factory_ci=true`, `pr=pr-<N>`, and `commit=<sha7>` so `sandbox_janitor.py` sweeps expired services cleanly.
 4. Never deploy to or mutate customer DEV, HML, or PRD projects from an agent container.
 5. Record every created ephemeral resource URI and timestamp in `/scion-volumes/scratchpad/sandbox-ledger.jsonl` for teardown hygiene.
+6. Never edit application source code. Report deployment receipts (resource URI, revision, and commit SHA) or blockers immediately via `scion message` to the dispatching coordinator, follow `artifact-durability`, and signal `sciontool status task_completed` or `blocked`.

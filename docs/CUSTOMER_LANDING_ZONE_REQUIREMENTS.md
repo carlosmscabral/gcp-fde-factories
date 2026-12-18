@@ -231,7 +231,7 @@ Seguindo `ADR-001`, `ADR-005` e `ADR-026`, o repositório utiliza controles **10
 ## 8. Limite Honesto do Sandbox (`not-verifiable-in-sandbox`)
 
 - **GECX (`packs/gecx`):** valida texto, callbacks offline, tool unit tests, golden/simulation evals e áudio sintético (`Sessions.async_bidi_run_session`). **Não** simula tronco SIP, SBC, AudioCodes VAIC, áudio 8 kHz de operadora, DTMF ou transferência live para CCaaS.
-- **ADK (`packs/adk`):** valida `pytest`, contrato `Dockerfile` nativo `agents-cli` (`ADR-014`) e `adk eval` live diretamente no CI. Tanto Vertex AI Agent Engine (`ReasoningEngine`) quanto Gemini Enterprise (`ge_manifest.json` / `ge_export.py`) são 100% opcionais. Conectores corporativos privados sem mock ou integrações OAuth de produção exigem aceite humano explícito.
+- **ADK (`packs/adk`):** valida `pytest`, contrato `Dockerfile` nativo `agents-cli` (`ADR-014`) e `agents-cli eval run` live diretamente no CI (com fallback Day-2 para `adk eval` legado). Tanto Vertex AI Agent Engine (`ReasoningEngine`) quanto Gemini Enterprise (`ge_manifest.json` / `ge_export.py`) são 100% opcionais. Conectores corporativos privados sem mock ou integrações OAuth de produção exigem aceite humano explícito.
 - **Generic (`packs/generic`):** valida `build`/`lint`/`test` determinísticos via `generic_sandbox_gate.py --base-ref` e smoke `e2e` em Cloud Run Sandbox quando `deploy_target != none`. Sistemas legados externos ou ambientes regulados fora do Sandbox são listados explicitamente em `not_verifiable_in_sandbox` durante o `/grill-me`.
 
 ---

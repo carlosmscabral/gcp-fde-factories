@@ -1,6 +1,6 @@
 # `packs/adk` — ADK 2.16 + Dockerfile-First Factory Pack (`v0.12.0`)
 
-Reusable autonomous software factory pack for **Google Cloud Agent Development Kit (`google-adk[eval,a2a]==2.16.1`)** built around an opinionated **container-first root `Dockerfile`** deployment contract (`agents-cli deploy`), **7 vendored upstream `google/agents-cli v1.18.0` skills**, CI-executed `adk eval` (`ADR-005`), and **100% optional** deployment to **Vertex AI Agent Engine** or **Gemini Enterprise (`GE App`)**.
+Reusable autonomous software factory pack for **Google Cloud Agent Development Kit (`google-adk[eval,a2a]==2.16.1`)** built around an opinionated **container-first root `Dockerfile`** deployment contract (`agents-cli deploy`), **7 vendored upstream `google/agents-cli v1.18.0` skills**, CI-executed `agents-cli eval run` (`ADR-005`, with legacy `adk eval` Day-2 fallback), and **100% optional** deployment to **Vertex AI Agent Engine** or **Gemini Enterprise (`GE App`)**.
 
 ---
 
@@ -14,7 +14,7 @@ flowchart LR
         PKG["app/ (Modular package)<br/>agent.py • config.py • prompts.py • tools.py<br/>fast_api_app.py • app_utils/"]
         DF["Root Dockerfile + pyproject.toml<br/>non-root USER + uvicorn app.fast_api_app:app"]
         MAN["agents-cli-manifest.yaml<br/>+ ge_manifest.json"]
-        EVALS["evals/synthetic/*.evalset.json<br/>+ tests/test_*.py"]
+        EVALS["tests/eval/datasets/*.json + eval_config.yaml<br/>+ tests/test_*.py"]
     end
 
     subgraph L1["Level 1 Offline Gate (0 Credentials)"]
@@ -48,9 +48,9 @@ flowchart LR
 
 ---
 
-## 2. Light-First CI (`l1-only`) & Optional CI-Executed `adk eval` (`ADR-005`)
+## 2. Light-First CI (`l1-only`) & Optional CI-Executed `agents-cli eval run` (`ADR-005`)
 
-By default (`git_flow.ci_gate: auto`), ADK repositories use zero-WIF `adk-l1-ci.yml` (Dockerfile non-root check + `pytest`, skipping gracefully on early spikes with zero tests). Opting into `git_flow.ci_gate: verdict-gate` adds `l2-adk-eval`, which executes `adk eval` directly under `adk-evaluator` SA via WIF whenever `evals/synthetic/*.evalset.json` files exist (skipping L2 cleanly on spikes without evalsets). Both `ReasoningEngine` and `ge_manifest.json` are optional, and `.factory/verdicts/pr-N.json` is informational only (never blocking merge).
+By default (`git_flow.ci_gate: auto`), ADK repositories use zero-WIF `adk-l1-ci.yml` (Dockerfile non-root check + `pytest`, skipping gracefully on early spikes with zero tests). Opting into `git_flow.ci_gate: verdict-gate` adds `l2-adk-eval`, which executes `agents-cli eval run` directly under `adk-evaluator` SA via WIF whenever `tests/eval/datasets/*.json` files exist (falling back to legacy `adk eval` on pre-existing `evals/synthetic/*.evalset.json` repos, and skipping L2 cleanly on spikes without datasets). Both `ReasoningEngine` and `ge_manifest.json` are optional, and `.factory/verdicts/pr-N.json` is informational only (never blocking merge).
 
 ```mermaid
 sequenceDiagram
@@ -64,8 +64,8 @@ sequenceDiagram
     L1->>L1: pytest tests/ + Dockerfile non-root contract (0 cloud creds)
     CI->>CI: Independent detect-bootstrap + SHA-bound review guard + PII/optional GE check
     CI->>Eval: Authenticate via WIF (sandboxEvaluatorPredict only)
-    Eval->>GCP: Execute adk eval inside pinned runtime image
-    GCP-->>Eval: Tests passed > 0 and failed == 0
+    Eval->>GCP: Execute agents-cli eval run inside pinned runtime image
+    GCP-->>Eval: RESULT: PASS + all dataset cases graded + 0 errors
     CI->>Jan: if: always() DELETE optional PR-bound & expired [CI] resources
 ```
 

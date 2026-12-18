@@ -20,6 +20,7 @@ from typing import Any
 
 from scripts.lib.budget_engine import parse_skill_frontmatter_strict
 from scripts.lib.io_utils import load_yaml
+from scripts.lib.upstream_patches import load_patched_upstream_template
 
 # Fallback platform skill set if canaries/scion/cli_contract.json is absent in a miniature fixture.
 _DEFAULT_SCION_PLATFORM_SKILLS: frozenset[str] = frozenset(
@@ -138,13 +139,15 @@ def _role_eager_texts(
     repo_root: pathlib.Path,
     pack_dir: pathlib.Path,
     tpl_spec: dict[str, Any],
-) -> list[tuple[str, str]]:
-    """Collects the exact eager prompt fragments composed for one specialist role."""
+) -> tuple[list[tuple[str, str]], list[str]]:
+    """Collects the exact post-patch eager prompt fragments composed for one specialist role."""
     role_name = str(tpl_spec["name"])
     base_role = str(tpl_spec["base_role"])
+    include_upstream_base = bool(tpl_spec.get("include_upstream_base", True))
     delta_dir_rel = tpl_spec.get("delta_dir")
 
     fragments: list[tuple[str, str]] = []
+    patch_errors: list[str] = []
     core_delta = repo_root / "core-gcp-fde" / "templates" / role_name / "delta.md"
     if core_delta.is_file():
         fragments.append((f"core-delta:{role_name}", core_delta.read_text(encoding="utf-8")))
@@ -152,12 +155,18 @@ def _role_eager_texts(
         pack_delta = pack_dir / str(delta_dir_rel) / "delta.md"
         if pack_delta.is_file():
             fragments.append((f"pack-delta:{role_name}", pack_delta.read_text(encoding="utf-8")))
-    upstream_dir = repo_root / "vendor" / "agent-team" / "templates" / base_role
-    for fname in ("agents.md", "system-prompt.md"):
-        up_file = upstream_dir / fname
-        if up_file.is_file():
-            fragments.append((f"upstream:{base_role}/{fname}", up_file.read_text(encoding="utf-8")))
-    return fragments
+    if include_upstream_base:
+        for fname in ("agents.md", "system-prompt.md"):
+            try:
+                patched_text, exists = load_patched_upstream_template(
+                    repo_root, base_role, fname, include_upstream_base=True
+                )
+            except ValueError as exc:
+                patch_errors.append(str(exc))
+                continue
+            if exists:
+                fragments.append((f"upstream:{base_role}/{fname}", patched_text))
+    return fragments, patch_errors
 
 
 def _validate_authored_trigger(skill_md: pathlib.Path, skill_name: str, label: str) -> str | None:
@@ -241,8 +250,10 @@ def check_pack_skill_closure(repo_root: pathlib.Path, pack_dir: pathlib.Path) ->
         mounted_all = mounted_local | platform_skills
         mounted_dirs = [skill_dirs[s] for s in sorted(mounted_local) if s in skill_dirs and skill_dirs[s].is_dir()]
 
-        # G1 on eager prompt fragments.
-        for source_label, text in _role_eager_texts(repo_root, pack_dir, tpl):
+        # G1 on eager prompt fragments (using the exact post-patch text compiled into Release Kits).
+        eager_frags, patch_errs = _role_eager_texts(repo_root, pack_dir, tpl)
+        errors.extend(patch_errs)
+        for source_label, text in eager_frags:
             for token in sorted(_find_skill_tokens(text, universe, mounted_all)):
                 if not _match_waiver(valid_waivers, used_waivers, role_name, token, "skill"):
                     errors.append(

@@ -4,5 +4,5 @@
 - Unified HTTP/A2A/Playground server: `app/fast_api_app.py` (`app/app_utils/`)
 - Native `agents-cli` manifest and dependencies: `agents-cli-manifest.yaml`, `pyproject.toml`
 - Gemini Enterprise export contract: `ge_manifest.json`
-- Evaluation config: `evals/eval_config.json`
+- Evaluation suite and config: `tests/eval/datasets/basic-dataset.json`, `tests/eval/eval_config.yaml`
 - Factory overlay config: `.factory/[<prefix>/]factory.yaml`
