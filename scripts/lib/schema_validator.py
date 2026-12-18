@@ -76,6 +76,23 @@ def extract_schema_defaults(
     return _extract_object_defaults(node, descend_nullable=descend_nullable)
 
 
+def extract_schema_pattern(schema_path: pathlib.Path, field_path: str) -> str:
+    """Reads the regex pattern keyword for one dotted property path using stdlib JSON.
+
+    Callers reuse schema patterns directly so validators never drift from factory.schema.json.
+    """
+    node: dict[str, Any] = load_json(schema_path)
+    for part in field_path.split("."):
+        props = node.get("properties") if isinstance(node, dict) else None
+        if not isinstance(props, dict) or not isinstance(props.get(part), dict):
+            raise KeyError(f"Schema '{schema_path.name}' lacks property '{field_path}'.")
+        node = props[part]
+    pattern = node.get("pattern")
+    if not isinstance(pattern, str) or not pattern:
+        raise KeyError(f"Schema '{schema_path.name}' property '{field_path}' has no pattern.")
+    return pattern
+
+
 def _merge_missing_defaults(target: dict[str, Any], defaults: dict[str, Any]) -> dict[str, Any]:
     """Fills missing keys in target from defaults without clobbering explicit or null values."""
     merged = copy.deepcopy(target)

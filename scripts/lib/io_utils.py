@@ -138,6 +138,28 @@ def load_json(path: pathlib.Path) -> dict[str, Any]:
     return data
 
 
+def find_core_data_file(filename: str, *, catalog_root: pathlib.Path | None = None) -> pathlib.Path:
+    """Locates a file under core-gcp-fde/data across checkout, Release Kit, and runtime image layouts.
+
+    The helper checks explicit catalog_root first so callers can isolate tests and container paths.
+    """
+    candidates: list[pathlib.Path] = []
+    if catalog_root is not None:
+        roots = [catalog_root]
+    else:
+        parents = pathlib.Path(__file__).resolve().parents
+        roots = [parents[idx] for idx in (2, 1) if len(parents) > idx]
+    for root in roots:
+        candidates.append(root / "core-gcp-fde" / "data" / filename)
+        candidates.append(root / "data" / filename)
+    if catalog_root is None:
+        candidates.append(pathlib.Path("/opt/gcp-fde/data") / filename)
+    for cand in candidates:
+        if cand.is_file():
+            return cand
+    raise FileNotFoundError(f"Could not locate core-gcp-fde/data/{filename}.")
+
+
 def sha256_bytes(data: bytes) -> str:
     """Computes the lowercase hex SHA-256 digest of raw bytes."""
     return hashlib.sha256(data).hexdigest()

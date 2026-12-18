@@ -12,7 +12,7 @@ import re
 from typing import Any
 
 from scripts.lib.dockerfile_linter import INSTALL_RECIPES
-from scripts.lib.io_utils import load_yaml
+from scripts.lib.io_utils import assert_read_path_inside_repo, find_core_data_file, load_yaml
 from scripts.lib.model_routing import RECOMMENDED_DIVERSITY_PROFILE, build_default_harnesses_and_routing
 from scripts.lib.onboard_factory_v2 import (
     DEFAULT_FACTORY_INTAKE,
@@ -36,17 +36,7 @@ def _find_questions_yaml(explicit_path: pathlib.Path | None = None) -> pathlib.P
     """Locates grill-questions.yaml across explicit path, repo root, Release Kit, or container."""
     if explicit_path and explicit_path.is_file():
         return explicit_path
-    here = pathlib.Path(__file__).resolve()
-    repo_root = here.parent.parent.parent
-    candidates = (
-        repo_root / "core-gcp-fde" / "data" / "grill-questions.yaml",
-        repo_root / "data" / "grill-questions.yaml",
-        pathlib.Path("/opt/gcp-fde/data/grill-questions.yaml"),
-    )
-    for cand in candidates:
-        if cand.is_file():
-            return cand
-    raise FileNotFoundError("Could not locate core-gcp-fde/data/grill-questions.yaml.")
+    return find_core_data_file("grill-questions.yaml")
 
 
 def _sanitize_slug(raw_name: str) -> str:
@@ -222,8 +212,25 @@ def _seed_draft_from_existing(
     draft["knowledge_sources"] = existing_ks
 
     scan_gf = scan_facts.get("git_flow") if isinstance(scan_facts.get("git_flow"), dict) else {}
-    if isinstance(draft.get("git_flow"), dict) and scan_gf.get("workflows"):
-        draft["git_flow"]["workflows"] = list(scan_gf["workflows"])
+    if isinstance(draft.get("git_flow"), dict):
+        if scan_gf.get("workflows"):
+            draft["git_flow"]["workflows"] = list(scan_gf["workflows"])
+        cur_tpl = str(draft["git_flow"].get("pr_template") or "").strip()
+        repo_path = str(scan_facts.get("repo_path") or "")
+        still_there = False
+        if cur_tpl and not pathlib.Path(cur_tpl).is_absolute():
+            if repo_path:
+                try:
+                    safe_tpl = assert_read_path_inside_repo(pathlib.Path(repo_path), pathlib.Path(cur_tpl))
+                    still_there = safe_tpl.exists()
+                except (OSError, ValueError):
+                    still_there = False
+            else:
+                # Preserve the operator value when synthetic scan facts omit repo_path.
+                still_there = True
+        # Keep an operator-selected template that still exists inside the repo (including GitLab/ADO paths).
+        if not still_there and "pr_template" in scan_gf:
+            draft["git_flow"]["pr_template"] = scan_gf["pr_template"]
 
     # Union newly detected recipe smoke commands into toolchain without wiping operator overrides.
     tc = dict(draft.get("toolchain") or {}) if isinstance(draft.get("toolchain"), dict) else {}

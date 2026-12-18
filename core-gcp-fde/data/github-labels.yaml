@@ -1,0 +1,22 @@
+# Lean universal GitHub label catalog for git_flow.github_preset=issue-driven.
+# Reuses GitHub built-in labels (bug, enhancement, documentation, question) and adds only
+# priority tiers read by intake_filter.py plus two non-dispatchable boundary markers.
+# Unlabelled items already sort lowest priority; add wave:N or area:* only when needed.
+# Never define status:* labels (forbidden by INV-19).
+schema_version: '1'
+labels:
+- name: priority:p0
+  color: b60205
+  description: Critical path item
+- name: priority:p1
+  color: d93f0b
+  description: High priority item
+- name: priority:p2
+  color: fbca04
+  description: Normal priority item
+- name: type:epic
+  color: 3e2723
+  description: "Multi-issue tracking epic (convention: omit factory release label)"
+- name: owner:human
+  color: e99695
+  description: "Human-owned task (convention: omit factory release label)"

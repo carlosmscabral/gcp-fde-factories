@@ -16,6 +16,7 @@ import yaml
 
 from scripts.lib.ci_gate import validate_ci_gate_and_commands
 from scripts.lib.dockerfile_linter import validate_customer_dockerfile
+from scripts.lib.github_preset import validate_github_preset
 from scripts.lib.io_utils import assert_no_symlink_escape, assert_read_path_inside_repo
 from scripts.lib.model_routing import validate_factory_routing
 from scripts.lib.onboard_roles import (
@@ -173,6 +174,7 @@ def check_v2_readiness(profile: dict[str, Any], schema_path: pathlib.Path) -> di
 
     issues.extend(validate_confirmed_by(profile))
     issues.extend(validate_ci_gate_and_commands(profile))
+    issues.extend(validate_github_preset(profile))
 
     cmds = profile.get("commands") or {}
     if "configure lint command" in str(cmds.get("lint", "")):
