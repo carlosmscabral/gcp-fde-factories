@@ -623,6 +623,7 @@ PYEOF
     fi
   fi
   if [[ -n "$LZ_HUB_PROJECT_ID" ]]; then
+    # Scion reads telemetry.cloud.cloud_logging only at startup from hub.env/settings.yaml. A changed API value returns HTTP 422 (startup_only_key_rejected).
     scion hub settings set telemetry.enabled true --hub "$HUB_URL"
     scion hub settings set telemetry.cloud.enabled true --hub "$HUB_URL"
     scion hub settings set telemetry.cloud.provider gcp --hub "$HUB_URL"

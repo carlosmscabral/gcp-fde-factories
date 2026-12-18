@@ -223,3 +223,46 @@ def test_dogfood_stage02_iap_proxy_and_delta_watcher_cloudbuild() -> None:
 
     dw_cb = yaml.safe_load((REPO_ROOT / "scripts" / "delta-watcher" / "cloudbuild.yaml").read_text(encoding="utf-8"))
     assert dw_cb["options"]["logging"] == "CLOUD_LOGGING_ONLY"
+
+
+@pytest.mark.regression("HUB-CLOUD-LOGS")
+def test_hub_cloud_logging_startup_wiring_and_api_guard() -> None:
+    """Locks HUB-CLOUD-LOGS structurally: hub.env printf, parsed settings.yaml telemetry block, HA GKE docs, Day-2 guide, and zero API writes."""
+    cloud_init = (REPO_ROOT / "deploy/02-factory-runtime/lite-vm/cloud-init.tftpl").read_text(encoding="utf-8")
+    # Assert SCION_CLOUD_LOGGING=true inside the executable printf format string (not only in comments).
+    printf_match = re.search(r'printf "([^"]+)"', cloud_init)
+    assert printf_match is not None, "Missing hub.env printf in cloud-init.tftpl"
+    assert r"\nSCION_CLOUD_LOGGING=true\n" in printf_match.group(1)
+
+    # Parse the rendered telemetry YAML block structurally so indentation regressions fail loudly.
+    settings_match = re.search(
+        r"cat > /home/scion/\.scion/settings\.yaml <<'EOF'\n(.*?)\n    EOF",
+        cloud_init,
+        re.DOTALL,
+    )
+    assert settings_match is not None, "Missing settings.yaml heredoc in cloud-init.tftpl"
+    telemetry_lines: list[str] = []
+    in_telemetry = False
+    for raw_line in settings_match.group(1).splitlines():
+        line = raw_line[4:] if raw_line.startswith("    ") else raw_line
+        if line == "telemetry:":
+            in_telemetry = True
+        elif in_telemetry and line and not line.startswith(" "):
+            break
+        if in_telemetry:
+            telemetry_lines.append(line)
+    parsed_telemetry = yaml.safe_load("\n".join(telemetry_lines))
+    assert parsed_telemetry["telemetry"]["enabled"] is True
+    assert parsed_telemetry["telemetry"]["cloud"]["enabled"] is True
+    assert parsed_telemetry["telemetry"]["cloud"]["provider"] == "gcp"
+    assert parsed_telemetry["telemetry"]["cloud"]["cloud_logging"] is True
+
+    reconcile = (REPO_ROOT / "deploy/03-hub-bootstrap/lib/hub_reconcile.sh").read_text(encoding="utf-8")
+    assert "scion hub settings set telemetry.cloud.cloud_logging" not in reconcile
+
+    deploy_readme = (REPO_ROOT / "deploy/README.md").read_text(encoding="utf-8")
+    assert "SCION_CLOUD_LOGGING=true" in deploy_readme
+
+    upgrade_doc = (REPO_ROOT / "docs/UPGRADE_AND_MAINTENANCE.md").read_text(encoding="utf-8")
+    assert "SCION_CLOUD_LOGGING=true" in upgrade_doc
+    assert "systemctl restart scion-hub" in upgrade_doc
