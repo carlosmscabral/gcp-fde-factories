@@ -497,15 +497,16 @@ def plan_shared_pr_template(
     ]
     current_issue = _cfg_uses_issue_driven(cfg)
     current_sdd = _cfg_uses_sdd(cfg)
-    current_was_active = (
-        str(existing_github_preset or "").strip().lower() == "issue-driven"
-        or str(existing_sdd_mode or "").strip().lower() not in ("", "none")
-    )
-    any_previously_active = current_was_active or any(
-        _cfg_uses_issue_driven(data) or _cfg_uses_sdd(data) for _, data in siblings
-    )
-    union_issue = current_issue or any(_cfg_uses_issue_driven(data) for _, data in siblings)
-    union_sdd = current_sdd or any(_cfg_uses_sdd(data) for _, data in siblings)
+    current_prev_issue = str(existing_github_preset or "").strip().lower() == "issue-driven"
+    current_prev_sdd = str(existing_sdd_mode or "").strip().lower() not in ("", "none")
+    current_was_active = current_prev_issue or current_prev_sdd
+    sib_issue = any(_cfg_uses_issue_driven(data) for _, data in siblings)
+    sib_sdd = any(_cfg_uses_sdd(data) for _, data in siblings)
+    prev_union_issue = current_prev_issue or sib_issue
+    prev_union_sdd = current_prev_sdd or sib_sdd
+    any_previously_active = prev_union_issue or prev_union_sdd
+    union_issue = current_issue or sib_issue
+    union_sdd = current_sdd or sib_sdd
 
     existing_pr = find_existing_pr_templates(repo) if (has_repo and repo is not None) else []
     safe_pr = select_safe_pr_template(existing_pr)
@@ -565,25 +566,28 @@ def plan_shared_pr_template(
             pr_path = None
         if pr_path is not None:
             existing_norm = existing_raw.replace("\r\n", "\n").replace("\r", "\n")
-            desired = render_pr_template(union_issue, union_sdd)
-            if existing_norm != desired:
-                eol = "\r\n" if "\r\n" in existing_raw else "\n"
+            expected_prev = render_pr_template(prev_union_issue, prev_union_sdd)
+            # Treat the template as factory-owned only when it matches the prior on-disk preset union.
+            if existing_norm == expected_prev:
+                desired = render_pr_template(union_issue, union_sdd)
+                if existing_norm != desired:
+                    eol = "\r\n" if "\r\n" in existing_raw else "\n"
+                    return {
+                        "emit_file": (pr_path, desired.replace("\n", eol).encode("utf-8"), PR_TEMPLATE_REL),
+                        "action": "updated",
+                        "preserved_files": [],
+                        "effective_pr_template": PR_TEMPLATE_REL,
+                        "union_issue": union_issue,
+                        "union_sdd": union_sdd,
+                    }
                 return {
-                    "emit_file": (pr_path, desired.replace("\n", eol).encode("utf-8"), PR_TEMPLATE_REL),
-                    "action": "updated",
+                    "emit_file": None,
+                    "action": "unchanged",
                     "preserved_files": [],
                     "effective_pr_template": PR_TEMPLATE_REL,
                     "union_issue": union_issue,
                     "union_sdd": union_sdd,
                 }
-            return {
-                "emit_file": None,
-                "action": "unchanged",
-                "preserved_files": [],
-                "effective_pr_template": PR_TEMPLATE_REL,
-                "union_issue": union_issue,
-                "union_sdd": union_sdd,
-            }
 
     preserved: list[str] = []
     if current_issue or current_sdd:

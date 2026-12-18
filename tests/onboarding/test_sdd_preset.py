@@ -480,7 +480,7 @@ def test_agents_md_2048_byte_guard_with_sdd_ascii_ptbr_and_cjk(tmp_path: pathlib
     res = emit_layer3_overlay(ok_repo, prof, profile_schema_path=SCHEMA_PATH)
     assert res["agents_md_compacted"] is True
     merged = (ok_repo / "AGENTS.md").read_text(encoding="utf-8")
-    assert "- SDD `lite` (Skill §4)" in merged
+    assert "sdd:lite (Skill §4)" in merged
     assert (measure_factory_block_bytes(merged) or 0) <= FACTORY_BLOCK_MAX_BYTES
     assert validate_factory_repo(ok_repo, schemas_dir=SCHEMAS_DIR)["ok"] is True
 
@@ -761,3 +761,123 @@ def test_sdd_crlf_strict_mode_split_ruleset_and_symlinked_repo_path(tmp_path: pa
     (bf / ".github" / "workflows" / "custom-sdd-gate.yml").write_text("name: Custom SDD\n", encoding="utf-8")
     md = render_blueprint_markdown(build_blueprint_summary(_base_profile(sdd={"mode": "lite"}), repo_dir=bf))
     assert "preserved existing workflow" in md
+
+
+@pytest.mark.regression("SDD-PRESET-LITE")
+def test_sdd_r2_verdict_gate_coexistence_f2_f3_f4_f5_f6_f7(tmp_path: pathlib.Path) -> None:
+    """Cover PR #112 Round 1 adversarial fixes F1 through F7 (F1-F6 plus F7 parser subset)."""
+    from scripts.lib.ci_gate import wrap_managed_workflow
+    from scripts.lib.github_preset import render_pr_template
+    from scripts.lib.onboard_summary import build_blueprint_summary, render_blueprint_markdown
+    from scripts.lib.onboard_validator import measure_factory_block_bytes
+
+    # F1: <pack>-verdict-gate.yml on disk (managed or human-edited) never blocks factory-sdd-gate.yml.
+    for pack, dt in (("generic", "none"), ("adk", "cloud-run"), ("gecx", "ces")):
+        r_upg = tmp_path / f"f1-upg-{pack}"
+        r_upg.mkdir()
+        p_none = _base_profile(pack=pack, deploy_target=dt)
+        p_none["git_flow"]["ci_gate"] = "verdict-gate"
+        emit_layer3_overlay(r_upg, p_none, profile_schema_path=SCHEMA_PATH)
+        p_lite = _base_profile(pack=pack, deploy_target=dt, sdd={"mode": "lite"})
+        p_lite["git_flow"]["ci_gate"] = "verdict-gate"
+        res_upg = emit_layer3_overlay(r_upg, p_lite, profile_schema_path=SCHEMA_PATH)
+        assert res_upg["sdd_check_name"] == "require-mini-spec", pack
+        assert (r_upg / SDD_GATE_WORKFLOW_REL).is_file(), pack
+
+        # Stale unmodified managed gate refreshes on Day-2 even when verdict-gate is human-edited.
+        vg = r_upg / ".github" / "workflows" / f"{pack}-verdict-gate.yml"
+        vg.write_text(vg.read_text(encoding="utf-8") + "\n# human edit\n", encoding="utf-8")
+        stale = wrap_managed_workflow("core", "sdd-gate", "name: Old\n'on': push\njobs: {}\n")
+        (r_upg / SDD_GATE_WORKFLOW_REL).write_bytes(stale)
+        res_d2 = emit_layer3_overlay(r_upg, p_lite, profile_schema_path=SCHEMA_PATH)
+        assert res_d2["sdd_check_name"] == "require-mini-spec", pack
+        assert (r_upg / SDD_GATE_WORKFLOW_REL).read_bytes() == render_sdd_gate_workflow(), pack
+
+    # Genuine preserved unmanaged SDD workflow is reflected honestly in SKILL.md.
+    r_cust = tmp_path / "f1-custom"
+    (r_cust / ".github" / "workflows").mkdir(parents=True)
+    (r_cust / ".github" / "workflows" / "team-mini-spec.yml").write_text("name: Team\n", encoding="utf-8")
+    emit_layer3_overlay(r_cust, _base_profile(sdd={"mode": "lite"}), profile_schema_path=SCHEMA_PATH)
+    assert "Preserved existing workflow" in (r_cust / "skills" / "demo-app-repo-conventions" / "SKILL.md").read_text(encoding="utf-8")
+
+    # F2: only dedicated spec paths auto-register when knowledge_sources is omitted; PO pruning persists; summary discloses them.
+    r_f2 = tmp_path / "f2"
+    (r_f2 / "docs").mkdir(parents=True)
+    (r_f2 / "docs" / "notes.md").write_text("# Notes\n", encoding="utf-8")
+    (r_f2 / "specs").mkdir(parents=True)
+    (r_f2 / "specs" / "api.md").write_text("# API\n", encoding="utf-8")
+    (r_f2 / "README.md").write_text("# Demo\n", encoding="utf-8")
+    p_pruned = _base_profile(sdd={"mode": "lite"}, knowledge_sources=["README.md"])
+    emit_layer3_overlay(r_f2, p_pruned, profile_schema_path=SCHEMA_PATH)
+    assert yaml.safe_load((r_f2 / ".factory" / "factory.yaml").read_text(encoding="utf-8"))["knowledge_sources"] == ["README.md"]
+
+    r_f2_omit = tmp_path / "f2-omit"
+    shutil.copytree(r_f2 / "docs", r_f2_omit / "docs")
+    shutil.copytree(r_f2 / "specs", r_f2_omit / "specs")
+    md_f2 = render_blueprint_markdown(build_blueprint_summary(_base_profile(sdd={"mode": "lite"}), repo_dir=r_f2_omit))
+    assert "specs/api.md" in md_f2 and "docs/notes.md" not in md_f2
+    emit_layer3_overlay(r_f2_omit, _base_profile(sdd={"mode": "lite"}), profile_schema_path=SCHEMA_PATH)
+    assert yaml.safe_load((r_f2_omit / ".factory" / "factory.yaml").read_text(encoding="utf-8"))["knowledge_sources"] == ["specs/api.md"]
+
+    # F3: human PR template matching (False, False) stays preserved across repeated identical emits.
+    r_f3 = tmp_path / "f3"
+    (r_f3 / ".github").mkdir(parents=True)
+    human_tpl = render_pr_template(False, False)
+    (r_f3 / PR_TEMPLATE_REL).write_text(human_tpl, encoding="utf-8")
+    assert emit_layer3_overlay(r_f3, _base_profile(sdd={"mode": "lite"}), profile_schema_path=SCHEMA_PATH)["pr_template_action"] == "preserved"
+    assert emit_layer3_overlay(r_f3, _base_profile(sdd={"mode": "lite"}), profile_schema_path=SCHEMA_PATH)["pr_template_action"] == "preserved"
+    assert (r_f3 / PR_TEMPLATE_REL).read_text(encoding="utf-8") == human_tpl
+
+    # F4: keeping sdd=lite while switching to best_effort or gitlab-ci prints git rm for stale managed gate.
+    for label, mod_fn in (
+        ("be", lambda p: p.update(git_support_tier="best_effort")),
+        ("gl", lambda p: p["git_flow"].update(ci_platform="gitlab-ci")),
+    ):
+        r_f4 = tmp_path / f"f4-{label}"
+        r_f4.mkdir()
+        emit_layer3_overlay(r_f4, _base_profile(sdd={"mode": "lite"}), profile_schema_path=SCHEMA_PATH)
+        p_next = _base_profile(sdd={"mode": "lite"})
+        mod_fn(p_next)
+        res_f4 = emit_layer3_overlay(r_f4, p_next, profile_schema_path=SCHEMA_PATH)
+        assert any(item["path"] == SDD_GATE_WORKFLOW_REL for item in res_f4["superseded_managed_workflows"]), label
+
+    # F5: schema-max profile fits inside 2048 UTF-8 prose bytes with sdd=lite alone and paired with issue-driven.
+    for gp in ("none", "issue-driven"):
+        r_f5 = tmp_path / f"f5-{gp}"
+        r_f5.mkdir()
+        p_max = _base_profile(
+            sdd={"mode": "lite"},
+            invariants=[f"{i} " + "A" * 237 for i in range(5)],
+            non_goals=[f"{i} " + "B" * 237 for i in range(3)],
+        )
+        p_max["git_flow"]["github_preset"] = gp
+        res_f5 = emit_layer3_overlay(r_f5, p_max, profile_schema_path=SCHEMA_PATH)
+        assert res_f5["agents_md_compacted"] is True
+        measured = measure_factory_block_bytes((r_f5 / "AGENTS.md").read_text(encoding="utf-8"))
+        assert measured is not None and measured <= 2048, (gp, measured)
+
+    # F6: ADR/REQ IDs inside fenced code blocks do not emit drift warnings.
+    r_f6 = tmp_path / "f6"
+    r_f6.mkdir()
+    emit_layer3_overlay(
+        r_f6,
+        _base_profile(
+            sdd={"mode": "lite"},
+            decisions=[{"id": "ADR-001", "title": "Choice", "status": "accepted", "decision": "Use SQLite for local tests."}],
+        ),
+        profile_schema_path=SCHEMA_PATH,
+    )
+    dec_md = r_f6 / ".factory" / "knowledge" / "decisions.md"
+    dec_md.write_text(dec_md.read_text(encoding="utf-8") + "\n```markdown\n- **ADR-999:** example\n```\n", encoding="utf-8")
+    rep_f6 = validate_factory_repo(r_f6, schemas_dir=SCHEMAS_DIR)
+    assert not any("ID drift" in w for w in rep_f6["warnings"])
+
+    # F7 hardened subset: closing ATX hashes pass; Hangul filler, escaped placeholder, [TBD], and cross-paragraph stray backticks fail.
+    assert _run_sdd_gate(VALID_MINI_SPEC.replace("## Mini-Spec", "## Mini-Spec ##")).returncode == 0
+    for bad_body in (
+        VALID_MINI_SPEC.replace("Add deterministic retry backoff for webhook delivery.", "\u3164"),
+        VALID_MINI_SPEC.replace("Add deterministic retry backoff for webhook delivery.", "\\<single-line objective\\>"),
+        VALID_MINI_SPEC.replace("Add deterministic retry backoff for webhook delivery.", "[TBD]"),
+        f"note `\n\n<!--\n{VALID_MINI_SPEC}-->\n\n` end\n",
+    ):
+        assert _run_sdd_gate(bad_body).returncode == 1, bad_body

@@ -41,7 +41,7 @@ from scripts.lib.onboard_factory_v2 import (
     resolve_factory_dir_rel,
 )
 from scripts.lib.onboard_git_ops import compute_unified_diffs
-from scripts.lib.onboard_parsers import detect_knowledge_sources, detect_sdd_framework
+from scripts.lib.onboard_parsers import detect_sdd_framework, detect_spec_knowledge_sources
 from scripts.lib.onboard_security import compute_hazard_digests, detect_hooks_and_ai_divergence
 from scripts.lib.onboard_summary import build_blueprint_summary
 from scripts.lib.onboard_tier_a import read_git_origin_url
@@ -114,7 +114,12 @@ def compute_merged_agents_md(existing: str | None, block_body: str, scope_id: st
     return existing.rstrip("\r\n") + eol + eol + wrapped
 
 
-def _render_conventions_skill(profile: dict[str, Any], *, skill_name: str = "") -> str:
+def _render_conventions_skill(
+    profile: dict[str, Any],
+    *,
+    skill_name: str = "",
+    preserved_sdd_workflows: list[str] | None = None,
+) -> str:
     """Renders skills/<slug>[-<prefix>]-repo-conventions/SKILL.md matching its directory name."""
     slug = profile["slug"]
     resolved_name = skill_name or f"{slug}-repo-conventions"
@@ -158,7 +163,11 @@ def _render_conventions_skill(profile: dict[str, Any], *, skill_name: str = "") 
             f"{boundary_rule}"
             "- source: https://github.com/GoogleCloudPlatform/scion\n"
         )
-    sdd_section = render_sdd_conventions_section(profile, section_number=4 if issue_driven_active else 3)
+    sdd_section = render_sdd_conventions_section(
+        profile,
+        section_number=4 if issue_driven_active else 3,
+        preserved_workflows=preserved_sdd_workflows,
+    )
     return (
         f"---\nname: {resolved_name}\n"
         f"description: Repository commands, Git Flow rules, and absorbed conventions for {slug}.\n---\n\n"
@@ -453,14 +462,14 @@ def emit_layer3_overlay(
         if raw_mono_sub and not validate_safe_relative_path(raw_mono_sub, "monorepo.subdir")
         else ""
     )
-    detected_ks = detect_knowledge_sources(repo, subdir=eff_subdir) if resolve_sdd_mode(unified_cfg) != "none" else []
+    detected_specs = detect_spec_knowledge_sources(repo, subdir=eff_subdir) if resolve_sdd_mode(unified_cfg) != "none" else []
     detected_sdd_fw = detect_sdd_framework(repo, subdir=eff_subdir) if resolve_sdd_mode(unified_cfg) != "none" else None
     sdd_plan = plan_sdd_preset(
         repo,
         unified_cfg,
         existing_sdd_mode=existing_sdd_mode,
         current_config_rel=cfg_rel,
-        detected_specs=detected_ks,
+        detected_specs=detected_specs,
         detected_sdd_framework=detected_sdd_fw,
     )
     preserved_workflows.extend(w for w in sdd_plan["preserved_workflows"] if w not in preserved_workflows)
@@ -474,9 +483,10 @@ def emit_layer3_overlay(
         if str(gf_sdd.get("ci_platform") or "none") in ("", "none"):
             gf_sdd["ci_platform"] = "github-actions"
         unified_cfg["git_flow"] = gf_sdd
-    if sdd_plan["active"] and detected_ks:
+    # Auto-register detected spec files only when the draft omits knowledge_sources so PO pruning stays durable.
+    if sdd_plan["active"] and detected_specs and profile.get("knowledge_sources") is None:
         cur_ks = [str(x) for x in (unified_cfg.get("knowledge_sources") or []) if str(x).strip()]
-        for src in detected_ks:
+        for src in detected_specs:
             if src not in cur_ks and len(src) <= 160 and not any(ch in src for ch in ("\r", "\n", "`")):
                 cur_ks.append(src)
         unified_cfg["knowledge_sources"] = cur_ks
@@ -501,7 +511,11 @@ def emit_layer3_overlay(
         unified_cfg.pop("sdd", None)
 
     # Re-render the conventions skill after ci_gate, github_preset, sdd_preset, and CODEOWNERS finalize git_flow fields.
-    skill_text = _render_conventions_skill(unified_cfg, skill_name=pathlib.PurePosixPath(conv_dir_rel).name)
+    skill_text = _render_conventions_skill(
+        unified_cfg,
+        skill_name=pathlib.PurePosixPath(conv_dir_rel).name,
+        preserved_sdd_workflows=list(sdd_plan["preserved_workflows"]),
+    )
     skill_ver = _content_semver(skill_text)
     for ov in unified_cfg.get("overlay_skills") or []:
         if isinstance(ov, dict) and ov.get("dir") == conv_dir_rel:

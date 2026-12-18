@@ -418,10 +418,24 @@ def _validate_single_config(
             except (OSError, ValueError):
                 continue
             doc_ids: set[str] = set()
+            fence_char = ""
+            fence_len = 0
             for line in doc_text.splitlines():
-                hit = _LEADING_KNOWLEDGE_ID_RE.match(line)
-                if hit and hit.group(1).startswith(id_prefix):
-                    doc_ids.add(hit.group(1))
+                if not fence_char:
+                    fm = re.match(r" {0,3}(`{3,}|~{3,})(.*)$", line)
+                    if fm and (fm.group(1)[0] == "~" or "`" not in fm.group(2)):
+                        fence_char = fm.group(1)[0]
+                        fence_len = len(fm.group(1))
+                        continue
+                    hit = _LEADING_KNOWLEDGE_ID_RE.match(line)
+                    if hit and hit.group(1).startswith(id_prefix):
+                        doc_ids.add(hit.group(1))
+                elif re.match(
+                    r" {0,3}" + re.escape(fence_char) + r"{" + str(fence_len) + r",}[ \t]*$",
+                    line,
+                ):
+                    fence_char = ""
+                    fence_len = 0
             cfg_ids = {
                 str(item.get("id") or "").strip()
                 for item in (raw.get(list_key) or [])

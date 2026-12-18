@@ -28,7 +28,7 @@ from scripts.lib.onboard_factory_v2 import (
     resolve_conventions_skill_dir,
     resolve_factory_dir_rel,
 )
-from scripts.lib.onboard_parsers import detect_binaries_and_commands, detect_knowledge_sources, detect_sdd_framework
+from scripts.lib.onboard_parsers import detect_binaries_and_commands, detect_sdd_framework, detect_spec_knowledge_sources
 from scripts.lib.onboard_roles import PACK_PREFIXES, normalize_overlay_role
 from scripts.lib.onboard_tier_a import read_git_origin_url, scan_tier_a_signals
 from scripts.lib.onboard_validator import check_monorepo_sibling_collisions
@@ -487,7 +487,7 @@ def build_blueprint_summary(
     if gp_plan["emit_workflow"] is not None:
         planned_outputs.append(str(gp_plan["emit_workflow"][2]))
     mono_sub_eff = str(mono.get("subdir") or "") if mono_enabled else ""
-    det_sdd_specs = detect_knowledge_sources(resolved_repo_dir, subdir=mono_sub_eff) if (resolved_repo_dir and resolve_sdd_mode(effective) != "none") else []
+    det_sdd_specs = detect_spec_knowledge_sources(resolved_repo_dir, subdir=mono_sub_eff) if (resolved_repo_dir and resolve_sdd_mode(effective) != "none") else []
     det_sdd_fw = detect_sdd_framework(resolved_repo_dir, subdir=mono_sub_eff) if resolved_repo_dir else None
     sdd_plan = plan_sdd_preset(
         resolved_repo_dir,
@@ -496,6 +496,16 @@ def build_blueprint_summary(
         current_config_rel=cfg_rel,
         detected_specs=det_sdd_specs,
         detected_sdd_framework=det_sdd_fw,
+    )
+    existing_eff_ks = {str(x) for x in (effective.get("knowledge_sources") or []) if str(x).strip()}
+    sdd_auto_added_specs = (
+        [
+            src
+            for src in det_sdd_specs
+            if src not in existing_eff_ks and len(src) <= 160 and not any(ch in src for ch in ("\r", "\n", "`"))
+        ]
+        if (sdd_plan["active"] and det_sdd_specs and profile.get("knowledge_sources") is None)
+        else []
     )
     pr_tpl_plan = plan_shared_pr_template(
         resolved_repo_dir,
@@ -711,6 +721,7 @@ def build_blueprint_summary(
                 "superseded_managed_workflows": sdd_plan["superseded_managed_workflows"],
                 "check_name": sdd_plan["check_name"],
                 "detected_specs": sdd_plan["detected_specs"],
+                "auto_added_specs": sdd_auto_added_specs,
                 "detected_sdd_framework": sdd_plan["detected_sdd_framework"],
             },
             "l1_toolchain_caveat": l1_toolchain_caveat,
@@ -1024,6 +1035,10 @@ def render_blueprint_markdown(summary: dict[str, Any]) -> str:
             sdd_parts.append("starter PR template updated in place")
         elif sdd_info.get("preserved_files") or sdd_info.get("preserved_workflows"):
             sdd_parts.append("existing brownfield SDD files/workflows preserved")
+        if sdd_info.get("auto_added_specs"):
+            sdd_parts.append(f"adds specs to `knowledge_sources`: {_md_code(_compact_list(sdd_info['auto_added_specs'], 5))}")
+        elif sdd_info.get("detected_specs"):
+            sdd_parts.append(f"detected specs: {_md_code(_compact_list(sdd_info['detected_specs'], 5))}")
         if sdd_info.get("active"):
             if sdd_info.get("check_name"):
                 sdd_parts.append(f"check `{sdd_info['check_name']}` (no `merge_group` trigger)")

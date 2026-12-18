@@ -33,7 +33,8 @@ SDD_GATE_WORKFLOW_REL = ".github/workflows/factory-sdd-gate.yml"
 SDD_GATE_HEADER_PACK = "core"
 
 _EXISTING_SDD_NAME_RE = re.compile(r"(?:sdd[-_]?gate|mini[-_]?spec)", re.IGNORECASE)
-_EXISTING_SDD_BODY_RE = re.compile(r"(?:require-mini-spec|sdd[-_]?gate)", re.IGNORECASE)
+# Match only the job or check identifier, never workflow filename mentions such as verdict-gate DISALLOWED allowlists.
+_EXISTING_SDD_BODY_RE = re.compile(r"\brequire-mini-spec\b", re.IGNORECASE)
 
 _SDD_GATE_BODY = r"""# Verify that every pull request body includes a non-placeholder 5-line ## Mini-Spec block.
 # Emitted when sdd.mode is set to lite on native_github. Edit freely to opt out of managed
@@ -135,9 +136,15 @@ jobs:
         def strip_html_comments_outside_inline_code(text: str) -> str:
             out = []
             unmatched_lengths = set()
+            para_end = -1
             i = 0
             n = len(text)
             while i < n:
+                if i > para_end:
+                    # CommonMark inline code spans cannot cross a blank line. Reset the per-paragraph cache.
+                    next_blank = text.find("\n\n", i)
+                    para_end = next_blank if next_blank != -1 else n
+                    unmatched_lengths.clear()
                 if text[i] == "`":
                     j = i
                     while j < n and text[j] == "`":
@@ -146,10 +153,10 @@ jobs:
                     close_end = -1
                     if ticks not in unmatched_lengths:
                         k = j
-                        while k < n:
+                        while k < para_end:
                             if text[k] == "`":
                                 m = k
-                                while m < n and text[m] == "`":
+                                while m < para_end and text[m] == "`":
                                     m += 1
                                 if m - k == ticks:
                                     close_end = m
@@ -175,11 +182,16 @@ jobs:
                     i += 1
             return "".join(out)
 
+        INVISIBLE_FILLERS = frozenset({"\u115f", "\u1160", "\u3164", "\uffa0"})
+
         def normalize_value(raw_val: str) -> str:
             val = unicodedata.normalize("NFKC", raw_val)
-            val = "".join(ch for ch in val if unicodedata.category(ch) != "Cf")
+            val = "".join(
+                ch for ch in val if unicodedata.category(ch) != "Cf" and ch not in INVISIBLE_FILLERS
+            )
+            val = val.replace("\\<", "<").replace("\\>", ">")
             while True:
-                updated = val.strip(" \t*_`").rstrip(".!,: \t*_`").strip(" \t*_`")
+                updated = val.strip(" \t*_`\\[]()").rstrip(".!,: \t*_`\\[]()").strip(" \t*_`\\[]()")
                 if updated == val:
                     return updated
                 val = updated
@@ -204,8 +216,8 @@ jobs:
         # Steps 2 and 3: Strip CommonMark fenced blocks and HTML comments outside inline backticks.
         stripped = strip_html_comments_outside_inline_code(strip_fenced_blocks(body))
 
-        # Step 4: Match raw '## Mini-Spec' without NFKC so fullwidth lookalike headings fail.
-        heading = re.search(r"(?im)^##[ \t]+Mini-Spec[ \t]*$", stripped)
+        # Step 4: Match raw '## Mini-Spec' (allowing optional CommonMark closing hashes) without NFKC.
+        heading = re.search(r"(?im)^##[ \t]+Mini-Spec(?:[ \t]+#+)?[ \t]*$", stripped)
         if not heading:
             fail("Missing required '## Mini-Spec' heading in pull request body.")
         rest = stripped[heading.end() :]
@@ -336,7 +348,7 @@ def find_existing_sdd_workflows(repo: pathlib.Path) -> list[str]:
             continue
         rel = path.relative_to(repo).as_posix()
         info = inspect_managed_workflow(path, rel_path=rel)
-        if info["is_managed"] and info["gate_kind"] == "sdd-gate":
+        if info["is_managed"]:
             continue
         if _EXISTING_SDD_NAME_RE.search(path.name):
             matches.append(rel)
@@ -352,13 +364,15 @@ def find_existing_sdd_workflows(repo: pathlib.Path) -> list[str]:
 
 
 def _has_other_sdd_sibling(repo: pathlib.Path, current_config_rel: str) -> bool:
-    """Returns True when another native_github sibling factory still activates sdd.mode."""
+    """Returns True when another native_github sibling factory still emits sdd.mode on GitHub Actions."""
     cur_norm = pathlib.PurePosixPath((current_config_rel or ".factory/factory.yaml").strip()).as_posix()
     for rel, data in iter_factory_configs(repo):
         if rel == cur_norm:
             continue
         tier = str(data.get("git_support_tier") or "native_github").strip().lower()
-        if resolve_sdd_mode(data) != "none" and tier == "native_github":
+        gf = data.get("git_flow") if isinstance(data.get("git_flow"), dict) else {}
+        ci_plat = str(gf.get("ci_platform") or "none").strip().lower()
+        if resolve_sdd_mode(data) != "none" and tier == "native_github" and ci_plat in ("", "none", "github-actions"):
             return True
     return False
 
@@ -398,7 +412,12 @@ def _is_role_active(role: str, enabled_roles: list[str], disabled_roles: list[st
     return True
 
 
-def render_sdd_conventions_section(profile: dict[str, Any], *, section_number: int = 3) -> str:
+def render_sdd_conventions_section(
+    profile: dict[str, Any],
+    *,
+    section_number: int = 3,
+    preserved_workflows: list[str] | None = None,
+) -> str:
     """Renders the Layer 3 Spec-Driven Development section for repo-conventions SKILL.md."""
     mode = resolve_sdd_mode(profile)
     if mode != "lite":
@@ -431,6 +450,12 @@ def render_sdd_conventions_section(profile: dict[str, Any], *, section_number: i
         gate_line = (
             f"- **Enforcement (`{git_tier}` / `{ci_plat}`):** `{SDD_GATE_WORKFLOW_REL}` is not emitted on this host. "
             "`code-reviewer` Stage 1 verifies the 5-line `## Mini-Spec` block manually.\n"
+        )
+    elif preserved_workflows:
+        shown_wfs = ", ".join(f"`{w}`" for w in preserved_workflows)
+        gate_line = (
+            f"- **Enforcement:** Preserved existing workflow(s) ({shown_wfs}) stay in place (`{SDD_GATE_WORKFLOW_REL}` is not emitted). "
+            "`code-reviewer` Stage 1 verifies semantic quality of the 5-line `## Mini-Spec` block against the diff.\n"
         )
     else:
         gate_line = (
@@ -492,7 +517,7 @@ def plan_sdd_preset(
     superseded_managed: list[dict[str, str]] = []
     emit_workflow: tuple[pathlib.Path | None, bytes, str] | None = None
 
-    if not active:
+    if not active or not can_emit_gate:
         if was_active and has_repo and repo is not None and not _has_other_sdd_sibling(repo, current_config_rel):
             _, gate_info, gate_symlink = _inspect_sdd_gate_target(repo)
             if not gate_symlink:
@@ -506,7 +531,7 @@ def plan_sdd_preset(
                     preserved_workflows.append(SDD_GATE_WORKFLOW_REL)
         return {
             "requested": requested,
-            "active": False,
+            "active": active,
             "specs_root": specs_root,
             "can_emit_gate": can_emit_gate,
             "emit_workflow": None,

@@ -422,8 +422,8 @@ def _knowledge_scan_roots(repo: pathlib.Path, subdir: str = "") -> list[pathlib.
     return roots
 
 
-def detect_knowledge_sources(repo: pathlib.Path, *, subdir: str = "") -> list[str]:
-    """Finds existing specs, ADRs, design docs, and READMEs at repo root and optional monorepo subdir.
+def detect_spec_knowledge_sources(repo: pathlib.Path, *, subdir: str = "") -> list[str]:
+    """Finds only dedicated spec files (SPEC.md, specs/, openspec/specs/, .specify/memory/constitution.md).
 
     Skips symlinked directories and files, and excludes transient openspec/changes/ trees so
     archived or in-flight deltas never break onboard_validator.py.
@@ -432,18 +432,16 @@ def detect_knowledge_sources(repo: pathlib.Path, *, subdir: str = "") -> list[st
     roots = _knowledge_scan_roots(repo_res, subdir=subdir)
     found: list[str] = []
     for base in roots:
-        for n in ("README.md", "ARCHITECTURE.md", "DESIGN.md", "SPEC.md"):
-            cand = base / n
-            if cand.is_file() and not cand.is_symlink():
-                found.append(cand.relative_to(repo_res).as_posix())
-        for folder in ("docs", "adr", "adrs", "rfcs", "knowledge-plane", "specs"):
-            d = base / folder
-            if d.is_dir() and not d.is_symlink():
-                found.extend(
-                    md.relative_to(repo_res).as_posix()
-                    for md in sorted(d.rglob("*.md"))[:25]
-                    if not md.is_symlink()
-                )
+        spec_md = base / "SPEC.md"
+        if spec_md.is_file() and not spec_md.is_symlink():
+            found.append(spec_md.relative_to(repo_res).as_posix())
+        specs_dir = base / "specs"
+        if specs_dir.is_dir() and not specs_dir.is_symlink():
+            found.extend(
+                md.relative_to(repo_res).as_posix()
+                for md in sorted(specs_dir.rglob("*.md"))[:25]
+                if not md.is_symlink()
+            )
         openspec_dir = base / "openspec"
         openspec_specs = openspec_dir / "specs"
         if openspec_dir.is_dir() and not openspec_dir.is_symlink() and openspec_specs.is_dir() and not openspec_specs.is_symlink():
@@ -464,6 +462,31 @@ def detect_knowledge_sources(repo: pathlib.Path, *, subdir: str = "") -> list[st
             and not specify_const.is_symlink()
         ):
             found.append(specify_const.relative_to(repo_res).as_posix())
+    return sorted(set(found))
+
+
+def detect_knowledge_sources(repo: pathlib.Path, *, subdir: str = "") -> list[str]:
+    """Finds existing specs, ADRs, design docs, and READMEs at repo root and optional monorepo subdir.
+
+    Skips symlinked directories and files, and excludes transient openspec/changes/ trees so
+    archived or in-flight deltas never break onboard_validator.py.
+    """
+    repo_res = repo.resolve()
+    roots = _knowledge_scan_roots(repo_res, subdir=subdir)
+    found: list[str] = list(detect_spec_knowledge_sources(repo_res, subdir=subdir))
+    for base in roots:
+        for n in ("README.md", "ARCHITECTURE.md", "DESIGN.md"):
+            cand = base / n
+            if cand.is_file() and not cand.is_symlink():
+                found.append(cand.relative_to(repo_res).as_posix())
+        for folder in ("docs", "adr", "adrs", "rfcs", "knowledge-plane"):
+            d = base / folder
+            if d.is_dir() and not d.is_symlink():
+                found.extend(
+                    md.relative_to(repo_res).as_posix()
+                    for md in sorted(d.rglob("*.md"))[:25]
+                    if not md.is_symlink()
+                )
     return sorted(set(found))
 
 

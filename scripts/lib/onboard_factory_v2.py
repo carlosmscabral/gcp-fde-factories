@@ -810,23 +810,30 @@ def render_surgical_agents_block(
         lines.append(("- Invariants: " if compact else "- Hard invariants: ") + " · ".join(invs))
     if non_goals:
         lines.append("- Non-goals: " + " · ".join(non_goals))
-    if issue_driven:
-        # Keep AGENTS.md compact by pointing to the conventions skill instead of duplicating rule text.
-        lines.append("- `issue-driven` (Skill §3)" if compact else "- GitHub preset: `issue-driven` (rules: Skill §3)")
     sdd_mode = resolve_sdd_mode(profile)
-    if sdd_mode == "lite":
-        sdd_sec = 4 if issue_driven else 3
-        specs_root = resolve_sdd_specs_root(profile)
-        if compact:
-            lines.append(f"- SDD `lite` (Skill §{sdd_sec})")
-        elif specs_root:
-            lines.append(
-                f"- SDD (`lite`): read `{specs_root}` and `knowledge_sources` first, update contracts with code, and add `## Mini-Spec` to every PR."
-            )
-        else:
-            lines.append(
-                "- SDD (`lite`): read `knowledge_sources` first, update contracts with code, and add `## Mini-Spec` to every PR."
-            )
+    if compact:
+        # Wrap compact preset pointers inside one code span so schema-max blocks stay within FACTORY_BLOCK_MAX_BYTES.
+        compact_tags: list[str] = []
+        if issue_driven:
+            compact_tags.append("issue-driven (Skill §3)")
+        if sdd_mode == "lite":
+            compact_tags.append(f"sdd:lite (Skill §{4 if issue_driven else 3})")
+        if compact_tags:
+            lines.append(f"- `{' | '.join(compact_tags)}`")
+    else:
+        if issue_driven:
+            # Keep AGENTS.md compact by pointing to the conventions skill instead of duplicating rule text.
+            lines.append("- GitHub preset: `issue-driven` (rules: Skill §3)")
+        if sdd_mode == "lite":
+            specs_root = resolve_sdd_specs_root(profile)
+            if specs_root:
+                lines.append(
+                    f"- SDD (`lite`): read `{specs_root}` and `knowledge_sources` first, update contracts with code, and add `## Mini-Spec` to every PR."
+                )
+            else:
+                lines.append(
+                    "- SDD (`lite`): read `knowledge_sources` first, update contracts with code, and add `## Mini-Spec` to every PR."
+                )
     return "\n".join(lines)
 
 
