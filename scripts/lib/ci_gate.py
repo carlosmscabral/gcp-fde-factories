@@ -543,9 +543,12 @@ def render_generic_l1_ci_workflow(
         if repo_dir is not None:
             work_root = (repo_dir / subdir) if subdir else repo_dir
             if (work_root / "package-lock.json").is_file():
-                node_step["with"]["cache"] = "npm"
-                if subdir:
-                    node_step["with"]["cache-dependency-path"] = f"{subdir}/package-lock.json"
+                # Skip npm cache when subdir uses leading '~' or @actions/glob extglob tokens ('+(' or '@(').
+                unsafe_cache_path = bool(subdir) and (subdir.startswith("~") or bool(re.search(r"[+@]\(", subdir)))
+                if not unsafe_cache_path:
+                    node_step["with"]["cache"] = "npm"
+                    if subdir:
+                        node_step["with"]["cache-dependency-path"] = f"{subdir}/package-lock.json"
         steps.append(node_step)
     if needs_python or pack == "gecx":
         steps.append({

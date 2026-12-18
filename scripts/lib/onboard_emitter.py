@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import pathlib
+import re
 from typing import Any
 
 import yaml
@@ -66,16 +67,23 @@ END_MARKER = "<!-- gcp-fde-factory:end -->"
 
 
 def _find_unquoted_marker_spans(text: str, marker: str) -> list[tuple[int, int]]:
-    """Finds line-anchored marker byte spans while ignoring lines inside triple-backtick code fences (L3)."""
+    """Finds line-anchored marker spans while ignoring line-anchored CommonMark fenced code blocks (L3)."""
     spans: list[tuple[int, int]] = []
-    in_fence = False
+    fence_char = ""
+    fence_len = 0
     offset = 0
     for line in text.splitlines(keepends=True):
-        stripped = line.strip()
-        if stripped.startswith("```") or stripped.startswith("~~~"):
-            in_fence = not in_fence
-        elif not in_fence and stripped == marker:
-            spans.append((offset, offset + len(line.rstrip("\r\n"))))
+        body = line.rstrip("\r\n")
+        if not fence_char:
+            fm = re.match(r" {0,3}(`{3,}|~{3,})(.*)$", body)
+            if fm and (fm.group(1)[0] == "~" or "`" not in fm.group(2)):
+                fence_char = fm.group(1)[0]
+                fence_len = len(fm.group(1))
+            elif body.strip() == marker:
+                spans.append((offset, offset + len(body)))
+        elif re.match(r" {0,3}" + re.escape(fence_char) + r"{" + str(fence_len) + r",}[ \t]*$", body):
+            fence_char = ""
+            fence_len = 0
         offset += len(line)
     return spans
 
@@ -355,6 +363,8 @@ def emit_layer3_overlay(
     existing_listed_wfs: set[str] = set()
     existing_github_preset = ""
     existing_sdd_mode = ""
+    existing_git_support_tier = "native_github"
+    existing_has_knowledge_sources = False
     cfg_rel = f"{factory_dir_rel}/factory.yaml"
     existing_cfg_file = assert_no_symlink_escape(repo, repo / cfg_rel)
     if existing_cfg_file.is_file():
@@ -368,8 +378,10 @@ def emit_layer3_overlay(
                     str(w).strip() for w in (loaded_ex["git_flow"].get("workflows") or []) if str(w).strip()
                 )
                 existing_github_preset = str(loaded_ex["git_flow"].get("github_preset") or "").strip().lower()
-            # Capture on-disk sdd.mode before replacement so --replace-existing still emits git rm hints.
+            # Capture on-disk sdd.mode, git_support_tier, and knowledge_sources presence before replacement.
             existing_sdd_mode = resolve_sdd_mode(loaded_ex)
+            existing_git_support_tier = str(loaded_ex.get("git_support_tier") or "native_github").strip().lower()
+            existing_has_knowledge_sources = (not replace_existing) and ("knowledge_sources" in loaded_ex)
 
     ci_gate_plan = resolve_effective_ci_gate(repo, unified_cfg, known_listed_workflows=existing_listed_wfs)
     ci_wf_write: tuple[pathlib.Path, bytes, str] | None = None
@@ -483,8 +495,8 @@ def emit_layer3_overlay(
         if str(gf_sdd.get("ci_platform") or "none") in ("", "none"):
             gf_sdd["ci_platform"] = "github-actions"
         unified_cfg["git_flow"] = gf_sdd
-    # Auto-register detected spec files only when the draft omits knowledge_sources so PO pruning stays durable.
-    if sdd_plan["active"] and detected_specs and profile.get("knowledge_sources") is None:
+    # Auto-register detected spec files only when neither the draft nor the existing config defines knowledge_sources.
+    if sdd_plan["active"] and detected_specs and profile.get("knowledge_sources") is None and not existing_has_knowledge_sources:
         cur_ks = [str(x) for x in (unified_cfg.get("knowledge_sources") or []) if str(x).strip()]
         for src in detected_specs:
             if src not in cur_ks and len(src) <= 160 and not any(ch in src for ch in ("\r", "\n", "`")):
@@ -497,7 +509,9 @@ def emit_layer3_overlay(
         current_config_rel=cfg_rel,
         existing_github_preset=existing_github_preset,
         existing_sdd_mode=existing_sdd_mode,
+        existing_git_support_tier=existing_git_support_tier,
     )
+    superseded_managed_workflows.extend(pr_tpl_plan.get("superseded_files") or [])
     for note in pr_tpl_plan["preserved_files"]:
         if note not in preserved_github_files:
             preserved_github_files.append(note)
@@ -563,7 +577,7 @@ def emit_layer3_overlay(
         if merged_size is None or wrapped_size is None:
             raise ValueError(
                 "Emitted AGENTS.md factory block could not be measured after merge "
-                "(likely hidden by an unclosed triple-backtick fence in existing AGENTS.md). "
+                "(likely hidden by an unclosed fenced code block or inline/odd triple backticks in existing AGENTS.md). "
                 "Repair the fence in AGENTS.md before emit."
             )
         measured_bytes = max(merged_size, wrapped_size)

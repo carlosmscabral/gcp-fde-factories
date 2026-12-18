@@ -60,13 +60,41 @@ FACTORY_BLOCK_RE = re.compile(
 )
 
 
+_FACTORY_MARKER_HINT_RE = re.compile(r"<!--\s*gcp-fde-factory\b", re.IGNORECASE)
+_FENCE_OPEN_RE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)$")
+
+
+def strip_commonmark_fences(text: str) -> str:
+    """Removes line-anchored CommonMark fenced code blocks while preserving line endings and prose.
+
+    Why: Both inspect_factory_blocks and Knowledge Plane ID drift scanning must ignore backtick
+    and tilde fenced blocks identically to _find_unquoted_marker_spans in onboard_emitter.
+    """
+    visible: list[str] = []
+    fence_char = ""
+    fence_len = 0
+    for line in text.splitlines(keepends=True):
+        body = line.rstrip("\r\n")
+        if not fence_char:
+            fm = _FENCE_OPEN_RE.match(body)
+            if fm and (fm.group(1)[0] == "~" or "`" not in fm.group(2)):
+                fence_char = fm.group(1)[0]
+                fence_len = len(fm.group(1))
+                continue
+            visible.append(line)
+        elif re.match(r" {0,3}" + re.escape(fence_char) + r"{" + str(fence_len) + r",}[ \t]*$", body):
+            fence_char = ""
+            fence_len = 0
+    return "".join(visible)
+
+
 def inspect_factory_blocks(agents_text: str) -> tuple[list[str], list[str], list[int]]:
     """Strip fenced and inline code spans and return factory marker tags, blocks, and UTF-8 byte lengths.
 
     Why: Both validate_factory_repo and onboard_emitter must measure per-factory AGENTS.md blocks
-    with the exact same rule (including scope markers and CRLF) so emit never writes an invalid block.
+    with the exact same line-anchored rule so emit never writes an invalid block.
     """
-    prose_without_code = re.sub(r"```.*?```", "", agents_text, flags=re.DOTALL)
+    prose_without_code = strip_commonmark_fences(agents_text)
     prose_without_code = re.sub(r"`[^`\n]+`", "", prose_without_code)
     all_marker_tags = re.findall(r"<!--\s*gcp-fde-factory\b[^>]*-->", prose_without_code, re.IGNORECASE)
     blocks = FACTORY_BLOCK_RE.findall(prose_without_code)
@@ -223,6 +251,10 @@ def check_v2_readiness(profile: dict[str, Any], schema_path: pathlib.Path) -> di
 
     for list_key in ("invariants", "non_goals"):
         for idx, item in enumerate(profile.get(list_key) or []):
+            if isinstance(item, str) and _FACTORY_MARKER_HINT_RE.search(item):
+                issues.append(
+                    f"{list_key}[{idx}] must not contain gcp-fde-factory HTML markers because they corrupt AGENTS.md block delimiting."
+                )
             if isinstance(item, str) and "```" in item:
                 issues.append(
                     f"{list_key}[{idx}] must not contain triple backticks because they break AGENTS.md marker scanning."
@@ -418,24 +450,10 @@ def _validate_single_config(
             except (OSError, ValueError):
                 continue
             doc_ids: set[str] = set()
-            fence_char = ""
-            fence_len = 0
-            for line in doc_text.splitlines():
-                if not fence_char:
-                    fm = re.match(r" {0,3}(`{3,}|~{3,})(.*)$", line)
-                    if fm and (fm.group(1)[0] == "~" or "`" not in fm.group(2)):
-                        fence_char = fm.group(1)[0]
-                        fence_len = len(fm.group(1))
-                        continue
-                    hit = _LEADING_KNOWLEDGE_ID_RE.match(line)
-                    if hit and hit.group(1).startswith(id_prefix):
-                        doc_ids.add(hit.group(1))
-                elif re.match(
-                    r" {0,3}" + re.escape(fence_char) + r"{" + str(fence_len) + r",}[ \t]*$",
-                    line,
-                ):
-                    fence_char = ""
-                    fence_len = 0
+            for line in strip_commonmark_fences(doc_text).splitlines():
+                hit = _LEADING_KNOWLEDGE_ID_RE.match(line)
+                if hit and hit.group(1).startswith(id_prefix):
+                    doc_ids.add(hit.group(1))
             cfg_ids = {
                 str(item.get("id") or "").strip()
                 for item in (raw.get(list_key) or [])

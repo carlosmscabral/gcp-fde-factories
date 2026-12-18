@@ -121,10 +121,26 @@ def _extract_sdd_gate_script() -> tuple[dict[str, Any], str]:
     return doc, match.group(1)
 
 
-def _run_sdd_gate(body: str, *, title: str = "feat: sample", author: str = "octocat") -> subprocess.CompletedProcess[str]:
+def _run_sdd_gate(
+    body: str,
+    *,
+    title: str = "feat: sample",
+    author: str = "octocat",
+    event_file: pathlib.Path | None = None,
+) -> subprocess.CompletedProcess[str]:
     """Executes the real extracted require-mini-spec script in isolated Python 3 mode."""
+    import json as _json
+
     _, script = _extract_sdd_gate_script()
-    env = {**os.environ, "PR_BODY": body, "PR_TITLE": title, "PR_AUTHOR": author}
+    env = {k: v for k, v in os.environ.items() if k not in ("GITHUB_EVENT_PATH", "PR_BODY", "PR_TITLE", "PR_AUTHOR")}
+    if event_file is not None:
+        event_file.write_text(
+            _json.dumps({"pull_request": {"body": body, "title": title, "user": {"login": author}}}),
+            encoding="utf-8",
+        )
+        env["GITHUB_EVENT_PATH"] = str(event_file)
+    else:
+        env.update({"PR_BODY": body, "PR_TITLE": title, "PR_AUTHOR": author})
     return subprocess.run([sys.executable, "-I", "-c", script], env=env, capture_output=True, text=True, check=False, timeout=15)
 
 
@@ -239,7 +255,8 @@ def test_sdd_gate_workflow_static_and_parser_corpus() -> None:
     assert "github.actor" not in cond
     assert "user.type" not in cond
     step = job["steps"][0]
-    assert set(step["env"].keys()) == {"PR_BODY", "PR_TITLE", "PR_AUTHOR"}
+    assert "PR_BODY" not in (step.get("env") or {})
+    assert "GITHUB_EVENT_PATH" in script
     assert "${{" not in str(step["run"])
     assert "${{" not in script
 
@@ -881,3 +898,96 @@ def test_sdd_r2_verdict_gate_coexistence_f2_f3_f4_f5_f6_f7(tmp_path: pathlib.Pat
         f"note `\n\n<!--\n{VALID_MINI_SPEC}-->\n\n` end\n",
     ):
         assert _run_sdd_gate(bad_body).returncode == 1, bad_body
+
+
+@pytest.mark.regression("SDD-PRESET-LITE")
+def test_sdd_pr112_residual_r2_and_f7_f9_fixes(tmp_path: pathlib.Path) -> None:
+    """Verify PR #112 residual LOW fixes: R2-1..R2-5, remaining F7 parser/event-path items, and F9 pr_body."""
+    from scripts.lib.ci_gate import wrap_managed_workflow
+    from scripts.lib.github_preset import render_pr_template
+    from scripts.lib.onboard_git_ops import open_onboarding_pr
+    from scripts.lib.onboard_summary import build_blueprint_summary
+
+    # R2-1: opting out to empty union leaves owned starter untouched and prints git rm instead of writing (0, 0).
+    r_r1 = tmp_path / "r2-1"
+    r_r1.mkdir()
+    emit_layer3_overlay(r_r1, _base_profile(sdd={"mode": "lite"}), profile_schema_path=SCHEMA_PATH)
+    before_tpl = (r_r1 / PR_TEMPLATE_REL).read_text(encoding="utf-8")
+    assert before_tpl == render_pr_template(False, True)
+    res_off = emit_layer3_overlay(r_r1, _base_profile(sdd={"mode": "none"}), profile_schema_path=SCHEMA_PATH)
+    assert res_off["pr_template_action"] == "superseded"
+    assert (r_r1 / PR_TEMPLATE_REL).read_text(encoding="utf-8") == before_tpl
+    assert any(item["command"] == f"git rm {PR_TEMPLATE_REL}" for item in res_off["superseded_managed_workflows"])
+
+    # R2-1 tier guard: best_effort -> best_effort never treats a pre-existing starter lookalike as owned.
+    r_be = tmp_path / "r2-1-be"
+    (r_be / ".github").mkdir(parents=True)
+    human_01 = render_pr_template(False, True)
+    (r_be / PR_TEMPLATE_REL).write_text(human_01, encoding="utf-8")
+    emit_layer3_overlay(r_be, _base_profile(git_support_tier="best_effort", sdd={"mode": "lite"}), profile_schema_path=SCHEMA_PATH)
+    res_be2 = emit_layer3_overlay(r_be, _base_profile(git_support_tier="best_effort", sdd={"mode": "none"}), profile_schema_path=SCHEMA_PATH)
+    assert res_be2["pr_template_action"] == "none"
+    assert not any(item["path"] == PR_TEMPLATE_REL for item in res_be2["superseded_managed_workflows"])
+
+    # R2-2: unseeded Day-2 draft omitting knowledge_sources does not re-add pruned specs when on-disk config defines the key.
+    r_r2 = tmp_path / "r2-2"
+    (r_r2 / "specs").mkdir(parents=True)
+    (r_r2 / "SPEC.md").write_text("# Spec\n", encoding="utf-8")
+    (r_r2 / "specs" / "extra.md").write_text("# Extra\n", encoding="utf-8")
+    emit_layer3_overlay(r_r2, _base_profile(sdd={"mode": "lite"}, knowledge_sources=["SPEC.md"]), profile_schema_path=SCHEMA_PATH)
+    sum_r2 = build_blueprint_summary(_base_profile(sdd={"mode": "lite"}), repo_dir=r_r2)
+    assert sum_r2["verification_and_toolchain"]["sdd"]["auto_added_specs"] == []
+    emit_layer3_overlay(r_r2, _base_profile(sdd={"mode": "lite"}), profile_schema_path=SCHEMA_PATH)
+    assert yaml.safe_load((r_r2 / ".factory" / "factory.yaml").read_text(encoding="utf-8"))["knowledge_sources"] == ["SPEC.md"]
+
+    # R2-3: human-edited generic-sdd-gate-l1-ci.yml and 'echo require-mini-spec-v2' do not block factory-sdd-gate.yml.
+    r_r3 = tmp_path / "r2-3"
+    (r_r3 / ".github" / "workflows").mkdir(parents=True)
+    edited_l1 = wrap_managed_workflow("generic", "l1-only", "name: L1\n'on': push\njobs: {}\n").decode("utf-8") + "# edited\n"
+    (r_r3 / ".github" / "workflows" / "generic-sdd-gate-l1-ci.yml").write_text(edited_l1, encoding="utf-8")
+    (r_r3 / ".github" / "workflows" / "ci.yml").write_text(
+        "name: CI\n'on': push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo require-mini-spec-v2\n",
+        encoding="utf-8",
+    )
+    res_r3 = emit_layer3_overlay(r_r3, _base_profile(sdd={"mode": "lite"}), profile_schema_path=SCHEMA_PATH)
+    assert res_r3["sdd_check_name"] == "require-mini-spec"
+
+    # R2-3 positive: anchored YAML job key 'require-mini-spec:' inside another workflow is still preserved.
+    (r_r3 / SDD_GATE_WORKFLOW_REL).unlink()
+    (r_r3 / ".github" / "workflows" / "ci.yml").write_text(
+        "name: CI\n'on': pull_request\njobs:\n  require-mini-spec:\n    runs-on: ubuntu-latest\n    steps: []\n",
+        encoding="utf-8",
+    )
+    res_r3_pos = emit_layer3_overlay(r_r3, _base_profile(sdd={"mode": "lite"}), profile_schema_path=SCHEMA_PATH)
+    assert res_r3_pos["sdd_check_name"] == ""
+    assert ".github/workflows/ci.yml" in res_r3_pos["preserved_sdd_workflows"]
+
+    # R2-4: human-edited factory-sdd-gate.yml says 'is not rewritten' in SKILL.md.
+    r_r4 = tmp_path / "r2-4"
+    (r_r4 / ".github" / "workflows").mkdir(parents=True)
+    (r_r4 / SDD_GATE_WORKFLOW_REL).write_bytes(render_sdd_gate_workflow() + b"# human tweak\n")
+    emit_layer3_overlay(r_r4, _base_profile(sdd={"mode": "lite"}), profile_schema_path=SCHEMA_PATH)
+    skill_r4 = (r_r4 / "skills" / "demo-app-repo-conventions" / "SKILL.md").read_text(encoding="utf-8")
+    assert "is not rewritten" in skill_r4
+
+    # R2-5: two stray backticks inside the same paragraph cannot span an HTML comment block.
+    assert _run_sdd_gate(f"note `\n<!--\n{VALID_MINI_SPEC}-->\n` end\n").returncode == 1
+
+    # F7.1..F7.3: nested fence closing indent, mid-line unclosed '<!--', and stray backtick + inline `<!--` pass.
+    assert _run_sdd_gate("1. step\n   ```bash\n   make\n     ```\n\n" + VALID_MINI_SPEC).returncode == 0
+    assert _run_sdd_gate("Arrow a <!-- b in prose.\n\n" + VALID_MINI_SPEC).returncode == 0
+    assert _run_sdd_gate("The ` char and `<!--` token.\n\n" + VALID_MINI_SPEC).returncode == 0
+    # Unclosed line-start '<!--' still consumes trailing content fail-closed.
+    assert _run_sdd_gate("<!-- unclosed block\n" + VALID_MINI_SPEC).returncode == 1
+
+    # F7.4: body > 128 KiB UTF-8 (45k CJK chars) succeeds via GITHUB_EVENT_PATH without hitting execve env limits.
+    huge_body = VALID_MINI_SPEC + "\n" + ("\u3042" * 45000)
+    assert len(huge_body.encode("utf-8")) > 131072
+    ev_path = tmp_path / "event.json"
+    assert _run_sdd_gate(huge_body, event_file=ev_path).returncode == 0
+
+    # F9: open_onboarding_pr exposes unescaped pr_body alongside manual_commands.
+    r_f9 = tmp_path / "not-a-git-repo"
+    r_f9.mkdir()
+    pr_res = open_onboarding_pr(r_f9, "main", "demo-app", ["AGENTS.md"], sdd_mode="lite")
+    assert "## Mini-Spec\n" in pr_res["pr_body"]

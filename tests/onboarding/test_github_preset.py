@@ -1015,16 +1015,27 @@ def test_agents_md_block_compacts_or_fails_closed_without_dropping_invariants(tm
     assert res_scoped["agents_md_compacted"] is True
     assert validate_factory_repo(repo_scoped, schemas_dir=SCHEMAS_DIR)["ok"] is True
 
-    # 3. Odd triple backtick before a Day-2 block plus a fenced block after it hides the block and fails emit closed.
-    repo_hidden = tmp_path / "hidden"
-    repo_hidden.mkdir()
-    hidden_agents = (
+    # 3. Inline triple backtick before a Day-2 block plus a later fence emits cleanly and matches validate (N3).
+    repo_inline = tmp_path / "inline-bt"
+    repo_inline.mkdir()
+    inline_agents = (
         "Always wrap commands in ``` fences.\n\n"
         "<!-- gcp-fde-factory:start -->\nold\n<!-- gcp-fde-factory:end -->\n\n"
         "```bash\necho ok\n```\n"
     )
+    (repo_inline / "AGENTS.md").write_text(inline_agents, encoding="utf-8")
+    emit_layer3_overlay(repo_inline, _base_profile(), profile_schema_path=SCHEMA_PATH, dry_run=False)
+    assert validate_factory_repo(repo_inline, schemas_dir=SCHEMAS_DIR)["ok"] is True
+
+    # 3b. Unclosed line-anchored fence before a Day-2 block hides the block and fails emit closed without mutating AGENTS.md.
+    repo_hidden = tmp_path / "hidden"
+    repo_hidden.mkdir()
+    hidden_agents = (
+        "```markdown\nUnclosed example fence.\n\n"
+        "<!-- gcp-fde-factory:start -->\nold\n<!-- gcp-fde-factory:end -->\n"
+    )
     (repo_hidden / "AGENTS.md").write_text(hidden_agents, encoding="utf-8")
-    with pytest.raises(ValueError, match="unclosed triple-backtick fence|unbalanced"):
+    with pytest.raises(ValueError, match="unclosed fenced code block|inline/odd triple backticks|unbalanced"):
         emit_layer3_overlay(repo_hidden, _base_profile(), profile_schema_path=SCHEMA_PATH, dry_run=False)
     assert (repo_hidden / "AGENTS.md").read_text(encoding="utf-8") == hidden_agents
 
@@ -1045,4 +1056,45 @@ def test_agents_md_block_compacts_or_fails_closed_without_dropping_invariants(tm
     with pytest.raises(ValueError, match="UTF-8 prose bytes.*2048 bytes"):
         emit_layer3_overlay(repo_big, prof_big, profile_schema_path=SCHEMA_PATH, dry_run=False)
     assert not (repo_big / "AGENTS.md").exists()
+
+
+@pytest.mark.regression("GITHUB-PRESET")
+def test_pr111_residual_n1_dot_message_n2_markers_and_n4_npm_cache_glob(tmp_path: pathlib.Path) -> None:
+    """Verify PR #111 residual LOW fixes: N1 dot-only message, N2 factory marker rejection, and N4 npm cache skip."""
+    from scripts.lib.ci_gate import render_generic_l1_ci_workflow
+    from scripts.lib.io_utils import validate_safe_relative_path
+    from scripts.lib.onboard_factory_v2 import render_surgical_agents_block
+    from scripts.lib.onboard_validator import check_v2_readiness
+
+    # N1: '.' and './' return the dedicated dot-only message instead of the generic regex error.
+    for dot_val in (".", "./", ".///"):
+        err = validate_safe_relative_path(dot_val, "monorepo.subdir") or ""
+        assert "must not point to '.' alone" in err, (dot_val, err)
+
+    # N2: gcp-fde-factory markers inside invariants or non_goals fail readiness gate and renderer directly.
+    for key in ("invariants", "non_goals"):
+        prof_m = _base_profile(**{key: ["Keep <!-- gcp-fde-factory:start --> intact."]})
+        readiness = check_v2_readiness(prof_m, SCHEMA_PATH)
+        assert readiness["ready"] is False
+        assert any(f"{key}[0]" in msg and "gcp-fde-factory HTML markers" in msg for msg in readiness["missing_or_weak"])
+        with pytest.raises(ValueError, match="gcp-fde-factory HTML markers"):
+            render_surgical_agents_block(prof_m, ".factory", "skills/demo-app-repo-conventions")
+
+    # N4: leading '~' and @actions/glob extglob subdirs omit cache-dependency-path, while @acme scopes retain it.
+    for sub, expect_cache in (("~app", False), ("apps/+(a)", False), ("apps/@(a)", False), ("packages/@acme/web", True)):
+        r = tmp_path / sub.replace("/", "_").replace("~", "tilde_").replace("+", "p_").replace("@", "at_").replace("(", "_").replace(")", "_")
+        (r / sub).mkdir(parents=True)
+        (r / sub / "package-lock.json").write_text("{}\n", encoding="utf-8")
+        prof_c = _base_profile(
+            commands={"lint": "npm run lint", "test": "npm test"},
+            monorepo={"enabled": True, "tool": "npm", "subdir": sub, "agent_prefix": "web"},
+        )
+        doc = yaml.safe_load(render_generic_l1_ci_workflow(prof_c, repo_dir=r).decode("utf-8"))
+        node_steps = [s for s in doc["jobs"]["l1-ci"]["steps"] if "Setup Node" in str(s.get("name", ""))]
+        assert node_steps, sub
+        with_cfg = node_steps[0].get("with") or {}
+        if expect_cache:
+            assert with_cfg.get("cache") == "npm" and with_cfg.get("cache-dependency-path") == f"{sub}/package-lock.json"
+        else:
+            assert "cache" not in with_cfg and "cache-dependency-path" not in with_cfg, (sub, with_cfg)
 

@@ -134,10 +134,11 @@ def open_onboarding_pr(
     base_branch_name = f"chore/factory-onboarding-{slug}"
     branch = base_branch_name
     previous_branch: str | None = None
+    pr_body = _onboarding_pr_body(slug, sdd_mode=sdd_mode)
     manual_cmds = _build_manual_cmds(branch, base_branch, slug, emitted_files, git_support_tier, sdd_mode=sdd_mode)
 
     if _run_git(repo, ["rev-parse", "--is-inside-work-tree"]).returncode != 0:
-        return {"status": "skipped", "reason": "not_a_git_repo", "branch": branch, "manual_commands": manual_cmds}
+        return {"status": "skipped", "reason": "not_a_git_repo", "branch": branch, "pr_body": pr_body, "manual_commands": manual_cmds}
 
     has_origin = _run_git(repo, ["remote", "get-url", "origin"]).returncode == 0
     cur_branch = _run_git(repo, ["rev-parse", "--abbrev-ref", "HEAD"]).stdout.strip()
@@ -171,9 +172,12 @@ def open_onboarding_pr(
         else:
             co = _run_git(repo, ["checkout", "-b", branch])
         if co.returncode != 0:
-            return {"status": "failed", "reason": co.stderr.strip(), "branch": branch, "manual_commands": manual_cmds}
+            return {"status": "failed", "reason": co.stderr.strip(), "branch": branch, "pr_body": pr_body, "manual_commands": manual_cmds}
 
-    extra_meta: dict[str, Any] = {"previous_branch": previous_branch} if previous_branch else {}
+    # Include pr_body as a dedicated field so JSON consumers do not need to unescape manual_commands heredocs.
+    extra_meta: dict[str, Any] = {"pr_body": pr_body}
+    if previous_branch:
+        extra_meta["previous_branch"] = previous_branch
 
     add_res = _run_git(repo, ["add", "--", *emitted_files])
     if add_res.returncode != 0:

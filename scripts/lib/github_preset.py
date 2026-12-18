@@ -482,11 +482,13 @@ def plan_shared_pr_template(
     current_config_rel: str = ".factory/factory.yaml",
     existing_github_preset: str = "",
     existing_sdd_mode: str = "",
+    existing_git_support_tier: str = "native_github",
 ) -> dict[str, Any]:
     """Plans the single repo-wide .github/PULL_REQUEST_TEMPLATE.md from the sibling-wide preset union.
 
-    Rewrites an unchanged starter only when at least one preset was already active in an existing
-    config (own_pr_starter guard), and never strips Closes # or ## Mini-Spec required by a sibling.
+    Rewrites an unchanged starter only when it matches the prior on-disk native_github preset union.
+    When transitioning to the empty union, leaves the file untouched and returns a git rm hint so
+    the factory never writes an unowned (False, False) starter.
     """
     has_repo = bool(repo and repo.is_dir())
     cur_norm = pathlib.PurePosixPath((current_config_rel or ".factory/factory.yaml").strip()).as_posix()
@@ -497,8 +499,9 @@ def plan_shared_pr_template(
     ]
     current_issue = _cfg_uses_issue_driven(cfg)
     current_sdd = _cfg_uses_sdd(cfg)
-    current_prev_issue = str(existing_github_preset or "").strip().lower() == "issue-driven"
-    current_prev_sdd = str(existing_sdd_mode or "").strip().lower() not in ("", "none")
+    prev_is_native = str(existing_git_support_tier or "native_github").strip().lower() == "native_github"
+    current_prev_issue = prev_is_native and str(existing_github_preset or "").strip().lower() == "issue-driven"
+    current_prev_sdd = prev_is_native and str(existing_sdd_mode or "").strip().lower() not in ("", "none")
     current_was_active = current_prev_issue or current_prev_sdd
     sib_issue = any(_cfg_uses_issue_driven(data) for _, data in siblings)
     sib_sdd = any(_cfg_uses_sdd(data) for _, data in siblings)
@@ -520,6 +523,7 @@ def plan_shared_pr_template(
                 "emit_file": None,
                 "action": "none",
                 "preserved_files": [],
+                "superseded_files": [],
                 "effective_pr_template": effective_pr_template,
                 "union_issue": union_issue,
                 "union_sdd": union_sdd,
@@ -533,6 +537,7 @@ def plan_shared_pr_template(
                     "emit_file": None,
                     "action": "preserved",
                     "preserved_files": [f"{PR_TEMPLATE_REL} (preserved existing symlink)"],
+                    "superseded_files": [],
                     "effective_pr_template": effective_pr_template,
                     "union_issue": union_issue,
                     "union_sdd": union_sdd,
@@ -543,6 +548,7 @@ def plan_shared_pr_template(
             "emit_file": (pr_target, content, PR_TEMPLATE_REL),
             "action": "emitted",
             "preserved_files": [],
+            "superseded_files": [],
             "effective_pr_template": PR_TEMPLATE_REL,
             "union_issue": union_issue,
             "union_sdd": union_sdd,
@@ -569,6 +575,22 @@ def plan_shared_pr_template(
             expected_prev = render_pr_template(prev_union_issue, prev_union_sdd)
             # Treat the template as factory-owned only when it matches the prior on-disk preset union.
             if existing_norm == expected_prev:
+                if not union_issue and not union_sdd:
+                    return {
+                        "emit_file": None,
+                        "action": "superseded",
+                        "preserved_files": [],
+                        "superseded_files": [
+                            {
+                                "path": PR_TEMPLATE_REL,
+                                "gate_kind": "pr-template",
+                                "command": f"git rm {PR_TEMPLATE_REL}",
+                            }
+                        ],
+                        "effective_pr_template": PR_TEMPLATE_REL,
+                        "union_issue": union_issue,
+                        "union_sdd": union_sdd,
+                    }
                 desired = render_pr_template(union_issue, union_sdd)
                 if existing_norm != desired:
                     eol = "\r\n" if "\r\n" in existing_raw else "\n"
@@ -576,6 +598,7 @@ def plan_shared_pr_template(
                         "emit_file": (pr_path, desired.replace("\n", eol).encode("utf-8"), PR_TEMPLATE_REL),
                         "action": "updated",
                         "preserved_files": [],
+                        "superseded_files": [],
                         "effective_pr_template": PR_TEMPLATE_REL,
                         "union_issue": union_issue,
                         "union_sdd": union_sdd,
@@ -584,6 +607,7 @@ def plan_shared_pr_template(
                     "emit_file": None,
                     "action": "unchanged",
                     "preserved_files": [],
+                    "superseded_files": [],
                     "effective_pr_template": PR_TEMPLATE_REL,
                     "union_issue": union_issue,
                     "union_sdd": union_sdd,
@@ -597,6 +621,7 @@ def plan_shared_pr_template(
         "emit_file": None,
         "action": "preserved" if preserved else "none",
         "preserved_files": preserved,
+        "superseded_files": [],
         "effective_pr_template": effective_pr_template,
         "union_issue": union_issue,
         "union_sdd": union_sdd,

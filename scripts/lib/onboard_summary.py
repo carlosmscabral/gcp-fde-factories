@@ -453,6 +453,8 @@ def build_blueprint_summary(
     existing_listed_wfs: set[str] = set()
     existing_github_preset = ""
     existing_sdd_mode = ""
+    existing_git_support_tier = "native_github"
+    existing_has_knowledge_sources = False
     cfg_rel = f"{factory_dir_rel}/factory.yaml"
     if repo_dir is not None and repo_dir.is_dir():
         ex_cfg_path = repo_dir / cfg_rel
@@ -467,6 +469,8 @@ def build_blueprint_summary(
                 )
                 existing_github_preset = str(ex_loaded["git_flow"].get("github_preset") or "").strip().lower()
             existing_sdd_mode = resolve_sdd_mode(ex_loaded)
+            existing_git_support_tier = str(ex_loaded.get("git_support_tier") or "native_github").strip().lower()
+            existing_has_knowledge_sources = (not replace_existing) and isinstance(ex_loaded, dict) and "knowledge_sources" in ex_loaded
     resolved_repo_dir = repo_dir.resolve() if (repo_dir and repo_dir.is_dir()) else None
     ci_gate_plan = resolve_effective_ci_gate(
         resolved_repo_dir,
@@ -504,7 +508,7 @@ def build_blueprint_summary(
             for src in det_sdd_specs
             if src not in existing_eff_ks and len(src) <= 160 and not any(ch in src for ch in ("\r", "\n", "`"))
         ]
-        if (sdd_plan["active"] and det_sdd_specs and profile.get("knowledge_sources") is None)
+        if (sdd_plan["active"] and det_sdd_specs and profile.get("knowledge_sources") is None and not existing_has_knowledge_sources)
         else []
     )
     pr_tpl_plan = plan_shared_pr_template(
@@ -513,18 +517,21 @@ def build_blueprint_summary(
         current_config_rel=cfg_rel,
         existing_github_preset=existing_github_preset,
         existing_sdd_mode=existing_sdd_mode,
+        existing_git_support_tier=existing_git_support_tier,
     )
     if pr_tpl_plan["emit_file"] is not None:
         planned_outputs.append(str(pr_tpl_plan["emit_file"][2]))
     if sdd_plan["emit_workflow"] is not None:
         planned_outputs.append(str(sdd_plan["emit_workflow"][2]))
-    if gp_plan["superseded_managed_workflows"] or sdd_plan["superseded_managed_workflows"]:
+    pr_tpl_superseded = pr_tpl_plan.get("superseded_files") or []
+    if gp_plan["superseded_managed_workflows"] or sdd_plan["superseded_managed_workflows"] or pr_tpl_superseded:
         ci_gate_plan = {
             **ci_gate_plan,
             "superseded_managed_workflows": [
                 *(ci_gate_plan.get("superseded_managed_workflows") or []),
                 *gp_plan["superseded_managed_workflows"],
                 *sdd_plan["superseded_managed_workflows"],
+                *pr_tpl_superseded,
             ],
         }
     gp_preserved_all = [*gp_plan["preserved_files"], *pr_tpl_plan["preserved_files"], *gp_plan["preserved_workflows"]]

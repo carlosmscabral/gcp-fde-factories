@@ -127,15 +127,15 @@ def validate_safe_relative_path(raw_path: str, field_name: str = "path", *, max_
         return f"{field_name} contains forbidden control or invisible Unicode characters."
     if raw_path != raw_path.strip():
         return f"{field_name} '{raw_path}' must not have leading or trailing whitespace."
+    normalized = normalize_relative_subdir(raw_path)
+    if normalized in ("", "."):
+        return f"{field_name} '{raw_path}' must not point to '.' alone (use '' for repository root)."
     if "${{" in raw_path or not SAFE_REL_PATH_RE.fullmatch(raw_path):
         return (
             f"{field_name} '{raw_path}' must be a relative path without leading '/', empty segments, "
             "'.', '..', leading '-' segments, backticks, backslashes, '${{' expressions, or glob characters "
             "('*', '?', '[', ']', '!', '#', '$', '{', '}')."
         )
-    normalized = normalize_relative_subdir(raw_path)
-    if not normalized:
-        return f"{field_name} '{raw_path}' must not point to '.' alone (use '' for repository root)."
     segs = normalized.split("/")
     if any(seg in (".", "..") or seg.startswith("-") for seg in segs):
         return f"{field_name} '{raw_path}' must not contain '.', '..', or segments starting with '-'."
