@@ -12,6 +12,8 @@ Releases use semantic versioning paired with alphabetical Brazilian beef-cut cod
   - `detect_git_and_ci` now detects PR templates in directories, repo root, and `docs/` (filtering candidate paths against `factory.schema.json`'s `git_flow.pr_template` pattern, with post-mutation schema validation in `emit`). Existing factories with templates in those locations see a one-time `pr_template` and conventions skill diff on the next Day-2 emit.
   - `emit` now re-renders `skills/<slug>-repo-conventions/SKILL.md` after `ci_gate`, `github_preset`, and `CODEOWNERS` finalize `git_flow`, so `CI platform` changes from stale `none` to `github-actions` (updating the skill content version once, then idempotent).
 
+- **Follow-up hardening (PR `#107` collateral fixes):** Keyed `factory-pr-hygiene.yml` bot skips on `github.event.pull_request.user.login` instead of `github.actor` (still never matching `user.type == 'Bot'`), updated all `5` `detect-bootstrap` `DISALLOWED` allowlists in `packs/{generic,adk,gecx}/repo-scaffold/.github/workflows/*-verdict-gate.yml` to accept `factory-pr-hygiene.yml`, `.github/PULL_REQUEST_TEMPLATE.md`, and `.github/ISSUE_TEMPLATE/{config.yml,feature.md,bug.md,task.md}`, tightened `monorepo.subdir` validation via shared `validate_safe_relative_path` (rejecting `${{`, whitespace, `.`, `..`, leading hyphens, and `> 160` chars), and extracted shared `measure_factory_block_bytes` so `emit` compacts borderline `AGENTS.md` factory blocks (without dropping hard invariants) and fails closed if a merged block still exceeds `2048` bytes.
+
 ## [0.12.0] — 2026-12-14 (`granito`)
 
 ### Upstream Non-Scion Toolchain Refresh & `WK-007` Retirement (PRs `#82`, `#83`)

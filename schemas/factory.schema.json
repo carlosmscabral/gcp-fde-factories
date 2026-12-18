@@ -44,7 +44,7 @@
       "properties": {
         "enabled": { "type": "boolean", "default": false },
         "tool": { "type": ["string", "null"], "pattern": "^[a-z0-9_-]{1,32}$" },
-        "subdir": { "type": "string", "pattern": "^[^\\r\\n`]{0,160}$", "default": "" },
+        "subdir": { "type": "string", "pattern": "^([A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*)?$", "maxLength": 160, "default": "" },
         "agent_prefix": { "type": "string", "pattern": "^([a-z][a-z0-9-]{1,15})?$" }
       }
     },

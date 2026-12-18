@@ -96,6 +96,25 @@ def assert_read_path_inside_repo(repo: pathlib.Path, target: pathlib.Path) -> pa
     return resolved
 
 
+SAFE_REL_PATH_RE = re.compile(r"^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$")
+
+
+def validate_safe_relative_path(raw_path: str, field_name: str = "path", *, max_length: int = 160) -> str | None:
+    """Return an error string if raw_path carries injection, traversal, whitespace, overflow, or flag-like segments."""
+    if not raw_path:
+        return None
+    if len(raw_path) > max_length:
+        return f"{field_name} exceeds maximum length of {max_length} characters (got {len(raw_path)})."
+    if "\r" in raw_path or "\n" in raw_path or "${{" in raw_path or not SAFE_REL_PATH_RE.fullmatch(raw_path):
+        return (
+            f"{field_name} '{raw_path}' must use only [A-Za-z0-9._-] path segments separated by '/' "
+            "(no spaces, leading or trailing slashes, backticks, globs, or '${{' expressions)."
+        )
+    if any(seg in (".", "..") or seg.startswith("-") for seg in raw_path.split("/")):
+        return f"{field_name} '{raw_path}' must not contain '.', '..', or segments starting with '-'."
+    return None
+
+
 def atomic_write_bytes(path: pathlib.Path, data: bytes, *, mode: int | None = None) -> None:
     """Writes bytes via a same-directory temporary file and os.replace to prevent truncated writes."""
     path.parent.mkdir(parents=True, exist_ok=True)

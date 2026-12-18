@@ -815,3 +815,129 @@ def test_r2_low_fixes_extensions_workflow_escaping_inline_backticks_and_empty_st
     ):
         with pytest.raises(ValueError, match="exit 1"):
             sync_github_labels("octo/demo", prof_on, catalog_root=REPO_ROOT)
+
+
+@pytest.mark.regression("GITHUB-PRESET")
+def test_pr_hygiene_bot_skip_keys_on_pr_author_not_actor() -> None:
+    """Confirm factory-pr-hygiene.yml skips bots by pull_request.user.login, not github.actor."""
+    doc = yaml.safe_load(render_pr_hygiene_workflow().decode("utf-8"))
+    cond = str(doc["jobs"][PR_HYGIENE_CHECK_NAME]["if"])
+    assert "github.event.pull_request.user.login != 'dependabot[bot]'" in cond
+    assert "github.event.pull_request.user.login != 'renovate[bot]'" in cond
+    assert "github.actor" not in cond
+    assert "user.type" not in cond
+
+
+@pytest.mark.regression("GITHUB-PRESET")
+def test_verdict_gate_bootstrap_allowlists_match_and_accept_issue_driven(tmp_path: pathlib.Path) -> None:
+    """Confirm all 5 DISALLOWED bootstrap allowlists stay identical and accept issue-driven emits."""
+    import re as _re
+
+    wf_paths = {
+        "generic": REPO_ROOT / "packs/generic/repo-scaffold/.github/workflows/generic-verdict-gate.yml",
+        "adk": REPO_ROOT / "packs/adk/repo-scaffold/.github/workflows/adk-verdict-gate.yml",
+        "gecx": REPO_ROOT / "packs/gecx/repo-scaffold/.github/workflows/gecx-verdict-gate.yml",
+    }
+    normalized: list[tuple[str, str]] = []
+    for pack, path in wf_paths.items():
+        text = path.read_text(encoding="utf-8")
+        matches = _re.findall(r"DISALLOWED=\"\$\(grep -Ev '([^']+)'", text)
+        expected_count = 1 if pack == "gecx" else 2
+        assert len(matches) == expected_count, (pack, len(matches))
+        for pat in matches:
+            normalized.append((pack, pat.replace(f"{pack}-verdict-gate\\.yml", "PACK-verdict-gate\\.yml")))
+
+    assert len({pat for _, pat in normalized}) == 1, normalized
+    generic_pat = _re.compile(normalized[0][1].replace("PACK-verdict-gate\\.yml", "generic-verdict-gate\\.yml"))
+
+    for pack_name, deploy_target in (("generic", "none"), ("adk", "cloud-run"), ("gecx", "ces")):
+        repo = tmp_path / f"repo-{pack_name}"
+        repo.mkdir()
+        prof = _base_profile(pack=pack_name, deploy_target=deploy_target)
+        prof["git_flow"]["ci_gate"] = "verdict-gate"
+        prof["git_flow"]["github_preset"] = "issue-driven"
+        res = emit_layer3_overlay(repo, prof, profile_schema_path=SCHEMA_PATH, dry_run=True)
+        emitted = [str(p) for p in res["would_emit_files"]]
+        assert PR_HYGIENE_WORKFLOW_REL in emitted
+        assert PR_TEMPLATE_REL in emitted
+        for tpl_name in ("config.yml", "feature.md", "bug.md", "task.md"):
+            assert f".github/ISSUE_TEMPLATE/{tpl_name}" in emitted
+        pack_pat = _re.compile(normalized[0][1].replace("PACK-verdict-gate\\.yml", f"{pack_name}-verdict-gate\\.yml"))
+        for rel in emitted:
+            assert pack_pat.search(rel), f"{pack_name} bootstrap allowlist rejected emitted file: {rel}"
+    for hostile in ("src/app.py", ".github/workflows/evil.yml", ".github/ISSUE_TEMPLATE/evil.yml"):
+        assert not generic_pat.search(hostile), f"Bootstrap allowlist accepted hostile file: {hostile}"
+
+
+@pytest.mark.regression("GITHUB-PRESET")
+@pytest.mark.parametrize(
+    "bad_subdir",
+    [
+        "apps/${{ secrets.TOKEN }}",
+        "apps/../etc",
+        "apps/./web",
+        "-rf",
+        "apps/-flag",
+        "apps/my app",
+        "/apps/web",
+        "apps/web/",
+        "apps/web ",
+        "apps/web\n",
+        "a" * 161,
+    ],
+)
+def test_monorepo_subdir_rejects_injection_traversal_and_flags(bad_subdir: str) -> None:
+    """Confirm schema, validator, and L1 renderer reject unsafe monorepo.subdir values."""
+    from scripts.lib.ci_gate import render_generic_l1_ci_workflow
+    from scripts.lib.onboard_validator import check_v2_readiness
+    from scripts.lib.schema_validator import validate_against_schema
+
+    prof = _base_profile()
+    prof["monorepo"] = {"enabled": True, "tool": "pnpm", "subdir": bad_subdir, "agent_prefix": "web"}
+    schema_errs = validate_against_schema(prof, SCHEMA_PATH)
+    readiness = check_v2_readiness(prof, SCHEMA_PATH)
+    assert readiness["ready"] is False, bad_subdir
+    assert schema_errs or readiness["missing_or_weak"], bad_subdir
+    with pytest.raises(ValueError, match="monorepo.subdir"):
+        render_generic_l1_ci_workflow(prof)
+
+
+@pytest.mark.regression("GITHUB-PRESET")
+def test_agents_md_block_compacts_or_fails_closed_without_dropping_invariants(tmp_path: pathlib.Path) -> None:
+    """Confirm emit shares validator byte measurement, compacts borderline blocks, and fails closed on overflow."""
+    from scripts.lib.onboard_emitter import compute_merged_agents_md
+    from scripts.lib.onboard_factory_v2 import render_surgical_agents_block
+    from scripts.lib.onboard_validator import FACTORY_BLOCK_MAX_BYTES, measure_factory_block_bytes
+
+    # 1. Borderline CRLF block fits only after compacting labels, preserving every invariant and non-goal.
+    repo_ok = tmp_path / "ok"
+    repo_ok.mkdir()
+    (repo_ok / "AGENTS.md").write_bytes(b"# Customer\r\n")
+    invs = [f"Invariant {i} " + ("a" * 205) for i in range(5)]
+    ngs = [f"NonGoal {i} " + ("b" * 230) for i in range(3)]
+    prof_ok = _base_profile(invariants=invs, non_goals=ngs)
+    prof_ok["git_flow"]["github_preset"] = "issue-driven"
+    verbose_block = render_surgical_agents_block(prof_ok, ".factory", "skills/demo-app-repo-conventions", compact=False)
+    verbose_merged = compute_merged_agents_md("# Customer\r\n", verbose_block)
+    assert measure_factory_block_bytes(verbose_merged) > FACTORY_BLOCK_MAX_BYTES
+
+    emit_layer3_overlay(repo_ok, prof_ok, profile_schema_path=SCHEMA_PATH, dry_run=False)
+    merged = (repo_ok / "AGENTS.md").read_text(encoding="utf-8")
+    assert "- Fast checks:" not in merged
+    assert measure_factory_block_bytes(merged) <= FACTORY_BLOCK_MAX_BYTES
+    for item in (*invs, *ngs):
+        assert item in merged
+    assert validate_factory_repo(repo_ok, schemas_dir=SCHEMAS_DIR)["ok"] is True
+
+    # 2. Oversized UTF-8 invariants + non-goals + issue-driven fail emit closed without writing AGENTS.md.
+    repo_big = tmp_path / "big"
+    repo_big.mkdir()
+    prof_big = _base_profile(
+        invariants=[f"Inv{i} " + ("é" * 235) for i in range(5)],
+        non_goals=[f"Ng{i} " + ("b" * 235) for i in range(3)],
+    )
+    prof_big["git_flow"]["github_preset"] = "issue-driven"
+    with pytest.raises(ValueError, match="2048 bytes"):
+        emit_layer3_overlay(repo_big, prof_big, profile_schema_path=SCHEMA_PATH, dry_run=False)
+    assert not (repo_big / "AGENTS.md").exists()
+

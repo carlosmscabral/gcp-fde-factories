@@ -51,7 +51,7 @@ jobs:
           if ! git cat-file -e "${BASE_SHA}:${CFG_PATH}" 2>/dev/null; then
             ADDED="$(git diff --no-renames --diff-filter=A --name-only "$MERGE_BASE" "$PR_HEAD_SHA")"
             CHANGED="$(git diff --no-renames --name-only "$MERGE_BASE" "$PR_HEAD_SHA")"
-            DISALLOWED="$(grep -Ev '^(\.factory/.*|\.github/workflows/generic-verdict-gate\.yml|\.github/CODEOWNERS|AGENTS\.md|CLAUDE\.md|GEMINI\.md|\.gitignore|skills/[^/]+-repo-conventions/.*|docs/.*)$' <<< "$CHANGED" || true)"
+            DISALLOWED="$(grep -Ev '^(\.factory/.*|\.github/workflows/generic-verdict-gate\.yml|\.github/workflows/factory-pr-hygiene\.yml|\.github/PULL_REQUEST_TEMPLATE\.md|\.github/ISSUE_TEMPLATE/(config\.yml|feature\.md|bug\.md|task\.md)|\.github/CODEOWNERS|AGENTS\.md|CLAUDE\.md|GEMINI\.md|\.gitignore|skills/[^/]+-repo-conventions/.*|docs/.*)$' <<< "$CHANGED" || true)"
             if [[ -n "$CHANGED" && -z "$DISALLOWED" ]] && grep -Eq '^\.factory/([^/]+/)?factory\.yaml$' <<< "$ADDED" && grep -Fxq "$PACK_GATE_WORKFLOW" <<< "$ADDED"; then
               echo "::notice::Initial factory onboarding bootstrap PR detected. Skipping L1 command execution until factory.yaml lands on base branch."
               echo "skip_l1=true" >> "$GITHUB_OUTPUT"
@@ -259,7 +259,7 @@ jobs:
             echo "::error::vars.GENERIC_RUNTIME_IMAGE_DIGEST is empty and PR does not add ${PACK_GATE_WORKFLOW}."
             exit 1
           fi
-          DISALLOWED="$(grep -Ev '^(\.factory/.*|\.github/workflows/generic-verdict-gate\.yml|\.github/CODEOWNERS|AGENTS\.md|CLAUDE\.md|GEMINI\.md|\.gitignore|skills/[^/]+-repo-conventions/.*|docs/.*)$' <<< "$CHANGED" || true)"
+          DISALLOWED="$(grep -Ev '^(\.factory/.*|\.github/workflows/generic-verdict-gate\.yml|\.github/workflows/factory-pr-hygiene\.yml|\.github/PULL_REQUEST_TEMPLATE\.md|\.github/ISSUE_TEMPLATE/(config\.yml|feature\.md|bug\.md|task\.md)|\.github/CODEOWNERS|AGENTS\.md|CLAUDE\.md|GEMINI\.md|\.gitignore|skills/[^/]+-repo-conventions/.*|docs/.*)$' <<< "$CHANGED" || true)"
           if [[ -n "$DISALLOWED" ]]; then
             echo "::error::vars.GENERIC_RUNTIME_IMAGE_DIGEST is empty and PR modifies non-onboarding files: ${DISALLOWED}"
             exit 1
