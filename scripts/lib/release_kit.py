@@ -139,6 +139,7 @@ def compose_specialist_template(
     agent_team_commit: str,
     *,
     skill_versions: dict[str, str] | None = None,
+    project_attached_skills: list[str] | None = None,
 ) -> dict[str, Any]:
     """Composes a deterministic offline Scion v0.4 template by merging upstream base, core delta, and pack delta."""
     out_tpl_dir.mkdir(parents=True, exist_ok=True)
@@ -187,12 +188,19 @@ def compose_specialist_template(
 
     upstream_dir = repo_root / "vendor" / "agent-team" / "templates" / base_role
     upstream_sys = _read_optional_text(upstream_dir / "system-prompt.md")
+    attached_list = [str(s) for s in (project_attached_skills or []) if str(s).strip()]
+    attached_line = (
+        f"- Always read and enforce your project-attached guardrail skills: {', '.join(f'`{s}`' for s in attached_list)}.\n"
+        if attached_list
+        else ""
+    )
     sys_sections = [
         f"# Role Persona: {full_name}",
         (
             f"Composed from upstream role `{base_role}` (pinned commit `{agent_team_commit}`).\n"
             f"- Required Hub role at spawn: `{hub_role}`.\n"
             f"- Required Sandbox SA slot at spawn: `{sa_slot}`.\n"
+            f"{attached_line}"
             "- Follow every pack, role, and overlay skill mounted in your harness skills directory."
         ),
     ]
@@ -385,6 +393,7 @@ def build_release_kit(repo_root: pathlib.Path, pack_dir: pathlib.Path, out_dir: 
             "tree_sha256": tree_hash,
         })
 
+    project_attached_skills = [str(s["name"]) for s in skills_meta if s.get("attach_to_project")]
     templates_meta: list[dict[str, Any]] = []
     for tpl in pack_cfg["specialist_templates"]:
         tpl_name = str(tpl["name"])
@@ -402,6 +411,7 @@ def build_release_kit(repo_root: pathlib.Path, pack_dir: pathlib.Path, out_dir: 
             delta_md,
             agent_team_commit,
             skill_versions=skill_versions,
+            project_attached_skills=project_attached_skills,
         )
         templates_meta.append(meta)
 

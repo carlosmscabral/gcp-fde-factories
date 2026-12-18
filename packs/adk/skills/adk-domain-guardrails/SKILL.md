@@ -1,6 +1,6 @@
 ---
 name: adk-domain-guardrails
-description: Native google-agents-cli (adk_python) Dockerfile-first ADK 2.16+ layout, modular app packages, dynamic A2A, MCP caching, and fail-closed eval.
+description: Native google-agents-cli (adk_python) Dockerfile-first ADK 2.16+ layout, modular app packages, dynamic A2A, MCP caching, and fail-closed eval. Use when creating, editing, reviewing, evaluating, or deploying any Python ADK agent in a packs/adk factory.
 ---
 
 # ADK Domain Guardrails (`packs/adk`)
@@ -8,6 +8,7 @@ description: Native google-agents-cli (adk_python) Dockerfile-first ADK 2.16+ la
 ## 1. Native `google-agents-cli` (`adk_python`) Container Contract (ADR-014)
 - Standardize every greenfield ADK project on the native `google-agents-cli` (`adk_python`) layout (`app/`, `agents-cli-manifest.yaml`, `pyproject.toml`, root `Dockerfile` running `uvicorn app.fast_api_app:app` under non-root `USER appuser`).
 - Follow the mounted upstream `google-agents-cli-*` skills (`workflow`, `scaffold`, `adk-code`, `eval`, `deploy`, `publish`, `observability`) as the primary reference.
+- Treat the dispatch brief as the approved spec in headless Scion containers. Write the 5-line `## Mini-Spec` in the PR body, do not create `.agents-cli-spec.md` or wait for interactive approval, and escalate open questions to the dispatcher while continuing.
 - Keep `app/agent.py` as a thin composition root lazily exporting `root_agent` and `app = App(root_agent=root_agent, name="app")`, with prompts in `app/prompts.py`, config in `app/config.py`, and tools in `app/tools.py`.
 - Keep `agents-cli-manifest.yaml` aligned with `app/config.py` (`agent_directory: "app"`, `app_name: "app"`, matching `root_agent_name`) so `/apps/app`, `/a2a/app`, and `adk eval app` resolve consistently.
 - Preserve `app/fast_api_app.py` and `app/app_utils/{a2a.py,services.py,reasoning_engine_adapter.py}` so one container serves ADK HTTP, dynamic A2A (`/a2a/app/.well-known/agent-card.json` with v0.3 JSON-RPC compat), and Agent Engine Playground (`/api/reasoning_engine`) without static `agent.json`.
@@ -26,10 +27,10 @@ description: Native google-agents-cli (adk_python) Dockerfile-first ADK 2.16+ la
 
 ## 3. Two-Tier ADK Verification and Split-SA Discipline
 - Level 1 runs offline with scrubbed credentials (`pytest`, `Dockerfile` check, optional `ge_export.py validate`). Default CI (`git_flow.ci_gate: auto`) stays lightweight zero-WIF `l1-only`.
-- Level 2 separates Deployer (`adk-deployer` SA) and Evaluator (`adk-evaluator` SA). Synthetic `adk eval` datasets (`evals/synthetic/*.evalset.json`) are strongly recommended once agent behavior stabilizes, and remain optional (non-blocking) on early spikes without eval files.
-- When evalsets exist, run `adk eval app evals/synthetic/<name>.evalset.json --config_file_path evals/eval_config.json --print_detailed_results` (or `agents-cli eval run` with explicit thresholds/JSON check) and fail closed when `Tests passed == 0` or `Tests failed > 0`.
+- Level 2 separates Deployer (`adk-deployer` SA) and Evaluator (`adk-evaluator` SA). CI gates on `adk eval` with `evals/synthetic/*.evalset.json` and `evals/eval_config.json`. Write new synthetic suites in that format and do not port them to `agents-cli eval` datasets (absent evalsets remain non-blocking on early spikes).
+- When evalsets exist, run `adk eval app evals/synthetic/<name>.evalset.json --config_file_path evals/eval_config.json --print_detailed_results` and fail closed when `Tests passed == 0` or `Tests failed > 0`.
 - Pair `tool_trajectory_avg_score` with semantic `final_response_match_v2` (and `judge_model_options.num_samples` majority voting) instead of relying only on ROUGE-1 `response_match_score`.
-- For brownfield ADK repositories adopted via `factory-onboard` using a legacy `agent/` directory, pass `--agent-dir agent` or rely on `adk_sandbox_gate.py` auto-detection without forcing a rewrite.
+- For brownfield ADK repositories adopted via the FDE onboarding CLI using a legacy `agent/` directory, pass `--agent-dir agent` or rely on `adk_sandbox_gate.py` auto-detection without forcing a rewrite.
 - source: https://google.github.io/adk-docs/evaluate/
 - source: https://adk.dev/evaluate/criteria/
 

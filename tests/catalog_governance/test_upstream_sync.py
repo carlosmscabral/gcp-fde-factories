@@ -266,7 +266,7 @@ def test_transactional_addyosmani_bump_revendors_skills_refs_and_rejects_label_o
 
     # Negative check: label-only bump omitting a vendored SKILL.md must fail closed.
     incomplete = dict(skill_files)
-    incomplete.pop("skills/spec-driven-development/SKILL.md")
+    incomplete.pop("skills/test-driven-development/SKILL.md")
     with pytest.raises(ValueError, match="Refusing label-only addyosmani bump"):
         apply_upstream_bump(
             repo,
@@ -285,7 +285,7 @@ def test_transactional_addyosmani_bump_revendors_skills_refs_and_rejects_label_o
 
     addy_root = repo / "vendor/addyosmani-agent-skills"
     assert yaml.safe_load((addy_root / "UPSTREAM_PIN.yaml").read_text(encoding="utf-8"))["commit"] == new_sha
-    assert "# bumped-addy" in (addy_root / "skills/spec-driven-development/SKILL.md").read_text(encoding="utf-8")
+    assert "# bumped-addy" in (addy_root / "skills/test-driven-development/SKILL.md").read_text(encoding="utf-8")
     assert "Updated Agent-First CLIs Reference" in (addy_root / ref_rel).read_text(encoding="utf-8")
     assert new_sha in (repo / "NOTICE").read_text(encoding="utf-8")
 

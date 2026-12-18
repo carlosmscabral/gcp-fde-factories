@@ -1,6 +1,6 @@
 ---
 name: gcp-sandbox-contract
-description: Defines the 6-level Verdict ladder, synthetic data requirements, PR Sandbox locking, and Janitor lifecycle rules across GECX, ADK, and Generic packs.
+description: Defines the 6-level Verdict ladder, synthetic data requirements, PR Sandbox locking, and Janitor lifecycle rules across GECX, ADK, and Generic packs. Use when running Level 1/Level 2 verification, deploying to a Sandbox, handling test data, or emitting a verification verdict.
 ---
 
 # GCP Sandbox Verification Contract

@@ -1,6 +1,6 @@
 ---
 name: gecx-domain-guardrails
-description: Distilled Google Cloud CX Agent Studio (GECX / CES) engineering guardrails backed by public sources and canary proofs.
+description: Distilled Google Cloud CX Agent Studio (GECX / CES) engineering guardrails backed by public sources and canary proofs. Use when editing, reviewing, evaluating, or deploying CX Agent Studio apps, tools, callbacks, or audio evaluations.
 ---
 
 # GECX Domain Guardrails

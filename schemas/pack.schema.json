@@ -116,12 +116,33 @@
     },
     "context_budget": {
       "type": "object",
-      "required": ["max_total_lines_per_role", "max_lines_per_pack_skill", "max_delta_rules"],
+      "required": ["max_eager_bytes_per_role", "max_lines_per_pack_skill", "max_delta_rules"],
       "additionalProperties": false,
       "properties": {
-        "max_total_lines_per_role": { "type": "integer", "minimum": 200, "maximum": 3000 },
+        "max_eager_bytes_per_role": { "type": "integer", "minimum": 4096, "maximum": 65536 },
         "max_lines_per_pack_skill": { "type": "integer", "minimum": 50, "maximum": 300 },
         "max_delta_rules": { "type": "integer", "minimum": 1, "maximum": 15 }
+      }
+    },
+    "skill_reference_waivers": {
+      "type": "array",
+      "description": "Explicit closure waivers for unmounted skill names or optional reference paths cited in upstream prose.",
+      "items": {
+        "type": "object",
+        "required": ["role", "target", "kind", "reason"],
+        "additionalProperties": false,
+        "properties": {
+          "role": { "type": "string", "pattern": "^(\\*|[a-z0-9-]+)$" },
+          "target": { "type": "string", "minLength": 1 },
+          "kind": { "type": "string", "enum": ["skill", "reference"] },
+          "reason": { "type": "string", "minLength": 5 }
+        },
+        "if": {
+          "properties": { "kind": { "const": "skill" } }
+        },
+        "then": {
+          "properties": { "role": { "pattern": "^[a-z0-9-]+$" } }
+        }
       }
     },
     "verification": {

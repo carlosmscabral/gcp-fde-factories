@@ -21,6 +21,10 @@ specialist_templates:
     hub_role: "full"
     sandbox_sa_slot: "coordinator"
     strip_hardcoded_model: true
+    role_skills:
+      - "software-engineering-process"
+      - "agent-state-continuity"
+      - "artifact-durability"
 
 project_skills:
   - name: "gcp-fde-guardrails"
@@ -28,6 +32,21 @@ project_skills:
     version: "0.4.0"
     scope: "global"
     attach_to_project: true
+  - name: "software-engineering-process"
+    local_dir: "vendor/agent-team/skills/software-engineering-process"
+    version: "1.0.0"
+    scope: "global"
+    attach_to_project: false
+  - name: "agent-state-continuity"
+    local_dir: "vendor/agent-team/skills/agent-state-continuity"
+    version: "1.0.0"
+    scope: "global"
+    attach_to_project: false
+  - name: "artifact-durability"
+    local_dir: "vendor/agent-team/skills/artifact-durability"
+    version: "1.0.0"
+    scope: "global"
+    attach_to_project: false
 
 runtime_image:
   dockerfile: "packs/_template-pack/Dockerfile"
@@ -36,7 +55,7 @@ runtime_image:
     - "core-gcp-fde/harness-configs/antigravity-vertex.yaml"
 
 context_budget:
-  max_total_lines_per_role: 1800
+  max_eager_bytes_per_role: 45000
   max_lines_per_pack_skill: 300
   max_delta_rules: 15
 
@@ -45,3 +64,9 @@ verification:
     - "pytest -q"
   level2_sandbox_runner: "scripts/sandbox-runner.sh"
   not_verifiable_in_sandbox: []
+
+skill_reference_waivers:
+  - role: "coordinator"
+    target: "code-review"
+    kind: "skill"
+    reason: "Upstream coordinator prose mentions 'code-review completion' (not a skill mount)."

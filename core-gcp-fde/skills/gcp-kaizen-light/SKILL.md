@@ -1,6 +1,6 @@
 ---
 name: gcp-kaizen-light
-description: Lightweight continuous improvement rules for flow metrics, hygiene issues, and graduating repeated failures into deterministic CI checks.
+description: Lightweight continuous improvement rules for flow metrics, hygiene issues, and graduating repeated failures into deterministic CI checks. Use when observing repeated review findings, flaky checks, or operational friction during feature delivery.
 ---
 
 # GCP Kaizen Light

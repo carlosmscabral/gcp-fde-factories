@@ -1,6 +1,6 @@
 ---
 name: example-domain-guardrails
-description: Starter domain guardrail skill demonstrating required source citations and concise rules.
+description: Starter domain guardrail skill demonstrating required source citations and concise rules. Use when testing or adapting the example-pack skeleton into a new domain pack.
 ---
 
 # Example Domain Guardrails

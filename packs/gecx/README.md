@@ -6,7 +6,7 @@ Reusable autonomous software factory pack for **Google Cloud Customer Engagement
 
 ## 1. Architecture & 16-Role SEP Hierarchy
 
-`packs/gecx` composes all 13 upstream roles from `scion-frontiers/agent-team@fa07e578` (read-only Layer 0) with 3 domain/operations specialists (`gecx-deployer`, `gecx-eval-tester`, `gecx-kaizen-analyst`). Every role stays under the **1,800-line context budget** enforced by `./build.sh --check packs/gecx`.
+`packs/gecx` composes all 13 upstream roles from `scion-frontiers/agent-team@fa07e578` (read-only Layer 0) with 3 domain/operations specialists (`gecx-deployer`, `gecx-eval-tester`, `gecx-kaizen-analyst`). Every role stays under the **45 KB eager-context byte budget** (`max_eager_bytes_per_role`) and G1/G2 closure checks enforced by `./build.sh --check packs/gecx`.
 
 ```mermaid
 flowchart TD
@@ -82,12 +82,12 @@ sequenceDiagram
 
 ---
 
-## 3. Hub Skill Bank Breakdown (15 Skills)
+## 3. Hub Skill Bank Breakdown (14 Skills)
 
 | Attachment Scope | Skills | Purpose |
 | :--- | :--- | :--- |
 | **Project-Attached (5)** | `gcp-fde-guardrails`, `gcp-sandbox-contract`, `gcp-kaizen-light`, `gecx-foundry-adapter`, `gecx-domain-guardrails` | Mounted on every role via `scion project skills add` (core rules, 6-level Verdict ladder, `cxas 1.11.0` guardrails, `/opt/gecx-foundry` adapter) |
-| **Role-Scoped (10)** | `software-engineering-process`, `code-review`, `artifact-durability`, `agent-state-continuity`, `release-notes-daily`, `gcp-kaizen-analyst`, plus 4 vendored `addyosmani/agent-skills` (`spec-driven-development`, `test-driven-development`, `debugging-and-error-recovery`, `security-and-hardening`) | Mounted via `skill://scion/global/<name>` strictly on roles that need them, keeping `gecx-deployer` and `gecx-eval-tester` lean |
+| **Role-Scoped (9)** | `software-engineering-process`, `code-review`, `artifact-durability`, `agent-state-continuity`, `release-notes-daily`, `gcp-kaizen-analyst`, plus 3 vendored `addyosmani/agent-skills` (`test-driven-development`, `debugging-and-error-recovery`, `security-and-hardening`) | Mounted via `skill://scion/global/<name>` strictly on roles that need them, keeping `gecx-deployer` and `gecx-eval-tester` lean |
 
 ---
 
@@ -100,7 +100,7 @@ The GECX Sandbox verifies **text flows**, **offline Python callbacks**, **tool u
 ## 5. Key Commands
 
 ```bash
-# Validate pack schema, SHA-40 lockfile, 1,800-line budgets, TTLs, and clean-room rules
+# Validate pack schema, SHA-40 lockfile, eager-byte budgets, G1/G2 closure, TTLs, and clean-room rules
 ./build.sh --check packs/gecx
 
 # Build self-contained offline Release Kit

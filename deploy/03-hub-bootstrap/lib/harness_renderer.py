@@ -146,11 +146,45 @@ def _ensure_scripts_lib_on_path() -> None:
             return
 
 
+_ATTACHED_GUARDRAILS_LINE_RE = re.compile(
+    r"^- Always read and enforce your project-attached guardrail skills:\s*(.+?)\.\s*$"
+)
+
+
+def _filter_excluded_guardrails_in_system_prompt(sys_prompt_path: pathlib.Path, excluded: set[str]) -> None:
+    """Removes excluded skill names from the compiled project-attached guardrail line in system-prompt.md (P1-02)."""
+    if not excluded or not sys_prompt_path.is_file():
+        return
+    lines = sys_prompt_path.read_text(encoding="utf-8").splitlines(keepends=True)
+    updated: list[str] = []
+    changed = False
+    for line in lines:
+        m = _ATTACHED_GUARDRAILS_LINE_RE.match(line.rstrip("\r\n"))
+        if not m:
+            updated.append(line)
+            continue
+        names = [tok.strip().strip("`") for tok in m.group(1).split(",") if tok.strip().strip("`")]
+        kept = [n for n in names if n not in excluded]
+        if kept == names:
+            updated.append(line)
+            continue
+        changed = True
+        if kept:
+            nl = "\r\n" if line.endswith("\r\n") else ("\n" if line.endswith("\n") else "")
+            updated.append(
+                f"- Always read and enforce your project-attached guardrail skills: "
+                f"{', '.join(f'`{s}`' for s in kept)}.{nl}"
+            )
+    if changed:
+        sys_prompt_path.write_text("".join(updated), encoding="utf-8")
+
+
 def render_project_template_dir(
     src_tpl_dir: pathlib.Path,
     dst_tpl_dir: pathlib.Path,
     *,
     extra_skill_uris: list[str] | tuple[str, ...] = (),
+    exclude_skills: list[str] | tuple[str, ...] = (),
     stamp_worker_limits: bool = False,
     max_duration: str = "",
     max_turns: int | None = None,
@@ -159,9 +193,10 @@ def render_project_template_dir(
 ) -> dict[str, Any]:
     """Unified renderer staging one project-scoped Scion template for apply, overlay-sync, and rollback (H2).
 
-    Appends deduped role-scoped overlay skill URIs and, when stamp_worker_limits=True on a
-    non-exempt template, fills only unset max_duration, max_turns, and max_model_calls fields
-    so hub_role='full' orchestrators (coordinator and eng-manager) stay exempt (ADR-019).
+    Appends deduped role-scoped overlay skill URIs, strips excluded guardrail skill names from
+    system-prompt.md, and when stamp_worker_limits=True on a non-exempt template, fills only
+    unset max_duration, max_turns, and max_model_calls fields so hub_role='full' orchestrators
+    (coordinator and eng-manager) stay exempt (ADR-019).
     """
     if dst_tpl_dir.exists():
         shutil.rmtree(dst_tpl_dir)
@@ -170,6 +205,10 @@ def render_project_template_dir(
     data = yaml.safe_load(agent_yaml_path.read_text(encoding="utf-8"))
     if not isinstance(data, dict):
         raise ValueError(f"Expected YAML mapping in {agent_yaml_path}")
+
+    excluded_set = {str(s).strip() for s in exclude_skills if str(s).strip()}
+    if excluded_set:
+        _filter_excluded_guardrails_in_system_prompt(dst_tpl_dir / "system-prompt.md", excluded_set)
 
     existing_skills = list(data.get("skills") or [])
     seen_uris = {

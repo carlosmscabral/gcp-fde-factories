@@ -22,6 +22,7 @@ from scripts.lib.lock_verifier import scan_for_floating_uris, verify_skills_lock
 from scripts.lib.release_kit import build_release_kit
 from scripts.lib.sanitizer import scan_repository
 from scripts.lib.schema_validator import validate_against_schema, validate_yaml_file
+from scripts.lib.skill_closure import check_pack_skill_closure
 
 
 def run_check(pack_rel: str) -> int:
@@ -112,6 +113,7 @@ def run_check(pack_rel: str) -> int:
 
     budget_errs, report = check_context_budget(REPO_ROOT, pack_dir, v2_overlay_cfg if v2_overlay_cfg.exists() else None)
     errors.extend(budget_errs)
+    errors.extend(check_pack_skill_closure(REPO_ROOT, pack_dir))
     errors.extend(check_workarounds_ttl(REPO_ROOT / "WORKAROUNDS.yaml"))
     errors.extend(scan_repository(REPO_ROOT))
 

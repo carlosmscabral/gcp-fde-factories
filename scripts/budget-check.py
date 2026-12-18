@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Thin CLI wrapper invoking scripts.lib.budget_engine for total context and TTL checks."""
+"""Thin CLI wrapper invoking scripts.lib.budget_engine for eager context budget and TTL checks."""
 from __future__ import annotations
 
 import argparse
@@ -14,8 +14,8 @@ from scripts.lib.budget_engine import check_context_budget, check_workarounds_tt
 
 
 def main() -> int:
-    """Runs context budget (Layers 0+1+2) and WORKAROUNDS.yaml TTL validation."""
-    parser = argparse.ArgumentParser(description="Validate total context budgets and workaround TTLs.")
+    """Runs eager context budget (max_eager_bytes_per_role) and WORKAROUNDS.yaml TTL validation."""
+    parser = argparse.ArgumentParser(description="Validate eager context budgets and workaround TTLs.")
     parser.add_argument("--pack", default="packs/gecx")
     parser.add_argument("--overlay", type=pathlib.Path, default=None)
     args = parser.parse_args()

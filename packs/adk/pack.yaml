@@ -1,6 +1,6 @@
 # Executable Pack Contract (Contract 1) for packs/adk (v0.12.0).
 # Composes the 13-role scion-frontiers/agent-team (SEP) hierarchy + 3 specialists (16 offline adk-* templates)
-# and 22 Hub Skill Bank skills (5 project-attached + 6 SEP/Kaizen + 4 vendored addyosmani + 7 vendored google/agents-cli v1.18.0).
+# and 21 Hub Skill Bank skills (5 project-attached + 6 SEP/Kaizen + 3 vendored addyosmani + 7 vendored google/agents-cli v1.18.0).
 schema_version: "1"
 
 pack:
@@ -16,7 +16,7 @@ upstream:
   skills_lock: "skills.lock"
 
 context_budget:
-  max_total_lines_per_role: 1800
+  max_eager_bytes_per_role: 45000
   max_lines_per_pack_skill: 300
   max_delta_rules: 15
 
@@ -42,7 +42,6 @@ specialist_templates:
       - software-engineering-process
       - agent-state-continuity
       - artifact-durability
-      - spec-driven-development
 
   - name: architect
     base_role: architect
@@ -52,10 +51,13 @@ specialist_templates:
     strip_hardcoded_model: true
     role_skills:
       - artifact-durability
-      - spec-driven-development
       - google-agents-cli-workflow
       - google-agents-cli-adk-code
       - google-agents-cli-scaffold
+      - google-agents-cli-eval
+      - google-agents-cli-deploy
+      - google-agents-cli-publish
+      - google-agents-cli-observability
 
   - name: investigator
     base_role: investigator
@@ -67,6 +69,12 @@ specialist_templates:
       - software-engineering-process
       - artifact-durability
       - debugging-and-error-recovery
+      - google-agents-cli-workflow
+      - google-agents-cli-adk-code
+      - google-agents-cli-scaffold
+      - google-agents-cli-eval
+      - google-agents-cli-deploy
+      - google-agents-cli-publish
       - google-agents-cli-observability
 
   - name: developer
@@ -77,11 +85,15 @@ specialist_templates:
     strip_hardcoded_model: true
     role_skills:
       - artifact-durability
-      - spec-driven-development
       - test-driven-development
       - debugging-and-error-recovery
+      - google-agents-cli-workflow
       - google-agents-cli-adk-code
       - google-agents-cli-scaffold
+      - google-agents-cli-eval
+      - google-agents-cli-deploy
+      - google-agents-cli-publish
+      - google-agents-cli-observability
 
   - name: code-reviewer
     base_role: code-reviewer
@@ -92,7 +104,14 @@ specialist_templates:
     role_skills:
       - software-engineering-process
       - code-review
+      - security-and-hardening
+      - google-agents-cli-workflow
       - google-agents-cli-adk-code
+      - google-agents-cli-scaffold
+      - google-agents-cli-eval
+      - google-agents-cli-deploy
+      - google-agents-cli-publish
+      - google-agents-cli-observability
 
   - name: test-engineer
     base_role: test-engineer
@@ -104,7 +123,13 @@ specialist_templates:
       - artifact-durability
       - test-driven-development
       - debugging-and-error-recovery
+      - google-agents-cli-workflow
+      - google-agents-cli-adk-code
+      - google-agents-cli-scaffold
       - google-agents-cli-eval
+      - google-agents-cli-deploy
+      - google-agents-cli-publish
+      - google-agents-cli-observability
 
   - name: security-auditor
     base_role: security-auditor
@@ -124,8 +149,13 @@ specialist_templates:
     strip_hardcoded_model: true
     role_skills:
       - artifact-durability
+      - google-agents-cli-workflow
+      - google-agents-cli-adk-code
+      - google-agents-cli-scaffold
+      - google-agents-cli-eval
       - google-agents-cli-deploy
       - google-agents-cli-publish
+      - google-agents-cli-observability
 
   - name: adk-eval-tester
     base_role: qa-tester
@@ -135,7 +165,12 @@ specialist_templates:
     strip_hardcoded_model: true
     role_skills:
       - artifact-durability
+      - google-agents-cli-workflow
+      - google-agents-cli-adk-code
+      - google-agents-cli-scaffold
       - google-agents-cli-eval
+      - google-agents-cli-deploy
+      - google-agents-cli-publish
       - google-agents-cli-observability
 
   - name: kaizen-analyst
@@ -147,6 +182,12 @@ specialist_templates:
     role_skills:
       - artifact-durability
       - gcp-kaizen-analyst
+      - google-agents-cli-workflow
+      - google-agents-cli-adk-code
+      - google-agents-cli-scaffold
+      - google-agents-cli-eval
+      - google-agents-cli-deploy
+      - google-agents-cli-publish
       - google-agents-cli-observability
 
   - name: qa-tester
@@ -189,9 +230,6 @@ specialist_templates:
     strip_hardcoded_model: true
     role_skills:
       - artifact-durability
-      - spec-driven-development
-      - test-driven-development
-      - debugging-and-error-recovery
 
 project_skills:
   # --- Project-wide guardrail & domain skills (attached to project) ---
@@ -249,11 +287,6 @@ project_skills:
     attach_to_project: false
   - name: release-notes-daily
     local_dir: vendor/agent-team/skills/release-notes-daily
-    version: "1.0.0"
-    scope: global
-    attach_to_project: false
-  - name: spec-driven-development
-    local_dir: vendor/addyosmani-agent-skills/skills/spec-driven-development
     version: "1.0.0"
     scope: global
     attach_to_project: false
@@ -330,3 +363,101 @@ verification:
     - "customer-private-vpc-peering"
     - "production-ge-app-oauth-consent"
     - "customer-idp-sso-federation"
+
+skill_reference_waivers:
+  - role: "*"
+    target: "references/samples.md"
+    kind: "reference"
+    reason: "google-agents-cli-workflow/references/extension.md:21 cites optional third-party extension file ('if present')."
+  - role: "coordinator"
+    target: "code-review"
+    kind: "skill"
+    reason: "Upstream agent-team coordinator and SEP cross-reference code-review; upstream mounts code-review on code-reviewer only."
+  - role: "eng-manager"
+    target: "code-review"
+    kind: "skill"
+    reason: "Upstream agent-team eng-manager and SEP cross-reference code-review; upstream mounts code-review on code-reviewer only."
+  - role: "investigator"
+    target: "code-review"
+    kind: "skill"
+    reason: "Upstream SEP skill cross-references code-review for reviewers."
+  - role: "investigator"
+    target: "test-driven-development"
+    kind: "skill"
+    reason: "Upstream debugging-and-error-recovery cites TDD stack-discovery prose; investigator focuses on reproduction."
+  - role: "architect"
+    target: "software-engineering-process"
+    kind: "skill"
+    reason: "Upstream agent-team architect prose cites SEP §2 without mounting SEP."
+  - role: "developer"
+    target: "software-engineering-process"
+    kind: "skill"
+    reason: "Upstream agent-team developer prose cites SEP finding dispositions without mounting SEP."
+  - role: "developer"
+    target: "using-agent-skills"
+    kind: "skill"
+    reason: "Pending PR 3 anchored compile-time patch removing unvendored using-agent-skills mention (F-10)."
+  - role: "developer"
+    target: "browser-testing-with-devtools"
+    kind: "skill"
+    reason: "Vendored test-driven-development cites Chrome DevTools MCP skill; core developer delta overrides it for headless containers."
+  - role: "code-reviewer"
+    target: "performance-optimization"
+    kind: "skill"
+    reason: "Upstream code-review related-material table cites unvendored performance-optimization."
+  - role: "code-reviewer"
+    target: "debugging-and-error-recovery"
+    kind: "skill"
+    reason: "Upstream security-and-hardening cites debugging-and-error-recovery for incident response; reviewer audits read-only."
+  - role: "code-reviewer"
+    target: "observability-and-instrumentation"
+    kind: "skill"
+    reason: "Vendored security-and-hardening cites observability-and-instrumentation; observability is covered by GCP guardrails."
+  - role: "test-engineer"
+    target: "browser-testing-with-devtools"
+    kind: "skill"
+    reason: "Vendored test-driven-development cites Chrome DevTools MCP skill; core test-engineer delta overrides it for headless containers."
+  - role: "security-auditor"
+    target: "code-review"
+    kind: "skill"
+    reason: "Upstream security-auditor prose mentions code-review verdict mapping without mounting code-review."
+  - role: "security-auditor"
+    target: "software-engineering-process"
+    kind: "skill"
+    reason: "Upstream security-auditor prose cites SEP Specialist security review without mounting SEP."
+  - role: "security-auditor"
+    target: "debugging-and-error-recovery"
+    kind: "skill"
+    reason: "Upstream security-and-hardening cites debugging-and-error-recovery for incident response; auditor is read-only."
+  - role: "security-auditor"
+    target: "observability-and-instrumentation"
+    kind: "skill"
+    reason: "Vendored security-and-hardening cites observability-and-instrumentation; observability is covered by GCP guardrails."
+  - role: "adk-deployer"
+    target: "software-engineering-process"
+    kind: "skill"
+    reason: "Pending PR 3 base-role cleanup for deployer template (F-09)."
+  - role: "adk-deployer"
+    target: "using-agent-skills"
+    kind: "skill"
+    reason: "Pending PR 3 anchored patch and base-role cleanup for deployer template (F-09, F-10)."
+  - role: "kaizen-analyst"
+    target: "software-engineering-process"
+    kind: "skill"
+    reason: "Pending PR 3 base-role cleanup for kaizen-analyst template (F-09)."
+  - role: "release-notes"
+    target: "changelog-parallel-backfill"
+    kind: "skill"
+    reason: "Pending PR 3 anchored patch removing unvendored changelog-parallel-backfill mention (F-10)."
+  - role: "web-builder"
+    target: "gcs-auth-proxy"
+    kind: "skill"
+    reason: "Pending PR 3 anchored patch removing unvendored gcs-auth-proxy mention (F-10)."
+  - role: "web-builder"
+    target: "gcs-static-site"
+    kind: "skill"
+    reason: "Pending PR 3 anchored patch removing unvendored gcs-static-site mention (F-10)."
+  - role: "web-builder"
+    target: "using-agent-skills"
+    kind: "skill"
+    reason: "Pending PR 3 anchored patch removing unvendored using-agent-skills mention (F-10)."

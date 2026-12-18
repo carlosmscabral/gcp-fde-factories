@@ -265,6 +265,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--render-template-src", type=pathlib.Path)
     parser.add_argument("--render-template-dst", type=pathlib.Path)
     parser.add_argument("--extra-skill-uris-json", default="[]")
+    parser.add_argument("--exclude-skills-json", default="[]")
     parser.add_argument("--stamp-worker-limits", action="store_true")
     parser.add_argument("--exempt-worker-limits", action="store_true")
     parser.add_argument("--max-duration", default="")
@@ -376,10 +377,12 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.render_template_src and args.render_template_dst:
             extra_uris = [str(u) for u in json.loads(args.extra_skill_uris_json)]
+            excluded = [str(s) for s in json.loads(args.exclude_skills_json)]
             render_project_template_dir(
                 args.render_template_src,
                 args.render_template_dst,
                 extra_skill_uris=extra_uris,
+                exclude_skills=excluded,
                 stamp_worker_limits=args.stamp_worker_limits,
                 max_duration=args.max_duration,
                 max_turns=args.max_turns,

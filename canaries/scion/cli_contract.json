@@ -146,5 +146,18 @@
     "forbidden_flags_on_schedule_create_recurring": [
       "--template"
     ]
-  }
+  },
+  "embedded_platform_skills": [
+    "git-operations",
+    "git-sandbox",
+    "scion-agent-manage",
+    "scion-artifacts",
+    "scion-cli-operations",
+    "scion-conversation",
+    "scion-messaging",
+    "scion-scheduler",
+    "scion-triggers",
+    "scion-web-serving",
+    "team-creation"
+  ]
 }

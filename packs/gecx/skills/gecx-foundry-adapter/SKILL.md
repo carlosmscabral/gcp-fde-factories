@@ -1,6 +1,6 @@
 ---
 name: gecx-foundry-adapter
-description: Thin Scion-native adapter invoking vendored cxas-agent-foundry v1.11.0 scripts from /opt/gecx-foundry without Claude Code interactive dependencies.
+description: Thin Scion-native adapter invoking vendored cxas-agent-foundry v1.11.0 scripts from /opt/gecx-foundry without Claude Code interactive dependencies. Use when running cxas lint, callback sync, split-SA Sandbox push/eval, or reading CES API schemas in a packs/gecx factory.
 ---
 
 # GECX Foundry Adapter (Scion-Native)

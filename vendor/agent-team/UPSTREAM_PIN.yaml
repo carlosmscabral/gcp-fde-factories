@@ -3,3 +3,13 @@
 repository: scion-frontiers/agent-team
 commit: fa07e578d7b79b25ef9b9edddaebc5f0228989d3
 license: Apache-2.0
+upstream_skills:
+  - agent-state-continuity
+  - artifact-durability
+  - backlog-stewardship
+  - changelog-parallel-backfill
+  - code-review
+  - docs-update
+  - gcs-artifact-publishing
+  - release-notes-daily
+  - software-engineering-process

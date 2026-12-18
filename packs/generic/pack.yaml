@@ -16,7 +16,7 @@ upstream:
   skills_lock: "skills.lock"
 
 context_budget:
-  max_total_lines_per_role: 1800
+  max_eager_bytes_per_role: 45000
   max_lines_per_pack_skill: 300
   max_delta_rules: 15
 
@@ -42,7 +42,6 @@ specialist_templates:
       - software-engineering-process
       - agent-state-continuity
       - artifact-durability
-      - spec-driven-development
 
   - name: architect
     base_role: architect
@@ -52,7 +51,6 @@ specialist_templates:
     strip_hardcoded_model: true
     role_skills:
       - artifact-durability
-      - spec-driven-development
 
   - name: investigator
     base_role: investigator
@@ -73,7 +71,6 @@ specialist_templates:
     strip_hardcoded_model: true
     role_skills:
       - artifact-durability
-      - spec-driven-development
       - test-driven-development
       - debugging-and-error-recovery
 
@@ -86,6 +83,7 @@ specialist_templates:
     role_skills:
       - software-engineering-process
       - code-review
+      - security-and-hardening
 
   - name: test-engineer
     base_role: test-engineer
@@ -172,9 +170,6 @@ specialist_templates:
     strip_hardcoded_model: true
     role_skills:
       - artifact-durability
-      - spec-driven-development
-      - test-driven-development
-      - debugging-and-error-recovery
 
 project_skills:
   # --- Project-wide guardrail and generic software contract skills ---
@@ -232,11 +227,6 @@ project_skills:
     attach_to_project: false
 
   # --- Vendored addyosmani/agent-skills (MIT, synced via fde-factory bump) ---
-  - name: spec-driven-development
-    local_dir: vendor/addyosmani-agent-skills/skills/spec-driven-development
-    version: "1.0.0"
-    scope: global
-    attach_to_project: false
   - name: test-driven-development
     local_dir: vendor/addyosmani-agent-skills/skills/test-driven-development
     version: "1.0.0"
@@ -267,3 +257,97 @@ verification:
     - "customer-private-vpc-peering"
     - "production-customer-idp-sso"
     - "legacy-onprem-dependencies"
+
+skill_reference_waivers:
+  - role: "coordinator"
+    target: "code-review"
+    kind: "skill"
+    reason: "Upstream agent-team coordinator and SEP cross-reference code-review; upstream mounts code-review on code-reviewer only."
+  - role: "eng-manager"
+    target: "code-review"
+    kind: "skill"
+    reason: "Upstream agent-team eng-manager and SEP cross-reference code-review; upstream mounts code-review on code-reviewer only."
+  - role: "investigator"
+    target: "code-review"
+    kind: "skill"
+    reason: "Upstream SEP skill cross-references code-review for reviewers."
+  - role: "investigator"
+    target: "test-driven-development"
+    kind: "skill"
+    reason: "Upstream debugging-and-error-recovery cites TDD stack-discovery prose; investigator focuses on reproduction."
+  - role: "architect"
+    target: "software-engineering-process"
+    kind: "skill"
+    reason: "Upstream agent-team architect prose cites SEP §2 without mounting SEP."
+  - role: "developer"
+    target: "software-engineering-process"
+    kind: "skill"
+    reason: "Upstream agent-team developer prose cites SEP finding dispositions without mounting SEP."
+  - role: "developer"
+    target: "using-agent-skills"
+    kind: "skill"
+    reason: "Pending PR 3 anchored compile-time patch removing unvendored using-agent-skills mention (F-10)."
+  - role: "developer"
+    target: "browser-testing-with-devtools"
+    kind: "skill"
+    reason: "Vendored test-driven-development cites Chrome DevTools MCP skill; core developer delta overrides it for headless containers."
+  - role: "code-reviewer"
+    target: "performance-optimization"
+    kind: "skill"
+    reason: "Upstream code-review related-material table cites unvendored performance-optimization."
+  - role: "code-reviewer"
+    target: "debugging-and-error-recovery"
+    kind: "skill"
+    reason: "Upstream security-and-hardening cites debugging-and-error-recovery for incident response; reviewer audits read-only."
+  - role: "code-reviewer"
+    target: "observability-and-instrumentation"
+    kind: "skill"
+    reason: "Vendored security-and-hardening cites observability-and-instrumentation; observability is covered by GCP guardrails."
+  - role: "test-engineer"
+    target: "browser-testing-with-devtools"
+    kind: "skill"
+    reason: "Vendored test-driven-development cites Chrome DevTools MCP skill; core test-engineer delta overrides it for headless containers."
+  - role: "security-auditor"
+    target: "code-review"
+    kind: "skill"
+    reason: "Upstream security-auditor prose mentions code-review verdict mapping without mounting code-review."
+  - role: "security-auditor"
+    target: "software-engineering-process"
+    kind: "skill"
+    reason: "Upstream security-auditor prose cites SEP Specialist security review without mounting SEP."
+  - role: "security-auditor"
+    target: "debugging-and-error-recovery"
+    kind: "skill"
+    reason: "Upstream security-and-hardening cites debugging-and-error-recovery for incident response; auditor is read-only."
+  - role: "security-auditor"
+    target: "observability-and-instrumentation"
+    kind: "skill"
+    reason: "Vendored security-and-hardening cites observability-and-instrumentation; observability is covered by GCP guardrails."
+  - role: "generic-deployer"
+    target: "software-engineering-process"
+    kind: "skill"
+    reason: "Pending PR 3 base-role cleanup for deployer template (F-09)."
+  - role: "generic-deployer"
+    target: "using-agent-skills"
+    kind: "skill"
+    reason: "Pending PR 3 anchored patch and base-role cleanup for deployer template (F-09, F-10)."
+  - role: "kaizen-analyst"
+    target: "software-engineering-process"
+    kind: "skill"
+    reason: "Pending PR 3 base-role cleanup for kaizen-analyst template (F-09)."
+  - role: "release-notes"
+    target: "changelog-parallel-backfill"
+    kind: "skill"
+    reason: "Pending PR 3 anchored patch removing unvendored changelog-parallel-backfill mention (F-10)."
+  - role: "web-builder"
+    target: "gcs-auth-proxy"
+    kind: "skill"
+    reason: "Pending PR 3 anchored patch removing unvendored gcs-auth-proxy mention (F-10)."
+  - role: "web-builder"
+    target: "gcs-static-site"
+    kind: "skill"
+    reason: "Pending PR 3 anchored patch removing unvendored gcs-static-site mention (F-10)."
+  - role: "web-builder"
+    target: "using-agent-skills"
+    kind: "skill"
+    reason: "Pending PR 3 anchored patch removing unvendored using-agent-skills mention (F-10)."

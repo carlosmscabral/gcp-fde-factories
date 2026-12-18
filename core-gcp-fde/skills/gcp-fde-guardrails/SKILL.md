@@ -1,6 +1,6 @@
 ---
 name: gcp-fde-guardrails
-description: Core Google Cloud FDE factory guardrails overriding periodic sweeps, enforcing diversity profiles, and bounding agent execution.
+description: Core Google Cloud FDE factory guardrails overriding periodic sweeps, enforcing diversity profiles, and bounding agent execution. Use when starting any factory session, spawning or routing agents, handling LIMITS_EXCEEDED, posting GitHub Issue updates, or preparing pull requests.
 ---
 
 # GCP FDE Factory Guardrails
