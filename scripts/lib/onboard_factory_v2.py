@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import pathlib
+import re
 from typing import Any
 
 import yaml
@@ -790,6 +791,8 @@ def render_surgical_agents_block(
     non_goals = list(profile.get("non_goals") or [])[:3]
     if any("```" in str(item) for item in (*invs, *non_goals)):
         raise ValueError("invariants and non_goals must not contain triple backticks.")
+    if any(re.search(r"<!--\s*gcp-fde-factory\b", str(item), re.IGNORECASE) for item in (*invs, *non_goals)):
+        raise ValueError("invariants and non_goals must not contain gcp-fde-factory HTML markers.")
     preset = str((profile.get("roster") or {}).get("preset") or "lean")
     gf = profile.get("git_flow") if isinstance(profile.get("git_flow"), dict) else {}
     git_tier = str(profile.get("git_support_tier") or "native_github").strip().lower()

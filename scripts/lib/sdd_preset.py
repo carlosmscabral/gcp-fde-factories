@@ -33,8 +33,11 @@ SDD_GATE_WORKFLOW_REL = ".github/workflows/factory-sdd-gate.yml"
 SDD_GATE_HEADER_PACK = "core"
 
 _EXISTING_SDD_NAME_RE = re.compile(r"(?:sdd[-_]?gate|mini[-_]?spec)", re.IGNORECASE)
-# Match only the job or check identifier, never workflow filename mentions such as verdict-gate DISALLOWED allowlists.
-_EXISTING_SDD_BODY_RE = re.compile(r"\brequire-mini-spec\b", re.IGNORECASE)
+# Match only a YAML job key or name/id declaration for require-mini-spec, never filename mentions or shell echo text.
+_EXISTING_SDD_BODY_RE = re.compile(
+    r"(?m)^[ \t]*(?:require-mini-spec[ \t]*:|(?:name|id)[ \t]*:[ \t]*['\"]?require-mini-spec['\"]?[ \t]*(?:#.*)?$)",
+    re.IGNORECASE,
+)
 
 _SDD_GATE_BODY = r"""# Verify that every pull request body includes a non-placeholder 5-line ## Mini-Spec block.
 # Emitted when sdd.mode is set to lite on native_github. Edit freely to opt out of managed
@@ -63,12 +66,10 @@ jobs:
     permissions: {}
     steps:
     - name: Verify PR body contains a completed 5-line Mini-Spec
-      env:
-        PR_BODY: ${{ github.event.pull_request.body }}
-        PR_TITLE: ${{ github.event.pull_request.title }}
-        PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+      # Read pull_request fields from GITHUB_EVENT_PATH so bodies over 128 KiB UTF-8 never hit execve env limits.
       run: |
         python3 -I - <<'PYEOF'
+        import json
         import os
         import re
         import sys
@@ -113,25 +114,30 @@ jobs:
             visible = []
             fence_char = ""
             fence_len = 0
+            fence_indent = 0
             for line in text.split("\n"):
                 if not fence_char:
-                    fm = re.match(r" {0,3}(`{3,}|~{3,})(.*)$", line)
+                    fm = re.match(r"( {0,3})(`{3,}|~{3,})(.*)$", line)
                     if fm:
-                        tok = fm.group(1)
-                        info = fm.group(2)
+                        tok = fm.group(2)
+                        info = fm.group(3)
                         # Follow CommonMark: backtick fence info strings cannot contain backticks.
                         if tok[0] == "~" or "`" not in info:
+                            fence_indent = len(fm.group(1))
                             fence_char = tok[0]
                             fence_len = len(tok)
                             continue
                     visible.append(line)
                 elif re.match(
-                    r" {0,3}" + re.escape(fence_char) + r"{" + str(fence_len) + r",}[ \t]*$",
+                    r" {0," + str(fence_indent + 3) + r"}" + re.escape(fence_char) + r"{" + str(fence_len) + r",}[ \t]*$",
                     line,
                 ):
                     fence_char = ""
                     fence_len = 0
+                    fence_indent = 0
             return "\n".join(visible)
+
+        HTML_BLOCK_START_RE = re.compile(r"\n {0,3}<!--")
 
         def strip_html_comments_outside_inline_code(text: str) -> str:
             out = []
@@ -141,9 +147,13 @@ jobs:
             n = len(text)
             while i < n:
                 if i > para_end:
-                    # CommonMark inline code spans cannot cross a blank line. Reset the per-paragraph cache.
+                    # CommonMark inline code spans cannot cross a blank line or an HTML comment block start.
                     next_blank = text.find("\n\n", i)
                     para_end = next_blank if next_blank != -1 else n
+                    # Bound regex search to para_end so bodies without '<!--' stay strictly O(n).
+                    html_hit = HTML_BLOCK_START_RE.search(text, i, para_end)
+                    if html_hit is not None:
+                        para_end = html_hit.start()
                     unmatched_lengths.clear()
                 if text[i] == "`":
                     j = i
@@ -175,7 +185,13 @@ jobs:
                 elif text.startswith("<!--", i):
                     end = text.find("-->", i + 4)
                     if end == -1:
-                        break
+                        # Under CommonMark, only a line-start '<!--' (0-3 spaces) runs to EOF when unclosed.
+                        line_start = text.rfind("\n", 0, i) + 1
+                        if (i - line_start) <= 3 and text[line_start:i].strip(" ") == "":
+                            break
+                        out.append("<!--")
+                        i += 4
+                        continue
                     i = end + 3
                 else:
                     out.append(text[i])
@@ -196,14 +212,32 @@ jobs:
                     return updated
                 val = updated
 
-        author = (os.environ.get("PR_AUTHOR") or "").strip()
+        event_path = (os.environ.get("GITHUB_EVENT_PATH") or "").strip()
+        if event_path:
+            with open(event_path, "r", encoding="utf-8") as fh:
+                event_data = json.load(fh)
+            pr_obj = (
+                event_data.get("pull_request")
+                if isinstance(event_data, dict) and isinstance(event_data.get("pull_request"), dict)
+                else {}
+            )
+            user_obj = pr_obj.get("user") if isinstance(pr_obj.get("user"), dict) else {}
+            raw_author = user_obj.get("login") or ""
+            raw_body = pr_obj.get("body") or ""
+            raw_title = pr_obj.get("title") or ""
+        else:
+            raw_author = os.environ.get("PR_AUTHOR") or ""
+            raw_body = os.environ.get("PR_BODY") or ""
+            raw_title = os.environ.get("PR_TITLE") or ""
+
+        author = str(raw_author).strip()
         if author in EXEMPT_AUTHORS:
             print(f"OK: Exempt bot PR author '{author}' skipped.")
             sys.exit(0)
 
         # Step 1: Normalize CRLF and CR line endings to LF.
-        body = (os.environ.get("PR_BODY") or "").replace("\r\n", "\n").replace("\r", "\n")
-        title = os.environ.get("PR_TITLE") or ""
+        body = str(raw_body).replace("\r\n", "\n").replace("\r", "\n")
+        title = str(raw_title)
 
         # Allow standard GitHub revert PRs without a manual Mini-Spec edit.
         first_non_empty = next((ln.strip() for ln in body.split("\n") if ln.strip()), "")
@@ -350,7 +384,8 @@ def find_existing_sdd_workflows(repo: pathlib.Path) -> list[str]:
         info = inspect_managed_workflow(path, rel_path=rel)
         if info["is_managed"]:
             continue
-        if _EXISTING_SDD_NAME_RE.search(path.name):
+        other_factory_gate = bool(info.get("has_marker") and info.get("gate_kind") in ("l1-only", "verdict-gate", "pr-hygiene"))
+        if not other_factory_gate and _EXISTING_SDD_NAME_RE.search(path.name):
             matches.append(rel)
             continue
         try:
@@ -453,8 +488,9 @@ def render_sdd_conventions_section(
         )
     elif preserved_workflows:
         shown_wfs = ", ".join(f"`{w}`" for w in preserved_workflows)
+        verb = "is not rewritten" if preserved_workflows == [SDD_GATE_WORKFLOW_REL] else "is not emitted"
         gate_line = (
-            f"- **Enforcement:** Preserved existing workflow(s) ({shown_wfs}) stay in place (`{SDD_GATE_WORKFLOW_REL}` is not emitted). "
+            f"- **Enforcement:** Preserved existing workflow(s) ({shown_wfs}) stay in place (`{SDD_GATE_WORKFLOW_REL}` {verb}). "
             "`code-reviewer` Stage 1 verifies semantic quality of the 5-line `## Mini-Spec` block against the diff.\n"
         )
     else:
