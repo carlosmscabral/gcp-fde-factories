@@ -597,6 +597,24 @@ def merge_factory_v2_config(
                 preserved_notes.append(
                     f"git_flow.ci_gate: kept Day-2 '{existing_ci_gate}' over draft default '{profile_ci_gate or 'auto'}'"
                 )
+            existing_gp = str(existing_gf.get("github_preset") or "").strip().lower()
+            raw_profile_gp = profile_gf.get("github_preset") if "github_preset" in profile_gf else None
+            profile_gp = str(raw_profile_gp or "").strip().lower()
+            target_tier = str(unified.get("git_support_tier") or "native_github").strip().lower()
+            # Keep Day-2 github_preset only when omitted on native_github so explicit 'none' opts out and best_effort stays valid.
+            if existing_gp and existing_gp != "none" and not profile_gp:
+                if target_tier == "native_github":
+                    profile_gf = {**profile_gf, "github_preset": existing_gp}
+                    unified["git_flow"] = profile_gf
+                    preserved_notes.append(
+                        f"git_flow.github_preset: kept Day-2 '{existing_gp}' over omitted draft key"
+                    )
+                else:
+                    profile_gf = {**profile_gf, "github_preset": "none"}
+                    unified["git_flow"] = profile_gf
+                    preserved_notes.append(
+                        f"git_flow.github_preset: reset Day-2 '{existing_gp}' to 'none' because git_support_tier is '{target_tier}'"
+                    )
         if existing_gf and existing_gf.get("workflows"):
             merged_wfs = list(profile_gf.get("workflows") or [])
             for wf in existing_gf.get("workflows") or []:
@@ -699,6 +717,11 @@ def render_surgical_agents_block(profile: dict[str, Any], factory_dir_rel: str, 
         lines.append("- Hard invariants: " + " · ".join(invs))
     if non_goals:
         lines.append("- Non-goals: " + " · ".join(non_goals))
+    gf = profile.get("git_flow") if isinstance(profile.get("git_flow"), dict) else {}
+    git_tier = str(profile.get("git_support_tier") or "native_github").strip().lower()
+    if str(gf.get("github_preset") or "none").strip().lower() == "issue-driven" and git_tier == "native_github":
+        # Keep AGENTS.md compact by pointing to the conventions skill instead of duplicating rule text.
+        lines.append("- GitHub preset: `issue-driven` (rules: Skill §3)")
     return "\n".join(lines)
 
 

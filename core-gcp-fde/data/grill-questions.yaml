@@ -47,7 +47,7 @@ questions:
     pillar: "Block 2 (Engineering): CI Commands and Evaluation Pyramid"
     field_path: commands
     applies_to_packs: ["all"]
-    prompt: "Confirm canonical build, lint, test, e2e, and optional teardown commands (pre-filled by reading CI workflows and task wrappers), plus explicit not_verifiable_in_sandbox blind spots. For packs/generic deploy_target=custom, commands.e2e and optional commands.teardown run server-side in CI strictly from base_ref."
+    prompt: "Confirm canonical build, lint, test, e2e, and optional teardown commands (pre-filled by reading CI workflows and task wrappers), plus explicit not_verifiable_in_sandbox blind spots. For packs/generic deploy_target=custom, commands.e2e and optional commands.teardown run server-side in CI strictly from base_ref. On native_github, confirm optional git_flow.github_preset (none default vs issue-driven: starter issue/PR templates, managed factory-pr-hygiene.yml requiring Closes/Fixes/Resolves/Refs #N, and opt-in non-destructive sync-github labels). Recommend none on brownfield repos that already define issue/PR templates or a PR-hygiene workflow, and issue-driven on greenfield repos."
     why_we_ask: "Reading CI workflows outperforms manifest guessing; exact commands drive Level 1 offline checks, Level 2 sandbox gates, and custom server-side teardown."
     challenge_prompt: "Replace any placeholder lint command with a real command that exits non-zero on failure, list private VPN/ERP blind spots, and supply commands.teardown when deploy_target is custom."
 

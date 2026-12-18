@@ -13,6 +13,7 @@ import unicodedata
 from typing import Any
 
 from scripts.lib.ci_gate import resolve_effective_ci_gate
+from scripts.lib.github_preset import plan_github_preset
 from scripts.lib.io_utils import load_yaml
 from scripts.lib.model_routing import build_default_harnesses_and_routing
 from scripts.lib.onboard_factory_v2 import (
@@ -449,8 +450,10 @@ def build_blueprint_summary(
     if str(effective.get("git_support_tier") or "native_github") == "native_github" and not has_existing_co:
         planned_outputs.append(".github/CODEOWNERS")
     existing_listed_wfs: set[str] = set()
+    existing_github_preset = ""
+    cfg_rel = f"{factory_dir_rel}/factory.yaml"
     if repo_dir is not None and repo_dir.is_dir():
-        ex_cfg_path = repo_dir / f"{factory_dir_rel}/factory.yaml"
+        ex_cfg_path = repo_dir / cfg_rel
         if ex_cfg_path.is_file() and not ex_cfg_path.is_symlink():
             try:
                 ex_loaded = load_yaml(ex_cfg_path)
@@ -460,6 +463,7 @@ def build_blueprint_summary(
                 existing_listed_wfs.update(
                     str(w).strip() for w in (ex_loaded["git_flow"].get("workflows") or []) if str(w).strip()
                 )
+                existing_github_preset = str(ex_loaded["git_flow"].get("github_preset") or "").strip().lower()
     ci_gate_plan = resolve_effective_ci_gate(
         repo_dir.resolve() if (repo_dir and repo_dir.is_dir()) else None,
         effective,
@@ -467,6 +471,29 @@ def build_blueprint_summary(
     )
     if ci_gate_plan["emit_workflow"] and ci_gate_plan["target_workflow"]:
         planned_outputs.append(str(ci_gate_plan["target_workflow"]))
+    gp_plan = plan_github_preset(
+        repo_dir.resolve() if (repo_dir and repo_dir.is_dir()) else None,
+        effective,
+        existing_github_preset=existing_github_preset,
+        current_config_rel=cfg_rel,
+    )
+    for _, _, rel in gp_plan["emit_files"]:
+        planned_outputs.append(rel)
+    if gp_plan["emit_workflow"] is not None:
+        planned_outputs.append(str(gp_plan["emit_workflow"][2]))
+    if gp_plan["superseded_managed_workflows"]:
+        ci_gate_plan = {
+            **ci_gate_plan,
+            "superseded_managed_workflows": [
+                *(ci_gate_plan.get("superseded_managed_workflows") or []),
+                *gp_plan["superseded_managed_workflows"],
+            ],
+        }
+    if gp_plan["active"] and (gp_plan["preserved_files"] or gp_plan["preserved_workflows"]):
+        validation_warnings.append(
+            "git_flow.github_preset='issue-driven' preserved existing brownfield repository files/workflows untouched: "
+            + ", ".join([*gp_plan["preserved_files"], *gp_plan["preserved_workflows"]])
+        )
     will_emit_verdict_wf = bool(
         ci_gate_plan["emit_workflow"] and ci_gate_plan.get("resolved_gate") == "verdict-gate"
     )
@@ -619,6 +646,17 @@ def build_blueprint_summary(
         "verification_and_toolchain": {
             "commands": effective.get("commands") or {},
             "ci_gate": ci_gate_plan,
+            "github_preset": {
+                "requested": gp_plan["requested"],
+                "active": gp_plan["active"],
+                "recommended_preset": gp_plan["recommended_preset"],
+                "emit_files": [rel for _, _, rel in gp_plan["emit_files"]],
+                "emit_workflow": gp_plan["emit_workflow"][2] if gp_plan["emit_workflow"] is not None else "",
+                "preserved_files": gp_plan["preserved_files"],
+                "preserved_workflows": gp_plan["preserved_workflows"],
+                "superseded_managed_workflows": gp_plan["superseded_managed_workflows"],
+                "check_name": gp_plan["check_name"],
+            },
             "l1_toolchain_caveat": l1_toolchain_caveat,
             "evaluation_pyramid": effective.get("evaluation_pyramid") or {},
             "toolchain": tc,
@@ -909,6 +947,16 @@ def render_blueprint_markdown(summary: dict[str, Any]) -> str:
     l1_caveat = str(vt.get("l1_toolchain_caveat") or "").strip()
     if l1_caveat:
         ci_gate_lines.append(f"- **L1 CI Toolchain Note:** {_md_cell(l1_caveat)}")
+    gp_info = vt.get("github_preset") if isinstance(vt.get("github_preset"), dict) else {}
+    if gp_info and (gp_info.get("active") or gp_info.get("requested") not in ("", "none") or gp_info.get("superseded_managed_workflows") or gp_info.get("preserved_workflows")):
+        gp_parts = [f"requested {_md_code(gp_info.get('requested') or 'none')}"]
+        if gp_info.get("preserved_files") or gp_info.get("preserved_workflows"):
+            gp_parts.append("existing brownfield conventions preserved")
+        if gp_info.get("active"):
+            gp_parts.append("run `fde-factory onboard sync-github --repo . --apply` for missing labels")
+            if gp_info.get("check_name"):
+                gp_parts.append(f"link `Closes #N` in onboarding PR for `{gp_info['check_name']}`")
+        ci_gate_lines.append(f"- **GitHub Preset (`git_flow.github_preset`):** {' · '.join(gp_parts)}")
     lines.extend([
         "",
         "## 6. Commands, Toolchain, Backlog, and Planned Outputs",

@@ -34,6 +34,7 @@ RELEASE_KIT_LIB_ALLOWLIST: tuple[str, ...] = (
     "ci_gate.py",
     "dockerfile_linter.py",
     "gcp_org_policies.py",
+    "github_preset.py",
     "iap_sa_auth.py",
     "io_utils.py",
     "kaizen_collector.py",

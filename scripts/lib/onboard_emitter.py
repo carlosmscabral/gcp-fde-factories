@@ -18,6 +18,7 @@ from scripts.lib.ci_gate import (
     wrap_managed_workflow,
 )
 from scripts.lib.dockerfile_linter import render_conditional_dockerfile
+from scripts.lib.github_preset import PR_HYGIENE_WORKFLOW_REL, plan_github_preset, validate_github_preset
 from scripts.lib.io_utils import assert_no_symlink_escape, atomic_write_bytes
 from scripts.lib.onboard_factory_v2 import (
     GENERATED_DOCKERFILE_HEADER,
@@ -35,6 +36,7 @@ from scripts.lib.onboard_summary import build_blueprint_summary
 from scripts.lib.onboard_tier_a import read_git_origin_url
 from scripts.lib.onboard_validator import check_monorepo_sibling_collisions
 from scripts.lib.prereqs_tfvars import parse_github_slug
+from scripts.lib.schema_validator import validate_against_schema
 
 START_MARKER = "<!-- gcp-fde-factory:start -->"
 END_MARKER = "<!-- gcp-fde-factory:end -->"
@@ -102,6 +104,36 @@ def _render_conventions_skill(profile: dict[str, Any], *, skill_name: str = "") 
         if absorbed
         else "- Reconcile pre-existing repository AI files against SEP guardrails before execution. If a repo rule conflicts with PR-only workflow or Verification Gates, SEP guardrails win.\n"
     )
+    issue_driven_section = ""
+    git_tier = str(profile.get("git_support_tier") or "native_github").strip().lower()
+    if str(gf.get("github_preset") or "none").strip().lower() == "issue-driven" and git_tier == "native_github":
+        intake = profile.get("intake") if isinstance(profile.get("intake"), dict) else {}
+        intake_enabled = bool(intake.get("enabled"))
+        rel_lbl = str(intake.get("release_label") or "factory:ready").strip()
+        chat_rule = (
+            f"- If a coordinator starts work from chat without an issue number, create the tracking issue first without `{rel_lbl}`.\n"
+            if intake_enabled
+            else "- If a coordinator starts work from chat without an issue number, create the tracking issue first.\n"
+        )
+        dep_rule = (
+            "- Declare blocking order with `Depends on #<N>` in the issue body so External Delta Watcher waits for every dependency to close before dispatching.\n"
+            if intake_enabled
+            else "- Declare blocking order with `Depends on #<N>` in the issue body.\n"
+        )
+        boundary_rule = (
+            f"- Convention: do not apply `{rel_lbl}` to `type:epic` or `owner:human` issues.\n"
+            if intake_enabled
+            else "- Use `type:epic` for multi-issue tracking and `owner:human` for human-only tasks.\n"
+        )
+        issue_driven_section = (
+            "\n## 3. Issue-Driven Workflow (Mandatory)\n"
+            "- Every pull request (including docs, spec, and chore edits) must link an existing GitHub Issue with `Closes #<N>`, `Fixes #<N>`, `Resolves #<N>`, or `Refs #<N>`.\n"
+            f"{chat_rule}"
+            f"{dep_rule}"
+            "- Use the repository's existing label style first (or `priority:p0`–`priority:p2`, `type:epic`, `owner:human`, and optional `wave:<N>`). Never invent non-SEP status labels.\n"
+            f"{boundary_rule}"
+            "- source: https://github.com/GoogleCloudPlatform/scion\n"
+        )
     return (
         f"---\nname: {resolved_name}\n"
         f"description: Repository commands, Git Flow rules, and absorbed conventions for {slug}.\n---\n\n"
@@ -120,6 +152,7 @@ def _render_conventions_skill(profile: dict[str, Any], *, skill_name: str = "") 
         f"- Pre-existing AI coding files preserved in place: `{ai_list}`\n"
         f"{absorbed_lines}"
         f"- source: https://github.com/scion-frontiers/agent-team\n"
+        f"{issue_driven_section}"
     )
 
 
@@ -281,17 +314,13 @@ def emit_layer3_overlay(
         replace_existing=replace_existing,
         explicit_token_budgets=explicit_token_budgets,
     )
-    # Re-render the conventions skill from unified_cfg so Day-2 preserved absorbed_conventions stay in sync (P0-1).
-    skill_text = _render_conventions_skill(unified_cfg, skill_name=pathlib.PurePosixPath(conv_dir_rel).name)
-    skill_ver = _content_semver(skill_text)
-    for ov in unified_cfg.get("overlay_skills") or []:
-        if isinstance(ov, dict) and ov.get("dir") == conv_dir_rel:
-            ov["version"] = skill_ver
     # Emit or refresh the proportional factory-managed GitHub Actions workflow without clobbering
     # human-edited workflows or silently deleting superseded files (INV-12, H4).
     # Resolve before planning the Coordinator brief so GAP-VERDICT-CI status stays in sync.
     existing_listed_wfs: set[str] = set()
-    existing_cfg_file = assert_no_symlink_escape(repo, repo / f"{factory_dir_rel}/factory.yaml")
+    existing_github_preset = ""
+    cfg_rel = f"{factory_dir_rel}/factory.yaml"
+    existing_cfg_file = assert_no_symlink_escape(repo, repo / cfg_rel)
     if existing_cfg_file.is_file():
         try:
             loaded_ex = yaml.safe_load(existing_cfg_file.read_text(encoding="utf-8"))
@@ -301,6 +330,7 @@ def emit_layer3_overlay(
             existing_listed_wfs.update(
                 str(w).strip() for w in (loaded_ex["git_flow"].get("workflows") or []) if str(w).strip()
             )
+            existing_github_preset = str(loaded_ex["git_flow"].get("github_preset") or "").strip().lower()
 
     ci_gate_plan = resolve_effective_ci_gate(repo, unified_cfg, known_listed_workflows=existing_listed_wfs)
     ci_wf_write: tuple[pathlib.Path, bytes, str] | None = None
@@ -343,6 +373,28 @@ def emit_layer3_overlay(
                 ]
     superseded_managed_workflows: list[dict[str, str]] = list(ci_gate_plan["superseded_managed_workflows"])
 
+    gp_plan = plan_github_preset(
+        repo,
+        unified_cfg,
+        existing_github_preset=existing_github_preset,
+        current_config_rel=cfg_rel,
+    )
+    preserved_github_files: list[str] = list(gp_plan["preserved_files"])
+    preserved_workflows.extend(w for w in gp_plan["preserved_workflows"] if w not in preserved_workflows)
+    superseded_managed_workflows.extend(gp_plan["superseded_managed_workflows"])
+    if gp_plan["effective_pr_template"] or gp_plan["emit_workflow"] is not None:
+        gf_gp = dict(unified_cfg.get("git_flow") or {}) if isinstance(unified_cfg.get("git_flow"), dict) else {}
+        if gp_plan["effective_pr_template"] and not gf_gp.get("pr_template"):
+            gf_gp["pr_template"] = gp_plan["effective_pr_template"]
+        if gp_plan["emit_workflow"] is not None:
+            gp_wfs = list(gf_gp.get("workflows") or [])
+            if PR_HYGIENE_WORKFLOW_REL not in gp_wfs:
+                gp_wfs.append(PR_HYGIENE_WORKFLOW_REL)
+            gf_gp["workflows"] = sorted(set(gp_wfs))
+            if str(gf_gp.get("ci_platform") or "none") in ("", "none"):
+                gf_gp["ci_platform"] = "github-actions"
+        unified_cfg["git_flow"] = gf_gp
+
     # Emit starter .github/CODEOWNERS on native GitHub repos when no CODEOWNERS exists yet (C2, INV-12).
     codeowners_write: tuple[pathlib.Path, bytes, str] | None = None
     if str(unified_cfg.get("git_support_tier") or "native_github") == "native_github" and not _has_existing_codeowners(repo):
@@ -366,7 +418,20 @@ def emit_layer3_overlay(
         force_knowledge=force_knowledge,
     )
 
-    cfg_rel = f"{factory_dir_rel}/factory.yaml"
+    # Re-render the conventions skill after ci_gate, github_preset, and CODEOWNERS finalize git_flow fields.
+    skill_text = _render_conventions_skill(unified_cfg, skill_name=pathlib.PurePosixPath(conv_dir_rel).name)
+    skill_ver = _content_semver(skill_text)
+    for ov in unified_cfg.get("overlay_skills") or []:
+        if isinstance(ov, dict) and ov.get("dir") == conv_dir_rel:
+            ov["version"] = skill_ver
+
+    # Re-validate unified_cfg after ci_gate, github_preset, CODEOWNERS, and skill_ver mutations before committing Phase 2.
+    if effective_schema.is_file():
+        post_errs = validate_against_schema(unified_cfg, effective_schema)
+        post_errs.extend(validate_github_preset(unified_cfg))
+        if post_errs:
+            raise ValueError("Generated factory.yaml failed post-mutation validation: " + " | ".join(post_errs))
+
     # Fail closed in emit too if this config collides with an existing sibling (duplicate prefix or singleton intake, M-6).
     sibling_errs = check_monorepo_sibling_collisions(repo, pending_config=(cfg_rel, unified_cfg))
     if sibling_errs:
@@ -420,6 +485,11 @@ def emit_layer3_overlay(
         writes.append(codeowners_write)
     if ci_wf_write is not None:
         writes.append(ci_wf_write)
+    for gp_path, gp_bytes, gp_rel in gp_plan["emit_files"]:
+        if gp_path is not None:
+            writes.append((gp_path, gp_bytes, gp_rel))
+    if gp_plan["emit_workflow"] is not None and gp_plan["emit_workflow"][0] is not None:
+        writes.append((gp_plan["emit_workflow"][0], gp_plan["emit_workflow"][1], gp_plan["emit_workflow"][2]))
 
     writes.append((agents_path, merged_agents_bytes, "AGENTS.md"))
     if updated_gi_bytes is not None:
@@ -461,7 +531,10 @@ def emit_layer3_overlay(
             "preserved_knowledge_files": kp_plan["preserved"],
             "preserved_custom_dockerfiles": preserved_custom_dockerfiles,
             "preserved_workflows": preserved_workflows,
+            "preserved_github_files": preserved_github_files,
             "resolved_ci_gate": ci_gate_plan["resolved_gate"],
+            "github_preset": gp_plan["requested"] if gp_plan["active"] else "none",
+            "github_preset_check_name": gp_plan["check_name"],
             "superseded_managed_workflows": superseded_managed_workflows,
             "coordinator_agent": coordinator_name,
             "diffs": diffs,
@@ -482,7 +555,10 @@ def emit_layer3_overlay(
         "preserved_knowledge_files": kp_plan["preserved"],
         "preserved_custom_dockerfiles": preserved_custom_dockerfiles,
         "preserved_workflows": preserved_workflows,
+        "preserved_github_files": preserved_github_files,
         "resolved_ci_gate": ci_gate_plan["resolved_gate"],
+        "github_preset": gp_plan["requested"] if gp_plan["active"] else "none",
+        "github_preset_check_name": gp_plan["check_name"],
         "superseded_managed_workflows": superseded_managed_workflows,
         "acknowledged_hazards": detected_hazards,
         "hazard_digests": hazard_digests,

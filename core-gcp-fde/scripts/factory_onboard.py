@@ -27,6 +27,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from scripts.lib.dockerfile_linter import validate_customer_dockerfile
+from scripts.lib.github_preset import sync_github_labels
 from scripts.lib.io_utils import assert_read_path_inside_repo, load_yaml
 from scripts.lib.model_routing import describe_spawn_routing
 from scripts.lib.onboard_emitter import emit_layer3_overlay
@@ -45,6 +46,7 @@ from scripts.lib.onboard_summary import (
 )
 from scripts.lib.onboard_tier_a import read_git_origin_url
 from scripts.lib.onboard_validator import discover_factory_configs
+from scripts.lib.prereqs_tfvars import parse_github_slug
 
 _CTRL_RE = re.compile(r"[\x00-\x08\x0b-\x1a\x1c-\x1f\x7f-\x9f]")
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -180,6 +182,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p_val.add_argument("--dockerfile", type=pathlib.Path, required=True)
     p_val.add_argument("--verify-binary", action="append", default=[], help="Repeatable smoke-check command expected after USER.")
     p_val.add_argument("--strict", action="store_true", help="Fail closed on security and smoke-check findings.")
+
+    p_sync_gh = sub.add_parser(
+        "sync-github",
+        help="Preview or create missing GitHub labels for git_flow.github_preset=issue-driven without overwriting existing labels.",
+    )
+    p_sync_gh.add_argument("--repo", type=pathlib.Path, required=True)
+    p_sync_gh.add_argument("--config", type=pathlib.Path, default=None, help="Optional path to .factory/[<prefix>/]factory.yaml.")
+    p_sync_gh.add_argument("--repo-slug", default="", help="Optional 'owner/repo' override (default: inferred from git origin).")
+    p_sync_gh.add_argument("--apply", action="store_true", help="Create missing labels via gh (default: dry-run preview).")
     return parser.parse_args(argv)
 
 
@@ -256,6 +267,21 @@ def main(argv: list[str] | None = None) -> int:
                 strict=args.strict,
                 verify_binaries=args.verify_binary or None,
             )
+            print(json.dumps(report, indent=2))
+            return 0 if report["ok"] else 1
+
+        if args.cmd == "sync-github":
+            if not args.repo.is_dir():
+                raise ValueError(f"Repository directory does not exist: {args.repo}")
+            repo_abs = args.repo.resolve()
+            configs = discover_factory_configs(repo_abs, args.config)
+            if len(configs) != 1:
+                raise ValueError(f"Expected one factory config, found {len(configs)}. Pass --config.")
+            cfg_data = load_yaml(configs[0])
+            slug_val = args.repo_slug.strip() or (parse_github_slug(read_git_origin_url(repo_abs)) or "")
+            if not slug_val:
+                raise ValueError("Could not infer GitHub 'owner/repo' from git origin. Pass --repo-slug.")
+            report = sync_github_labels(slug_val, cfg_data, apply=args.apply, catalog_root=REPO_ROOT)
             print(json.dumps(report, indent=2))
             return 0 if report["ok"] else 1
 
@@ -394,6 +420,11 @@ def main(argv: list[str] | None = None) -> int:
                 list(dict.fromkeys([*result["emitted_files"], *extra_stage])),
                 git_support_tier=str(profile.get("git_support_tier") or "native_github"),
             )
+            check_name = str(result.get("github_preset_check_name") or "")
+            if check_name and (result["pr_landing"] or {}).get("status") == "pr_opened":
+                result["pr_landing"]["note"] = (
+                    f"Add 'Closes #<N>' (or 'Refs #<N>') to the onboarding PR body so the '{check_name}' check passes."
+                )
         is_tty = bool(hasattr(sys.stdout, "isatty") and sys.stdout.isatty())
         if args.dry_run and is_tty and not args.json:
             use_color = os.environ.get("NO_COLOR") is None and os.environ.get("TERM") != "dumb"

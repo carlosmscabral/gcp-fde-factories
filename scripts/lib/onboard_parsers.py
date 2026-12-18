@@ -14,6 +14,8 @@ from typing import Any
 
 import yaml
 
+from scripts.lib.github_preset import find_existing_pr_templates, select_safe_pr_template
+
 MAKE_TARGET_RE = re.compile(r"^([A-Za-z0-9_.-]+)\s*:(?!=)", re.MULTILINE)
 
 
@@ -392,10 +394,7 @@ def detect_git_and_ci(repo: pathlib.Path, *, subdir: str = "") -> dict[str, Any]
         workflows.append(".gitlab-ci.yml")
         ci_platform = "gitlab-ci" if ci_platform == "none" else ci_platform
 
-    pr_tpl = next(
-        (c for c in (".github/PULL_REQUEST_TEMPLATE.md", ".github/pull_request_template.md") if (repo / c).is_file()),
-        None,
-    )
+    pr_tpl = select_safe_pr_template(find_existing_pr_templates(repo))
     has_codeowners = any((repo / p).is_file() for p in ("CODEOWNERS", ".github/CODEOWNERS", "docs/CODEOWNERS"))
     return {
         "base_branch": detect_base_branch(repo),

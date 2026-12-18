@@ -21,7 +21,7 @@ VALID_CI_GATES: tuple[str, ...] = ("auto", "l1-only", "verdict-gate", "none")
 STRICT_VERDICT_PACKS: frozenset[str] = frozenset()
 MANAGED_WORKFLOW_PREFIX = "# gcp-fde-managed-workflow:"
 MANAGED_HEADER_RE = re.compile(
-    r"^# gcp-fde-managed-workflow:\s*(?P<pack>[a-z0-9-]+)/(?P<gate>l1-only|verdict-gate)\s+sha256:(?P<sha>[0-9a-f]{64})\s*$"
+    r"^# gcp-fde-managed-workflow:\s*(?P<pack>[a-z0-9-]+)/(?P<gate>l1-only|verdict-gate|pr-hygiene)\s+sha256:(?P<sha>[0-9a-f]{64})\s*$"
 )
 ACTIONS_CHECKOUT_REF = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
 ACTIONS_SETUP_NODE_REF = "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1"
@@ -95,14 +95,15 @@ def wrap_managed_workflow(pack: str, gate_kind: str, body: bytes | str) -> bytes
     The emitter uses this marker on Day-2 re-runs to distinguish unmodified factory workflows
     from human-authored or human-edited CI files (INV-12).
     """
-    if gate_kind not in ("l1-only", "verdict-gate"):
+    if gate_kind not in ("l1-only", "verdict-gate", "pr-hygiene"):
         raise ValueError(f"Unsupported managed workflow gate_kind '{gate_kind}'.")
     raw_text = body.decode("utf-8") if isinstance(body, bytes) else str(body)
     lines = raw_text.splitlines(keepends=True)
     if lines and MANAGED_HEADER_RE.match(lines[0].rstrip("\r\n")):
         raw_text = "".join(lines[1:])
     body_bytes = raw_text.encode("utf-8")
-    digest = hashlib.sha256(body_bytes).hexdigest()
+    # Normalize CRLF before hashing so digests stay stable across Git autocrlf checkouts.
+    digest = hashlib.sha256(body_bytes.replace(b"\r\n", b"\n")).hexdigest()
     header = f"{MANAGED_WORKFLOW_PREFIX} {pack}/{gate_kind} sha256:{digest}\n".encode("utf-8")
     return header + body_bytes
 
@@ -142,7 +143,8 @@ def inspect_managed_workflow(
     if match and nl_idx != -1:
         body = raw[nl_idx + 1 :]
         expected_sha = match.group("sha")
-        actual_sha = hashlib.sha256(body).hexdigest()
+        # Normalize CRLF before hashing to match the legacy scaffold digest path on Windows checkouts.
+        actual_sha = hashlib.sha256(body.replace(b"\r\n", b"\n")).hexdigest()
         result["has_marker"] = True
         result["pack"] = match.group("pack")
         result["gate_kind"] = match.group("gate")
@@ -231,6 +233,12 @@ def _scan_existing_workflows(
         info = inspect_managed_workflow(path, listed_workflows=listed_workflows, rel_path=rel)
         if info["is_managed"]:
             managed.append({**info, "rel_path": rel})
+        elif (
+            (info.get("has_marker") and info.get("gate_kind") == "pr-hygiene")
+            or rel == ".github/workflows/factory-pr-hygiene.yml"
+        ):
+            # Exclude PR-hygiene workflows from unmanaged CI gates so editing one does not flip ci_gate=auto to none.
+            continue
         else:
             unmanaged.append(rel)
             if info.get("is_legacy_modified"):
