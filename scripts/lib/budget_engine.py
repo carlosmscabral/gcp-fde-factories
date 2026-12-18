@@ -20,7 +20,7 @@ from typing import Any
 import yaml
 
 from scripts.lib.io_utils import load_yaml
-from scripts.lib.lock_verifier import verify_vendored_skill_file
+from scripts.lib.lock_verifier import verify_vendored_skill_dir
 
 NUMBERED_RULE_RE = re.compile(r"^\s*\d+\.\s+")
 FRONTMATTER_RE = re.compile(r"^---\r?\n(.*?)\r?\n---", re.DOTALL)
@@ -129,8 +129,9 @@ def check_context_budget(
     max_skill_lines = int(budget["max_lines_per_pack_skill"])
     max_delta_rules = int(budget["max_delta_rules"])
 
-    lock_sha_by_name: dict[str, str] = {
-        str(entry["name"]): str(entry["sha256"]) for entry in lock_cfg.get("skills", [])
+    lock_entries_by_name: dict[str, tuple[str, str]] = {
+        str(entry["name"]): (str(entry.get("sha256") or ""), str(entry.get("tree_sha256") or ""))
+        for entry in lock_cfg.get("skills", [])
     }
 
     # Validate skill basenames, frontmatter syntax, authored line budgets, and vendored SHA-256 integrity.
@@ -181,8 +182,9 @@ def check_context_budget(
             attached_skills.append(name)
 
         if local_rel.startswith("vendor/"):
-            # Delegate vendored content SHA-256 verification to lock_verifier (single supply-chain owner, T3).
-            errors.extend(verify_vendored_skill_file(skill_md, name, lock_sha_by_name.get(name, "")))
+            # Delegate vendored SKILL.md + full subtree verification to lock_verifier (single supply-chain owner, T3, G3).
+            exp_sha, exp_tree = lock_entries_by_name.get(name, ("", ""))
+            errors.extend(verify_vendored_skill_dir(local_dir, name, exp_sha, exp_tree))
         elif lines > max_skill_lines:
             errors.append(f"Skill '{name}' has {lines} lines, exceeding max_lines_per_pack_skill ({max_skill_lines}).")
 

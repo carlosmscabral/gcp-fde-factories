@@ -81,6 +81,9 @@ def check_contract_snapshot(
 
     if compat_path and compat_path.is_file():
         errors.extend(compare_model_aliases(snap.get("model_aliases"), compat_path, source="Snapshot"))
+    embedded_skills = contract.get("embedded_platform_skills")
+    if not isinstance(embedded_skills, list) or not embedded_skills:
+        errors.append("cli_contract.json must declare a non-empty 'embedded_platform_skills' list (R2-02).")
     return errors
 
 
@@ -708,6 +711,32 @@ def check_live_prerelease_skills_and_settings_unset(scion_bin: str) -> list[str]
     return errors
 
 
+def check_live_embedded_platform_skills(scion_bin: str, contract_path: pathlib.Path) -> list[str]:
+    """Verifies embedded platform skills in the live scion binary match cli_contract.json (R2-02)."""
+    contract = json.loads(contract_path.read_text(encoding="utf-8"))
+    expected = sorted({str(s).strip() for s in (contract.get("embedded_platform_skills") or []) if str(s).strip()})
+    if not expected:
+        return ["cli_contract.json is missing embedded_platform_skills."]
+    bin_path = pathlib.Path(scion_bin)
+    if not bin_path.is_file():
+        return [f"Scion binary path not found for embedded skill check: {scion_bin}"]
+    raw = bin_path.read_bytes()
+    fm_names = {m.group(1).decode("ascii") for m in re.finditer(rb"---\r?\nname:\s*([a-z0-9-]+)\r?\n", raw)}
+    path_names = {m.group(1).decode("ascii") for m in re.finditer(rb"skills/([a-z0-9-]+)/SKILL\.md", raw)}
+    observed = sorted(fm_names & path_names)
+    if not observed:
+        return [
+            f"Could not inspect embedded platform skills from '{scion_bin}' "
+            "(ensure --live-scion points to the unpacked scion executable, not a wrapper script)."
+        ]
+    if observed != expected:
+        return [
+            f"Live scion binary embedded_platform_skills drifted: observed={observed}, expected={expected}. "
+            "Update canaries/scion/cli_contract.json embedded_platform_skills."
+        ]
+    return []
+
+
 def main(argv: list[str] | None = None) -> int:
     """Runs snapshot validation and optional live scion binary contract validation."""
     base_dir = pathlib.Path(__file__).resolve().parent
@@ -729,6 +758,7 @@ def main(argv: list[str] | None = None) -> int:
     errors = check_contract_snapshot(args.snapshot, args.contract, compat_path=compat_path)
     if args.live_scion:
         errors.extend(check_live_cli(args.live_scion))
+        errors.extend(check_live_embedded_platform_skills(args.live_scion, args.contract))
         errors.extend(check_live_schedule_list_json(args.live_scion))
         errors.extend(check_live_stage03_output_shapes(args.live_scion))
         errors.extend(check_live_operator_feedback_shapes(args.live_scion))

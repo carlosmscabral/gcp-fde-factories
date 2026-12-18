@@ -239,3 +239,86 @@ def test_guardrail_prompts_exclude_skills_adk_headless_and_trigger_hardening(tmp
     g_md.write_text("---\nname: generic-software-guardrails\ndescription:\n  - Use when testing\n---\n# body\n", encoding="utf-8")
     errs_list = check_pack_skill_closure(repo, pdir)
     assert any("non-empty string description" in e for e in errs_list)
+
+
+@pytest.mark.regression("LOCK-TREE-G3-G4-F15-F16")
+def test_g3_subtree_tamper_g4_lock_closure_and_release_kit_licenses(tmp_path: pathlib.Path) -> None:
+    """Proves G3 catches tampered references/templates/addyosmani, G4 rejects orphan lock entries, and kits ship LICENSEs (F-15)."""
+    from scripts.lib.lock_verifier import verify_skills_lock
+
+    assert verify_skills_lock(REPO_ROOT / "skills.lock", REPO_ROOT / "compat.yaml", repo_root=REPO_ROOT, verify_content=True) == []
+
+    # 1. F-15: Compiled Release Kits bundle verbatim vendor LICENSE files alongside NOTICE.
+    for pack_name, expected_lics in (
+        ("generic", {"agent-team-LICENSE", "addyosmani-agent-skills-LICENSE"}),
+        ("adk", {"agent-team-LICENSE", "addyosmani-agent-skills-LICENSE", "agents-cli-LICENSE"}),
+        ("gecx", {"agent-team-LICENSE", "addyosmani-agent-skills-LICENSE"}),
+    ):
+        kit_out = tmp_path / f"lic-kit-{pack_name}"
+        build_release_kit(REPO_ROOT, REPO_ROOT / "packs" / pack_name, kit_out)
+        actual_lics = {p.name for p in (kit_out / "licenses").iterdir() if p.is_file()}
+        assert actual_lics == expected_lics, f"{pack_name} licenses mismatch: {actual_lics}"
+
+    # Build isolated full copy for negative G3/G4/F-16 tamper probes.
+    repo = tmp_path / "lock-repo"
+    repo.mkdir()
+    for rel in ("skills.lock", "compat.yaml"):
+        shutil.copy2(REPO_ROOT / rel, repo / rel)
+    shutil.copytree(REPO_ROOT / "vendor", repo / "vendor")
+    shutil.copytree(REPO_ROOT / "packs", repo / "packs")
+
+    # 2. G3: Tampering a nested references/*.md file fails BOTH verify_skills_lock and budget_engine (F-05).
+    ref_target = repo / "vendor" / "agents-cli" / "skills" / "google-agents-cli-deploy" / "references" / "cloud-run.md"
+    orig_ref = ref_target.read_bytes()
+    ref_target.write_text("# tampered reference\n", encoding="utf-8")
+    errs_ref = verify_skills_lock(repo / "skills.lock", repo / "compat.yaml", repo_root=repo, verify_content=True)
+    assert any("google-agents-cli-deploy" in e and "tree_sha256 mismatch" in e for e in errs_ref)
+    budget_ref_errs, _ = check_context_budget(repo, repo / "packs" / "adk")
+    assert any("google-agents-cli-deploy" in e and "tree_sha256 mismatch" in e for e in budget_ref_errs)
+    ref_target.write_bytes(orig_ref)
+
+    # 3. G3: Tampering a vendored agent-team template fails verify_skills_lock (F-05).
+    tpl_target = repo / "vendor" / "agent-team" / "templates" / "coordinator" / "agents.md"
+    orig_tpl = tpl_target.read_bytes()
+    tpl_target.write_text("# tampered template\n", encoding="utf-8")
+    errs_tpl = verify_skills_lock(repo / "skills.lock", repo / "compat.yaml", repo_root=repo, verify_content=True)
+    assert any("template:coordinator" in e and "tree_sha256 mismatch" in e for e in errs_tpl)
+    tpl_target.write_bytes(orig_tpl)
+
+    # 4. F-16 + G3: Tampering addyosmani-agent-skills (mismatched slug vs repo name) fails verify_skills_lock!
+    addy_target = repo / "vendor" / "addyosmani-agent-skills" / "skills" / "debugging-and-error-recovery" / "references" / "shared" / "agent-first-clis.md"
+    orig_addy = addy_target.read_bytes()
+    addy_target.write_text("# tampered addy ref\n", encoding="utf-8")
+    errs_addy = verify_skills_lock(repo / "skills.lock", repo / "compat.yaml", repo_root=repo, verify_content=True)
+    assert any("debugging-and-error-recovery" in e and "tree_sha256 mismatch" in e for e in errs_addy)
+    addy_target.write_bytes(orig_addy)
+
+    # 5. G4: Adding an orphan skill entry to skills.lock fails lock closure!
+    lock_path = repo / "skills.lock"
+    orig_lock = lock_path.read_text(encoding="utf-8")
+    doc = yaml.safe_load(orig_lock)
+    doc["skills"].append(
+        {
+            "name": "unwired-orphan-skill",
+            "upstream_uri": "gh://example/repo/unwired-orphan-skill",
+            "pinned_uri": f"gh://example/repo/unwired-orphan-skill@{'a' * 40}",
+            "repository": "example/repo",
+            "commit": "a" * 40,
+            "path": "skills/unwired-orphan-skill/SKILL.md",
+            "license": "MIT",
+            "lines": 10,
+            "sha256": "b" * 64,
+        }
+    )
+    lock_path.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+    errs_g4 = verify_skills_lock(lock_path, repo / "compat.yaml", repo_root=repo, verify_content=True)
+    assert any("G4 lock closure" in e and "unwired-orphan-skill" in e for e in errs_g4)
+    lock_path.write_text(orig_lock, encoding="utf-8")
+
+    # 6. G4 on disk: unpinned directory under vendor/*/skills/ fails lock closure!
+    stray = repo / "vendor" / "addyosmani-agent-skills" / "skills" / "stray-skill"
+    stray.mkdir(parents=True)
+    (stray / "SKILL.md").write_text("---\nname: stray-skill\ndescription: x\n---\n", encoding="utf-8")
+    errs_stray = verify_skills_lock(lock_path, repo / "compat.yaml", repo_root=repo, verify_content=True)
+    assert any("G4 lock closure" in e and "stray-skill" in e for e in errs_stray)
+

@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       component:
-        description: "Target component (all, scion, agent-team, agents-cli, addyosmani, playwright-cli, cxas-scrapi)"
+        description: "Target component (all, scion, agent-team, agents-cli, addyosmani, cxas-scrapi)"
         required: false
         default: "all"
       include_nightly:

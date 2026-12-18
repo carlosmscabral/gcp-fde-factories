@@ -316,6 +316,20 @@ def _copy_build_and_deploy_assets(
     shutil.copy2(repo_root / "WORKAROUNDS.yaml", out_dir / "WORKAROUNDS.yaml")
     shutil.copy2(repo_root / "NOTICE", out_dir / "NOTICE")
 
+    # Bundle vendored OSS license texts alongside NOTICE to satisfy MIT/Apache-2.0 redistribution terms (F-15).
+    vendor_slugs: set[str] = {"agent-team"}
+    for item in pack_cfg.get("project_skills", []):
+        local_parts = pathlib.PurePosixPath(str(item.get("local_dir") or "")).parts
+        if len(local_parts) >= 2 and local_parts[0] == "vendor":
+            vendor_slugs.add(local_parts[1])
+    licenses_dst = out_dir / "licenses"
+    licenses_dst.mkdir(parents=True, exist_ok=True)
+    for slug in sorted(vendor_slugs):
+        lic_src = repo_root / "vendor" / slug / "LICENSE"
+        if not lic_src.is_file():
+            raise FileNotFoundError(f"Missing vendored OSS LICENSE file for 'vendor/{slug}' at {lic_src} (F-15).")
+        shutil.copy2(lic_src, licenses_dst / f"{slug}-LICENSE")
+
     (out_dir / "core-gcp-fde" / "images").mkdir(parents=True, exist_ok=True)
     shutil.copy2(
         repo_root / "core-gcp-fde" / "images" / "base.Dockerfile",

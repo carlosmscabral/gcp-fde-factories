@@ -3,6 +3,8 @@ THIRD-PARTY SOFTWARE NOTICES AND INFORMATION
 This repository and its generated Release Kits reference or bundle artifacts
 from the following open-source projects, all under permissive MIT or Apache-2.0
 licenses. No files are copied from repositories without an explicit license.
+Verbatim third-party license texts live under `vendor/*/LICENSE` in the catalog
+repository and under `licenses/` inside every compiled Release Kit.
 
 1. GoogleCloudPlatform/scion
    - License: Apache-2.0
@@ -24,17 +26,12 @@ licenses. No files are copied from repositories without an explicit license.
    - Commit: 57d90c8b288b6d87787e6451f24af6e095ef4488
    - URL: https://github.com/addyosmani/agent-skills
 
-5. microsoft/playwright-cli
-   - License: Apache-2.0
-   - Commit: 08f3db174ac08d6145de6de675a1837315724b27
-   - URL: https://github.com/microsoft/playwright-cli
-
-6. google/agents-cli (ADK developer, scaffold, eval, deploy, publish, observability, and workflow skills)
+5. google/agents-cli (ADK developer, scaffold, eval, deploy, publish, observability, and workflow skills)
    - License: Apache-2.0
    - Version: v1.18.0 (Commit 0a7dacd87a6785c8b842f3edf3110af2bccf256c)
    - URL: https://github.com/google/agents-cli
 
-7. google/adk-python (Agent Development Kit runtime and evaluation framework)
+6. google/adk-python (Agent Development Kit runtime and evaluation framework)
    - License: Apache-2.0
    - Version: v2.16.1 (Commit cac3311a4e3c4f7f496092a90d82aca65905cd07)
    - URL: https://github.com/google/adk-python
