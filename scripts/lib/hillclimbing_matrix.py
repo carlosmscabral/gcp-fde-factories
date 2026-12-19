@@ -10,6 +10,7 @@ import hashlib
 import json
 import pathlib
 import re
+import subprocess
 from typing import Any
 
 import yaml
@@ -20,6 +21,7 @@ _REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 _RUN_ID_RE = re.compile(r"^Q-\d{4}-\d{2}-\d{2}-\d{2}$")
 _SCION_PIN_RE = re.compile(r"v\d+\.\d+\.\d+(?:-[A-Za-z0-9.]+)?")
 _FRESHNESS_MAX_ROUNDS = 3
+_DEFAULT_MAX_COMMITS = 10
 _PASSING_STATUSES = {"PASS", "PASS_WITH_FRICTION"}
 _REGRESSED_STATUSES = {"FAIL", "PARTIAL"}
 
@@ -100,13 +102,17 @@ def compute_coverage_freshness(
     matrix: list[dict[str, Any]] = []
     for sid, meta in PERMANENT_SUITES.items():
         if sid not in latest_exec:
-            matrix.append({**meta, "freshness": "NEVER_RUN", "last_status": "NEVER_RUN", "last_run_id": None, "last_date_brt": None, "last_scion_version": None, "target_scion_version": target_scion, "rounds_since_run": None, "reason": "Suite has no executed qualification round in the ledger."})
+            matrix.append({**meta, "freshness": "NEVER_RUN", "last_status": "NEVER_RUN", "last_run_id": None, "last_date_brt": None, "last_scion_version": None, "last_commit": None, "last_release_tag": None, "target_scion_version": target_scion, "rounds_since_run": None, "reason": "Suite has no executed qualification round in the ledger."})
             continue
         ex_idx, ex_run, ex_scion, ex_st = latest_exec[sid]
+        ex_commit = str(ex_run.get("commit") or "").strip() or None
+        ex_tag = str(ex_run.get("release_tag") or "").strip() or None
         if ex_st in _REGRESSED_STATUSES or sid not in latest_pass:
-            matrix.append({**meta, "freshness": "REGRESSED", "last_status": ex_st, "last_run_id": ex_run.get("run_id"), "last_date_brt": ex_run.get("date_brt"), "last_scion_version": ex_scion, "target_scion_version": target_scion, "rounds_since_run": (total_runs - 1) - ex_idx, "reason": f"Latest run {ex_run.get('run_id')} reported {ex_st} on {ex_scion}."})
+            matrix.append({**meta, "freshness": "REGRESSED", "last_status": ex_st, "last_run_id": ex_run.get("run_id"), "last_date_brt": ex_run.get("date_brt"), "last_scion_version": ex_scion, "last_commit": ex_commit, "last_release_tag": ex_tag, "target_scion_version": target_scion, "rounds_since_run": (total_runs - 1) - ex_idx, "reason": f"Latest run {ex_run.get('run_id')} reported {ex_st} on {ex_scion}."})
             continue
         p_idx, p_run, p_scion, p_st = latest_pass[sid]
+        p_commit = str(p_run.get("commit") or "").strip() or None
+        p_tag = str(p_run.get("release_tag") or "").strip() or None
         rounds_ago = (total_runs - 1) - p_idx
         if p_scion == target_scion and rounds_ago <= _FRESHNESS_MAX_ROUNDS:
             freshness, reason = "FRESH", f"Verified on {target_scion} ({rounds_ago} round(s) ago)."
@@ -114,8 +120,74 @@ def compute_coverage_freshness(
             freshness, reason = "STALE", f"Last passed on {p_scion}, behind current pin {target_scion}."
         else:
             freshness, reason = "STALE", f"Last passed {rounds_ago} rounds ago (limit: {_FRESHNESS_MAX_ROUNDS})."
-        matrix.append({**meta, "freshness": freshness, "last_status": p_st, "last_run_id": p_run.get("run_id"), "last_date_brt": p_run.get("date_brt"), "last_scion_version": p_scion, "target_scion_version": target_scion, "rounds_since_run": rounds_ago, "reason": reason})
+        matrix.append({**meta, "freshness": freshness, "last_status": p_st, "last_run_id": p_run.get("run_id"), "last_date_brt": p_run.get("date_brt"), "last_scion_version": p_scion, "last_commit": p_commit, "last_release_tag": p_tag, "target_scion_version": target_scion, "rounds_since_run": rounds_ago, "reason": reason})
     return matrix
+
+
+def _git_commits_since(repo_root: pathlib.Path, ref: str) -> int | None:
+    """Counts commits reachable from HEAD after ref, returning None when ref cannot be resolved."""
+    clean_ref = ref.strip()
+    if not clean_ref or clean_ref.startswith("-") or ".." in clean_ref:
+        return None
+    try:
+        verify = subprocess.run(
+            ["git", "-C", str(repo_root), "rev-parse", "--verify", "--quiet", f"{clean_ref}^{{commit}}"],
+            capture_output=True, text=True, check=False, timeout=15,
+        )
+        if verify.returncode != 0:
+            return None
+        count = subprocess.run(
+            ["git", "-C", str(repo_root), "rev-list", "--count", f"{clean_ref}..HEAD"],
+            capture_output=True, text=True, check=False, timeout=15,
+        )
+        if count.returncode != 0:
+            return None
+        return int(count.stdout.strip())
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def compute_commit_freshness(
+    matrix: list[dict[str, Any]],
+    repo_root: pathlib.Path | None = None,
+    *,
+    max_commits: int = _DEFAULT_MAX_COMMITS,
+) -> list[dict[str, Any]]:
+    """Enriches S1-S6 freshness rows with live Git commit distance against HEAD outside checked-in Markdown."""
+    if max_commits < 0:
+        raise ValueError("max_commits must be non-negative.")
+    root = repo_root or _REPO_ROOT
+    cache: dict[str, int | None] = {}
+    enriched: list[dict[str, Any]] = []
+    for row in matrix:
+        commit_ref = row.get("last_commit")
+        tag_ref = row.get("last_release_tag")
+        base_ref = str(commit_ref or tag_ref or "").strip() or None
+        base_source = "commit" if commit_ref else ("release_tag" if tag_ref else "none")
+        if base_ref is None:
+            commits_since: int | None = None
+        else:
+            if base_ref not in cache:
+                cache[base_ref] = _git_commits_since(root, base_ref)
+            commits_since = cache[base_ref]
+        ledger_state = str(row.get("freshness") or "NEVER_RUN")
+        if ledger_state in ("NEVER_RUN", "REGRESSED", "STALE"):
+            commit_state = ledger_state
+        elif commits_since is None:
+            commit_state = "UNKNOWN"
+        elif commits_since > max_commits:
+            commit_state = "STALE"
+        else:
+            commit_state = "FRESH"
+        enriched.append({
+            **row,
+            "base_ref": base_ref,
+            "base_ref_source": base_source,
+            "commits_since_last_run": commits_since,
+            "max_commits": max_commits,
+            "commit_freshness": commit_state,
+        })
+    return enriched
 
 
 def validate_v2_run(run: dict[str, Any], schema_path: pathlib.Path | None = None) -> list[str]:
@@ -218,13 +290,14 @@ def render_qualification_markdown(
         "",
         "## 1. Permanent Capability Freshness Matrix (`S1`–`S6`)",
         "",
-        "| Suite | Capability Target | Freshness | Last Status | Last Verified Run | Date (BRT) | Scion Pin | Notes |",
-        "| :--- | :--- | :---: | :---: | :--- | :--- | :--- | :--- |",
+        "| Suite | Capability Target | Freshness | Last Status | Last Verified Run | Commit | Date (BRT) | Scion Pin | Notes |",
+        "| :--- | :--- | :---: | :---: | :--- | :--- | :--- | :--- | :--- |",
     ]
     for row in matrix:
+        short_commit = str(row["last_commit"])[:7] if row.get("last_commit") else "—"
         lines.append(
             f"| **`{row['id']}`** | {row['short_label']} | **{row['freshness']}** | `{row['last_status']}` | "
-            f"`{row['last_run_id'] or '—'}` | {row['last_date_brt'] or '—'} | `{row['last_scion_version'] or '—'}` | {row['reason']} |"
+            f"`{row['last_run_id'] or '—'}` | `{short_commit}` | {row['last_date_brt'] or '—'} | `{row['last_scion_version'] or '—'}` | {row['reason']} |"
         )
 
     lines.extend([
@@ -272,6 +345,7 @@ def render_qualification_markdown(
         "```bash",
         "python3 scripts/render-hillclimbing-report.py",
         "python3 scripts/render-hillclimbing-report.py --check",
+        "python3 scripts/render-hillclimbing-report.py --status  # live commit delta vs HEAD",
         "```",
         "",
     ])

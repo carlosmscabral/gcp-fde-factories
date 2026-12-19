@@ -10,14 +10,14 @@
 
 ## 1. Permanent Capability Freshness Matrix (`S1`–`S6`)
 
-| Suite | Capability Target | Freshness | Last Status | Last Verified Run | Date (BRT) | Scion Pin | Notes |
-| :--- | :--- | :---: | :---: | :--- | :--- | :--- | :--- |
-| **`S1`** | Generic / No-Sandbox | **FRESH** | `PASS_WITH_FRICTION` | `Q-2026-12-14-09` | 2026-12-14 | `v0.4.0` | Verified on v0.4.0 (0 round(s) ago). |
-| **`S2`** | ADK / Agent Engine | **FRESH** | `PASS` | `Q-2026-12-14-09` | 2026-12-14 | `v0.4.0` | Verified on v0.4.0 (0 round(s) ago). |
-| **`S3`** | GECX / CES | **FRESH** | `PASS` | `Q-2026-12-14-09` | 2026-12-14 | `v0.4.0` | Verified on v0.4.0 (0 round(s) ago). |
-| **`S4`** | HA GKE / WI | **FRESH** | `PASS` | `Q-2026-12-14-09` | 2026-12-14 | `v0.4.0` | Verified on v0.4.0 (0 round(s) ago). |
-| **`S5`** | Delta Watcher / Kaizen | **FRESH** | `PASS` | `Q-2026-12-14-09` | 2026-12-14 | `v0.4.0` | Verified on v0.4.0 (0 round(s) ago). |
-| **`S6`** | Security / 403 / PT | **FRESH** | `PASS_WITH_FRICTION` | `Q-2026-12-14-09` | 2026-12-14 | `v0.4.0` | Verified on v0.4.0 (0 round(s) ago). |
+| Suite | Capability Target | Freshness | Last Status | Last Verified Run | Commit | Date (BRT) | Scion Pin | Notes |
+| :--- | :--- | :---: | :---: | :--- | :--- | :--- | :--- | :--- |
+| **`S1`** | Generic / No-Sandbox | **FRESH** | `PASS_WITH_FRICTION` | `Q-2026-12-14-09` | `—` | 2026-12-14 | `v0.4.0` | Verified on v0.4.0 (0 round(s) ago). |
+| **`S2`** | ADK / Agent Engine | **FRESH** | `PASS` | `Q-2026-12-14-09` | `—` | 2026-12-14 | `v0.4.0` | Verified on v0.4.0 (0 round(s) ago). |
+| **`S3`** | GECX / CES | **FRESH** | `PASS` | `Q-2026-12-14-09` | `—` | 2026-12-14 | `v0.4.0` | Verified on v0.4.0 (0 round(s) ago). |
+| **`S4`** | HA GKE / WI | **FRESH** | `PASS` | `Q-2026-12-14-09` | `—` | 2026-12-14 | `v0.4.0` | Verified on v0.4.0 (0 round(s) ago). |
+| **`S5`** | Delta Watcher / Kaizen | **FRESH** | `PASS` | `Q-2026-12-14-09` | `—` | 2026-12-14 | `v0.4.0` | Verified on v0.4.0 (0 round(s) ago). |
+| **`S6`** | Security / 403 / PT | **FRESH** | `PASS_WITH_FRICTION` | `Q-2026-12-14-09` | `—` | 2026-12-14 | `v0.4.0` | Verified on v0.4.0 (0 round(s) ago). |
 
 ## 2. Qualification Campaigns (Ledger Schema v2)
 
@@ -51,4 +51,5 @@ Regenerate after appending a new `Q-*` run to `docs/hillclimbing-runs.jsonl`:
 ```bash
 python3 scripts/render-hillclimbing-report.py
 python3 scripts/render-hillclimbing-report.py --check
+python3 scripts/render-hillclimbing-report.py --status  # live commit delta vs HEAD
 ```

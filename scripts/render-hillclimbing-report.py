@@ -7,13 +7,19 @@ so CI can verify --check without maintaining a custom HTML/JS dashboard.
 from __future__ import annotations
 
 import argparse
+import json
 import pathlib
 import sys
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
-from scripts.lib.hillclimbing_matrix import load_ledger, render_qualification_markdown
+from scripts.lib.hillclimbing_matrix import (
+    compute_commit_freshness,
+    compute_coverage_freshness,
+    load_ledger,
+    render_qualification_markdown,
+)
 
 
 def main() -> int:
@@ -36,11 +42,56 @@ def main() -> int:
         action="store_true",
         help="Fail with exit code 1 if the generated Markdown differs from the ledger.",
     )
+    parser.add_argument(
+        "--status",
+        action="store_true",
+        help="Print live S1-S6 commit-distance freshness against Git HEAD without modifying files.",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Emit --status output as JSON.",
+    )
+    parser.add_argument(
+        "--max-commits",
+        type=int,
+        default=10,
+        help="Maximum commits since last verified run before --status reports STALE (default: 10).",
+    )
+    parser.add_argument(
+        "--repo-root",
+        default=str(REPO_ROOT),
+        help="Git repository root used by --status to compute commit distance.",
+    )
     args = parser.parse_args()
 
     ledger_path = pathlib.Path(args.ledger).resolve()
     out_path = pathlib.Path(args.out).resolve()
     runs, digest = load_ledger(ledger_path)
+
+    if args.status:
+        if args.max_commits < 0:
+            print("ERROR: --max-commits must be non-negative.", file=sys.stderr)
+            return 2
+        matrix = compute_coverage_freshness(runs)
+        rows = compute_commit_freshness(
+            matrix,
+            pathlib.Path(args.repo_root).resolve(),
+            max_commits=args.max_commits,
+        )
+        if args.json:
+            print(json.dumps({"max_commits": args.max_commits, "suites": rows}, indent=2))
+            return 0
+        print(f"Live commit-distance freshness (max_commits={args.max_commits}, ledger={len(runs)} run(s)):")
+        print(f"{'SUITE':<6} {'LEDGER':<10} {'COMMIT_STATE':<13} {'COMMITS':<8} {'BASE_REF':<16} {'RUN_ID'}")
+        for row in rows:
+            cnt = "unknown" if row["commits_since_last_run"] is None else str(row["commits_since_last_run"])
+            ref = str(row["base_ref"] or "—")
+            if row["base_ref_source"] == "commit":
+                ref = ref[:7]
+            print(f"{row['id']:<6} {row['freshness']:<10} {row['commit_freshness']:<13} {cnt:<8} {ref:<16} {row['last_run_id'] or '—'}")
+        return 0
+
     rendered = render_qualification_markdown(runs, digest)
 
     if args.check:
