@@ -20,6 +20,7 @@ import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from typing import Any, Iterable
 
 import yaml
@@ -100,7 +101,8 @@ def _ces_list_paginated(base_url: str, key: str, token: str, quota_project: str)
         page_token = str(body.get("nextPageToken") or "")
         if not page_token:
             return True, items
-    return True, items
+    # Return False when pagination hits the cap with nextPageToken still present so callers never infer completeness (C3).
+    return False, items
 
 
 def evaluate_rest_runs(
@@ -138,17 +140,28 @@ def run_cli(cmd: list[str], env: dict[str, str], cwd: pathlib.Path, timeout: int
     return subprocess.run(cmd, env=env, cwd=str(cwd), text=True, capture_output=True, timeout=timeout)
 
 
+def _new_run_tag() -> str:
+    """Returns a short unique hex suffix isolating concurrent CES runs on the same PR and SHA (C3)."""
+    return uuid.uuid4().hex[:8]
+
+
 def _cli_diagnostic_tail(stdout: str, stderr: str, secrets: Iterable[str] = (), limit: int = 360) -> str:
-    """Returns a normalized, redacted diagnostic tail from CLI stderr or stdout (Q10-F2)."""
-    raw = (stderr or "").strip() or (stdout or "").strip()
-    if not raw:
+    """Returns a normalized, redacted diagnostic tail combining stderr and stdout (Q10-F2, C-07)."""
+    parts = [s.strip() for s in (stderr, stdout) if s and s.strip()]
+    if not parts:
         return ""
+    raw = " | ".join(parts)
     # Normalize and scrub before slicing so a token crossing the boundary cannot leak a suffix.
     clean = unicodedata.normalize("NFKC", " ".join(raw.splitlines()))
     for secret in secrets:
         tok = unicodedata.normalize("NFKC", str(secret or "")).strip()
-        if tok:
+        if not tok:
+            continue
+        if tok in clean:
             clean = clean.replace(tok, "[REDACTED]")
+        if len(tok) >= 12 and tok in "".join(clean.split()):
+            # Refuse to emit text containing a line-wrapped secret whose halves split across whitespace.
+            return "[REDACTED_WRAPPED_SECRET]"
     clean = redact_secrets(clean)
     return clean[-limit:]
 
@@ -162,20 +175,21 @@ def _emit_cli_failure(label: str, res: subprocess.CompletedProcess[str], secrets
 
 def _find_new_matching_apps(
     apps_url: str, display_name: str, pre_app_names: set[str], token: str, quota_project: str
-) -> list[dict[str, Any]]:
-    """Lists CES apps matching display_name that were created after the pre-push snapshot (Q10-F3)."""
+) -> tuple[bool, list[dict[str, Any]]]:
+    """Lists CES apps with exact display_name created after the pre-push snapshot (Q10-F3, C3)."""
     ok_apps, apps = _ces_list_paginated(apps_url, "apps", token, quota_project)
     if not ok_apps:
-        return []
-    return sorted(
+        return False, []
+    matches = sorted(
         (
             a for a in apps
-            if str(a.get("displayName", "")).startswith(display_name)
+            if str(a.get("displayName", "")) == display_name
             and str(a.get("name", "")) not in pre_app_names
         ),
         key=lambda a: str(a.get("createTime", "")),
         reverse=True,
     )
+    return True, matches
 
 
 def _poll_evaluation_runs(
@@ -327,7 +341,8 @@ def main(argv: list[str] | None = None) -> int:
         "GOOGLE_CLOUD_QUOTA_PROJECT": args.sandbox_project,
         "GOOGLE_CLOUD_PROJECT": args.sandbox_project,
     }
-    display_name = f"[CI] PR-{args.pr_number}-{args.commit_sha}-{args.agent_name}"[:120]
+    base_display_name = f"[CI] PR-{args.pr_number}-{args.commit_sha}-{args.agent_name}"[:111]
+    display_name = f"{base_display_name}-{_new_run_tag()}"
     app_resource: str | None = None
     cleanup_apps: list[str] = []
     passed = False
@@ -342,22 +357,32 @@ def main(argv: list[str] | None = None) -> int:
     pre_app_names = {str(a.get("name", "")) for a in pre_apps if a.get("name")}
 
     try:
-        push_res = run_cli(
-            [args.cxas_bin, "--no-input", "--oauth-token", deployer_tok, "push",
-             "--app-dir", str(app_dir), "--project-id", args.sandbox_project,
-             "--location", args.location, "--display-name", display_name],
-            sbx_env, repo,
-        )
+        push_cmd = [
+            args.cxas_bin, "--no-input", "--oauth-token", deployer_tok, "push",
+            "--app-dir", str(app_dir), "--project-id", args.sandbox_project,
+            "--location", args.location, "--display-name", display_name,
+        ]
+        try:
+            push_res = run_cli(push_cmd, sbx_env, repo)
+        except subprocess.TimeoutExpired as exc:
+            out_s = exc.stdout.decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else str(exc.stdout or "")
+            err_s = exc.stderr.decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else str(exc.stderr or "")
+            push_res = subprocess.CompletedProcess(push_cmd, 124, out_s, f"TimeoutExpired after {exc.timeout}s. {err_s}")
         gates_executed.append("l2:deployer-push")
         if push_res.returncode != 0:
             _emit_cli_failure("cxas push", push_res, secrets=active_secrets)
-            # Discover any partial app created before ImportApp failed so finally deletes it (Q10-F3).
-            partial = _find_new_matching_apps(apps_url, display_name, pre_app_names, evaluator_tok, args.sandbox_project)
-            cleanup_apps = [str(a["name"]) for a in partial if a.get("name")]
+            # Queue one exact newly created partial app for cleanup. Refuse blind deletion when ambiguous or truncated (Q10-F3, C3).
+            ok_partial, partial = _find_new_matching_apps(apps_url, display_name, pre_app_names, evaluator_tok, args.sandbox_project)
+            if not ok_partial:
+                print("WARNING: Could not list CES apps completely after failed cxas push; skipping inferred cleanup.", file=sys.stderr)
+            elif len(partial) == 1 and partial[0].get("name"):
+                cleanup_apps = [str(partial[0]["name"])]
+            elif len(partial) > 1:
+                print(f"WARNING: Found {len(partial)} new CES apps with exact displayName '{display_name}'; skipping ambiguous cleanup.", file=sys.stderr)
             return _write_and_exit(args, diversity, evals_dir, gates_executed, None, [], "verifier-failed", 1)
 
-        matches = _find_new_matching_apps(apps_url, display_name, pre_app_names, evaluator_tok, args.sandbox_project)
-        if not matches:
+        ok_matches, matches = _find_new_matching_apps(apps_url, display_name, pre_app_names, evaluator_tok, args.sandbox_project)
+        if not ok_matches or not matches:
             return _write_and_exit(args, diversity, evals_dir, gates_executed, None, [], "verifier-failed", 1)
         app_resource = str(matches[0]["name"])
         cleanup_apps = [app_resource]

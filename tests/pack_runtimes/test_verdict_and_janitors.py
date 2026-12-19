@@ -1300,8 +1300,9 @@ def test_gecx_gate_main_excludes_stale_apps_propagates_run_rc_and_runs_shallow(
     (repo / "evals" / "goldens" / "smoke.yml").write_text("name: smoke\n", encoding="utf-8")
     out_ok = tmp_path / "verdict_ok.json"
     sha = "a" * 40
-    sa = "q10a-eval@sbx.iam.gserviceaccount.com"
-    dn = f"[CI] PR-4-{sha}-ci"
+    sa = "fac-eval@sbx.iam.gserviceaccount.com"
+    monkeypatch.setattr(gate, "_new_run_tag", lambda: "11223344")
+    dn = f"[CI] PR-4-{sha}-ci-11223344"
     stale_app = "projects/sbx/locations/us/apps/stale"
     fresh_app = "projects/sbx/locations/us/apps/fresh"
     run_name = f"{fresh_app}/evaluationRuns/r1"
@@ -1379,15 +1380,29 @@ def test_q10_f2_f3_f4_gecx_gate_redacted_tail_partial_cleanup_and_running_poll(
     (repo / "evals").mkdir(parents=True)
     sha = "b" * 40
     sa = "eval@sbx.iam.gserviceaccount.com"
-    dn = f"[CI] PR-7-{sha}-ci"
+    monkeypatch.setattr(gate, "_new_run_tag", lambda: "deadbeef")
+    dn = f"[CI] PR-7-{sha}-ci-deadbeef"
     secret_dep = "ya" + "29.synthetic-deployer-secret-token"
     secret_eval = "ya" + "29.synthetic-evaluator-secret-token"
     monkeypatch.setenv("GECX_DEPLOYER_OAUTH_TOKEN", secret_dep)
     monkeypatch.setenv("GECX_EVALUATOR_OAUTH_TOKEN", secret_eval)
     monkeypatch.setattr(gate.time, "sleep", lambda _s: None)
 
-    # Case 1 (Q10-F2 + Q10-F3): cxas push fails after creating a partial app.
+    # C-07: wrapped secret across newline, duplicate/mixed unwrapped+wrapped secret, and combined stderr + stdout.
+    wrapped = secret_dep[:16] + "\n" + secret_dep[16:]
+    assert gate._cli_diagnostic_tail("real stdout failure", f"warn: {wrapped}", secrets=(secret_dep,)) == "[REDACTED_WRAPPED_SECRET]"
+    assert gate._cli_diagnostic_tail(f"first {secret_dep}", f"second {wrapped}", secrets=(secret_dep,)) == "[REDACTED_WRAPPED_SECRET]"
+    assert "[REDACTED]" in gate._cli_diagnostic_tail("", f"ok detail {secret_dep}", secrets=(secret_dep, secret_dep))
+    combo = gate._cli_diagnostic_tail("real stdout failure", "DeprecationWarning: minor", secrets=(secret_dep,))
+    assert "real stdout failure" in combo and "DeprecationWarning" in combo
+
+    # C3: pagination capped at 20 pages with nextPageToken remaining returns False (incomplete).
+    monkeypatch.setattr(gate, "ces_rest_get", lambda _u, _t, _q: (200, {"apps": [], "nextPageToken": "more"}))
+    assert gate._ces_list_paginated("https://ces.example/apps", "apps", "tok", "sbx") == (False, [])
+
+    # Case 1 (Q10-F2 + Q10-F3 + C3): cxas push fails; deletes ONLY exact unique run app, leaving concurrent run intact.
     partial_app = "projects/sbx/locations/us/apps/partial-1"
+    concurrent_app = "projects/sbx/locations/us/apps/other-run"
     pre_app = "projects/sbx/locations/us/apps/pre-1"
     calls_p: list[list[str]] = []
     app_list_calls = {"n": 0}
@@ -1405,6 +1420,7 @@ def test_q10_f2_f3_f4_gecx_gate_redacted_tail_partial_cleanup_and_running_poll(
         return True, [
             {"name": pre_app, "displayName": dn, "createTime": "2026-12-19T00:00:00Z"},
             {"name": partial_app, "displayName": dn, "createTime": "2026-12-19T00:01:00Z"},
+            {"name": concurrent_app, "displayName": f"[CI] PR-7-{sha}-ci-cafebabe", "createTime": "2026-12-19T00:01:01Z"},
         ]
 
     monkeypatch.setattr(gate, "run_cli", fake_run_fail)
@@ -1420,6 +1436,34 @@ def test_q10_f2_f3_f4_gecx_gate_redacted_tail_partial_cleanup_and_running_poll(
     assert secret_dep not in err1 and "[REDACTED]" in err1
     assert any("delete" in c and partial_app in c for c in calls_p)
     assert not any("delete" in c and pre_app in c for c in calls_p)
+    assert not any("delete" in c and concurrent_app in c for c in calls_p)
+
+    # Case 1b (C3 + C-08): TimeoutExpired on push still triggers exact cleanup; ambiguous 2-app exact match skips deletion.
+    calls_t: list[list[str]] = []
+    app_list_calls["n"] = 0
+
+    def fake_run_timeout(cmd: list[str], env: dict[str, str], cwd: pathlib.Path) -> types.SimpleNamespace:
+        calls_t.append(list(cmd))
+        if "push" in cmd:
+            raise subprocess.TimeoutExpired(cmd, timeout=300, output="", stderr="timed out")
+        return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    def fake_list_ambiguous(base_url: str, key: str, token: str, quota_project: str) -> tuple[bool, list[dict[str, object]]]:
+        app_list_calls["n"] += 1
+        if app_list_calls["n"] == 1:
+            return True, []
+        return True, [{"name": "apps/a1", "displayName": dn}, {"name": "apps/a2", "displayName": dn}]
+
+    monkeypatch.setattr(gate, "run_cli", fake_run_timeout)
+    monkeypatch.setattr(gate, "_ces_list_paginated", fake_list_ambiguous)
+    rc_t = gate.main([
+        "--repo-dir", str(repo), "--app-rel-dir", "app", "--pr-number", "7", "--commit-sha", sha,
+        "--sandbox-project", "sbx", "--agent-name", "ci", "--mode", "sandbox-live",
+        "--expected-evaluator-sa", sa, "--verdict-out", str(tmp_path / "vt.json"),
+    ])
+    err_t = capsys.readouterr().err
+    assert rc_t == 1 and "skipping ambiguous cleanup" in err_t
+    assert not any("delete" in c for c in calls_t)
 
     # Case 2 (Q10-F4): evaluationRuns reports RUNNING first, then COMPLETED on the next poll.
     ok_app = "projects/sbx/locations/us/apps/ok-1"
@@ -1478,12 +1522,17 @@ def test_q10_f8_audit_silent_403_captures_scion_request_log_403_and_stays_fail_c
             "userAgent": "scion-client/1.0",
         },
     }
+    entry_text = {**entry_403, "textPayload": "POST /api/v1/projects/p1/agents?view=fixture 403"}
+    entry_json = {**entry_403, "jsonPayload": {"message": "POST /api/v1/projects/p1/agents?view=fixture"}}
+    entry_ua = {**entry_403, "httpRequest": {**entry_403["httpRequest"], "requestUrl": "/api/v1/projects/p1/agents#frag-secret", "userAgent": "curl?leak=1"}}
     entry_200 = {**entry_403, "httpRequest": {**entry_403["httpRequest"], "status": 200}}
-    findings = mod.classify_log_entries([entry_403, entry_200])
-    assert len(findings) == 1
-    assert "httpRequest.status=403" in findings[0]["matched_patterns"]
-    assert "should-strip" not in findings[0]["message"]
-    assert findings[0]["principal"] is None
-    in_scope, other = mod.split_scoped_principals(findings, ("q10a-",))
-    assert len(in_scope) == 1 and other == []
+    findings = mod.classify_log_entries([entry_403, entry_text, entry_json, entry_ua, entry_200])
+    assert len(findings) == 4
+    for item in findings:
+        assert "httpRequest.status=403" in item["matched_patterns"]
+        assert "should-strip" not in item["message"] and "view=fixture" not in item["message"]
+        assert "frag-secret" not in item["message"] and "leak=1" not in item["message"]
+        assert item["principal"] is None
+    in_scope, other = mod.split_scoped_principals(findings, ("fac-",))
+    assert len(in_scope) == 4 and other == []
 

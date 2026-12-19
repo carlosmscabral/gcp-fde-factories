@@ -88,17 +88,22 @@ def classify_log_entries(
         if status.get("code") == _STATUS_PERMISSION_DENIED:
             matched.append("protoPayload.status.code=7")
         # Scion Hub writes API 403 outcomes into httpRequest.status instead of protoPayload (Q10-F8).
-        if "scion_request_log" in log_name and str(http_req.get("status") or "") == "403":
+        is_hub_req_403 = "scion_request_log" in log_name and str(http_req.get("status") or "") == "403"
+        if is_hub_req_403:
             matched.append("httpRequest.status=403")
         if not matched:
             continue
         text = str(entry.get("textPayload") or "")
         jp = entry.get("jsonPayload") or {}
-        req_url = str(http_req.get("requestUrl") or "").split("?", 1)[0]
+        req_url = str(http_req.get("requestUrl") or "").split("?", 1)[0].split("#", 1)[0]
         req_desc = " ".join(part for part in (str(http_req.get("requestMethod") or ""), req_url) if part)
         req_ua = str(http_req.get("userAgent") or "").strip()
         req_msg = f"{req_desc} (ua={req_ua})" if req_desc and req_ua else req_desc
-        msg = text or str(jp.get("message") or status.get("message") or req_msg or blob[:240])
+        # For scion_request_log 403 entries, emit only the stripped method and path so payloads or headers cannot echo params (C6).
+        if is_hub_req_403:
+            msg = req_desc or "scion_request_log HTTP 403"
+        else:
+            msg = text or str(jp.get("message") or status.get("message") or req_msg or blob[:240])
         findings.append(
             {
                 "timestamp": entry.get("timestamp"),

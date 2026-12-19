@@ -455,6 +455,7 @@ def _collect_conversations_feedback(
             if isinstance(c, dict)
             and not c.get("archivedAt")
             and not c.get("deletedAt")
+            and (not project_id or not str(c.get("projectId") or "").strip() or str(c.get("projectId") or "").strip() == project_id)
             and str(c.get("kind") or "").strip().lower() == "direct"
             and isinstance(c.get("dmPeer"), dict)
             and str(c["dmPeer"].get("kind") or "").strip().lower() == "agent"

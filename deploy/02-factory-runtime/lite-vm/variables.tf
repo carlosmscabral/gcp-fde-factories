@@ -111,13 +111,17 @@ variable "oidc_allowed_gcp_projects" {
 }
 
 variable "oidc_allowed_sa_emails" {
-  description = "Optional list of exact GCP Service Account emails (or leading-wildcard suffixes) permitted on the Hub external-bearer OIDC path. When empty and enable_delta_watcher is true with no explicit oidc_allowed_gcp_projects, Stage 02 restricts SA admission to delta_watcher_sa_email (Q10-F7)."
+  description = "Optional list of exact emails or '*@domain.tld' suffixes rendered into trusted_issuers[0].allowed_emails. Requires oidc_allowed_gcp_projects or enable_delta_watcher = true (intersects with allowed_gcp_projects for SAs on external-bearer auth, and applies to all callers on X-Scion-Federation-Token auth). When empty and enable_delta_watcher is true with no explicit oidc_allowed_gcp_projects, Stage 02 auto-pins delta_watcher_sa_email (Q10-F7)."
   type        = list(string)
   default     = []
 
   validation {
-    condition     = alltrue([for e in var.oidc_allowed_sa_emails : length(trimspace(e)) > 0 && !strcontains(e, "<") && !strcontains(e, ">")])
-    error_message = "oidc_allowed_sa_emails entries must be real emails or patterns with no '<...>' placeholders."
+    condition = alltrue([
+      for e in var.oidc_allowed_sa_emails :
+      !strcontains(e, "\n") && !strcontains(e, "\r") &&
+      can(regex("^(\\*@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,})$", trimspace(e)))
+    ])
+    error_message = "oidc_allowed_sa_emails entries must be valid email addresses or '*@domain.tld' suffixes with no control characters, quotes, whitespace, bare '*', or placeholders."
   }
 }
 

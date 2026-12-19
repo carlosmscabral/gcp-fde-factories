@@ -6,7 +6,7 @@
 - **Capability Freshness:** `5/6 FRESH`
 - **Ledger Campaigns (Schema v2):** `10` (`Q-2026-12-03-01` -> `Q-2026-12-19-10`)
 - **Teardown Integrity:** `$0.00 verified across all runs`
-- **Ledger SHA-256:** `c30eb0da96fd6fb7` (`docs/hillclimbing-runs.jsonl`)
+- **Ledger SHA-256:** `36701b4b4fc3425e` (`docs/hillclimbing-runs.jsonl`)
 
 ## 1. Permanent Capability Freshness Matrix (`S1`–`S6`)
 

@@ -74,6 +74,16 @@ resource "google_compute_instance" "scion_hub_vm" {
       condition     = startswith(var.zone, "${var.region}-")
       error_message = "var.zone must belong to var.region."
     }
+
+    precondition {
+      condition     = !var.enable_delta_watcher || var.iap_default_user_role == "viewer"
+      error_message = "Q10-F7: iap_default_user_role must be \"viewer\" when enable_delta_watcher is true so the Delta Watcher SA cannot receive member (project.create/broker.create) at first sign-in."
+    }
+
+    precondition {
+      condition     = length(var.oidc_allowed_sa_emails) == 0 || var.enable_delta_watcher || length([for p in var.oidc_allowed_gcp_projects : p if length(trimspace(p)) > 0]) > 0
+      error_message = "Q10-F7: oidc_allowed_sa_emails requires oidc_allowed_gcp_projects or enable_delta_watcher = true so the allowlist is never silently dropped."
+    }
   }
 }
 
