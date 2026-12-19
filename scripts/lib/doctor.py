@@ -408,6 +408,7 @@ def compute_shared_hub_delta(
         runtime=runtime,
         enable_scheduled_janitor=enable_scheduled_janitor,
         enable_github_wif=enable_github_wif,
+        landing_zone=landing_zone,
         strict_project_ids=False,
     )
     req = plan["stage01_toggles"]
@@ -459,7 +460,7 @@ def compute_shared_hub_delta(
         elif gen_en is None and has_adk:
             checks.append(make_check("delta_generic_sandbox_roles", "warn", 'Confirm "generic" is included in Stage 01 packs if this shared ADK Hub omitted Generic Cloud Run Sandbox roles.'))
 
-    if req["enable_github_wif"]:
+    if req["enable_github_wif"] and not ident.get("wif_pool_preserved_only"):
         repo_slug = github_repo
         if not repo_slug and target_repo and target_repo.is_dir():
             repo_slug = parse_github_slug(read_git_origin_url(target_repo.resolve()))

@@ -1281,3 +1281,45 @@ def test_gate_a_prereqs_doctor_janitor_opt_out_hagke_and_wif_preservation() -> N
         "superseded_managed_workflows": [{"command": "git rm .github/workflows/gecx-verdict-gate.yml"}],
     })
     assert any("downgrades INV-07" in c["detail"] for c in checks)
+
+    # GPT R2.1: preserve-only WIF retention keeps the pool alive without enrolling l1-only/none repos or requiring L2 vars.
+    from scripts.lib.prereqs_tfvars import render_stage01_delta_tfvars, render_stage01_tfvars
+
+    gecx_prof = yaml.safe_load((REPO_ROOT / "packs" / "gecx" / "repo-scaffold" / ".factory" / "factory.yaml").read_text(encoding="utf-8"))
+    for base_prof in (adk_prof, gecx_prof):
+        for gate in ("l1-only", "none"):
+            sh_prof = dict(base_prof, existing_hub=True, git_flow={**base_prof["git_flow"], "ci_gate": gate})
+            pl = generate_prereqs_plan(
+                REPO_ROOT, sh_prof, topology="3-project", landing_zone=lz_no_jan,
+                github_repo="sample/newrepo", strict_project_ids=False,
+            )
+            assert pl["stage01_toggles"]["enable_github_wif"] is True
+            assert pl["identity"]["wif_pool_preserved_only"] is True
+            assert pl["github_ci"] is None
+            dtf = render_stage01_delta_tfvars(pl)
+            assert 'Append "sample/newrepo"' not in dtf
+            assert "Preserve the existing Stage 01 WIF pool" in dtf
+            md = render_access_request_markdown(pl)
+            assert "Required Repository Variables" not in md and "sample/newrepo" not in md
+            assert "Existing WIF Pool Preserved" in md
+            doc_d = compute_shared_hub_delta(REPO_ROOT, lz_no_jan, sh_prof, github_repo="sample/newrepo")
+            assert all(c["name"] != "delta_github_wif_repo" for c in doc_d["checks"])
+            assert "sample/newrepo" not in doc_d["incremental_tfvars"]
+
+    ded_prof = dict(adk_prof, existing_hub=False, git_flow={**adk_prof["git_flow"], "ci_gate": "l1-only"})
+    ded_pl = generate_prereqs_plan(
+        REPO_ROOT, ded_prof, topology="3-project", landing_zone=lz_no_jan,
+        github_repo="sample/newrepo", strict_project_ids=False,
+    )
+    assert 'github_repository            = "sample/newrepo"' not in render_stage01_tfvars(ded_pl)
+    assert "Preserve your existing github_repository" in render_stage01_tfvars(ded_pl)
+
+    # Opt-in and opt-out controls remain unaffected.
+    opt_in = generate_prereqs_plan(
+        REPO_ROOT, dict(adk_prof, existing_hub=True), topology="3-project", landing_zone=lz_no_jan,
+        github_repo="sample/optin", strict_project_ids=False,
+    )
+    assert opt_in["identity"]["wif_pool_preserved_only"] is False
+    assert opt_in["github_ci"] is not None
+    assert 'Append "sample/optin"' in render_stage01_delta_tfvars(opt_in)
+

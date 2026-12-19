@@ -229,7 +229,8 @@ def generate_prereqs_plan(
     if preserved_live_wif:
         ignored_flags.append(
             "Preserved enable_github_wif = true because landing_zone has an active github_wif_provider_name "
-            "(deleting a WIF pool reserves its ID for 30 days). Pass --no-enable-github-wif explicitly to remove it."
+            "(deleting a WIF pool reserves its ID for 30 days). This repository is not enrolled in github_repositories "
+            "and needs no L2 WIF variables. Pass --no-enable-github-wif explicitly to remove the pool."
         )
     if eff_runtime == "ha-gke" and enable_sandbox:
         if enable_scheduled_janitor is None:
@@ -299,8 +300,10 @@ def generate_prereqs_plan(
         _ci_plat = str(_gf_cfg.get("ci_platform") or "none").strip().lower()
         if str(_sdd_cfg.get("mode") or "none").strip().lower() == "lite" and _ci_plat in ("", "none", "github-actions"):
             recommended_hygiene_checks.append(SDD_GATE_CHECK_NAME)
+    # Separate pool retention from repo CI enrollment so preserve-only L1/none repos never get appended to WIF (Q10-R2-1).
+    wif_repo_enroll = bool(flags["enable_github_wif"] and not preserved_live_wif)
     github_ci = {
-        "enabled": flags["enable_github_wif"], "repository": clean_gh_repo, "required_variables": req_vars,
+        "enabled": wif_repo_enroll, "repository": clean_gh_repo, "required_variables": req_vars,
         "optional_variables": opt_vars,
         "labels": [],
         "recommended_hygiene_checks": recommended_hygiene_checks,
@@ -335,6 +338,7 @@ def generate_prereqs_plan(
             "existing_hub": existing_hub, "diversity_profile": diversity, "topology": resolved_topology,
             "runtime": eff_runtime, "region": clean_region, "zone": clean_zone, "name_prefix": eff_prefix,
             "resolved_ci_gate": resolved_ci_gate,
+            "wif_pool_preserved_only": bool(preserved_live_wif and flags["enable_github_wif"]),
             "recommended_hygiene_checks": recommended_hygiene_checks,
             "projects": {"hub": hub_p, "inference": inf_p, "sandbox": sbx_p},
             "using_default_runtime_and_janitor": using_default_rt_jan,
@@ -351,7 +355,7 @@ def generate_prereqs_plan(
             "native_token_budgets_guidance": True,
             "tpm_quota_guidance": True,
         },
-        "github_ci": github_ci if flags["enable_github_wif"] else None,
+        "github_ci": github_ci if wif_repo_enroll else None,
         "delta_watcher": {
             "enabled": dw_enabled,
             "coordinator_agent": dw_coordinator_agent,
