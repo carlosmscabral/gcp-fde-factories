@@ -22,14 +22,16 @@ from typing import Any
 
 import yaml
 
-SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
-REPO_ROOT = SCRIPT_DIR.parent.parent.parent
+_HERE = pathlib.Path(__file__).resolve()
+SCRIPT_DIR = _HERE.parent
+REPO_ROOT = _HERE.parents[3] if len(_HERE.parents) > 3 else SCRIPT_DIR
 for cand in (str(REPO_ROOT), "/opt/gcp-fde"):
     if pathlib.Path(cand).exists() and cand not in sys.path:
         sys.path.insert(0, cand)
 
 from scripts.lib.io_utils import sha256_tree
 from scripts.lib.schema_validator import validate_against_schema
+from scripts.lib.verdict_checker import _normalize_principal, ces_progress_errors
 
 ALL_GATES = (
     "l1:cxas-lint",
@@ -98,38 +100,30 @@ def _ces_list_paginated(base_url: str, key: str, token: str, quota_project: str)
 def evaluate_rest_runs(
     runs: list[dict[str, Any]], expected_evaluator_sa: str | None = None
 ) -> tuple[bool, list[str], list[str]]:
-    """Enforces fail-closed pass criteria on CES evaluationRuns payloads."""
+    """Enforces fail-closed per-run pass criteria aligned with verdict_checker.py (Q10-GA8)."""
     reasons: list[str] = []
     run_names: list[str] = []
     if not runs:
         return False, [], ["CES evaluationRuns returned 0 runs (fail-closed)."]
 
-    total_cases = 0
-    total_failed = 0
-    total_errored = 0
+    target_sa = str(expected_evaluator_sa or "").strip()
     for run in runs:
         name = str(run.get("name", ""))
+        label = name or "<unnamed>"
         if name:
             run_names.append(name)
+        state = str(run.get("state") or "").strip().upper()
+        if state not in ("SUCCEEDED", "COMPLETED"):
+            reasons.append(f"Run {label} ended in non-passing state '{state or 'MISSING'}' (expected SUCCEEDED or COMPLETED).")
         progress = run.get("progress") or {}
-        total_cases += int(progress.get("totalCount", 0) or 0)
-        total_failed += int(progress.get("failedCount", 0) or 0)
-        # Live CES v1beta reports crashed cases as errorCount and omits zero counters (Q04-A-F1).
-        total_errored += int(progress.get("errorCount", 0) or 0)
-        state = str(run.get("state") or "")
-        if state and state.upper() not in ("SUCCEEDED", "COMPLETED", "STATE_UNSPECIFIED"):
-            reasons.append(f"Run {name} ended in non-passing state '{state}'.")
-        if expected_evaluator_sa:
-            initiated_by = str(run.get("initiatedBy") or "")
-            if initiated_by and expected_evaluator_sa not in initiated_by:
-                reasons.append(f"Run {name} initiatedBy '{initiated_by}' does not match '{expected_evaluator_sa}'.")
+        if int(progress.get("totalCount", 0) or 0) <= 0:
+            reasons.append(f"Run {label} executed 0 total test cases (fail-closed).")
+        reasons.extend(ces_progress_errors(label, progress))
+        if target_sa:
+            initiated_by = str(run.get("initiatedBy") or "").strip()
+            if not initiated_by or _normalize_principal(initiated_by) != _normalize_principal(target_sa):
+                reasons.append(f"Run {label} initiatedBy '{initiated_by or 'MISSING'}' does not match '{target_sa}'.")
 
-    if total_cases <= 0:
-        reasons.append("CES evaluationRuns executed 0 total test cases (fail-closed).")
-    if total_failed > 0:
-        reasons.append(f"CES evaluationRuns recorded {total_failed} failed case(s).")
-    if total_errored > 0:
-        reasons.append(f"CES evaluationRuns recorded {total_errored} errored case(s).")
     return len(reasons) == 0, run_names, reasons
 
 
@@ -266,6 +260,14 @@ def main(argv: list[str] | None = None) -> int:
     app_resource: str | None = None
     passed = False
 
+    apps_url = f"https://ces.googleapis.com/v1beta/projects/{args.sandbox_project}/locations/{args.location}/apps"
+    ok_pre, pre_apps = _ces_list_paginated(apps_url, "apps", evaluator_tok, args.sandbox_project)
+    if not ok_pre:
+        print("Failed to list pre-existing CES apps before push (fail-closed).", file=sys.stderr)
+        return _write_and_exit(args, diversity, evals_dir, gates_executed, None, [], "verifier-blocked", 1)
+    # Record existing app IDs before push so re-runs never bind a stale leftover app (Q10-GA8).
+    pre_app_names = {str(a.get("name", "")) for a in pre_apps if a.get("name")}
+
     try:
         push_res = run_cli(
             [args.cxas_bin, "--no-input", "--oauth-token", deployer_tok, "push",
@@ -277,11 +279,16 @@ def main(argv: list[str] | None = None) -> int:
         if push_res.returncode != 0:
             return _write_and_exit(args, diversity, evals_dir, gates_executed, None, [], "verifier-failed", 1)
 
-        ok_apps, apps = _ces_list_paginated(
-            f"https://ces.googleapis.com/v1beta/projects/{args.sandbox_project}/locations/{args.location}/apps",
-            "apps", evaluator_tok, args.sandbox_project,
-        )
-        matches = [a for a in apps if str(a.get("displayName", "")).startswith(display_name)] if ok_apps else []
+        ok_apps, apps = _ces_list_paginated(apps_url, "apps", evaluator_tok, args.sandbox_project)
+        matches = sorted(
+            (
+                a for a in apps
+                if str(a.get("displayName", "")).startswith(display_name)
+                and str(a.get("name", "")) not in pre_app_names
+            ),
+            key=lambda a: str(a.get("createTime", "")),
+            reverse=True,
+        ) if ok_apps else []
         if not matches:
             return _write_and_exit(args, diversity, evals_dir, gates_executed, None, [], "verifier-failed", 1)
         app_resource = str(matches[0]["name"])
@@ -296,7 +303,11 @@ def main(argv: list[str] | None = None) -> int:
                 "app_resource": app_resource,
             })
 
-        for eval_file in sorted((evals_dir / "goldens").glob("*.yaml")) if (evals_dir / "goldens").exists() else []:
+        golden_files = sorted(
+            p for grp in ((evals_dir / "goldens").glob("*.yaml"), (evals_dir / "goldens").glob("*.yml"))
+            for p in grp
+        ) if (evals_dir / "goldens").exists() else []
+        for eval_file in golden_files:
             pe_res = run_cli(
                 [args.cxas_bin, "--no-input", "--oauth-token", deployer_tok, "push-eval",
                  "--app-name", app_resource, "--file", str(eval_file)],
@@ -306,7 +317,11 @@ def main(argv: list[str] | None = None) -> int:
                 return _write_and_exit(args, diversity, evals_dir, gates_executed, app_resource, [], "verifier-failed", 1)
         gates_executed.append("l2:deployer-push-eval")
 
-        for tool_file in sorted((evals_dir / "tool_tests").glob("*.yaml")) if (evals_dir / "tool_tests").exists() else []:
+        tool_files = sorted(
+            p for grp in ((evals_dir / "tool_tests").glob("*.yaml"), (evals_dir / "tool_tests").glob("*.yml"))
+            for p in grp
+        ) if (evals_dir / "tool_tests").exists() else []
+        for tool_file in tool_files:
             tt_res = run_cli(
                 [args.cxas_bin, "--no-input", "--oauth-token", evaluator_tok, "test-tools",
                  "--app-name", app_resource, "--test-file", str(tool_file)],
@@ -317,7 +332,7 @@ def main(argv: list[str] | None = None) -> int:
         gates_executed.append("l2:evaluator-test-tools")
 
         # Workaround WK-001: omit --min-pass-rate with --eval-type all and gate via REST evaluationRuns.
-        run_cli(
+        run_res = run_cli(
             [args.cxas_bin, "--no-input", "--oauth-token", evaluator_tok, "run",
              "--app-name", app_resource, "--eval-type", "all", "--wait"],
             sbx_env, repo,
@@ -329,10 +344,24 @@ def main(argv: list[str] | None = None) -> int:
             "evaluationRuns", evaluator_tok, args.sandbox_project,
         )
         passed, run_ids, reasons = evaluate_rest_runs(runs if ok_runs else [], args.expected_evaluator_sa)
+        if run_res.returncode != 0:
+            passed = False
+            reasons.insert(0, f"cxas run exited with non-zero status {run_res.returncode}.")
         if not passed:
             print("REST evaluationRuns gate failed:", "; ".join(reasons), file=sys.stderr)
             return _write_and_exit(args, diversity, evals_dir, gates_executed, app_resource, run_ids, "verifier-failed", 1)
 
+        # Emit a sanitized summary line (counts and IDs only, zero tokens) so CI logs prove CES run coverage (Q10-GA9).
+        run_summaries = [
+            {
+                "name": str(r.get("name", "")),
+                "state": str(r.get("state", "")),
+                "total": int((r.get("progress") or {}).get("totalCount", 0) or 0),
+                "passed": (r.get("progress") or {}).get("passedCount"),
+            }
+            for r in (runs if ok_runs else [])
+        ]
+        print("GECX_EVAL_SUMMARY=" + json.dumps({"runs": run_summaries, "verdict": "live-gcp-verified"}, sort_keys=True), flush=True)
         return _write_and_exit(args, diversity, evals_dir, gates_executed, app_resource, run_ids, "live-gcp-verified", 0)
     finally:
         if app_resource and janitor_tok and not (passed and args.keep_app_for_ci):

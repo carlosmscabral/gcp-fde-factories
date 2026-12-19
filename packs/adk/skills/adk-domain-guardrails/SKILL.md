@@ -13,7 +13,7 @@ description: Native google-agents-cli (adk_python) Dockerfile-first ADK 2.16+ la
 - Keep `agents-cli-manifest.yaml` aligned with `app/config.py` (`agent_directory: "app"`, `app_name: "app"`, matching `root_agent_name`) so `/apps/app`, `/a2a/app`, and `agents-cli eval run` resolve consistently.
 - Preserve `app/fast_api_app.py` and `app/app_utils/{a2a.py,services.py,reasoning_engine_adapter.py}` so one container serves ADK HTTP, dynamic A2A (`/a2a/app/.well-known/agent-card.json` with v0.3 JSON-RPC compat), and Agent Engine Playground (`/api/reasoning_engine`) without static `agent.json`.
 - Omit `deployment/terraform/` from agent repositories because Stage 01 Landing Zone (`deploy/01-landing-zone/`) owns VPC, zero-PII Custom Roles, split SAs, and FinOps budgets.
-- When deploying ephemeral Cloud Run A2A services for Contract 5 CI verification, label the service with `pr=pr-<N>` and `commit=<sha7>`, attach the same-project `<prefix>-adk-runtime@<sandbox_project_id>` SA (HC-02 F10, HC-03 F5), and pass `APP_URL=<https-service-url>` so the dynamic `AgentCard` advertises the real HTTPS endpoint.
+- When deploying ephemeral Cloud Run A2A services for Contract 5 CI verification, label the service with `factory_ci=true`, `pr=pr-<N>`, and `commit=<full_40_hex_sha>`, attach the same-project `<prefix>-adk-runtime@<sandbox_project_id>` SA (HC-02 F10, HC-03 F5), and pass `APP_URL=<https-service-url>` so the dynamic `AgentCard` advertises the real HTTPS endpoint.
 - Validate the root `Dockerfile` contract (non-root literal `USER`, `uvicorn app.fast_api_app:app`, pinned `pyproject.toml` deps via `uv`) before any Sandbox deploy.
 - source: https://github.com/google/agents-cli
 

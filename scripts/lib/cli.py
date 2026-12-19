@@ -159,6 +159,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_doc.add_argument("--existing-subnet", "--shared-vpc", dest="existing_subnet", action="store_true", help="Reuse an existing Hub project or Shared VPC subnet (skips VPC/firewall creation checks in pre-hub).")
     p_doc.add_argument("--existing-inference-predict-role", default="", help="Reuse an existing custom role ID on inference_project_id (skips iam.roles.create check on dedicated Inference project in pre-hub).")
     p_doc.add_argument("--enable-delta-watcher", action=argparse.BooleanOptionalAction, default=None, help="Include Delta Watcher Secret Manager bootstrap permissions in pre-hub checks.")
+    p_doc.add_argument("--enable-scheduled-janitor", action=argparse.BooleanOptionalAction, default=None, help="Override Scheduled Sandbox Janitor expectation in pre-hub and delta checks.")
     p_doc.add_argument("--runtime", choices=("lite-vm", "ha-gke"), default=None, help="Target Hub runtime profile for pre-hub/post-hub checks (default: lite-vm).")
     p_doc.add_argument("--github-repo", default="")
     p_doc.add_argument("--gcloud-config", default="")
@@ -248,6 +249,7 @@ def main(argv: list[str] | None = None) -> int:
             existing_hub=args.existing_hub, runtime=args.runtime, create_custom_vpc=not args.existing_subnet,
             existing_inference_predict_role_id=args.existing_inference_predict_role,
             enable_delta_watcher=args.enable_delta_watcher,
+            enable_scheduled_janitor=args.enable_scheduled_janitor,
             enable_github_wif=args.enable_github_wif,
             github_repo=args.github_repo, gcloud_config=args.gcloud_config,
         )

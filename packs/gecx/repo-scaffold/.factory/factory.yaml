@@ -33,6 +33,7 @@ git_flow:
   branch_pattern: "feat/<issue>-<slug>"
   commit_convention: "conventional-commits"
   ci_platform: "github-actions"
+  ci_gate: "verdict-gate"
 commands:
   build: "cxas lint --app-dir app"
   lint: "cxas lint --app-dir app"

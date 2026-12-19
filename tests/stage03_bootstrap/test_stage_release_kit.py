@@ -209,3 +209,15 @@ exit 0
     assert dry.returncode == 0, dry.stderr
     assert "ghcr.io/homebrew-scion/scion-antigravity@sha256:" in dry.stdout
     assert "ghcr.io/homebrew-scion/scion-claude@sha256:" in dry.stdout
+
+
+@pytest.mark.regression("Q10-GA2")
+def test_release_kit_bundles_deploy_modules_for_offline_stage02_init(tmp_path: pathlib.Path) -> None:
+    """Ensures Release Kits bundle deploy/modules so Stage 02 lite-vm resolves ../../modules/delta-watcher."""
+    from scripts.lib.release_kit import build_release_kit
+
+    kit_dir = tmp_path / "kit-generic"
+    build_release_kit(REPO_ROOT, REPO_ROOT / "packs" / "generic", kit_dir)
+    assert (kit_dir / "deploy" / "modules" / "delta-watcher" / "main.tf").is_file()
+    assert (kit_dir / "deploy" / "02-factory-runtime" / "lite-vm" / "delta_watcher.tf").is_file()
+

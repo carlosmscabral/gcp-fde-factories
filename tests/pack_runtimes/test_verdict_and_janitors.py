@@ -1209,3 +1209,156 @@ def test_adr005_r2_host_python_isolation_wif_triggers_role_name_and_workflow_gua
     (n13_dir / "goldens" / "b.yaml").write_text("evaluation_name: refund flow\n", encoding="utf-8")
     n13_errs = mod.check_duplicate_eval_names(n13_dir)
     assert any("Duplicate evaluation name" in e for e in n13_errs)
+
+
+@pytest.mark.regression("Q10-F01")
+def test_normative_skills_and_templates_forbid_sha7_binding() -> None:
+    """Rejects legacy sha7 references in normative skills and templates so Janitor and Verdict full-SHA checks agree."""
+    roots = [
+        REPO_ROOT / "core-gcp-fde" / "skills",
+        *(REPO_ROOT / "packs").glob("*/skills"),
+        *(REPO_ROOT / "packs").glob("*/templates"),
+    ]
+    hits: list[str] = []
+    for root in roots:
+        if not root.is_dir():
+            continue
+        for md in sorted(root.rglob("*.md")):
+            if "sha7" in md.read_text(encoding="utf-8"):
+                hits.append(str(md.relative_to(REPO_ROOT)))
+    assert hits == [], f"Found legacy sha7 reference in normative instruction files: {hits}"
+
+
+@pytest.mark.regression("Q10-GA8")
+def test_gecx_gate_evaluate_rest_runs_matches_verdict_checker_strictness() -> None:
+    """Rejects zero-pass, missing/mismatched initiatedBy, STATE_UNSPECIFIED, and empty-case CES runs."""
+    sa = "ci-eval@sbx.iam.gserviceaccount.com"
+    base = {
+        "name": "projects/sbx/locations/us/apps/a1/evaluationRuns/r1",
+        "state": "COMPLETED",
+        "progress": {"totalCount": 1, "completedCount": 1, "passedCount": 1},
+        "initiatedBy": f"serviceAccount:{sa}",
+    }
+    ok, names, reasons = evaluate_rest_runs([base], sa)
+    assert ok is True and names == [base["name"]] and reasons == []
+
+    zero_pass = {**base, "progress": {"totalCount": 1, "completedCount": 1, "passedCount": 0}}
+    ok_zp, _, r_zp = evaluate_rest_runs([zero_pass], sa)
+    assert ok_zp is False and any("passed 0 of 1" in r for r in r_zp)
+
+    no_init = {k: v for k, v in base.items() if k != "initiatedBy"}
+    ok_ni, _, r_ni = evaluate_rest_runs([no_init], sa)
+    assert ok_ni is False and any("MISSING" in r for r in r_ni)
+
+    bad_init = {**base, "initiatedBy": f"evil-{sa}"}
+    ok_bi, _, r_bi = evaluate_rest_runs([bad_init], sa)
+    assert ok_bi is False and any("does not match" in r for r in r_bi)
+
+    unspec = {**base, "state": "STATE_UNSPECIFIED"}
+    ok_us, _, r_us = evaluate_rest_runs([unspec], sa)
+    assert ok_us is False and any("non-passing state" in r for r in r_us)
+
+    # Second run with 0 cases must fail even when first run had 1 passing case.
+    empty_second = {**base, "name": "projects/sbx/locations/us/apps/a1/evaluationRuns/r2", "progress": {"totalCount": 0}}
+    ok_es, _, r_es = evaluate_rest_runs([base, empty_second], sa)
+    assert ok_es is False and any("r2" in r and "0 total test cases" in r for r in r_es)
+
+    # Confirm workflows print canonical verdict key (never verdict_level) and gate --keep-app-for-ci on JANITOR_SA.
+    gw = (REPO_ROOT / "packs" / "gecx" / "repo-scaffold" / ".github" / "workflows" / "gecx-verdict-gate.yml").read_text(encoding="utf-8")
+    aw = (REPO_ROOT / "packs" / "adk" / "repo-scaffold" / ".github" / "workflows" / "adk-verdict-gate.yml").read_text(encoding="utf-8")
+    assert 'if [[ -n "${JANITOR_SA:-}" ]]' in gw and "--keep-app-for-ci" in gw
+    assert "GECX_CI_VERDICT_SUMMARY=" in gw and "verdict_level" not in gw
+    assert "ADK_CI_VERDICT_SUMMARY=" in aw and "L2_GOOGLE_ADK_VERSION=" in aw and "verdict_level" not in aw
+
+
+@pytest.mark.regression("Q10-GA8")
+def test_gecx_gate_main_excludes_stale_apps_propagates_run_rc_and_runs_shallow(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Proves gecx_sandbox_gate excludes pre-existing apps on re-run, fails on cxas run rc!=0, reads .yml, and passes shallow --help."""
+    import os
+    import shutil
+    import tempfile
+    import types
+
+    from packs.gecx.scripts import gecx_sandbox_gate as gate
+
+    # Shallow-directory probe matching /opt/gecx-factory/scripts/gecx_sandbox_gate.py (len(parents) <= 3, AGENTS.md).
+    shallow = pathlib.Path(tempfile.mkdtemp(prefix="gxg-", dir="/tmp"))
+    try:
+        script_copy = shallow / "gecx_sandbox_gate.py"
+        shutil.copy2(REPO_ROOT / "packs" / "gecx" / "scripts" / "gecx_sandbox_gate.py", script_copy)
+        env_min = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "PYTHONPATH": str(REPO_ROOT)}
+        help_proc = subprocess.run([sys.executable, str(script_copy), "--help"], env=env_min, capture_output=True, text=True, check=False)
+        assert help_proc.returncode == 0, help_proc.stderr
+    finally:
+        shutil.rmtree(shallow, ignore_errors=True)
+
+    repo = tmp_path / "repo"
+    (repo / "app").mkdir(parents=True)
+    (repo / "evals" / "goldens").mkdir(parents=True)
+    (repo / "evals" / "goldens" / "smoke.yml").write_text("name: smoke\n", encoding="utf-8")
+    out_ok = tmp_path / "verdict_ok.json"
+    sha = "a" * 40
+    sa = "q10a-eval@sbx.iam.gserviceaccount.com"
+    dn = f"[CI] PR-4-{sha}-ci"
+    stale_app = "projects/sbx/locations/us/apps/stale"
+    fresh_app = "projects/sbx/locations/us/apps/fresh"
+    run_name = f"{fresh_app}/evaluationRuns/r1"
+
+    monkeypatch.setenv("GECX_DEPLOYER_OAUTH_TOKEN", "tok-dep")
+    monkeypatch.setenv("GECX_EVALUATOR_OAUTH_TOKEN", "tok-eval")
+
+    def _run_case(run_rc: int, out_path: pathlib.Path) -> tuple[int, list[list[str]], str]:
+        calls: list[list[str]] = []
+        list_idx = {"apps": 0}
+
+        def fake_run(cmd: list[str], env: dict[str, str], cwd: pathlib.Path) -> types.SimpleNamespace:
+            calls.append(list(cmd))
+            if "run" in cmd and "--eval-type" in cmd:
+                return types.SimpleNamespace(returncode=run_rc, stdout="", stderr="")
+            return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        def fake_list(base_url: str, key: str, token: str, quota_project: str) -> tuple[bool, list[dict[str, object]]]:
+            if key == "apps":
+                list_idx["apps"] += 1
+                if list_idx["apps"] == 1:
+                    return True, [{"name": stale_app, "displayName": dn, "createTime": "2026-12-19T00:00:00Z"}]
+                return True, [
+                    {"name": stale_app, "displayName": dn, "createTime": "2026-12-19T00:00:00Z"},
+                    {"name": fresh_app, "displayName": dn, "createTime": "2026-12-19T00:05:00Z"},
+                ]
+            return True, [{
+                "name": run_name,
+                "state": "COMPLETED",
+                "progress": {"totalCount": 1, "completedCount": 1, "passedCount": 1},
+                "initiatedBy": f"serviceAccount:{sa}",
+            }]
+
+        monkeypatch.setattr(gate, "run_cli", fake_run)
+        monkeypatch.setattr(gate, "_ces_list_paginated", fake_list)
+        rc = gate.main([
+            "--repo-dir", str(repo), "--app-rel-dir", "app", "--evals-dir", str(repo / "evals"),
+            "--pr-number", "4", "--commit-sha", sha, "--sandbox-project", "sbx", "--location", "us",
+            "--agent-name", "ci", "--mode", "sandbox-live", "--keep-app-for-ci",
+            "--expected-evaluator-sa", sa, "--verdict-out", str(out_path),
+        ])
+        captured = capsys.readouterr()
+        return rc, calls, captured.out + captured.err
+
+    rc_ok, calls_ok, out_txt = _run_case(0, out_ok)
+    assert rc_ok == 0, out_txt
+    payload_ok = json.loads(out_ok.read_text(encoding="utf-8"))
+    assert payload_ok["ephemeral_app_name"] == fresh_app
+    assert payload_ok["verdict"] == "live-gcp-verified"
+    assert any(any(arg.endswith("smoke.yml") for arg in c) and fresh_app in c for c in calls_ok)
+    assert not any("delete" in c for c in calls_ok)
+    assert "GECX_EVAL_SUMMARY=" in out_txt
+
+    out_fail = tmp_path / "verdict_fail.json"
+    rc_fail, calls_fail, fail_txt = _run_case(2, out_fail)
+    assert rc_fail == 1
+    assert "non-zero status 2" in fail_txt
+    assert json.loads(out_fail.read_text(encoding="utf-8"))["verdict"] == "verifier-failed"
+    assert any("delete" in c and fresh_app in c for c in calls_fail)
+

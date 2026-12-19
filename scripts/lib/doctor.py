@@ -390,6 +390,8 @@ def compute_shared_hub_delta(
     profile_path: pathlib.Path | None = None,
     github_repo: str = "",
     enable_github_wif: bool | None = None,
+    enable_scheduled_janitor: bool | None = None,
+    runtime: str | None = None,
 ) -> dict[str, Any]:
     """Computes incremental Terraform tfvars and SecOps deltas when onboarding onto an existing Hub."""
     hub_p = lz_val(landing_zone, "hub_project_id")
@@ -403,7 +405,10 @@ def compute_shared_hub_delta(
         sandbox_project_id=sbx_p,
         github_repo=github_repo,
         target_repo=target_repo,
+        runtime=runtime,
+        enable_scheduled_janitor=enable_scheduled_janitor,
         enable_github_wif=enable_github_wif,
+        landing_zone=landing_zone,
         strict_project_ids=False,
     )
     req = plan["stage01_toggles"]
@@ -455,7 +460,7 @@ def compute_shared_hub_delta(
         elif gen_en is None and has_adk:
             checks.append(make_check("delta_generic_sandbox_roles", "warn", 'Confirm "generic" is included in Stage 01 packs if this shared ADK Hub omitted Generic Cloud Run Sandbox roles.'))
 
-    if req["enable_github_wif"]:
+    if req["enable_github_wif"] and not ident.get("wif_pool_preserved_only"):
         repo_slug = github_repo
         if not repo_slug and target_repo and target_repo.is_dir():
             repo_slug = parse_github_slug(read_git_origin_url(target_repo.resolve()))
@@ -684,6 +689,7 @@ def run_doctor(
     runtime: str | None = None, create_custom_vpc: bool = True,
     existing_inference_predict_role_id: str = "",
     enable_delta_watcher: bool | None = None,
+    enable_scheduled_janitor: bool | None = None,
     enable_github_wif: bool | None = None, enable_iap_proxy: bool | None = None,
     github_repo: str = "", gcloud_config: str = "", scion_bin: str = "",
     run_fn: RunFn = default_run, http_post_fn: HttpPostFn | None = None, http_get_fn: HttpGetFn | None = None,
@@ -774,6 +780,7 @@ def run_doctor(
                         create_custom_vpc=create_custom_vpc,
                         existing_inference_predict_role_id=existing_inference_predict_role_id,
                         enable_delta_watcher=enable_delta_watcher,
+                        enable_scheduled_janitor=enable_scheduled_janitor,
                         github_repo=github_repo,
                         target_repo=target_repo,
                         enable_github_wif=enable_github_wif,
@@ -880,7 +887,12 @@ def run_doctor(
                 checks.append(make_check("mode_input", "fail", "delta mode requires a readable --landing-zone JSON file."))
             else:
                 try:
-                    shared_hub_delta = compute_shared_hub_delta(repo_root, landing_zone, profile or {"pack": "generic", "existing_hub": True}, target_repo=target_repo, profile_path=eff_prof_path, github_repo=github_repo, enable_github_wif=enable_github_wif)
+                    shared_hub_delta = compute_shared_hub_delta(
+                        repo_root, landing_zone, profile or {"pack": "generic", "existing_hub": True},
+                        target_repo=target_repo, profile_path=eff_prof_path, github_repo=github_repo,
+                        enable_github_wif=enable_github_wif, enable_scheduled_janitor=enable_scheduled_janitor,
+                        runtime=runtime,
+                    )
                     checks.extend(shared_hub_delta["checks"])
                 except ValueError as exc:
                     checks.append(make_check("delta_input", "fail", str(exc)))

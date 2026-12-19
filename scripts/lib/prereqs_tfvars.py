@@ -157,7 +157,10 @@ def render_stage01_delta_tfvars(plan: dict[str, Any]) -> str:
     if flags.get("enable_delta_watcher") and flags.get("delta_watcher_token_secret_id"):
         lines.append(f'delta_watcher_token_secret_id = "{flags["delta_watcher_token_secret_id"]}"')
     if flags.get("enable_github_wif"):
-        lines.append(f'# Append "{flags["github_repository"]}" to github_repositories on the shared Hub WIF pool.')
+        if ident.get("wif_pool_preserved_only"):
+            lines.append("# Preserve the existing Stage 01 WIF pool and github_repositories list unchanged (do not append this repo).")
+        else:
+            lines.append(f'# Append "{flags["github_repository"]}" to github_repositories on the shared Hub WIF pool.')
     return "\n".join(lines) + "\n"
 
 
@@ -196,7 +199,11 @@ def render_stage01_tfvars(plan: dict[str, Any]) -> str:
         "# Explicit target packs (required with no default in variables.tf, B-8)",
         f'packs                        = [{", ".join(f"{chr(34)}{p}{chr(34)}" for p in (flags.get("packs") or []))}]',
         f'enable_github_wif            = {_hcl_bool(flags["enable_github_wif"])}',
-        *([f'github_repository            = "{flags["github_repository"]}"'] if flags["enable_github_wif"] else []),
+        *(
+            ["# Preserve your existing github_repository and github_repositories values in Stage 01 tfvars unchanged."]
+            if ident.get("wif_pool_preserved_only")
+            else ([f'github_repository            = "{flags["github_repository"]}"'] if flags["enable_github_wif"] else [])
+        ),
         f'enable_delta_watcher         = {_hcl_bool(flags["enable_delta_watcher"])}',
         *([f'delta_watcher_token_secret_id = "{flags["delta_watcher_token_secret_id"]}"'] if flags["enable_delta_watcher"] else []),
         *([f'delta_watcher_bucket_kms_key_name = "{dw_kms}"'] if flags["enable_delta_watcher"] and dw_kms else []),

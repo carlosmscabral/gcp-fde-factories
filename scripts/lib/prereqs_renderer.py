@@ -113,17 +113,30 @@ def render_access_request_markdown(plan: dict[str, Any]) -> str:
         if not flags["create_custom_vpc"]
         else ""
     )
+    stage02_extra_parts: list[str] = []
+    stage02_act_as: list[str] = []
+    if flags.get("enable_delta_watcher"):
+        stage02_act_as.append("`delta-watcher` SA")
+    if flags.get("enable_scheduled_janitor"):
+        stage02_act_as.append("`sandbox-janitor` SA")
+    if stage02_act_as:
+        stage02_extra_parts.append(
+            f"plus `Cloud Run Admin`, `Cloud Scheduler Admin`, and `roles/iam.serviceAccountUser` (`iam.serviceAccounts.actAs`) on {', '.join(stage02_act_as)}"
+        )
+    stage02_extra_note = f" ({'; '.join(stage02_extra_parts)})" if stage02_extra_parts else ""
     if ident["runtime"] == "ha-gke":
         stage02_roles_line = (
             "- **Stage 02 (Upstream Scion HA GKE, Platform):** `Kubernetes Engine Admin` + GKE cluster/ingress network permissions for the upstream Scion Helm or Terraform `hub-gke` stack"
             + shared_vpc_stage02_note
-            + " (plus `Cloud Run Admin` / `Cloud Scheduler Admin` when `enable_delta_watcher` or `enable_scheduled_janitor` is enabled)."
+            + stage02_extra_note
+            + "."
         )
     else:
         stage02_roles_line = (
             "- **Stage 02 (`02-factory-runtime`, Platform):** `Compute Admin`"
             + shared_vpc_stage02_note
-            + " (plus `Cloud Run Admin` / `Cloud Scheduler Admin` when `enable_delta_watcher` or `enable_scheduled_janitor` is enabled)."
+            + stage02_extra_note
+            + "."
         )
 
     lines.extend([
@@ -274,10 +287,17 @@ def render_access_request_markdown(plan: dict[str, Any]) -> str:
             *([hygiene_line] if hygiene_line else []),
         ])
     elif ident.get("resolved_ci_gate") in ("l1-only", "none"):
+        preserved_line = (
+            "- **Existing WIF Pool Preserved:** Stage 01 keeps `enable_github_wif = true` to avoid deleting the existing pool "
+            "(30-day ID reservation). Keep `github_repository` and `github_repositories` unchanged and do not enroll this repository."
+            if ident.get("wif_pool_preserved_only")
+            else ""
+        )
         lines.extend([
             "",
             "## 4. GitHub & CI (Lightweight / No WIF)",
-            f"- **Resolved CI Gate (`{ident.get('resolved_ci_gate')}`):** Zero GitHub Actions WIF pool, zero Evaluator/Janitor CI variables, and zero Stage 01 WIF IAM roles are required. Protect `.github/**`, `.github/CODEOWNERS`, and `.factory/**` with a SHA-bound GitHub Ruleset (`dismiss_stale_reviews_on_push`, `require_last_push_approval`, `require_code_owner_review`).",
+            f"- **Resolved CI Gate (`{ident.get('resolved_ci_gate')}`):** Zero GitHub Actions WIF pool, zero Evaluator/Janitor CI variables, and zero Stage 01 WIF IAM roles are required for this repository. Protect `.github/**`, `.github/CODEOWNERS`, and `.factory/**` with a SHA-bound GitHub Ruleset (`dismiss_stale_reviews_on_push`, `require_last_push_approval`, `require_code_owner_review`).",
+            *([preserved_line] if preserved_line else []),
             *([hygiene_line] if hygiene_line else []),
         ])
 

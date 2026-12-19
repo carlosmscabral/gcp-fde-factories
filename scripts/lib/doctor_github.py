@@ -202,11 +202,19 @@ def check_day2_ci_gate_deltas(ci_gate_plan: dict[str, Any] | None) -> list[dict[
             if isinstance(item, dict) and item.get("command")
         )
         suffix = f" Run `{rm_cmds}` after updating branch rulesets." if rm_cmds else ""
+        rem_items = {str(x) for x in (delta.get("remove") or [])}
+        downgrade_note = (
+            " Removing the Verdict Gate downgrades INV-07 from CI L2 to L1-only. "
+            "Set `git_flow.ci_gate: verdict-gate` in factory.yaml to keep it."
+            if ci_gate_plan.get("resolved_gate") == "l1-only"
+            and any("verdict" in item or item.startswith("l2-") for item in rem_items)
+            else ""
+        )
         checks.append(
             make_check(
                 "github_ruleset_check_delta",
                 "warn",
-                f"Day-2 CI gate transition detected. Update GitHub ruleset required checks: remove [{rem}], add [{add}].{suffix}",
+                f"Day-2 CI gate transition detected. Update GitHub ruleset required checks: remove [{rem}], add [{add}].{suffix}{downgrade_note}",
             )
         )
     for mod_wf in ci_gate_plan.get("modified_legacy_workflows") or []:

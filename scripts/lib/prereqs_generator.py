@@ -203,7 +203,7 @@ def generate_prereqs_plan(
     eff_runtime = str(runtime or "lite-vm").strip().lower()
     if eff_runtime not in ("lite-vm", "ha-gke"):
         raise ValueError(f"Unsupported runtime {runtime!r}: expected 'lite-vm' or 'ha-gke'.")
-    eff_janitor_req = bool(enable_scheduled_janitor) if enable_scheduled_janitor is not None else True
+    eff_janitor_req = bool(enable_scheduled_janitor) if enable_scheduled_janitor is not None else (eff_runtime != "ha-gke")
     eff_iap_proxy = bool(enable_iap_proxy) if enable_iap_proxy is not None else False
     clean_region, clean_zone = validate_region_and_zone(region, zone)
     eff_prefix = validate_name_prefix(name_prefix) if name_prefix else default_prefix(slug, pack)
@@ -220,8 +220,29 @@ def generate_prereqs_plan(
     resolved_ci_gate = str(ci_gate_info["resolved_gate"])
     default_wif = enable_sandbox and git_tier == "native_github" and bool(ci_gate_info["requires_wif_and_vars"])
     wif_req = enable_github_wif if enable_github_wif is not None else default_wif
+    preserved_live_wif = False
+    if enable_github_wif is None and not wif_req and enable_sandbox and _lz_str(landing_zone, "github_wif_provider_name"):
+        wif_req = True
+        preserved_live_wif = True
 
     ignored_flags: list[str] = []
+    if preserved_live_wif:
+        ignored_flags.append(
+            "Preserved enable_github_wif = true because landing_zone has an active github_wif_provider_name "
+            "(deleting a WIF pool reserves its ID for 30 days). This repository is not enrolled in github_repositories "
+            "and needs no L2 WIF variables. Pass --no-enable-github-wif explicitly to remove the pool."
+        )
+    if eff_runtime == "ha-gke" and enable_sandbox:
+        if enable_scheduled_janitor is None:
+            ignored_flags.append(
+                "enable_scheduled_janitor defaults to false on ha-gke because Stage 02 has no HA GKE Janitor module yet. "
+                "Pass --enable-scheduled-janitor only when pairing with a custom CronJob or Cloud Run Job."
+            )
+        elif enable_scheduled_janitor is True:
+            ignored_flags.append(
+                "enable_scheduled_janitor = true on ha-gke provisions Stage 01 Scheduler IAM and APIs only. "
+                "Deploy a matching Janitor Job separately because Stage 02 ha-gke omits the lite-vm Job."
+            )
     if not enable_sandbox:
         if enable_github_wif is True:
             ignored_flags.append("enable_github_wif ignored because sandbox is disabled.")
@@ -279,8 +300,10 @@ def generate_prereqs_plan(
         _ci_plat = str(_gf_cfg.get("ci_platform") or "none").strip().lower()
         if str(_sdd_cfg.get("mode") or "none").strip().lower() == "lite" and _ci_plat in ("", "none", "github-actions"):
             recommended_hygiene_checks.append(SDD_GATE_CHECK_NAME)
+    # Separate pool retention from repo CI enrollment so preserve-only L1/none repos never get appended to WIF (Q10-R2-1).
+    wif_repo_enroll = bool(flags["enable_github_wif"] and not preserved_live_wif)
     github_ci = {
-        "enabled": flags["enable_github_wif"], "repository": clean_gh_repo, "required_variables": req_vars,
+        "enabled": wif_repo_enroll, "repository": clean_gh_repo, "required_variables": req_vars,
         "optional_variables": opt_vars,
         "labels": [],
         "recommended_hygiene_checks": recommended_hygiene_checks,
@@ -315,6 +338,7 @@ def generate_prereqs_plan(
             "existing_hub": existing_hub, "diversity_profile": diversity, "topology": resolved_topology,
             "runtime": eff_runtime, "region": clean_region, "zone": clean_zone, "name_prefix": eff_prefix,
             "resolved_ci_gate": resolved_ci_gate,
+            "wif_pool_preserved_only": bool(preserved_live_wif and flags["enable_github_wif"]),
             "recommended_hygiene_checks": recommended_hygiene_checks,
             "projects": {"hub": hub_p, "inference": inf_p, "sandbox": sbx_p},
             "using_default_runtime_and_janitor": using_default_rt_jan,
@@ -331,7 +355,7 @@ def generate_prereqs_plan(
             "native_token_budgets_guidance": True,
             "tpm_quota_guidance": True,
         },
-        "github_ci": github_ci if flags["enable_github_wif"] else None,
+        "github_ci": github_ci if wif_repo_enroll else None,
         "delta_watcher": {
             "enabled": dw_enabled,
             "coordinator_agent": dw_coordinator_agent,
