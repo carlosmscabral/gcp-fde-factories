@@ -432,3 +432,64 @@ def test_pr_cost_comment_posting_is_idempotent_and_fails_safe(tmp_path: pathlib.
     # Missing gh CLI degrades safely to skipped without raising.
     skipped = post_pr_cost_comments(ue, tmp_path, run_cmd=lambda c, w: (127, "", "gh not found"))
     assert skipped["status"] == "skipped" and skipped["created"] == 0 and skipped["warnings"]
+
+
+@pytest.mark.regression("ISSUE-114")
+def test_issue_link_parsing_parity_precedence_and_negative_branches() -> None:
+    """Verifies PR-hygiene keyword parity, strict Refs/ID bounds, and anchored branch fallback."""
+    import hashlib
+
+    from scripts.lib.github_preset import render_pr_hygiene_workflow
+    from scripts.lib.pr_cost_estimate import _index_prs
+
+    wf_bytes = render_pr_hygiene_workflow()
+    assert hashlib.sha256(wf_bytes).hexdigest() == "7b72544a42aed1e5dc2cc3242d341765a7496e6adb26c09a8d06f812d6508d27"
+    wf_text = wf_bytes.decode("utf-8")
+    expected_regex_line = '            r"\\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|refs?)\\s*(?::\\s*|\\s+)#(\\d{1,10})\\b",'
+    assert expected_regex_line in wf_text.splitlines()
+
+    def _pr(num: int, body: str = "", branch: str = "chore/misc", closing: list[int] | None = None) -> dict[str, object]:
+        return {
+            "number": num,
+            "body": body,
+            "headRefName": branch,
+            "closingIssuesReferences": {"nodes": [{"number": n} for n in (closing or [])]},
+            "reviews": [],
+        }
+
+    def _linked_issues(pr: dict[str, object]) -> set[int]:
+        by_issue, _ = _index_prs([pr])
+        return set(by_issue)
+
+    assert _linked_issues(_pr(1, "Closes #17")) == {17}
+    assert _linked_issues(_pr(2, "Closes: #17")) == {17}
+    assert _linked_issues(_pr(3, "Refs #17")) == {17}
+    assert _linked_issues(_pr(4, "Ref: #17 and refs #17")) == {17}
+    assert _linked_issues(_pr(5, "Refs #17, Refs #18")) == set()
+    assert _linked_issues(_pr(6, "Closes #17\nRefs #18")) == {17}
+    assert _linked_issues(_pr(7, "Refs #18", closing=[42])) == {42}
+    assert _linked_issues(_pr(8, "fixes #0")) == set()
+    assert _linked_issues(_pr(9, "fixes #017")) == set()
+    assert _linked_issues(_pr(10, "fixes #10000000000")) == set()
+    assert _linked_issues(_pr(11, "", branch="feat/17-example")) == {17}
+    assert _linked_issues(_pr(12, "", branch="fix/17")) == {17}
+    assert _linked_issues(_pr(13, "", branch="release/2026-12-foo")) == set()
+    assert _linked_issues(_pr(14, "", branch="v2/10-bar")) == set()
+    assert _linked_issues(_pr(15, "", branch="release/i386")) == set()
+    assert _linked_issues(_pr(16, "", branch="nested/feat/17-example")) == set()
+
+    # feat/404-page must not attach or fabricate a row without a matching active issue-404 work item.
+    ue = build_unit_economics(
+        {
+            "measurement_status": "measured",
+            "window": {"since": "2026-12-01T00:00:00Z"},
+            "groups": [{"agent_id": "a-1", "model": "gemini-4-neon-high", "calls": 1, "error_calls": 0, "null_token_events": 0, "tokens": {"input": 100, "output": 50, "summable_tokens": 150}}],
+        },
+        [{"id": "a-1", "slug": "dev-17", "created": "2026-12-02T00:00:00Z", "labels": {"work_item": "issue-17", "work_phase": "build"}}],
+        [_pr(404, "", branch="feat/404-page"), _pr(170, "", branch="feat/17-example")],
+        since="7d",
+    )
+    assert ue is not None
+    assert [row["work_item"] for row in ue["by_work_item"]] == ["issue-17"]
+    assert ue["by_work_item"][0]["pr_numbers"] == [170]
+

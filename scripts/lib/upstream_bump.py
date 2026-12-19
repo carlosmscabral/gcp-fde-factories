@@ -63,7 +63,7 @@ SCION_URL_TAG_RE = re.compile(r"/releases/download/([^/]+)/")
 WORKAROUND_PACKAGE_MAP: dict[str, tuple[str, ...]] = {
     "scion": ("scion",),
     "agent-team": ("agent-team", "scion-frontiers/agent-team"),
-    "agents-cli": ("agents-cli", "google/agents-cli"),
+    "agents-cli": ("agents-cli", "google/agents-cli", "google-agents-cli"),
     "cxas-scrapi": ("cxas-scrapi", "GoogleCloudPlatform/cxas-scrapi"),
     "addyosmani": ("addyosmani", "addyosmani/agent-skills"),
 }

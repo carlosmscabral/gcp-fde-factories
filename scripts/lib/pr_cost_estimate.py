@@ -14,7 +14,7 @@ from typing import Any
 
 import yaml
 
-from scripts.lib.io_utils import parse_iso_utc, safe_nonneg_int
+from scripts.lib.io_utils import ISSUE_CLOSING_KEYWORDS_PATTERN, ISSUE_REF_KEYWORDS_PATTERN, parse_iso_utc, safe_nonneg_int
 from scripts.lib.kaizen_repo_sources import clean_token_str
 
 PRICING_BASIS = "public_list_estimate_not_invoice"
@@ -36,8 +36,9 @@ WORK_ITEM_RE = re.compile(WORK_ITEM_PATTERN)
 _ASCII_POS_INT_RE = re.compile(r"^[1-9]\d{0,9}$")
 _ISSUE_ANCHOR_RE = re.compile(r"^issue-([1-9]\d{0,9})$")
 _PR_ANCHOR_RE = re.compile(r"^pr-([1-9]\d{0,9})$")
-_CLOSING_ISSUE_RE = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)\b", re.IGNORECASE)
-_BRANCH_ISSUE_RE = re.compile(r"(?:^|/)issue-([1-9]\d{0,9})(?:[-_/]|$)", re.IGNORECASE)
+_CLOSING_ISSUE_RE = re.compile(rf"\b(?:{ISSUE_CLOSING_KEYWORDS_PATTERN})\s*(?::\s*|\s+)#([1-9]\d{{0,9}})\b", re.IGNORECASE)
+_REF_ISSUE_RE = re.compile(rf"\b(?:{ISSUE_REF_KEYWORDS_PATTERN})\s*(?::\s*|\s+)#([1-9]\d{{0,9}})\b", re.IGNORECASE)
+_BRANCH_ISSUE_RE = re.compile(r"(?:^|/)issue-([1-9]\d{0,9})(?:[-_/]|$)|^(?:feat|fix|docs|chore|refactor|test|ci|perf|build)/([1-9]\d{0,9})(?:[-_/]|$)", re.IGNORECASE)
 _STATUS_SEVERITY = {"unmeasured": 0, "calls_only": 1, "partial": 2, "stale": 3, "measured": 4}
 _ALLOWED_STATUSES = frozenset(_STATUS_SEVERITY)
 _MD_UNSAFE_RE = re.compile(r"[`|<>[\]@\r\n\\]")
@@ -237,9 +238,12 @@ def _index_prs(prs: list[dict[str, Any]]) -> tuple[dict[int, list[dict[str, Any]
         for node in nodes:
             if isinstance(node, dict) and (num := opt_nonneg_int(node.get("number"))) and num >= 1:
                 linked.add(num)
-        linked.update(int(m.group(1)) for m in _CLOSING_ISSUE_RE.finditer(str(pr.get("body") or "")))
+        body = str(pr.get("body") or "")
+        linked.update(int(m.group(1)) for m in _CLOSING_ISSUE_RE.finditer(body))
+        if not linked and len(body_refs := {int(m.group(1)) for m in _REF_ISSUE_RE.finditer(body)}) == 1:
+            linked.update(body_refs)
         if not linked and (m_br := _BRANCH_ISSUE_RE.search(str(pr.get("headRefName") or ""))):
-            linked.add(int(m_br.group(1)))
+            linked.add(int(m_br.group(1) or m_br.group(2)))
         for iss in sorted(linked):
             by_issue.setdefault(iss, []).append(pr)
     return by_issue, by_pr

@@ -17,7 +17,7 @@ from typing import Any
 import yaml
 
 from scripts.lib.ci_gate import PR_HYGIENE_CHECK_NAME, inspect_managed_workflow, wrap_managed_workflow
-from scripts.lib.io_utils import assert_no_symlink_escape, find_core_data_file, load_yaml
+from scripts.lib.io_utils import ISSUE_CLOSING_KEYWORDS_PATTERN, ISSUE_REF_KEYWORDS_PATTERN, assert_no_symlink_escape, find_core_data_file, load_yaml
 from scripts.lib.schema_validator import extract_schema_pattern, find_schema_path
 
 VALID_GITHUB_PRESETS: tuple[str, ...] = ("none", "issue-driven")
@@ -223,7 +223,7 @@ jobs:
         stripped = re.sub(r"<!--.*?(?:-->|\\Z)", "", "\\n".join(visible_lines), flags=re.DOTALL)
 
         pattern = re.compile(
-            r"\\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|refs?)\\s*(?::\\s*|\\s+)#(\\d{1,10})\\b",
+            r"\\b(?:__ISSUE_LINK_KEYWORDS__)\\s*(?::\\s*|\\s+)#(\\d{1,10})\\b",
             re.IGNORECASE,
         )
         all_refs = list(dict.fromkeys(int(m.group(1)) for m in pattern.finditer(stripped)))
@@ -271,7 +271,7 @@ jobs:
 
         print(f"OK: Linked issue verified: {verified}")
         PYEOF
-"""
+""".replace("__ISSUE_LINK_KEYWORDS__", f"{ISSUE_CLOSING_KEYWORDS_PATTERN}|{ISSUE_REF_KEYWORDS_PATTERN}")
 
 _ISSUE_TEMPLATE_BUNDLE: tuple[tuple[str, str], ...] = (
     (".github/ISSUE_TEMPLATE/config.yml", _CONFIG_YML),
