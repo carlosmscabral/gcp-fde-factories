@@ -76,3 +76,93 @@ def test_validate_v2_run_rejects_missing_reason_and_missing_check_tokens() -> No
     bad_checks["suites"]["S6"] = {"status": "PASS", "checks": ["metadata-only-200"]}
     errs = validate_v2_run(bad_checks)
     assert any("requires check tokens" in e for e in errs)
+
+
+@pytest.mark.regression("WAVE1-FRESHNESS")
+def test_optional_commit_schema_and_live_status_cli(tmp_path: object) -> None:
+    """Validates optional commit SHA, deterministic Markdown commit display, and --status --json commit delta."""
+    import json
+    import pathlib
+
+    from scripts.lib.hillclimbing_matrix import compute_commit_freshness
+
+    tmp = pathlib.Path(str(tmp_path))
+    runs, digest = load_ledger(REPO_ROOT / "docs/hillclimbing-runs.jsonl")
+    sample = copy.deepcopy(runs[-1])
+    sample["commit"] = "127c54c"
+    assert validate_v2_run(sample) == []
+    sample_full = copy.deepcopy(runs[-1])
+    sample_full["commit"] = "a" * 40
+    assert validate_v2_run(sample_full) == []
+    for bad_sha in ("123456", "ABCDEF1", "zzzzzzz", "a" * 41):
+        bad = copy.deepcopy(runs[-1])
+        bad["commit"] = bad_sha
+        assert validate_v2_run(bad), f"Expected schema error for commit={bad_sha!r}"
+
+    rendered = render_qualification_markdown([sample], digest)
+    assert "| `127c54c` |" in rendered
+    assert "commits_since_last_run" not in rendered
+
+    # Build a small disposable Git repository to exercise FRESH, STALE, tag fallback, and UNKNOWN.
+    repo = tmp / "repo"
+    repo.mkdir()
+
+    def _git(*args: str) -> str:
+        res = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=True)
+        return res.stdout.strip()
+
+    _git("init", "-q")
+    _git("config", "user.email", "test@example.invalid")
+    _git("config", "user.name", "Test User")
+    (repo / "f.txt").write_text("0\n", encoding="utf-8")
+    _git("add", "f.txt")
+    _git("commit", "-qm", "c0")
+    sha0 = _git("rev-parse", "HEAD")
+    _git("tag", "granito")
+    for idx in (1, 2, 3):
+        (repo / "f.txt").write_text(f"{idx}\n", encoding="utf-8")
+        _git("add", "f.txt")
+        _git("commit", "-qm", f"c{idx}")
+    sha3 = _git("rev-parse", "HEAD")
+
+    r_fresh = copy.deepcopy(runs[-1])
+    r_fresh["commit"] = sha3
+    m_fresh = compute_commit_freshness(compute_coverage_freshness([r_fresh], current_scion_version=r_fresh["scion_version"]), repo, max_commits=2)
+    assert all(row["commits_since_last_run"] == 0 and row["commit_freshness"] == "FRESH" for row in m_fresh)
+
+    r_stale = copy.deepcopy(runs[-1])
+    r_stale["commit"] = sha0
+    m_stale = compute_commit_freshness(compute_coverage_freshness([r_stale], current_scion_version=r_stale["scion_version"]), repo, max_commits=2)
+    assert all(row["commits_since_last_run"] == 3 and row["commit_freshness"] == "STALE" for row in m_stale)
+
+    r_tag = copy.deepcopy(runs[-1])
+    r_tag.pop("commit", None)
+    r_tag["release_tag"] = "granito"
+    m_tag = compute_commit_freshness(compute_coverage_freshness([r_tag], current_scion_version=r_tag["scion_version"]), repo, max_commits=2)
+    assert all(row["base_ref_source"] == "release_tag" and row["commits_since_last_run"] == 3 and row["commit_freshness"] == "STALE" for row in m_tag)
+
+    r_unknown = copy.deepcopy(runs[-1])
+    r_unknown["commit"] = "deadbee"
+    m_unknown = compute_commit_freshness(compute_coverage_freshness([r_unknown], current_scion_version=r_unknown["scion_version"]), repo, max_commits=2)
+    assert all(row["commits_since_last_run"] is None and row["commit_freshness"] == "UNKNOWN" for row in m_unknown)
+
+    ledger_tmp = tmp / "runs.jsonl"
+    ledger_tmp.write_text(json.dumps(r_stale) + "\n", encoding="utf-8")
+    out_tmp = tmp / "STATUS.md"
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "scripts/render-hillclimbing-report.py"),
+            "--ledger", str(ledger_tmp),
+            "--out", str(out_tmp),
+            "--repo-root", str(repo),
+            "--status", "--json", "--max-commits", "2",
+        ],
+        capture_output=True, text=True, check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert not out_tmp.exists(), "--status must not write --out"
+    payload = json.loads(proc.stdout)
+    assert payload["max_commits"] == 2
+    assert all(row["commits_since_last_run"] == 3 and row["commit_freshness"] == "STALE" for row in payload["suites"])
+

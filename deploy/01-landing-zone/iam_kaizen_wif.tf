@@ -72,8 +72,9 @@ resource "google_service_account_iam_member" "wif_janitor_impersonation_extra" {
   member             = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.github_actions[0].name}/attribute.repository/${each.value}"
 }
 
-# Scoped exclusively to GECX repositories so CI-executed CES L2 can push declarative JSON/YAML apps
-# without running arbitrary PR code on the runner, while preserving INV-04 Split-SA separation (ADR-005).
+# Grants sandbox_deployer impersonation to all wif_repositories whenever "gecx" is in var.packs (GECX-A).
+# CI-executed CES L2 uses this binding to push declarative JSON/YAML apps while keeping INV-04 Split-SA separation (ADR-005).
+# For strict isolation, pair GECX with a dedicated Sandbox project and a GitHub App without workflows: write.
 resource "google_service_account_iam_member" "wif_gecx_deployer_impersonation" {
   count = var.enable_sandbox_project && var.enable_github_wif && local.enable_gecx_sandbox_roles && local.wif_primary_repository != "" ? 1 : 0
 
