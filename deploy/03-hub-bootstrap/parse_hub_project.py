@@ -278,6 +278,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--derive-skill-version", type=pathlib.Path, default=None)
     parser.add_argument("--base-version", default="1.0.0")
     parser.add_argument("--managed-skills-path", action="store_true")
+    parser.add_argument("--no-mkdir", action="store_true")
     parser.add_argument("--hub-url", default="")
     parser.add_argument("--plan-skill-reconcile", action="store_true")
     parser.add_argument("--save-managed-skills", action="store_true")
@@ -340,7 +341,15 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 0
         if args.managed_skills_path:
-            print(str(resolve_external_managed_skills_path(args.hub_url, args.project_key)))
+            print(
+                str(
+                    resolve_external_managed_skills_path(
+                        args.hub_url,
+                        args.project_key,
+                        create_dir=not args.no_mkdir,
+                    )
+                )
+            )
             return 0
         if args.plan_limit_unset:
             plan = plan_legacy_project_limit_unset(

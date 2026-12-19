@@ -126,6 +126,9 @@ if "project skills remove" in joined:
     state_path.write_text(json.dumps(state), encoding="utf-8")
     print(f"Removed injected skill (ID: {target})")
     raise SystemExit(0)
+if "templates list" in joined:
+    print(json.dumps(state.get("templates", [])))
+    raise SystemExit(0)
 if "schedule list" in joined or "--format json list" in joined or "service-accounts list" in joined:
     print("[]")
     raise SystemExit(0)
@@ -393,3 +396,141 @@ def test_rule11_multi_cycle_skill_reconciliation_upgrades_failures_drops_and_pre
     assert op_custom_uri in uris9
     assert prefix_sibling_uri in uris9
     assert other_proj_uri in uris9
+
+
+@pytest.mark.regression("ISSUE-110")
+def test_issue110_dry_run_overlay_sync_readonly_and_unsupported_actions_fail_closed(tmp_path: pathlib.Path) -> None:
+    """Verifies overlay-sync --dry-run performs zero writes and unsupported --dry-run actions exit 2 before side effects."""
+    kit_dir = tmp_path / "kit"
+    build_release_kit(REPO_ROOT, REPO_ROOT / "packs" / "generic", kit_dir)
+
+    repo = tmp_path / "repo"
+    (repo / ".factory").mkdir(parents=True)
+    (repo / ".scion").mkdir(parents=True)
+    proj_uuid = "660e8400-e29b-41d4-a716-446655440110"
+    hub_url = "http://127.0.0.1:18080"
+    (repo / ".scion" / "settings.yaml").write_text(
+        yaml.safe_dump({"schema_version": "1", "hub": {"linked": True, "endpoint": hub_url, "project_id": proj_uuid}}),
+        encoding="utf-8",
+    )
+    ov_global = repo / "skills" / "repo-rules"
+    ov_global.mkdir(parents=True)
+    (ov_global / "SKILL.md").write_text("---\nname: repo-rules\ndescription: global v1.\n---\n# v1\n", encoding="utf-8")
+    ov_role = repo / "skills" / "qa-extra"
+    ov_role.mkdir(parents=True)
+    (ov_role / "SKILL.md").write_text("---\nname: qa-extra\ndescription: qa v1.\n---\n# qa\n", encoding="utf-8")
+    qa_ver, _ = derive_content_skill_version("1.0.0", ov_role)
+    rules_ver, _ = derive_content_skill_version("1.0.0", ov_global)
+    qa_uri = f"skill://scion/project/{proj_uuid}/qa-extra@{qa_ver}"
+    rules_uri = f"skill://scion/project/{proj_uuid}/repo-rules@{rules_ver}"
+    stale_uri = f"skill://scion/project/{proj_uuid}/repo-rules@1.0.0-c000000000000"
+
+    cfg = {
+        "schema_version": "2",
+        "slug": "dry-run-ov",
+        "pack": "generic",
+        "pack_version": "0.12.0",
+        "confirmed_by": "Ana Silva",
+        "existing_hub": True,
+        "mode": "ci-only",
+        "deploy_target": "none",
+        "diversity_profile": "cross-model",
+        "autonomy": "supervised",
+        "git_flow": {
+            "base_branch": "main",
+            "branch_pattern": "feat/<issue>-<slug>",
+            "commit_convention": "conventional-commits",
+            "ci_platform": "github-actions",
+            "ci_gate": "l1-only",
+        },
+        "commands": {"lint": "ruff check .", "test": "pytest -q"},
+        "roster": {"preset": "lean", "enabled_roles": ["coordinator", "developer", "qa-tester"], "disabled_roles": ["security-auditor"]},
+        "overlay_skills": [
+            {"dir": "skills/repo-rules", "version": "1.0.0", "roles": []},
+            {"dir": "skills/qa-extra", "version": "1.0.0", "roles": ["qa-tester"]},
+        ],
+        "kaizen": {"enabled": False, "coordinator_agent": "sw-coordinator"},
+    }
+    (repo / ".factory" / "factory.yaml").write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
+
+    state_file = tmp_path / "state.json"
+    log_file = tmp_path / "scion.log"
+    initial_state = {
+        "project_id": proj_uuid,
+        "published": [qa_uri],
+        "entries": [{"id": "stale-1", "skillUri": stale_uri, "sortOrder": 1}],
+        "templates": [
+            {"name": "sw-coordinator", "scope": "project"},
+            {"name": "sw-developer", "scope": "global"},
+        ],
+    }
+    state_file.write_text(json.dumps(initial_state), encoding="utf-8")
+    state_before = state_file.read_text(encoding="utf-8")
+
+    bin_dir = tmp_path / "bin"
+    _write_stateful_skill_scion(bin_dir, state_file, log_file)
+    gcloud_log = tmp_path / "gcloud.log"
+    gcloud_stub = bin_dir / "gcloud"
+    gcloud_stub.write_text(f'#!/usr/bin/env bash\necho "$@" >> "{gcloud_log}"\nexit 1\n', encoding="utf-8")
+    gcloud_stub.chmod(gcloud_stub.stat().st_mode | stat.S_IXUSR)
+
+    fake_home = tmp_path / "home"
+    fake_home.mkdir()
+    fresh_xdg = tmp_path / "xdg-state"
+    env = {
+        **os.environ,
+        "HOME": str(fake_home),
+        "XDG_STATE_HOME": str(fresh_xdg),
+        "PATH": f"{bin_dir}:{pathlib.Path(sys.executable).parent}:{os.environ['PATH']}",
+        "FDE_PYTHON": sys.executable,
+    }
+    env.pop("SCION_HUB_TOKEN", None)
+    env.pop("SCION_HUB_PROJECT_ID", None)
+
+    missing_bkp = tmp_path / "never-created-backup"
+    # Unsupported actions must fail closed with exit 2 before mkdir --backup-dir or init_iap_sa_auth_session.
+    for action in ("platform-init", "backup", "rollback", "preflight", "plan"):
+        res = subprocess.run(
+            [
+                str(BOOTSTRAP_SH), action, "--dry-run",
+                "--kit", str(kit_dir), "--hub", "https://hub.example.invalid",
+                "--auth-mode", "iap-sa", "--hub-admin-sa", "hub-admin@demo.iam.gserviceaccount.com",
+                "--backup-dir", str(missing_bkp),
+            ],
+            env=env, text=True, capture_output=True, check=False,
+        )
+        assert res.returncode == 2, f"{action} --dry-run expected exit 2, got {res.returncode}: {res.stderr}"
+        assert "supported only for 'apply' and 'overlay-sync'" in res.stderr
+        assert not missing_bkp.exists(), f"{action} --dry-run created --backup-dir"
+    assert not log_file.exists(), f"Unsupported --dry-run invoked scion: {log_file.read_text()}"
+    assert not gcloud_log.exists(), f"Unsupported --dry-run invoked gcloud: {gcloud_log.read_text()}"
+
+    # overlay-sync --dry-run prints planned actions with zero Hub writes, zero XDG dir creation, and zero backup mkdir.
+    ov_res = subprocess.run(
+        [
+            str(BOOTSTRAP_SH), "overlay-sync", "--dry-run",
+            "--kit", str(kit_dir), "--hub", hub_url, "--repo", str(repo),
+            "--backup-dir", str(missing_bkp),
+        ],
+        env=env, text=True, capture_output=True, check=False,
+    )
+    assert ov_res.returncode == 0, ov_res.stdout + ov_res.stderr
+    assert f"DRY-RUN overlay publish: repo-rules@{rules_ver}" in ov_res.stdout
+    assert f"SKIP overlay publish: qa-extra@{qa_ver} already published." in ov_res.stdout
+    assert f"DRY-RUN project skill attach: {rules_uri}" in ov_res.stdout
+    assert f"DRY-RUN project skill remove: {stale_uri} (stale-1" in ov_res.stdout
+    assert "DRY-RUN template sync [update]: sw-coordinator" in ov_res.stdout
+    assert "DRY-RUN template sync [create]: sw-developer" in ov_res.stdout
+    assert f"DRY-RUN ROLE-SCOPED OVERLAY SKILLS: sw-qa-tester <- [\"{qa_uri}\"]" in ov_res.stdout
+    assert "SKIP template (disabled in roster): sw-security-auditor" in ov_res.stdout
+    assert "OVERLAY SYNC DRY-RUN COMPLETE (skills_checked=2, no changes applied)." in ov_res.stdout
+    assert not missing_bkp.exists()
+    assert not fresh_xdg.exists()
+    assert state_file.read_text(encoding="utf-8") == state_before
+
+    invoked = log_file.read_text(encoding="utf-8").splitlines()
+    assert invoked, "Expected read-only scion calls during overlay-sync --dry-run"
+    mutating_tokens = {"publish", "add", "remove", "sync", "set", "create", "delete", "enable", "start", "provision", "verify"}
+    for cmd_line in invoked:
+        tokens = set(cmd_line.split())
+        assert tokens.isdisjoint(mutating_tokens), f"Mutating scion call during dry-run: {cmd_line}"

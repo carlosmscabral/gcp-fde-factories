@@ -115,6 +115,7 @@ Usage: bootstrap-hub-project.sh <platform-init|preflight|plan|backup|apply|rollb
   [--skip-customer-image-build] [--allow-hub-customer-image-build] [--allow-hub-experiment-enable] [--allow-missing-project-limits] [--preserve-project-limit-clamps] \
   [--harness-image-antigravity <digest-or-registry-ref>] [--harness-image-claude <digest-or-registry-ref>] \
   [--start-coordinator | --no-start-coordinator] [--allow-unpushed-factory]
+  Note: --dry-run is supported only for 'apply' and 'overlay-sync'. Other actions exit 2.
 EOF
   exit 2
 }
@@ -173,11 +174,28 @@ case "$ACTION" in
   platform-init|preflight|plan|backup|apply|overlay-sync|rollback) ;;
   *) usage ;;
 esac
+# Reject unsupported --dry-run actions before creating backup directories or IAP auth sessions (ISSUE-110).
+if [[ "$DRY_RUN" == "true" ]]; then
+  case "$ACTION" in
+    apply|overlay-sync) ;;
+    *)
+      echo "ERROR: --dry-run is supported only for 'apply' and 'overlay-sync' (not '${ACTION}')." >&2
+      exit 2
+      ;;
+  esac
+fi
 KIT_DIR="$(cd "$KIT_DIR" && pwd)"
 if [[ -n "$LANDING_ZONE_JSON" && -f "$LANDING_ZONE_JSON" ]]; then
   LANDING_ZONE_JSON="$(cd "$(dirname "$LANDING_ZONE_JSON")" && pwd)/$(basename "$LANDING_ZONE_JSON")"
 fi
-if [[ -n "$BACKUP_DIR" ]]; then mkdir -p "$BACKUP_DIR"; BACKUP_DIR="$(cd "$BACKUP_DIR" && pwd)"; fi
+if [[ -n "$BACKUP_DIR" ]]; then
+  if [[ "$DRY_RUN" != "true" ]]; then
+    mkdir -p "$BACKUP_DIR"
+  fi
+  if [[ -d "$BACKUP_DIR" ]]; then
+    BACKUP_DIR="$(cd "$BACKUP_DIR" && pwd)"
+  fi
+fi
 if [[ -n "$CONFIG_PATH" && -z "$TARGET_REPO" ]]; then echo "ERROR: --config requires --repo <target-repo-dir>." >&2; exit 2; fi
 if [[ -n "$TARGET_REPO" && ! -d "$TARGET_REPO" ]]; then echo "ERROR: --repo '${TARGET_REPO}' is not an existing directory." >&2; exit 2; fi
 if [[ -n "$TARGET_REPO" && -d "$TARGET_REPO" ]]; then
