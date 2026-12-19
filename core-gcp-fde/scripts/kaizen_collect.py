@@ -56,6 +56,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     Runtime endpoints and paths (SCION_HUB_ENDPOINT, SCION_PROJECT_ID, KAIZEN_SCRATCHPAD_DIR,
     KAIZEN_PROPOSALS_PATH, KAIZEN_TIME_ZONE, KAIZEN_TOOLCHAIN_MANIFEST) come from environment
     variables or repo conventions so operators and schedules avoid redundant flag boilerplate.
+    Run inside the Coordinator container (SCION_CLI_MODE=agent) to capture operator_feedback DMs
+    because human host callers see dmPeer.kind="agent" on Coordinator DMs (Q10-F6).
     """
     p = argparse.ArgumentParser(description="Collect 0-token factory telemetry for Kaizen analysis.")
     p.add_argument("--repo", type=pathlib.Path, default=pathlib.Path("."))

@@ -285,7 +285,19 @@ class GitHubTrackerAdapter:
         }
         data = self._http_post(self._api_url, {"query": query, "variables": variables}, headers, self._timeout)
         if data.get("errors"):
-            raise RuntimeError(f"GitHub GraphQL error: {data['errors'][0]}")
+            first = data["errors"][0]
+            hint = ""
+            if isinstance(first, dict):
+                err_type = str(first.get("type") or "").upper()
+                path_parts = {str(p) for p in (first.get("path") or [])}
+                msg = str(first.get("message") or "").lower()
+                # Surface the required fine-grained PAT scope for statusCheckRollup (Q10-F5).
+                if err_type == "FORBIDDEN" and ("statusCheckRollup" in path_parts or "personal access token" in msg):
+                    hint = (
+                        " Hint: grant the fine-grained PAT Read-only repository access to "
+                        "Contents, Issues, Pull requests, and Commit statuses."
+                    )
+            raise RuntimeError(f"GitHub GraphQL error: {first}{hint}")
         return data.get("data") or {}
 
     def fetch_factory_intake_config(self, config_path: str = ".factory/factory.yaml") -> dict[str, Any] | None:

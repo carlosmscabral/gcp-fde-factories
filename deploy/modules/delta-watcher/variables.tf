@@ -63,7 +63,7 @@ variable "delta_watcher_config_path" {
 }
 
 variable "delta_watcher_token_secret_id" {
-  description = "Optional Secret Manager secret ID in hub_project_id mounted as GITHUB_TOKEN."
+  description = "Optional Secret Manager secret ID in hub_project_id mounted as GITHUB_TOKEN. For GitHub fine-grained PATs, grant Read-only repository access to Contents, Issues, Pull requests, and Commit statuses (Q10-F5)."
   type        = string
   default     = ""
 }

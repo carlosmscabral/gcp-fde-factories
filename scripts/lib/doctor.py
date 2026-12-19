@@ -22,7 +22,7 @@ import yaml
 from scripts.lib.ci_gate import resolve_effective_ci_gate
 from scripts.lib.doctor_gcp import HttpGetFn, HttpPostFn, RunFn, check_post_hub_readiness, check_pre_hub_readiness, lz_bool, lz_val, make_check
 from scripts.lib.doctor_github import GithubGetFn, check_github_control_plane
-from scripts.lib.doctor_probes import is_remote_hub_local_docker_only_fail
+from scripts.lib.doctor_probes import is_remote_hub_local_docker_only_fail, platform_health_warnings
 from scripts.lib.iap_sa_auth import (
     IAPLoopbackProxy,
     SignFn,
@@ -609,7 +609,12 @@ def _check_scion_cli(
                 native_payload = parsed
                 nat_status = str(parsed.get("status") or ("fail" if d_rc != 0 else "unknown")).lower()
                 if hub_url and nat_status == "fail" and is_remote_hub_local_docker_only_fail(parsed):
-                    checks.append(make_check("scion_native_doctor", "warn", "Remote Hub is healthy. Local workstation Docker is unavailable because remote broker runs containers."))
+                    detail = "Remote Hub is healthy. Local workstation Docker is unavailable because remote broker runs containers."
+                    # Surface paused schedules or other platformHealth warnings instead of hiding them (Q10-F11).
+                    plat_warns = platform_health_warnings(parsed)
+                    if plat_warns:
+                        detail = f"{detail} Platform warnings: {' | '.join(plat_warns[:5])}"
+                    checks.append(make_check("scion_native_doctor", "warn", detail))
                 else:
                     mapped = "pass" if nat_status == "pass" and d_rc == 0 else ("warn" if nat_status == "warn" and d_rc == 0 else "fail")
                     checks.append(make_check("scion_native_doctor", mapped, f"Native scion doctor reported status='{nat_status}' (rc={d_rc})."))

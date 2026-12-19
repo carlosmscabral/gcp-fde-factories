@@ -451,3 +451,15 @@ def test_q04_a_f3_sandbox_vertex_service_agent_roles_pre_granted() -> None:
     assert 'role    = "roles/aiplatform.serviceAgent"' in sa_role
     assert "google_project_service_identity.sandbox_aiplatform_agent[0].email" in sa_role
     assert "project = var.sandbox_project_id" in sa_role
+
+
+@pytest.mark.regression("Q10-F1")
+def test_q10_f1_all_stage01_custom_roles_depend_on_enabled_services() -> None:
+    """Locks Q10-F1: every Stage 01 custom IAM role waits for google_project_service.enabled."""
+    for tf_path in sorted(LZ_DIR.glob("*.tf")):
+        code_only = strip_hcl_comments(tf_path.read_text(encoding="utf-8"))
+        for _, name, body in iter_blocks(code_only, "resource", "google_project_iam_custom_role"):
+            if name == "inference_vertex_predict":
+                assert "google_project_service.enabled" in body or "depends_on" in body, f"{tf_path.name}:{name} lacks depends_on"
+            else:
+                assert "google_project_service.enabled" in body, f"{tf_path.name}:{name} must depend_on google_project_service.enabled"

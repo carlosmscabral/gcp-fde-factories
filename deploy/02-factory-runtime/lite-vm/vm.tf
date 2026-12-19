@@ -53,6 +53,7 @@ resource "google_compute_instance" "scion_hub_vm" {
       admin_emails                = distinct(concat(var.admin_emails, var.enable_iap_proxy && length(trimspace(var.hub_admin_sa_email)) > 0 ? [trimspace(var.hub_admin_sa_email)] : []))
       oidc_allowed_domains        = var.oidc_allowed_domains
       oidc_allowed_gcp_projects   = distinct(concat(var.oidc_allowed_gcp_projects, var.enable_delta_watcher ? [var.hub_project_id] : []))
+      oidc_allowed_sa_emails      = length(var.oidc_allowed_sa_emails) > 0 ? distinct(concat([for e in var.oidc_allowed_sa_emails : trimspace(e)], var.enable_delta_watcher && length(trimspace(var.delta_watcher_sa_email)) > 0 ? [trimspace(var.delta_watcher_sa_email)] : [])) : (var.enable_delta_watcher && length(trimspace(var.delta_watcher_sa_email)) > 0 && length(var.oidc_allowed_gcp_projects) == 0 ? [trimspace(var.delta_watcher_sa_email)] : [])
       enable_iap_proxy            = var.enable_iap_proxy
       iap_proxy_audience          = var.enable_iap_proxy ? "/projects/${data.google_project.hub[0].number}/locations/${var.region}/services/${var.name_prefix}-iap-proxy" : ""
       iap_authorized_domains      = var.iap_authorized_domains
@@ -72,6 +73,16 @@ resource "google_compute_instance" "scion_hub_vm" {
     precondition {
       condition     = startswith(var.zone, "${var.region}-")
       error_message = "var.zone must belong to var.region."
+    }
+
+    precondition {
+      condition     = !var.enable_delta_watcher || var.iap_default_user_role == "viewer"
+      error_message = "Q10-F7: iap_default_user_role must be \"viewer\" when enable_delta_watcher is true so the Delta Watcher SA cannot receive member (project.create/broker.create) at first sign-in."
+    }
+
+    precondition {
+      condition     = length(var.oidc_allowed_sa_emails) == 0 || var.enable_delta_watcher || length([for p in var.oidc_allowed_gcp_projects : p if length(trimspace(p)) > 0]) > 0
+      error_message = "Q10-F7: oidc_allowed_sa_emails requires oidc_allowed_gcp_projects or enable_delta_watcher = true so the allowlist is never silently dropped."
     }
   }
 }

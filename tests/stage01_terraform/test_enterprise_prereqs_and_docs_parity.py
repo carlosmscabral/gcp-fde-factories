@@ -478,6 +478,37 @@ def test_doctor_cloud_mode_skips_localhost_and_downgrades_remote_docker_only_fai
     assert rep_broken["ok"] is False
 
 
+@pytest.mark.regression("Q10-F11")
+def test_q10_f11_doctor_surfaces_platform_health_warnings_on_docker_downgrade(tmp_path: pathlib.Path) -> None:
+    """Locks Q10-F11: downgraded local-Docker doctor check keeps native platformHealth warnings visible."""
+    from scripts.lib.doctor import run_doctor
+
+    fake_scion = tmp_path / "scion"
+    fake_scion.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    fake_scion.chmod(0o755)
+    payload = {
+        "status": "fail",
+        "platformHealth": {
+            "status": "pass",
+            "checks": [
+                {"name": "health-summary", "status": "pass", "message": "Platform is healthy (1 item(s) need attention)"},
+                {"name": "attention", "status": "warn", "message": "Scheduled event demo / daily-kaizen was paused"},
+            ],
+        },
+        "runtime": {"checks": [{"name": "docker", "status": "fail", "message": "docker not found in PATH"}]},
+    }
+    rep = run_doctor(
+        REPO_ROOT,
+        mode="catalog",
+        hub_url="http://127.0.0.1:18080",
+        scion_bin=str(fake_scion),
+        run_fn=lambda cmd: (0, "scion v0.4.0", "") if cmd[-1] == "version" else (1, json.dumps(payload), ""),
+    )
+    by_name = {c["name"]: c for c in rep["checks"]}
+    assert by_name["scion_native_doctor"]["status"] == "warn"
+    assert "daily-kaizen was paused" in by_name["scion_native_doctor"]["detail"]
+
+
 @pytest.mark.regression("LEARN-Q05")
 def test_post_hub_doctor_producer_consumer_contract_with_all_optional_stage01_outputs() -> None:
     """Passes a full Stage 01 output bundle (all toggles enabled) through real check_post_hub_readiness."""

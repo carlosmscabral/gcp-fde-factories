@@ -233,6 +233,22 @@ def check_iam_inventory(base: list[str], projects: dict[str, str], items: list[d
     return out_checks
 
 
+def platform_health_warnings(parsed: dict[str, Any]) -> list[str]:
+    """Collects non-empty warning messages from native scion doctor platformHealth checks (Q10-F11)."""
+    plat = parsed.get("platformHealth") if isinstance(parsed.get("platformHealth"), dict) else {}
+    warnings: list[str] = []
+    for chk in plat.get("checks") or []:
+        if not isinstance(chk, dict):
+            continue
+        if str(chk.get("status") or "").lower() != "warn":
+            continue
+        msg = str(chk.get("message") or "").strip()
+        name = str(chk.get("name") or "").strip()
+        if msg:
+            warnings.append(f"{name}: {msg}" if name else msg)
+    return warnings
+
+
 def is_remote_hub_local_docker_only_fail(parsed: dict[str, Any]) -> bool:
     """Returns True when a remote Hub is healthy and only local workstation Docker failed (Q01-F2)."""
     plat = parsed.get("platformHealth") if isinstance(parsed.get("platformHealth"), dict) else {}

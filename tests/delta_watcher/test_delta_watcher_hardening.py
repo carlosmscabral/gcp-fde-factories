@@ -423,3 +423,20 @@ def test_q05_f2_token_newline_strip_and_secret_log_redaction(monkeypatch) -> Non
     assert fake_tok not in redacted
     assert fake_google not in redacted
     assert "[REDACTED]" in redacted
+
+
+@pytest.mark.regression("Q10-F5")
+def test_q10_f5_graphql_forbidden_status_check_rollup_emits_pat_scope_hint() -> None:
+    """Locks Q10-F5: FORBIDDEN on statusCheckRollup suggests Commit statuses Read-only PAT permission."""
+    def fake_post(url, payload, headers, timeout):
+        return {
+            "errors": [{
+                "type": "FORBIDDEN",
+                "path": ["repository", "pullRequests", "nodes", 0, "commits", "nodes", 0, "commit", "statusCheckRollup"],
+                "message": "Resource not accessible by personal access token",
+            }]
+        }
+
+    adapter = GitHubTrackerAdapter("acme/app", token="gh" + "o_syntheticHint", http_post=fake_post)
+    with pytest.raises(RuntimeError, match="Commit statuses"):
+        adapter.list_open_prs()

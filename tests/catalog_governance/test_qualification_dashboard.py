@@ -42,6 +42,18 @@ def test_qualification_status_markdown_matches_ledger_v2() -> None:
     assert proc.returncode == 0, proc.stderr
 
 
+def _latest_full_pass_run(runs: list[dict[str, object]]) -> dict[str, object]:
+    """Returns the newest ledger entry where all six suites passed, avoiding fixture coupling to partial L2 runs."""
+    for run in reversed(runs):
+        suites = run.get("suites")
+        if isinstance(suites, dict) and all(
+            isinstance(item, dict) and item.get("status") in ("PASS", "PASS_WITH_FRICTION")
+            for item in suites.values()
+        ):
+            return run
+    raise AssertionError("Expected at least one full-pass 6/6 run in docs/hillclimbing-runs.jsonl.")
+
+
 @pytest.mark.regression("ADR-022")
 def test_freshness_detects_stale_pin_and_regressions() -> None:
     """Verifies freshness degrades to STALE on Scion upgrade and REGRESSED on suite FAIL."""
@@ -49,10 +61,14 @@ def test_freshness_detects_stale_pin_and_regressions() -> None:
 
     current_pin = read_current_scion_pin()
     runs, _ = load_ledger(REPO_ROOT / "docs/hillclimbing-runs.jsonl")
-    fresh = compute_coverage_freshness(runs, current_scion_version=current_pin)
+    baseline = _latest_full_pass_run(runs)
+    fresh = compute_coverage_freshness([baseline], current_scion_version=current_pin)
     assert all(row["freshness"] == "FRESH" for row in fresh)
 
-    stale = compute_coverage_freshness(runs, current_scion_version="v0.9.9-future")
+    live = compute_coverage_freshness(runs, current_scion_version=current_pin)
+    assert all(row["freshness"] in ("FRESH", "REGRESSED") for row in live)
+
+    stale = compute_coverage_freshness([baseline], current_scion_version="v0.9.9-future")
     assert all(row["freshness"] == "STALE" for row in stale)
 
     regressed_runs = copy.deepcopy(runs)
@@ -125,23 +141,24 @@ def test_optional_commit_schema_and_live_status_cli(tmp_path: object) -> None:
         _git("commit", "-qm", f"c{idx}")
     sha3 = _git("rev-parse", "HEAD")
 
-    r_fresh = copy.deepcopy(runs[-1])
+    baseline = _latest_full_pass_run(runs)
+    r_fresh = copy.deepcopy(baseline)
     r_fresh["commit"] = sha3
     m_fresh = compute_commit_freshness(compute_coverage_freshness([r_fresh], current_scion_version=r_fresh["scion_version"]), repo, max_commits=2)
     assert all(row["commits_since_last_run"] == 0 and row["commit_freshness"] == "FRESH" for row in m_fresh)
 
-    r_stale = copy.deepcopy(runs[-1])
+    r_stale = copy.deepcopy(baseline)
     r_stale["commit"] = sha0
     m_stale = compute_commit_freshness(compute_coverage_freshness([r_stale], current_scion_version=r_stale["scion_version"]), repo, max_commits=2)
     assert all(row["commits_since_last_run"] == 3 and row["commit_freshness"] == "STALE" for row in m_stale)
 
-    r_tag = copy.deepcopy(runs[-1])
+    r_tag = copy.deepcopy(baseline)
     r_tag.pop("commit", None)
     r_tag["release_tag"] = "granito"
     m_tag = compute_commit_freshness(compute_coverage_freshness([r_tag], current_scion_version=r_tag["scion_version"]), repo, max_commits=2)
     assert all(row["base_ref_source"] == "release_tag" and row["commits_since_last_run"] == 3 and row["commit_freshness"] == "STALE" for row in m_tag)
 
-    r_unknown = copy.deepcopy(runs[-1])
+    r_unknown = copy.deepcopy(baseline)
     r_unknown["commit"] = "deadbee"
     m_unknown = compute_commit_freshness(compute_coverage_freshness([r_unknown], current_scion_version=r_unknown["scion_version"]), repo, max_commits=2)
     assert all(row["commits_since_last_run"] is None and row["commit_freshness"] == "UNKNOWN" for row in m_unknown)

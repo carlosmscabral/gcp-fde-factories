@@ -212,12 +212,14 @@ resource "google_service_account_iam_member" "operator_builder_act_as" {
 }
 
 # Narrow custom role granting strictly iam.serviceAccounts.signJwt (omits getAccessToken/signBlob/implicitDelegation, Trade-off #3A).
+# Wait for iam.googleapis.com activation so the first Stage 01 apply does not race (Q10-F1).
 resource "google_project_iam_custom_role" "hub_admin_jwt_signer" {
   project     = var.hub_project_id
   role_id     = "hubAdminJwtSigner"
   title       = "Scion Hub Admin IAP JWT Signer (signJwt Only)"
   description = "Allows explicit factory operators to sign short-lived IAP JWTs for hub_admin without getAccessToken or project roles."
   permissions = ["iam.serviceAccounts.signJwt"]
+  depends_on  = [google_project_service.enabled]
 }
 
 # Allow explicit customer operators to mint short-lived IAP JWTs via signJwt only (Issue #53, ADV-L8, Wave 2A).

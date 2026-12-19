@@ -2,10 +2,13 @@
 """Zero-Silent-403 Cloud Logging and Audit Log scanner for Hillclimbing qualification gates (INV-18).
 
 Scans Cloud Logging across Hub, Inference, and Sandbox projects for silent background
-PERMISSION_DENIED, HTTP 403, gRPC status code 7, SERVICE_DISABLED, or OTLP exporter errors.
-Treats gRPC status code 7 as a denial even when service messages omit literal enum text (Q03-F3),
-counts GKE-managed bootstrap RBAC denials separately (Q04-A-F4), reports declared negative-probe
-denials without hiding them, and exits 0 only when zero unexpected denials remain.
+PERMISSION_DENIED, HTTP 403, gRPC status code 7, SERVICE_DISABLED, Scion Hub request-log
+HTTP 403 entries (Q10-F8), or OTLP exporter errors. Treats gRPC status code 7 as a denial
+even when service messages omit literal enum text (Q03-F3), counts GKE-managed bootstrap
+RBAC denials separately (Q04-A-F4), reports declared negative-probe denials without hiding
+them, and exits 0 only when zero unexpected audit-visible denials remain. Note: GCP
+DATA_READ denials (for example ces.conversations.list or secretmanager.versions.access)
+emit no Cloud Audit Log entry when Data Access audit logs are disabled.
 """
 from __future__ import annotations
 
@@ -79,22 +82,37 @@ def classify_log_entries(
             continue
         proto = entry.get("protoPayload") or {}
         status = proto.get("status") if isinstance(proto.get("status"), dict) else {}
+        http_req = entry.get("httpRequest") if isinstance(entry.get("httpRequest"), dict) else {}
+        log_name = str(entry.get("logName") or "")
         matched = [pat.pattern for pat in SILENT_DENIAL_PATTERNS if pat.search(blob)]
         if status.get("code") == _STATUS_PERMISSION_DENIED:
             matched.append("protoPayload.status.code=7")
+        # Scion Hub writes API 403 outcomes into httpRequest.status instead of protoPayload (Q10-F8).
+        is_hub_req_403 = "scion_request_log" in log_name and str(http_req.get("status") or "") == "403"
+        if is_hub_req_403:
+            matched.append("httpRequest.status=403")
         if not matched:
             continue
         text = str(entry.get("textPayload") or "")
         jp = entry.get("jsonPayload") or {}
-        msg = text or str(jp.get("message") or status.get("message") or blob[:240])
+        req_url = str(http_req.get("requestUrl") or "").split("?", 1)[0].split("#", 1)[0]
+        req_desc = " ".join(part for part in (str(http_req.get("requestMethod") or ""), req_url) if part)
+        req_ua = str(http_req.get("userAgent") or "").strip()
+        req_msg = f"{req_desc} (ua={req_ua})" if req_desc and req_ua else req_desc
+        # For scion_request_log 403 entries, emit only the stripped method and path so payloads or headers cannot echo params (C6).
+        if is_hub_req_403:
+            msg = req_desc or "scion_request_log HTTP 403"
+        else:
+            msg = text or str(jp.get("message") or status.get("message") or req_msg or blob[:240])
         findings.append(
             {
                 "timestamp": entry.get("timestamp"),
                 "severity": entry.get("severity"),
                 "logName": entry.get("logName"),
                 "resource": (entry.get("resource") or {}).get("type"),
+                # Keep principal strictly from protoPayload so scoped project filters stay fail-closed (Q05-N2, Q10-F8).
                 "principal": (proto.get("authenticationInfo") or {}).get("principalEmail"),
-                "method": proto.get("methodName"),
+                "method": proto.get("methodName") or (req_desc or None),
                 "matched_patterns": matched,
                 "message": msg[:320],
             }
@@ -143,6 +161,7 @@ def fetch_project_denial_entries(
     filter_expr = (
         f'timestamp >= "{since_rfc3339}" AND ('
         'protoPayload.status.code = 7 OR '
+        '(logName : "scion_request_log" AND httpRequest.status = 403) OR '
         'textPayload =~ "(PERMISSION_DENIED|SERVICE_DISABLED|403 Forbidden|Failed to export)" OR '
         'jsonPayload.message =~ "(PERMISSION_DENIED|SERVICE_DISABLED|403 Forbidden|Failed to export)"'
         ")"

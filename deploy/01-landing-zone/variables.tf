@@ -180,7 +180,7 @@ variable "enable_delta_watcher" {
 }
 
 variable "delta_watcher_token_secret_id" {
-  description = "Optional Secret Manager secret ID in hub_project_id storing the tracker token accessed by the Delta Watcher SA."
+  description = "Optional Secret Manager secret ID in hub_project_id storing the tracker token accessed by the Delta Watcher SA. For GitHub fine-grained PATs, grant Read-only repository access to Contents, Issues, Pull requests, and Commit statuses (Q10-F5)."
   type        = string
   default     = ""
 }

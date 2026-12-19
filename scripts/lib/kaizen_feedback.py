@@ -2,6 +2,8 @@
 
 Reads native `scion conversation list`, `scion conversation messages`, and agent-mode
 `scion decisions list --decided` JSON outputs matching pinned Scion v0.4.0 (commit 8333e761).
+Direct-message capture requires Coordinator agent mode (`SCION_CLI_MODE=agent`) because Scion
+sets `dmPeer.kind="agent"` when a human host caller lists its DM with the Coordinator (Q10-F6).
 Tracks per-conversation cursors and a separate Coordinator decisions cursor bounded before
 collection, orders direct messages first and oldest-scanned first to prevent starvation,
 quarantines repeatedly failing conversations, enforces fail-closed human sender checks, applies
@@ -11,7 +13,9 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import os
 import re
+import sys
 import time
 import unicodedata
 from typing import Any, Callable, Iterable
@@ -443,6 +447,31 @@ def _collect_conversations_feedback(
     selected, overflow_cids, idle_known_cids = _select_active_conversations(
         raw_convs, project_id, prior_conv_cursors, default_start, next_failures, quarantine_errors
     )
+    # Warn human host callers when Coordinator DMs are skipped because dmPeer.kind is "agent" (Q10-F6).
+    if os.environ.get("SCION_CLI_MODE", "").strip().lower() != "agent":
+        skipped_agent_dms = sum(
+            1
+            for c in raw_convs
+            if isinstance(c, dict)
+            and not c.get("archivedAt")
+            and not c.get("deletedAt")
+            and (not project_id or not str(c.get("projectId") or "").strip() or str(c.get("projectId") or "").strip() == project_id)
+            and str(c.get("kind") or "").strip().lower() == "direct"
+            and isinstance(c.get("dmPeer"), dict)
+            and str(c["dmPeer"].get("kind") or "").strip().lower() == "agent"
+        )
+        has_selected_dm = any(
+            isinstance(c, dict)
+            and str(c.get("id") or "").strip() in {cid for cid, _ in selected}
+            and str(c.get("kind") or "").strip().lower() == "direct"
+            for c in raw_convs
+        )
+        if skipped_agent_dms > 0 and not has_selected_dm:
+            print(
+                f"WARNING: operator_feedback skipped {skipped_agent_dms} direct conversation(s) with dmPeer.kind='agent'. "
+                "Run kaizen_collect.py inside the Coordinator container (SCION_CLI_MODE=agent) to capture operator DMs.",
+                file=sys.stderr,
+            )
     cap_truncated = bool(overflow_cids)
     # Anchor unselected first-seen overflow conversations so cap rotation keeps their lower bound individually.
     if anchor_cursors_out is not None and overflow_cids:

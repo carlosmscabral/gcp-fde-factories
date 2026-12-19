@@ -1308,7 +1308,7 @@ def test_p1_7_delta_watcher_rbac_gated_on_intake_enabled_and_revoked_on_opt_out(
     lz.write_text(json.dumps({"delta_watcher_sa_email": {"value": dw_sa}}), encoding="utf-8")
 
     state: dict[str, Any] = {
-        "users": [{"id": "u-dw", "email": dw_sa}],
+        "users": [{"id": "u-dw", "email": dw_sa, "role": "viewer", "status": "active"}],
         "roles": [{"id": "r-dw", "name": "delta-watcher-messenger"}],
         "bindings": [],
         "posts": [],
@@ -2221,6 +2221,144 @@ exit 0
     assert res_off.returncode == 0, res_off.stdout + res_off.stderr
     assert "DELETED STALE KAIZEN SCHEDULE: daily-kaizen (sch-v2-wire)" in res_off.stdout
     assert "schedule delete sch-v2-wire" in calls_log.read_text(encoding="utf-8")
+
+
+@pytest.mark.regression("Q10-F7")
+def test_q10_f7_delta_watcher_sa_demoted_from_member_to_viewer_and_invited_warns(tmp_path: pathlib.Path) -> None:
+    """Locks Q10-F7, C-01, C1: demotes active member on both intake=true and opt-out, fails closed on 500/missing role, re-reads on 409."""
+    reconcile_sh = REPO_ROOT / "deploy" / "03-hub-bootstrap" / "lib" / "hub_reconcile.sh"
+    proj_uuid = "d4e5f6a1-4444-4444-8444-d4e5f6a1b2c3"
+    dw_sa = "dw@demo-hub.iam.gserviceaccount.com"
+    lz = tmp_path / "lz.json"
+    lz.write_text(json.dumps({"delta_watcher_sa_email": {"value": dw_sa}}), encoding="utf-8")
+    state: dict[str, Any] = {
+        "users": [{"id": "u-dw", "email": dw_sa, "role": "member", "status": "active"}],
+        "roles": [{"id": "r-dw", "name": "delta-watcher-messenger"}],
+        "bindings": [{"id": "b-1", "principalType": "user", "principalId": "u-dw", "roleDefinitionId": "r-dw", "scopeType": "project", "scopeId": proj_uuid}],
+        "patches": [],
+        "posts": [],
+        "deletes": [],
+        "patch_status": 200,
+    }
+
+    class _Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            if self.path.startswith("/api/v1/users"):
+                payload = {"users": state["users"]}
+            elif self.path.startswith("/api/v1/admin/roles"):
+                payload = {"roles": state["roles"]}
+            elif self.path.startswith("/api/v1/admin/role-bindings"):
+                payload = {"bindings": state["bindings"]}
+            else:
+                payload = {}
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps(payload).encode())
+
+        def do_POST(self) -> None:
+            raw = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            state["posts"].append((self.path, json.loads(raw.decode() or "{}")))
+            self.send_response(201)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps({"id": "b-new"}).encode())
+
+        def do_DELETE(self) -> None:
+            state["deletes"].append(self.path)
+            bid = self.path.rsplit("/", 1)[-1]
+            state["bindings"] = [b for b in state["bindings"] if b["id"] != bid]
+            self.send_response(204)
+            self.end_headers()
+
+        def do_PATCH(self) -> None:
+            raw = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            body = json.loads(raw.decode() or "{}")
+            state["patches"].append((self.path, body))
+            code = int(state["patch_status"])
+            if state.get("on_patch_status"):
+                state["users"][0]["status"] = state.pop("on_patch_status")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps({"ok": code == 200}).encode())
+
+        def log_message(self, *_: Any) -> None:
+            return
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    try:
+        port = srv.server_address[1]
+        env = dict(os.environ, SCION_HUB_TOKEN="tok-q10-f7")
+
+        def _cmd(flag: str) -> str:
+            return f'source "{reconcile_sh}"\nHUB_URL="http://127.0.0.1:{port}" LANDING_ZONE_JSON="{lz}" ensure_delta_watcher_hub_rbac "{proj_uuid}" "{flag}"'
+
+        # 1. Active member -> PATCH {"role":"viewer"}.
+        r1 = _run_bash(_cmd("true"), env=env)
+        assert r1.returncode == 0 and "DEMOTED DELTA WATCHER SYSTEM ROLE" in r1.stdout
+        assert state["patches"] == [("/api/v1/users/u-dw", {"role": "viewer"})]
+
+        # 2. Active viewer -> zero PATCH (idempotent) + VERIFIED log.
+        state["users"][0]["role"] = "viewer"
+        state["patches"].clear()
+        r2 = _run_bash(_cmd("true"), env=env)
+        assert r2.returncode == 0 and state["patches"] == [] and "VERIFIED DELTA WATCHER SYSTEM ROLE" in r2.stdout
+
+        # 3. Day-2 opt-out (intake=false) still revokes binding AND demotes active member to viewer (C-01).
+        state["users"][0] = {"id": "u-dw", "email": dw_sa, "role": "member", "status": "active"}
+        state["patches"].clear()
+        state["deletes"].clear()
+        r_opt = _run_bash(_cmd("false"), env=env)
+        assert r_opt.returncode == 0
+        assert "/api/v1/admin/role-bindings/b-1" in state["deletes"]
+        assert state["patches"] == [("/api/v1/users/u-dw", {"role": "viewer"})]
+
+        # 4. Invited -> NOTE without calling PATCH (Scion returns 409).
+        state["users"][0] = {"id": "u-dw", "email": dw_sa, "role": "member", "status": "invited"}
+        state["patches"].clear()
+        r3 = _run_bash(_cmd("true"), env=env)
+        assert r3.returncode == 0 and state["patches"] == [] and "NOTE:" in r3.stdout
+
+        # 5. Active member receiving HTTP 409 while still active -> fails closed before binding (C1).
+        state["users"][0] = {"id": "u-dw", "email": dw_sa, "role": "member", "status": "active"}
+        state["bindings"] = []
+        state["posts"].clear()
+        state["patch_status"] = 409
+        r4 = _run_bash(_cmd("true"), env=env)
+        assert r4.returncode == 1 and "HTTP 409" in r4.stderr and state["posts"] == []
+
+        # 5b. Active member receiving HTTP 409 whose re-read confirms status='invited' -> warns cleanly (C1).
+        state["users"][0] = {"id": "u-dw", "email": dw_sa, "role": "member", "status": "active"}
+        state["on_patch_status"] = "invited"
+        r4_inv = _run_bash(_cmd("true"), env=env)
+        assert r4_inv.returncode == 0 and "confirmed status='invited'" in r4_inv.stderr
+        state["users"][0] = {"id": "u-dw", "email": dw_sa, "role": "member", "status": "active"}
+        state["bindings"] = []
+        state["posts"].clear()
+
+        # 6. Active member receiving HTTP 500 -> fails closed before binding (C1).
+        state["patch_status"] = 500
+        r500 = _run_bash(_cmd("true"), env=env)
+        assert r500.returncode == 1 and "HTTP 500" in r500.stderr and state["posts"] == []
+
+        # 7. Active user with missing role -> fails closed before binding (C1, C-03).
+        state["users"][0] = {"id": "u-dw", "email": dw_sa, "status": "active"}
+        r_miss = _run_bash(_cmd("true"), env=env)
+        assert r_miss.returncode == 1 and "missing" in r_miss.stderr and state["posts"] == []
+
+        # 8. Non-SA email is never patched.
+        lz.write_text(json.dumps({"delta_watcher_sa_email": {"value": "human@example.com"}}), encoding="utf-8")
+        state["users"][0] = {"id": "u-h", "email": "human@example.com", "role": "member", "status": "active"}
+        state["bindings"] = [{"id": "b-h", "principalType": "user", "principalId": "u-h", "roleDefinitionId": "r-dw", "scopeType": "project", "scopeId": proj_uuid}]
+        state["patches"].clear()
+        r5 = _run_bash(_cmd("true"), env=env)
+        assert r5.returncode == 0 and state["patches"] == []
+    finally:
+        srv.shutdown()
+        srv.server_close()
 
 
 

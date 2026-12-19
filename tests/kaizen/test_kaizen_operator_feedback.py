@@ -1378,3 +1378,28 @@ def test_round4_directive_ref_scoping_parser_and_cap_overflow_watermark(tmp_path
         rid = load_kaizen_state(state_l1)["pending_run_id"]
         assert rid and ack_pending_feedback(state_l1, run_id=rid)[2] is True
     assert len(load_kaizen_state(state_l1)["conversation_cursors"]) == 25
+
+
+@pytest.mark.regression("Q10-F6")
+def test_q10_f6_host_caller_warns_when_only_agent_peer_dms_exist(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Locks Q10-F6: host-mode runs keep skipping dmPeer.kind='agent' DMs and print a stderr warning."""
+    monkeypatch.delenv("SCION_CLI_MODE", raising=False)
+    now = dt.datetime(2026, 12, 19, 17, 20, 0, tzinfo=dt.timezone.utc)
+    convs = [{
+        "id": "dm-coord-1",
+        "kind": "direct",
+        "projectId": PROJ_UUID,
+        "dmPeer": {"kind": "agent", "id": "sw-coordinator"},
+        "lastActivityAt": "2026-12-19T17:19:00Z",
+    }]
+    snap = build_kaizen_snapshot(
+        hub_url="http://127.0.0.1:8080", project_id=PROJ_UUID,
+        proposal_state_path=tmp_path / "state.json", now_utc=now,
+        run_cmd=_make_desc_hub_runner(convs, {}),
+    )
+    err = capsys.readouterr().err
+    assert snap["sources_status"]["operator_feedback"] == "ok"
+    assert snap["operator_feedback"]["explicit_directives"] == []
+    assert "SCION_CLI_MODE=agent" in err
