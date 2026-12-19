@@ -110,6 +110,17 @@ variable "oidc_allowed_gcp_projects" {
   default     = []
 }
 
+variable "oidc_allowed_sa_emails" {
+  description = "Optional list of exact GCP Service Account emails (or leading-wildcard suffixes) permitted on the Hub external-bearer OIDC path. When empty and enable_delta_watcher is true with no explicit oidc_allowed_gcp_projects, Stage 02 restricts SA admission to delta_watcher_sa_email (Q10-F7)."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for e in var.oidc_allowed_sa_emails : length(trimspace(e)) > 0 && !strcontains(e, "<") && !strcontains(e, ">")])
+    error_message = "oidc_allowed_sa_emails entries must be real emails or patterns with no '<...>' placeholders."
+  }
+}
+
 variable "boot_image" {
   description = "OS image for the Hub VM boot disk. Override with a customer corporate golden image when compute.trustedImageProjects is enforced."
   type        = string
@@ -176,7 +187,7 @@ variable "delta_watcher_config_path" {
 }
 
 variable "delta_watcher_token_secret_id" {
-  description = "Optional Secret Manager secret ID in hub_project_id mounted as GITHUB_TOKEN."
+  description = "Optional Secret Manager secret ID in hub_project_id mounted as GITHUB_TOKEN. For GitHub fine-grained PATs, grant Read-only repository access to Contents, Issues, Pull requests, and Commit statuses (Q10-F5)."
   type        = string
   default     = ""
 }
@@ -410,12 +421,12 @@ variable "iap_authorized_domains" {
 }
 
 variable "iap_default_user_role" {
-  description = "Default Scion Hub role assigned to authenticated IAP users not listed in admin_emails (viewer, member, or admin)."
+  description = "Default Scion Hub server.auth.default_user_role assigned to newly authenticated users and Service Accounts not listed in admin_emails (viewer or member; emitted in both IAP and non-IAP modes, Q10-F7)."
   type        = string
-  default     = "member"
+  default     = "viewer"
 
   validation {
-    condition     = contains(["viewer", "member", "admin"], var.iap_default_user_role)
-    error_message = "iap_default_user_role must be viewer, member, or admin."
+    condition     = contains(["viewer", "member"], var.iap_default_user_role)
+    error_message = "iap_default_user_role must be viewer or member (Scion v0.4.0 blocks admin as default_user_role)."
   }
 }

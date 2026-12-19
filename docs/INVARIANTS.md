@@ -92,6 +92,7 @@ Stage 01 Terraform (`deploy/01-landing-zone/iam_adk_bindings.tf`) must bind offi
 ### INV-19: External Delta Watcher Least Privilege and Anti-Echo
 
 The Hub-side `delta-watcher-messenger` custom RBAC role created by `deploy/03-hub-bootstrap/bootstrap-hub-project.sh` must grant strictly `agent.message` and `agent.read`.
+Stage 02 (`deploy/02-factory-runtime/lite-vm/`) must emit `server.auth.default_user_role` defaulting to `viewer` (in both IAP and non-IAP modes) and pin `allowed_emails` to `delta_watcher_sa_email` when `enable_delta_watcher` is `true` and `oidc_allowed_gcp_projects` is empty, while Stage 03 (`deploy/03-hub-bootstrap/lib/hub_reconcile.sh`) must idempotently demote active `*.gserviceaccount.com` Delta Watcher users from `member` to `viewer` (`Q10-F7`).
 The External Delta Watcher portable Cloud Run v2 Job (`deploy/modules/delta-watcher/main.tf`, instantiated by `deploy/02-factory-runtime/lite-vm/delta_watcher.tf` and reusable on HA GKE) must route Hub wakes through private VPC egress (`PRIVATE_RANGES_ONLY`), expose zero inbound HTTP listener, and run a digest-pinned `@sha256:` container image.
 `scripts/delta-watcher/intake_filter.py` must dispatch new issues only on explicit `factory:ready` opt-in, normalize untrusted text with NFKC before stripping invisible Unicode characters and HTML comments, and suppress comments carrying `<!-- scion-factory -->` (including spacing, casing, NFKC, and HTML-escaped variants) at zero LLM tokens.
 

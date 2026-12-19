@@ -15,10 +15,12 @@ import pathlib
 import subprocess
 import sys
 import tempfile
+import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any
+from typing import Any, Iterable
 
 import yaml
 
@@ -29,7 +31,7 @@ for cand in (str(REPO_ROOT), "/opt/gcp-fde"):
     if pathlib.Path(cand).exists() and cand not in sys.path:
         sys.path.insert(0, cand)
 
-from scripts.lib.io_utils import sha256_tree
+from scripts.lib.io_utils import redact_secrets, sha256_tree
 from scripts.lib.schema_validator import validate_against_schema
 from scripts.lib.verdict_checker import _normalize_principal, ces_progress_errors
 
@@ -41,6 +43,10 @@ ALL_GATES = (
     "l2:evaluator-test-tools",
     "l2:evaluator-run",
 )
+# Bound REST reconciliation after `cxas run --wait` exits 0 because CES may briefly report RUNNING (Q10-F4).
+EVAL_RUN_POLL_TIMEOUT_S = 30.0
+EVAL_RUN_POLL_INTERVAL_S = 3.0
+_PENDING_RUN_STATES = frozenset({"", "STATE_UNSPECIFIED", "PENDING", "RUNNING"})
 
 
 def _default_verdict_schema() -> pathlib.Path:
@@ -130,6 +136,68 @@ def evaluate_rest_runs(
 def run_cli(cmd: list[str], env: dict[str, str], cwd: pathlib.Path, timeout: int = 300) -> subprocess.CompletedProcess[str]:
     """Runs a subprocess command with explicit environment and hard timeout."""
     return subprocess.run(cmd, env=env, cwd=str(cwd), text=True, capture_output=True, timeout=timeout)
+
+
+def _cli_diagnostic_tail(stdout: str, stderr: str, secrets: Iterable[str] = (), limit: int = 360) -> str:
+    """Returns a normalized, redacted diagnostic tail from CLI stderr or stdout (Q10-F2)."""
+    raw = (stderr or "").strip() or (stdout or "").strip()
+    if not raw:
+        return ""
+    # Normalize and scrub before slicing so a token crossing the boundary cannot leak a suffix.
+    clean = unicodedata.normalize("NFKC", " ".join(raw.splitlines()))
+    for secret in secrets:
+        tok = unicodedata.normalize("NFKC", str(secret or "")).strip()
+        if tok:
+            clean = clean.replace(tok, "[REDACTED]")
+    clean = redact_secrets(clean)
+    return clean[-limit:]
+
+
+def _emit_cli_failure(label: str, res: subprocess.CompletedProcess[str], secrets: Iterable[str] = ()) -> None:
+    """Prints a compact redacted stderr message when a cxas or helper subprocess exits non-zero (Q10-F2)."""
+    tail = _cli_diagnostic_tail(res.stdout, res.stderr, secrets=secrets)
+    suffix = f": {tail}" if tail else ""
+    print(f"{label} failed (rc={res.returncode}){suffix}", file=sys.stderr)
+
+
+def _find_new_matching_apps(
+    apps_url: str, display_name: str, pre_app_names: set[str], token: str, quota_project: str
+) -> list[dict[str, Any]]:
+    """Lists CES apps matching display_name that were created after the pre-push snapshot (Q10-F3)."""
+    ok_apps, apps = _ces_list_paginated(apps_url, "apps", token, quota_project)
+    if not ok_apps:
+        return []
+    return sorted(
+        (
+            a for a in apps
+            if str(a.get("displayName", "")).startswith(display_name)
+            and str(a.get("name", "")) not in pre_app_names
+        ),
+        key=lambda a: str(a.get("createTime", "")),
+        reverse=True,
+    )
+
+
+def _poll_evaluation_runs(
+    runs_url: str,
+    token: str,
+    quota_project: str,
+    *,
+    timeout_s: float = EVAL_RUN_POLL_TIMEOUT_S,
+    interval_s: float = EVAL_RUN_POLL_INTERVAL_S,
+) -> tuple[bool, list[dict[str, Any]]]:
+    """Polls CES evaluationRuns briefly while any run stays pending or running after cxas --wait (Q10-F4)."""
+    deadline = time.monotonic() + max(0.0, timeout_s)
+    while True:
+        ok_runs, runs = _ces_list_paginated(runs_url, "evaluationRuns", token, quota_project)
+        if not ok_runs or not runs:
+            return ok_runs, runs
+        if not any(str(r.get("state") or "").strip().upper() in _PENDING_RUN_STATES for r in runs):
+            return True, runs
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return True, runs
+        time.sleep(min(max(0.0, interval_s), remaining))
 
 
 def append_ledger(ledger_path: pathlib.Path, entry: dict[str, Any]) -> None:
@@ -224,6 +292,7 @@ def main(argv: list[str] | None = None) -> int:
         lint_res = run_cli([args.cxas_bin, "--no-input", "lint", "--app-dir", str(app_dir)], off_env, repo)
         gates_executed.append("l1:cxas-lint")
         if lint_res.returncode != 0:
+            _emit_cli_failure("cxas lint", lint_res)
             return _write_and_exit(args, diversity, evals_dir, gates_executed, None, [], "verifier-failed", 1)
 
         callbacks_ran = False
@@ -232,11 +301,13 @@ def main(argv: list[str] | None = None) -> int:
         if sync_script.exists() and cb_dir.exists():
             sync_res = run_cli([sys.executable, str(sync_script), "--from-local", str(app_dir)], off_env, repo)
             if sync_res.returncode != 0:
+                _emit_cli_failure("sync-callbacks", sync_res)
                 return _write_and_exit(args, diversity, evals_dir, gates_executed, None, [], "verifier-failed", 1)
             cb_res = run_cli([args.cxas_bin, "--no-input", "test-callbacks", "--app-dir", str(cb_dir)], off_env, repo)
             gates_executed.append("l1:cxas-test-callbacks")
             callbacks_ran = True
             if cb_res.returncode != 0:
+                _emit_cli_failure("cxas test-callbacks", cb_res)
                 return _write_and_exit(args, diversity, evals_dir, gates_executed, None, [], "verifier-failed", 1)
 
     if args.mode == "level1-only":
@@ -258,7 +329,9 @@ def main(argv: list[str] | None = None) -> int:
     }
     display_name = f"[CI] PR-{args.pr_number}-{args.commit_sha}-{args.agent_name}"[:120]
     app_resource: str | None = None
+    cleanup_apps: list[str] = []
     passed = False
+    active_secrets = (deployer_tok, evaluator_tok, janitor_tok)
 
     apps_url = f"https://ces.googleapis.com/v1beta/projects/{args.sandbox_project}/locations/{args.location}/apps"
     ok_pre, pre_apps = _ces_list_paginated(apps_url, "apps", evaluator_tok, args.sandbox_project)
@@ -277,21 +350,17 @@ def main(argv: list[str] | None = None) -> int:
         )
         gates_executed.append("l2:deployer-push")
         if push_res.returncode != 0:
+            _emit_cli_failure("cxas push", push_res, secrets=active_secrets)
+            # Discover any partial app created before ImportApp failed so finally deletes it (Q10-F3).
+            partial = _find_new_matching_apps(apps_url, display_name, pre_app_names, evaluator_tok, args.sandbox_project)
+            cleanup_apps = [str(a["name"]) for a in partial if a.get("name")]
             return _write_and_exit(args, diversity, evals_dir, gates_executed, None, [], "verifier-failed", 1)
 
-        ok_apps, apps = _ces_list_paginated(apps_url, "apps", evaluator_tok, args.sandbox_project)
-        matches = sorted(
-            (
-                a for a in apps
-                if str(a.get("displayName", "")).startswith(display_name)
-                and str(a.get("name", "")) not in pre_app_names
-            ),
-            key=lambda a: str(a.get("createTime", "")),
-            reverse=True,
-        ) if ok_apps else []
+        matches = _find_new_matching_apps(apps_url, display_name, pre_app_names, evaluator_tok, args.sandbox_project)
         if not matches:
             return _write_and_exit(args, diversity, evals_dir, gates_executed, None, [], "verifier-failed", 1)
         app_resource = str(matches[0]["name"])
+        cleanup_apps = [app_resource]
 
         ledger = os.environ.get("GECX_SANDBOX_LEDGER")
         if ledger:
@@ -314,6 +383,7 @@ def main(argv: list[str] | None = None) -> int:
                 sbx_env, repo,
             )
             if pe_res.returncode != 0:
+                _emit_cli_failure(f"cxas push-eval ({eval_file.name})", pe_res, secrets=active_secrets)
                 return _write_and_exit(args, diversity, evals_dir, gates_executed, app_resource, [], "verifier-failed", 1)
         gates_executed.append("l2:deployer-push-eval")
 
@@ -328,6 +398,7 @@ def main(argv: list[str] | None = None) -> int:
                 sbx_env, repo,
             )
             if tt_res.returncode != 0:
+                _emit_cli_failure(f"cxas test-tools ({tool_file.name})", tt_res, secrets=active_secrets)
                 return _write_and_exit(args, diversity, evals_dir, gates_executed, app_resource, [], "verifier-failed", 1)
         gates_executed.append("l2:evaluator-test-tools")
 
@@ -339,10 +410,12 @@ def main(argv: list[str] | None = None) -> int:
         )
         gates_executed.append("l2:evaluator-run")
 
-        ok_runs, runs = _ces_list_paginated(
-            f"https://ces.googleapis.com/v1beta/{app_resource}/evaluationRuns",
-            "evaluationRuns", evaluator_tok, args.sandbox_project,
-        )
+        runs_url = f"https://ces.googleapis.com/v1beta/{app_resource}/evaluationRuns"
+        if run_res.returncode == 0:
+            ok_runs, runs = _poll_evaluation_runs(runs_url, evaluator_tok, args.sandbox_project)
+        else:
+            _emit_cli_failure("cxas run", run_res, secrets=active_secrets)
+            ok_runs, runs = _ces_list_paginated(runs_url, "evaluationRuns", evaluator_tok, args.sandbox_project)
         passed, run_ids, reasons = evaluate_rest_runs(runs if ok_runs else [], args.expected_evaluator_sa)
         if run_res.returncode != 0:
             passed = False
@@ -364,12 +437,15 @@ def main(argv: list[str] | None = None) -> int:
         print("GECX_EVAL_SUMMARY=" + json.dumps({"runs": run_summaries, "verdict": "live-gcp-verified"}, sort_keys=True), flush=True)
         return _write_and_exit(args, diversity, evals_dir, gates_executed, app_resource, run_ids, "live-gcp-verified", 0)
     finally:
-        if app_resource and janitor_tok and not (passed and args.keep_app_for_ci):
-            run_cli(
-                [args.cxas_bin, "--no-input", "--oauth-token", janitor_tok, "delete",
-                 "--app-name", app_resource, "--force"],
-                sbx_env, repo,
-            )
+        if cleanup_apps and janitor_tok and not (passed and args.keep_app_for_ci):
+            for target_app in dict.fromkeys(cleanup_apps):
+                del_res = run_cli(
+                    [args.cxas_bin, "--no-input", "--oauth-token", janitor_tok, "delete",
+                     "--app-name", target_app, "--force"],
+                    sbx_env, repo,
+                )
+                if del_res.returncode != 0:
+                    _emit_cli_failure(f"cxas delete ({target_app})", del_res, secrets=active_secrets)
 
 
 if __name__ == "__main__":

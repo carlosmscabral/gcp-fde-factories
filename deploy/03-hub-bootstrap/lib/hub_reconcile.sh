@@ -54,7 +54,7 @@ ensure_delta_watcher_hub_rbac() {
   [[ -n "$dw_sa" ]] || return 0
 
   # Lookup existing user and role records without creating new Hub entries when intake is disabled (P1-7, M5).
-  local dw_uid="" users_json="" roles_json="" role_id="" lookup_ok="true"
+  local dw_uid="" dw_role="" dw_status="" users_json="" roles_json="" role_id="" lookup_ok="true"
   if hub_api_request "GET" "/api/v1/users" 2>/dev/null && [[ "$HUB_HTTP_STATUS" =~ ^2[0-9][0-9]$ ]]; then
     users_json="$HUB_HTTP_BODY"
   else
@@ -62,6 +62,8 @@ ensure_delta_watcher_hub_rbac() {
   fi
   if [[ -n "$users_json" ]]; then
     dw_uid="$(jq -r --arg e "$dw_sa" '(.users // .items // [])[] | select(.email == $e) | .id' <<< "$users_json" | head -n 1 || true)"
+    dw_role="$(jq -r --arg e "$dw_sa" '(.users // .items // [])[] | select(.email == $e) | (.role // "")' <<< "$users_json" | head -n 1 || true)"
+    dw_status="$(jq -r --arg e "$dw_sa" '(.users // .items // [])[] | select(.email == $e) | (.status // "")' <<< "$users_json" | head -n 1 || true)"
   fi
 
   if [[ "$intake_enabled" != "true" ]]; then
@@ -111,11 +113,32 @@ ensure_delta_watcher_hub_rbac() {
   fi
 
   if [[ -z "$dw_uid" ]]; then
-    dw_uid="$(scion hub users provision "$dw_sa" --display-name "External Delta Watcher" --json --hub "$HUB_URL" 2>/dev/null | jq -r '.id // .user.id // empty' || true)"
+    local prov_json=""
+    prov_json="$(scion hub users provision "$dw_sa" --display-name "External Delta Watcher" --json --hub "$HUB_URL" 2>/dev/null || true)"
+    if [[ -n "$prov_json" ]]; then
+      dw_uid="$(jq -r '.id // .user.id // empty' <<< "$prov_json" 2>/dev/null || true)"
+      dw_role="$(jq -r '.role // .user.role // ""' <<< "$prov_json" 2>/dev/null || true)"
+      dw_status="$(jq -r '.status // .user.status // ""' <<< "$prov_json" 2>/dev/null || true)"
+    fi
   fi
   if [[ -z "$dw_uid" ]]; then
     echo "WARNING: Could not provision Delta Watcher user '${dw_sa}' on Hub. Skipping role binding." >&2
     return 0
+  fi
+
+  # Demote active Delta Watcher service accounts from hub-member to hub-viewer so they cannot create projects (Q10-F7).
+  if [[ "$dw_sa" == *.gserviceaccount.com ]]; then
+    if [[ "$dw_status" == "invited" ]]; then
+      echo "WARNING: Delta Watcher user '${dw_sa}' is 'invited'; Scion rejects role PATCH (HTTP 409) until first sign-in. Set server.auth.default_user_role='viewer' in Stage 02 or re-run Stage 03 apply after the first tick." >&2
+    elif [[ "$dw_role" == "member" ]]; then
+      if hub_api_request "PATCH" "/api/v1/users/${dw_uid}" '{"role":"viewer"}' 2>/dev/null && [[ "$HUB_HTTP_STATUS" =~ ^2[0-9][0-9]$ ]]; then
+        echo "DEMOTED DELTA WATCHER SYSTEM ROLE: ${dw_sa} -> viewer (${dw_uid})"
+      elif [[ "${HUB_HTTP_STATUS:-}" == "409" ]]; then
+        echo "WARNING: Hub rejected PATCH role='viewer' for '${dw_sa}' with HTTP 409 (pending first sign-in). Set server.auth.default_user_role='viewer' in Stage 02 or re-run Stage 03 apply after the first tick." >&2
+      else
+        echo "WARNING: Failed to demote Delta Watcher user '${dw_sa}' from 'member' to 'viewer' (HTTP ${HUB_HTTP_STATUS:-err})." >&2
+      fi
+    fi
   fi
 
   # Ensure the custom 2-permission project role exists (agent.message + agent.read only).

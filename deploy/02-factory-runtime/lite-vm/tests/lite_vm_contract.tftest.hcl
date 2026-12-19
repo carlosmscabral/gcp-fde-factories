@@ -46,6 +46,10 @@ run "vm_defaults_are_private_shielded_and_iap_off" {
     error_message = "auth.mode proxy must stay absent when IAP proxy is disabled."
   }
   assert {
+    condition     = strcontains(google_compute_instance.scion_hub_vm.metadata["user-data"], "default_user_role: \"viewer\"")
+    error_message = "Q10-F7: Hub VM cloud-init must emit server.auth.default_user_role=viewer even when IAP proxy is disabled."
+  }
+  assert {
     condition     = strcontains(google_compute_instance.scion_hub_vm.metadata["user-data"], "SCION_CLOUD_LOGGING=true") && strcontains(google_compute_instance.scion_hub_vm.metadata["user-data"], "cloud_logging: true")
     error_message = "HUB-CLOUD-LOGS: Hub VM cloud-init must enable direct Cloud Logging at startup in both hub.env and settings.yaml."
   }
@@ -193,6 +197,36 @@ run "delta_watcher_wires_portable_cloud_run_v2_job_and_scheduler" {
     condition     = length(module.delta_watcher) == 1 && output.delta_watcher_job_name == "gecx-factory-delta-watcher"
     error_message = "Lite VM must instantiate the portable deploy/modules/delta-watcher Cloud Run v2 Job."
   }
+  assert {
+    condition     = strcontains(google_compute_instance.scion_hub_vm.metadata["user-data"], "allowed_emails:") && strcontains(google_compute_instance.scion_hub_vm.metadata["user-data"], "- \"fac-dw@hub-proj-a.iam.gserviceaccount.com\"")
+    error_message = "Q10-F7: Enabling Delta Watcher without explicit oidc_allowed_gcp_projects must auto-pin allowed_emails to delta_watcher_sa_email."
+  }
+}
+
+run "explicit_oidc_allowed_sa_emails_merge_with_delta_watcher" {
+  command = plan
+  variables {
+    enable_delta_watcher       = true
+    delta_watcher_image        = "us-central1-docker.pkg.dev/hub-proj-a/fac-images/delta-watcher@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    delta_watcher_sa_email     = "fac-dw@hub-proj-a.iam.gserviceaccount.com"
+    delta_watcher_state_bucket = "hub-proj-a-fac-dw-state"
+    delta_watcher_tracker_repo = "acme/payments-service"
+    oidc_allowed_gcp_projects  = ["hub-proj-a"]
+    oidc_allowed_sa_emails     = ["ci-bot@hub-proj-a.iam.gserviceaccount.com"]
+  }
+
+  assert {
+    condition     = strcontains(google_compute_instance.scion_hub_vm.metadata["user-data"], "- \"ci-bot@hub-proj-a.iam.gserviceaccount.com\"") && strcontains(google_compute_instance.scion_hub_vm.metadata["user-data"], "- \"fac-dw@hub-proj-a.iam.gserviceaccount.com\"")
+    error_message = "Q10-F7: Explicit oidc_allowed_sa_emails must retain both listed SAs and delta_watcher_sa_email."
+  }
+}
+
+run "iap_default_user_role_rejects_admin" {
+  command = plan
+  variables {
+    iap_default_user_role = "admin"
+  }
+  expect_failures = [var.iap_default_user_role]
 }
 
 run "iap_proxy_normalizes_compute_googleapis_subnet_prefix" {

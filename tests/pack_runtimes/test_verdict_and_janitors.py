@@ -1362,3 +1362,128 @@ def test_gecx_gate_main_excludes_stale_apps_propagates_run_rc_and_runs_shallow(
     assert json.loads(out_fail.read_text(encoding="utf-8"))["verdict"] == "verifier-failed"
     assert any("delete" in c and fresh_app in c for c in calls_fail)
 
+
+@pytest.mark.regression("Q10-F2")
+@pytest.mark.regression("Q10-F3")
+@pytest.mark.regression("Q10-F4")
+def test_q10_f2_f3_f4_gecx_gate_redacted_tail_partial_cleanup_and_running_poll(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Locks Q10-F2 (redacted tail), Q10-F3 (partial push cleanup), and Q10-F4 (bounded RUNNING poll)."""
+    import types
+
+    from packs.gecx.scripts import gecx_sandbox_gate as gate
+
+    repo = tmp_path / "repo"
+    (repo / "app").mkdir(parents=True)
+    (repo / "evals").mkdir(parents=True)
+    sha = "b" * 40
+    sa = "eval@sbx.iam.gserviceaccount.com"
+    dn = f"[CI] PR-7-{sha}-ci"
+    secret_dep = "ya" + "29.synthetic-deployer-secret-token"
+    secret_eval = "ya" + "29.synthetic-evaluator-secret-token"
+    monkeypatch.setenv("GECX_DEPLOYER_OAUTH_TOKEN", secret_dep)
+    monkeypatch.setenv("GECX_EVALUATOR_OAUTH_TOKEN", secret_eval)
+    monkeypatch.setattr(gate.time, "sleep", lambda _s: None)
+
+    # Case 1 (Q10-F2 + Q10-F3): cxas push fails after creating a partial app.
+    partial_app = "projects/sbx/locations/us/apps/partial-1"
+    pre_app = "projects/sbx/locations/us/apps/pre-1"
+    calls_p: list[list[str]] = []
+    app_list_calls = {"n": 0}
+
+    def fake_run_fail(cmd: list[str], env: dict[str, str], cwd: pathlib.Path) -> types.SimpleNamespace:
+        calls_p.append(list(cmd))
+        if "push" in cmd:
+            return types.SimpleNamespace(returncode=1, stdout="", stderr=f"system tool rejected with token {secret_dep}")
+        return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    def fake_list_partial(base_url: str, key: str, token: str, quota_project: str) -> tuple[bool, list[dict[str, object]]]:
+        app_list_calls["n"] += 1
+        if app_list_calls["n"] == 1:
+            return True, [{"name": pre_app, "displayName": dn, "createTime": "2026-12-19T00:00:00Z"}]
+        return True, [
+            {"name": pre_app, "displayName": dn, "createTime": "2026-12-19T00:00:00Z"},
+            {"name": partial_app, "displayName": dn, "createTime": "2026-12-19T00:01:00Z"},
+        ]
+
+    monkeypatch.setattr(gate, "run_cli", fake_run_fail)
+    monkeypatch.setattr(gate, "_ces_list_paginated", fake_list_partial)
+    rc1 = gate.main([
+        "--repo-dir", str(repo), "--app-rel-dir", "app", "--pr-number", "7", "--commit-sha", sha,
+        "--sandbox-project", "sbx", "--agent-name", "ci", "--mode", "sandbox-live",
+        "--expected-evaluator-sa", sa, "--verdict-out", str(tmp_path / "v1.json"),
+    ])
+    err1 = capsys.readouterr().err
+    assert rc1 == 1
+    assert "system tool rejected" in err1
+    assert secret_dep not in err1 and "[REDACTED]" in err1
+    assert any("delete" in c and partial_app in c for c in calls_p)
+    assert not any("delete" in c and pre_app in c for c in calls_p)
+
+    # Case 2 (Q10-F4): evaluationRuns reports RUNNING first, then COMPLETED on the next poll.
+    ok_app = "projects/sbx/locations/us/apps/ok-1"
+    poll_state = {"apps": 0, "runs": 0}
+    monkeypatch.setattr(gate, "run_cli", lambda cmd, env, cwd: types.SimpleNamespace(returncode=0, stdout="", stderr=""))
+
+    def fake_list_poll(base_url: str, key: str, token: str, quota_project: str) -> tuple[bool, list[dict[str, object]]]:
+        if key == "apps":
+            poll_state["apps"] += 1
+            return (True, []) if poll_state["apps"] == 1 else (True, [{"name": ok_app, "displayName": dn}])
+        poll_state["runs"] += 1
+        st = "RUNNING" if poll_state["runs"] == 1 else "COMPLETED"
+        return True, [{
+            "name": f"{ok_app}/evaluationRuns/r1",
+            "state": st,
+            "progress": {"totalCount": 1, "completedCount": 1 if st == "COMPLETED" else 0, "passedCount": 1 if st == "COMPLETED" else 0},
+            "initiatedBy": f"serviceAccount:{sa}",
+        }]
+
+    monkeypatch.setattr(gate, "_ces_list_paginated", fake_list_poll)
+    rc2 = gate.main([
+        "--repo-dir", str(repo), "--app-rel-dir", "app", "--pr-number", "7", "--commit-sha", sha,
+        "--sandbox-project", "sbx", "--agent-name", "ci", "--mode", "sandbox-live",
+        "--expected-evaluator-sa", sa, "--verdict-out", str(tmp_path / "v2.json"),
+    ])
+    capsys.readouterr()
+    assert rc2 == 0 and poll_state["runs"] == 2
+    assert json.loads((tmp_path / "v2.json").read_text(encoding="utf-8"))["verdict"] == "live-gcp-verified"
+
+
+@pytest.mark.regression("Q10-F8")
+def test_q10_f8_audit_silent_403_captures_scion_request_log_403_and_stays_fail_closed() -> None:
+    """Locks Q10-F8: audit-silent-403 queries and classifies scion_request_log HTTP 403 entries without dropping query strings or scope."""
+    import io
+
+    mod = _load_script("audit_silent_403_q10", "scripts/audit-silent-403.py")
+    captured_filter: list[str] = []
+
+    def fake_open(req: Any, timeout: int = 30) -> Any:
+        body = json.loads(req.data.decode("utf-8"))
+        captured_filter.append(body["filter"])
+        return io.BytesIO(b'{"entries": []}')
+
+    mod.fetch_project_denial_entries("demo-hub", "2026-12-19T00:00:00Z", "tok", opener=fake_open)
+    assert 'scion_request_log' in captured_filter[0] and 'httpRequest.status = 403' in captured_filter[0]
+
+    entry_403 = {
+        "timestamp": "2026-12-19T17:51:19Z",
+        "severity": "WARNING",
+        "logName": "projects/demo-hub/logs/scion_request_log",
+        "resource": {"type": "gce_instance"},
+        "httpRequest": {
+            "requestMethod": "POST",
+            "requestUrl": "/api/v1/projects/p1/agents?token=should-strip",
+            "status": 403,
+            "userAgent": "scion-client/1.0",
+        },
+    }
+    entry_200 = {**entry_403, "httpRequest": {**entry_403["httpRequest"], "status": 200}}
+    findings = mod.classify_log_entries([entry_403, entry_200])
+    assert len(findings) == 1
+    assert "httpRequest.status=403" in findings[0]["matched_patterns"]
+    assert "should-strip" not in findings[0]["message"]
+    assert findings[0]["principal"] is None
+    in_scope, other = mod.split_scoped_principals(findings, ("q10a-",))
+    assert len(in_scope) == 1 and other == []
+

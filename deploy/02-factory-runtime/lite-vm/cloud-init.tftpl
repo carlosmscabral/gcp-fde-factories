@@ -179,8 +179,9 @@ runcmd:
 %{ endif ~}
       broker:
         container_hub_endpoint: "http://scion-hub.internal:8080"
-%{ if enable_iap_proxy ~}
       auth:
+        default_user_role: "${iap_default_user_role}"
+%{ if enable_iap_proxy ~}
         mode: "proxy"
         user_access_mode: "${length(iap_authorized_domains) > 0 ? "domain_restricted" : "open"}"
 %{ if length(iap_authorized_domains) > 0 ~}
@@ -189,7 +190,6 @@ runcmd:
           - "${dom}"
 %{ endfor ~}
 %{ endif ~}
-        default_user_role: "${iap_default_user_role}"
         proxy:
           provider: "iap"
           iap:
@@ -213,6 +213,12 @@ runcmd:
             allowed_gcp_projects:
 %{ for proj in oidc_allowed_gcp_projects ~}
               - "${proj}"
+%{ endfor ~}
+%{ endif ~}
+%{ if length(oidc_allowed_sa_emails) > 0 ~}
+            allowed_emails:
+%{ for sa_email in oidc_allowed_sa_emails ~}
+              - "${sa_email}"
 %{ endfor ~}
 %{ endif ~}
 %{ endif ~}
