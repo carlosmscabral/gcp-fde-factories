@@ -94,16 +94,22 @@ compute_effective_hc_prefix() {
 
 resolve_managed_skills_file() {
   # Resolves operator-local XDG state outside the repo working tree with INV-17 symlink guards (R2-M1).
-  local proj_key="${1:-default}"
+  # Pass --no-mkdir during dry-run previews so the check creates no local directories (ISSUE-110).
+  local proj_key="${1:-default}" extra_args=()
+  if [[ "${DRY_RUN:-false}" == "true" ]]; then
+    extra_args=(--no-mkdir)
+  fi
   "${FDE_PYTHON:-python3}" "$SCRIPT_DIR/parse_hub_project.py" \
     --managed-skills-path \
     --hub-url "${CANONICAL_HUB_URL:-${HUB_URL:-default-hub}}" \
-    --project-key "$proj_key"
+    --project-key "$proj_key" \
+    ${extra_args[@]+"${extra_args[@]}"}
 }
 
 sync_project_template_rendered() {
   # Single unified template sync path for apply, overlay-sync, and rollback (ADR-019, H2).
-  local src_tpl_dir="$1" tname="$2" extra_uris_json="$3" existing_hub="$4" max_dur="$5" max_turns="$6" max_calls="$7" full_roles_json="$8" exclude_skills_json="${9:-[]}"
+  # In dry-run mode, still renders into a temporary directory to validate templates fail-closed without uploading (ISSUE-110).
+  local src_tpl_dir="$1" tname="$2" extra_uris_json="$3" existing_hub="$4" max_dur="$5" max_turns="$6" max_calls="$7" full_roles_json="$8" exclude_skills_json="${9:-[]}" tpl_action_hint="${10:-sync}"
   local is_exempt="false" stage_root="" staged_tpl=""
   is_exempt="$(jq -r --arg t "$tname" 'index($t) != null' <<< "${full_roles_json:-[]}")"
   stage_root="$(mktemp -d)"
@@ -128,6 +134,10 @@ sync_project_template_rendered() {
     render_args+=(--exempt-worker-limits)
   fi
   "${FDE_PYTHON:-python3}" "${render_args[@]}"
+  if [[ "${DRY_RUN:-false}" == "true" ]]; then
+    echo "DRY-RUN template sync [${tpl_action_hint}]: ${tname} (scope=project, existing_hub=${existing_hub}, extra_skills=${extra_uris_json})"
+    return 0
+  fi
   scion templates sync "$staged_tpl" --name "$tname" --scope project "${PROJ_FLAGS[@]}" --hub "$HUB_URL"
 }
 
@@ -152,6 +162,24 @@ reconcile_project_skills_section() {
 
   local to_add_lines=""
   to_add_lines="$(jq -r '(.to_add // [])[]' <<< "$plan_json")" || return 1
+  if [[ "${DRY_RUN:-false}" == "true" ]]; then
+    local planned_changes=0 dry_uri="" dry_rem_lines="" dry_rem_target="" dry_rem_uri=""
+    while IFS= read -r dry_uri; do
+      [[ -n "$dry_uri" ]] || continue
+      echo "DRY-RUN project skill attach: ${dry_uri} (section=${section})"
+      planned_changes=$((planned_changes + 1))
+    done <<< "$to_add_lines"
+    dry_rem_lines="$(jq -r '(.to_remove // [])[] | [.target, .skillUri] | @tsv' <<< "$plan_json")" || return 1
+    while IFS=$'\t' read -r dry_rem_target dry_rem_uri; do
+      [[ -n "$dry_rem_target" ]] || continue
+      echo "DRY-RUN project skill remove: ${dry_rem_uri} (${dry_rem_target}, section=${section})"
+      planned_changes=$((planned_changes + 1))
+    done <<< "$dry_rem_lines"
+    if [[ "$planned_changes" -eq 0 ]]; then
+      echo "DRY-RUN project skills (${section}): no changes."
+    fi
+    return 0
+  fi
   local add_uri="" add_out="" add_rc=0 added_or_removed="false"
   while IFS= read -r add_uri; do
     [[ -n "$add_uri" ]] || continue
@@ -771,6 +799,8 @@ do_overlay_sync() {
     known_overlay_bases_list+="${known_overlay_bases_list:+$'\n'}${base_uri}"
     if scion skills resolve "$uri" --hub "$HUB_URL" >/dev/null 2>&1; then
       echo "SKIP overlay publish: ${sname}@${derived_ver} already published."
+    elif [[ "${DRY_RUN:-false}" == "true" ]]; then
+      echo "DRY-RUN overlay publish: ${sname}@${derived_ver} (${rel_dir}, scope=project)"
     else
       local ov_pub_out="" ov_pub_rc=0
       ov_pub_out="$(scion skills publish "$sdir" --scope project --version "$derived_ver" "${ov_proj_flags[@]}" --hub "$HUB_URL" 2>&1)" || ov_pub_rc=$?
@@ -837,7 +867,18 @@ PYEOF
     )"
   fi
 
-  local tpl_dir tname role_short is_disabled uris_json
+  local existing_tpl_names_json=""
+  if [[ "${DRY_RUN:-false}" == "true" ]]; then
+    local tpl_list_raw="" tpl_list_rc=0
+    tpl_list_raw="$(scion --format json templates list --all ${PROJ_FLAGS[@]+"${PROJ_FLAGS[@]}"} --hub "$HUB_URL" 2>/dev/null)" || tpl_list_rc=$?
+    if [[ "$tpl_list_rc" -eq 0 && -n "${tpl_list_raw//[[:space:]]/}" ]] && jq -e 'type == "array" or type == "object"' <<< "$tpl_list_raw" >/dev/null 2>&1; then
+      existing_tpl_names_json="$(jq -c '(if type == "array" then . else (.templates // .items // []) end) | map(select((.scope // "project") == "project") | (.name // .slug // empty))' <<< "$tpl_list_raw" 2>/dev/null || echo "")"
+    else
+      echo "WARNING: Could not list existing templates for dry-run comparison (rc=${tpl_list_rc}). Reporting template actions as [sync]." >&2
+    fi
+  fi
+
+  local tpl_dir tname role_short is_disabled uris_json tpl_action_hint
   for tpl_dir in "$KIT_DIR"/templates/*; do
     [[ -d "$tpl_dir" ]] || continue
     tname="$(basename "$tpl_dir")"
@@ -851,6 +892,14 @@ PYEOF
       fi
       continue
     fi
+    tpl_action_hint="sync"
+    if [[ -n "$existing_tpl_names_json" ]]; then
+      if [[ "$(jq -r --arg t "$tname" 'index($t) != null' <<< "$existing_tpl_names_json")" == "true" ]]; then
+        tpl_action_hint="update"
+      else
+        tpl_action_hint="create"
+      fi
+    fi
     sync_project_template_rendered \
       "$tpl_dir" \
       "$tname" \
@@ -860,13 +909,22 @@ PYEOF
       "$CFG_MAX_TURNS" \
       "$CFG_MAX_MODEL_CALLS" \
       "$KIT_FULL_ROLE_TEMPLATES_JSON" \
-      "$CFG_EXCLUDE_SKILLS_JSON"
+      "$CFG_EXCLUDE_SKILLS_JSON" \
+      "$tpl_action_hint"
     if [[ "$uris_json" != "[]" ]]; then
-      echo "ATTACHED ROLE-SCOPED OVERLAY SKILLS: ${tname} <- ${uris_json}"
+      if [[ "${DRY_RUN:-false}" == "true" ]]; then
+        echo "DRY-RUN ROLE-SCOPED OVERLAY SKILLS: ${tname} <- ${uris_json}"
+      else
+        echo "ATTACHED ROLE-SCOPED OVERLAY SKILLS: ${tname} <- ${uris_json}"
+      fi
     fi
   done
 
-  echo "OVERLAY SYNC COMPLETE (skills_synced=$count)."
+  if [[ "${DRY_RUN:-false}" == "true" ]]; then
+    echo "OVERLAY SYNC DRY-RUN COMPLETE (skills_checked=$count, no changes applied)."
+  else
+    echo "OVERLAY SYNC COMPLETE (skills_synced=$count)."
+  fi
 }
 
 do_rollback() {

@@ -406,11 +406,17 @@ def plan_legacy_project_limit_unset(
     }
 
 
-def resolve_external_managed_skills_path(hub_url: str, project_key: str) -> pathlib.Path:
+def resolve_external_managed_skills_path(
+    hub_url: str,
+    project_key: str,
+    *,
+    create_dir: bool = True,
+) -> pathlib.Path:
     """Computes the operator-local XDG state path outside the repo working tree (INV-17, R2-M1).
 
     Keeping managed-skills state outside the git repository prevents untrusted agent PRs from
     forging state entries that would drive removal of operator-added skills.
+    If create_dir is False, the function skips directory creation for dry-run previews (ISSUE-110).
     """
     import hashlib
     import os
@@ -432,7 +438,8 @@ def resolve_external_managed_skills_path(hub_url: str, project_key: str) -> path
             raise ValueError(f"Refusing symlinked managed-skills state path: {anc}")
         if anc == anc.parent or anc.exists():
             break
-    target.parent.mkdir(parents=True, exist_ok=True)
+    if create_dir:
+        target.parent.mkdir(parents=True, exist_ok=True)
     return target
 
 
