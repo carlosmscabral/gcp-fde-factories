@@ -33,6 +33,7 @@ git_flow:
   branch_pattern: "feat/<issue>-<slug>"
   commit_convention: "conventional-commits"
   ci_platform: "github-actions"
+  ci_gate: "verdict-gate"
 commands:
   build: "python3 -m compileall -q app && if [ -f ge_manifest.json ] && [ -f /opt/adk-factory/ge_export.py ]; then python3 /opt/adk-factory/ge_export.py validate --manifest ge_manifest.json; fi"
   lint: "python3 -m compileall -q app tests && if [ -f ge_manifest.json ] && [ -f /opt/adk-factory/ge_export.py ]; then python3 /opt/adk-factory/ge_export.py validate --manifest ge_manifest.json; fi"

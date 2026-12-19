@@ -869,6 +869,20 @@ def main(argv: list[str] | None = None) -> int:
     if total_passed <= 0:
         return _write_verdict(args, diversity_profile, evals_dir, gates_executed, _remaining_gates(gates_executed), "verifier-failed", exit_code=1)
     final_verdict = "unit-test-verified" if remote_smoke_skipped else "live-gcp-verified"
+    # Emit a sanitized summary line (counts only, zero secrets or prompts) so CI logs prove executed scope (Q10-GA7).
+    print(
+        "ADK_EVAL_SUMMARY="
+        + json.dumps(
+            {
+                "native_datasets": [ds.name for ds in native_datasets],
+                "legacy_evalsets": [es.name for es in legacy_evalsets],
+                "passed_cases": total_passed,
+                "verdict": final_verdict,
+            },
+            sort_keys=True,
+        ),
+        flush=True,
+    )
     return _write_verdict(
         args,
         diversity_profile,

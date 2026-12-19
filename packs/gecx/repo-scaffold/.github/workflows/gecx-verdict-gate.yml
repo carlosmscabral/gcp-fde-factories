@@ -330,6 +330,12 @@ jobs:
             done < <(git diff --no-renames --diff-filter=A --name-only "$MERGE_BASE" "$PR_HEAD_SHA")
           fi
 
+          KEEP_ARGS=()
+          # Retain a passing app only when the always() Janitor step has a configured SA to delete it (Q10-GA9).
+          if [[ -n "${JANITOR_SA:-}" ]]; then
+            KEEP_ARGS+=(--keep-app-for-ci)
+          fi
+          GATE_RC=0
           docker run --rm --entrypoint "" --user "$(id -u):$(id -g)" \
             -v "$PWD:/workspace:ro" \
             -v "/tmp/trusted-evals:/trusted-evals:ro" \
@@ -350,9 +356,14 @@ jobs:
                 --location "${GECX_LOCATION:-us}" \
                 --agent-name ci \
                 --mode sandbox-live \
+                "$@" \
                 --expected-evaluator-sa "$EVALUATOR_SA" \
                 --verdict-out /ci-verdict/verdict.json
-            '
+            ' -- "${KEEP_ARGS[@]}" || GATE_RC=$?
+          if [[ -f /tmp/ci-verdict/verdict.json ]]; then
+            echo "GECX_CI_VERDICT_SUMMARY=$(jq -c '{pack,pr_number,commit_sha,verdict,gates_executed,evaluation_run_ids}' /tmp/ci-verdict/verdict.json)"
+          fi
+          exit "$GATE_RC"
 
       - name: Fallback server-side PR Verdict readback (when GECX_DEPLOYER_SA_EMAIL is unset)
         if: steps.detect-bootstrap.outputs.bootstrap != 'true' && env.HAS_RUNTIME_DIFF == 'true' && env.HAS_GECX_EVALS == 'true' && env.DEPLOYER_SA == ''
@@ -414,16 +425,29 @@ jobs:
             APP_RES="$(jq -r '.ephemeral_app_name // empty' "$vf")"
             COMMIT_REF="$( [[ "$vf" == /tmp/ci-verdict/* ]] && echo "$PR_HEAD_SHA" || echo "$EXPECTED_CODE_SHA" )"
             if [[ -n "$APP_RES" && "$APP_RES" =~ ^projects/[A-Za-z0-9._-]+/locations/[a-z0-9-]+/apps/[A-Za-z0-9._-]+$ ]]; then
-              docker run --rm --entrypoint "" --user "$(id -u):$(id -g)" \
-                -e JANITOR_TOKEN -e SANDBOX_PROJECT -e SANDBOX_PROJECT_NUMBER \
-                "$GECX_RUNTIME_IMAGE" \
-                python3 /opt/gecx-factory/scripts/sandbox_janitor.py \
-                  --sandbox-project "$SANDBOX_PROJECT" \
-                  --sandbox-project-number "${SANDBOX_PROJECT_NUMBER:-}" \
-                  --app-resource "$APP_RES" \
-                  --expected-pr "$PR_NUM" \
-                  --expected-commit "$COMMIT_REF" \
-                  --apply || true
+              if [[ "$vf" == /tmp/ci-verdict/* ]]; then
+                docker run --rm --entrypoint "" --user "$(id -u):$(id -g)" \
+                  -e JANITOR_TOKEN -e SANDBOX_PROJECT -e SANDBOX_PROJECT_NUMBER \
+                  "$GECX_RUNTIME_IMAGE" \
+                  python3 /opt/gecx-factory/scripts/sandbox_janitor.py \
+                    --sandbox-project "$SANDBOX_PROJECT" \
+                    --sandbox-project-number "${SANDBOX_PROJECT_NUMBER:-}" \
+                    --app-resource "$APP_RES" \
+                    --expected-pr "$PR_NUM" \
+                    --expected-commit "$COMMIT_REF" \
+                    --apply
+              else
+                docker run --rm --entrypoint "" --user "$(id -u):$(id -g)" \
+                  -e JANITOR_TOKEN -e SANDBOX_PROJECT -e SANDBOX_PROJECT_NUMBER \
+                  "$GECX_RUNTIME_IMAGE" \
+                  python3 /opt/gecx-factory/scripts/sandbox_janitor.py \
+                    --sandbox-project "$SANDBOX_PROJECT" \
+                    --sandbox-project-number "${SANDBOX_PROJECT_NUMBER:-}" \
+                    --app-resource "$APP_RES" \
+                    --expected-pr "$PR_NUM" \
+                    --expected-commit "$COMMIT_REF" \
+                    --apply || true
+              fi
             fi
           done
           docker run --rm --entrypoint "" --user "$(id -u):$(id -g)" \

@@ -1217,4 +1217,67 @@ def test_q09_adversarial_brownfield_least_privilege_and_adk_mcp_parity(tmp_path:
     assert "PyYAML==6.0.4" in base_df
 
 
+@pytest.mark.regression("Q10-GA11")
+def test_gate_a_prereqs_doctor_janitor_opt_out_hagke_and_wif_preservation() -> None:
+    """Locks ha-gke Janitor default-off, doctor --no-enable-scheduled-janitor parity, actAs note, and live WIF preservation."""
+    import yaml
 
+    from scripts.lib.doctor import compute_shared_hub_delta
+    from scripts.lib.doctor_github import check_day2_ci_gate_deltas
+    from scripts.lib.prereqs_generator import generate_prereqs_plan
+    from scripts.lib.prereqs_renderer import render_access_request_markdown
+
+    adk_prof = yaml.safe_load((REPO_ROOT / "packs" / "adk" / "repo-scaffold" / ".factory" / "factory.yaml").read_text(encoding="utf-8"))
+    assert adk_prof["git_flow"]["ci_gate"] == "verdict-gate"
+
+    # F11: ha-gke defaults enable_scheduled_janitor to False with explicit warning.
+    hagke = generate_prereqs_plan(REPO_ROOT, adk_prof, topology="3-project", runtime="ha-gke", strict_project_ids=False)
+    assert hagke["stage01_toggles"]["enable_scheduled_janitor"] is False
+    assert any("ha-gke" in w and "enable_scheduled_janitor" in w for w in hagke["warnings"])
+
+    # GPT #12: Stage 02 bootstrap roles include iam.serviceAccounts.actAs only for enabled component SAs.
+    lite_on = generate_prereqs_plan(REPO_ROOT, adk_prof, topology="3-project", runtime="lite-vm", enable_scheduled_janitor=True, strict_project_ids=False)
+    md_on = render_access_request_markdown(lite_on)
+    assert "iam.serviceAccounts.actAs" in md_on and "`sandbox-janitor` SA" in md_on and "`delta-watcher` SA" not in md_on
+    lite_off = generate_prereqs_plan(REPO_ROOT, adk_prof, topology="3-project", runtime="lite-vm", enable_scheduled_janitor=False, enable_delta_watcher=False, strict_project_ids=False)
+    md_off = render_access_request_markdown(lite_off)
+    assert "iam.serviceAccounts.actAs" not in md_off
+
+    # GPT #11: doctor delta honors explicit enable_scheduled_janitor=False when LZ lacks janitor.
+    lz_no_jan = {
+        "hub_project_id": {"value": "h-p"},
+        "inference_project_id": {"value": "i-p"},
+        "sandbox_project_id": {"value": "s-p"},
+        "scheduled_janitor_enabled": {"value": False},
+        "adk_sandbox_roles_enabled": {"value": True},
+        "adk_runtime_sa_email": {"value": "x-adk@s-p.iam.gserviceaccount.com"},
+        "sandbox_artifact_registry_url": {"value": "us-central1-docker.pkg.dev/s-p/sbx"},
+        "github_wif_provider_name": {"value": "projects/1/locations/global/workloadIdentityPools/p/providers/g"},
+    }
+    delta_opt_out = compute_shared_hub_delta(REPO_ROOT, lz_no_jan, adk_prof, enable_scheduled_janitor=False)
+    assert "scheduled_janitor" not in delta_opt_out["missing_capabilities"]
+    delta_hagke = compute_shared_hub_delta(REPO_ROOT, lz_no_jan, adk_prof, runtime="ha-gke")
+    assert "scheduled_janitor" not in delta_hagke["missing_capabilities"]
+    delta_default = compute_shared_hub_delta(REPO_ROOT, lz_no_jan, adk_prof)
+    assert "scheduled_janitor" in delta_default["missing_capabilities"]
+    lz_legacy_missing = {k: v for k, v in lz_no_jan.items() if k != "scheduled_janitor_enabled"}
+    delta_legacy = compute_shared_hub_delta(REPO_ROOT, lz_legacy_missing, adk_prof)
+    assert "scheduled_janitor" in delta_legacy["missing_capabilities"]
+    assert "scheduled_janitor" not in compute_shared_hub_delta(REPO_ROOT, lz_legacy_missing, adk_prof, enable_scheduled_janitor=False)["missing_capabilities"]
+
+    # F02: prereqs preserves active WIF provider when landing_zone shows one and enable_github_wif is omitted.
+    gen_prof = dict(adk_prof, pack="generic", git_flow={**adk_prof["git_flow"], "ci_gate": "l1-only"})
+    keep_wif = generate_prereqs_plan(REPO_ROOT, gen_prof, topology="3-project", landing_zone=lz_no_jan, strict_project_ids=False)
+    assert keep_wif["stage01_toggles"]["enable_github_wif"] is True
+    assert any("30 days" in w for w in keep_wif["warnings"])
+
+    drop_wif = generate_prereqs_plan(REPO_ROOT, gen_prof, topology="3-project", landing_zone=lz_no_jan, enable_github_wif=False, strict_project_ids=False)
+    assert drop_wif["stage01_toggles"]["enable_github_wif"] is False
+
+    # F02: doctor_github clearly warns that moving from verdict-gate to l1-only downgrades INV-07.
+    checks = check_day2_ci_gate_deltas({
+        "resolved_gate": "l1-only",
+        "required_check_delta": {"remove": ["verify-pr-verdict"], "add": ["l1-ci"]},
+        "superseded_managed_workflows": [{"command": "git rm .github/workflows/gecx-verdict-gate.yml"}],
+    })
+    assert any("downgrades INV-07" in c["detail"] for c in checks)

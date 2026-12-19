@@ -91,6 +91,7 @@ jobs:
             else
               uv sync --group dev
             fi
+            uv run python -c "import importlib.metadata as m; print('L1_GOOGLE_ADK_VERSION=' + m.version('google-adk'))" 2>/dev/null || true
             GOOGLE_APPLICATION_CREDENTIALS=/dev/null GCE_METADATA_HOST=127.0.0.1:1 uv run pytest tests/ -q
           else
             python3 -I -m pip install --quiet pytest
@@ -397,6 +398,7 @@ jobs:
           # Canonical ADK L2 executes agents-cli eval run (and legacy adk eval if evals/synthetic/*.evalset.json also exists) under the Evaluator SA.
           # Copies read-only /workspace into writable /tmp/work so eval artifacts and pytest caches stay isolated.
           # Neither Vertex AI Agent Engine (ReasoningEngine) nor Gemini Enterprise (ge_manifest.json) is required.
+          GATE_RC=0
           docker run --rm --entrypoint "" --user "$(id -u):$(id -g)" \
             -v "$PWD:/workspace:ro" \
             -v "/tmp/trusted-eval:/trusted-eval:ro" \
@@ -412,6 +414,7 @@ jobs:
             "$ADK_RUNTIME_IMAGE" bash -euo pipefail -c '
               mkdir -p /tmp/home /tmp/work
               cp -a /workspace/. /tmp/work/
+              python3 -I -c "import importlib.metadata as m; print(\"L2_GOOGLE_ADK_VERSION=\" + m.version(\"google-adk\"))" 2>/dev/null || true
               python3 /opt/adk-factory/adk_sandbox_gate.py \
                 --repo-dir /tmp/work \
                 --pr-number "$PR_NUM" \
@@ -423,7 +426,11 @@ jobs:
                 --ge-export-out /ci-verdict/ge-export \
                 --verdict-out /ci-verdict/verdict.json \
                 "$@"
-            ' -- "${EVAL_CFG_ARGS[@]}"
+            ' -- "${EVAL_CFG_ARGS[@]}" || GATE_RC=$?
+          if [[ -f /tmp/ci-verdict/verdict.json ]]; then
+            echo "ADK_CI_VERDICT_SUMMARY=$(jq -c '{pack,pr_number,commit_sha,verdict,gates_executed,evals_tree_sha256}' /tmp/ci-verdict/verdict.json)"
+          fi
+          exit "$GATE_RC"
 
       - name: Validate optional PR Verdict JSON (informational only, ADR-005)
         if: steps.detect-bootstrap.outputs.bootstrap != 'true' && env.HAS_VERDICT_JSON == 'true'

@@ -203,7 +203,7 @@ def generate_prereqs_plan(
     eff_runtime = str(runtime or "lite-vm").strip().lower()
     if eff_runtime not in ("lite-vm", "ha-gke"):
         raise ValueError(f"Unsupported runtime {runtime!r}: expected 'lite-vm' or 'ha-gke'.")
-    eff_janitor_req = bool(enable_scheduled_janitor) if enable_scheduled_janitor is not None else True
+    eff_janitor_req = bool(enable_scheduled_janitor) if enable_scheduled_janitor is not None else (eff_runtime != "ha-gke")
     eff_iap_proxy = bool(enable_iap_proxy) if enable_iap_proxy is not None else False
     clean_region, clean_zone = validate_region_and_zone(region, zone)
     eff_prefix = validate_name_prefix(name_prefix) if name_prefix else default_prefix(slug, pack)
@@ -220,8 +220,28 @@ def generate_prereqs_plan(
     resolved_ci_gate = str(ci_gate_info["resolved_gate"])
     default_wif = enable_sandbox and git_tier == "native_github" and bool(ci_gate_info["requires_wif_and_vars"])
     wif_req = enable_github_wif if enable_github_wif is not None else default_wif
+    preserved_live_wif = False
+    if enable_github_wif is None and not wif_req and enable_sandbox and _lz_str(landing_zone, "github_wif_provider_name"):
+        wif_req = True
+        preserved_live_wif = True
 
     ignored_flags: list[str] = []
+    if preserved_live_wif:
+        ignored_flags.append(
+            "Preserved enable_github_wif = true because landing_zone has an active github_wif_provider_name "
+            "(deleting a WIF pool reserves its ID for 30 days). Pass --no-enable-github-wif explicitly to remove it."
+        )
+    if eff_runtime == "ha-gke" and enable_sandbox:
+        if enable_scheduled_janitor is None:
+            ignored_flags.append(
+                "enable_scheduled_janitor defaults to false on ha-gke because Stage 02 has no HA GKE Janitor module yet. "
+                "Pass --enable-scheduled-janitor only when pairing with a custom CronJob or Cloud Run Job."
+            )
+        elif enable_scheduled_janitor is True:
+            ignored_flags.append(
+                "enable_scheduled_janitor = true on ha-gke provisions Stage 01 Scheduler IAM and APIs only. "
+                "Deploy a matching Janitor Job separately because Stage 02 ha-gke omits the lite-vm Job."
+            )
     if not enable_sandbox:
         if enable_github_wif is True:
             ignored_flags.append("enable_github_wif ignored because sandbox is disabled.")

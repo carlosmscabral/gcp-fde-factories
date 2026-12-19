@@ -324,7 +324,8 @@ def _copy_build_and_deploy_assets(
     pack_name = str(pack_cfg["pack"]["name"])
 
     shutil.copytree(repo_root / "deploy" / "03-hub-bootstrap", out_dir / "bootstrap", ignore=ignore_cache)
-    for stage in ("01-landing-zone", "02-factory-runtime"):
+    # Include deploy/modules so offline Stage 02 lite-vm resolves ../../modules/delta-watcher during terraform init (Q10-GA2).
+    for stage in ("01-landing-zone", "02-factory-runtime", "modules"):
         stage_src = repo_root / "deploy" / stage
         if stage_src.is_dir():
             shutil.copytree(stage_src, out_dir / "deploy" / stage, ignore=ignore_cache)

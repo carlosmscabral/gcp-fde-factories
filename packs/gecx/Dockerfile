@@ -33,6 +33,6 @@ RUN mkdir -p /tmp/foundry-fetch "${GECX_FOUNDRY_DIR}" \
     && chmod 0444 "${GCP_FDE_DIR}/gecx-toolchain-manifest.json" "${GECX_FOUNDRY_DIR}/NOTICE" \
     && chown -R root:root "${GCP_FDE_DIR}" "${GECX_FOUNDRY_DIR}" "${GECX_FACTORY_DIR}" \
     && chmod -R a+rX,go-w "${GCP_FDE_DIR}" "${GECX_FOUNDRY_DIR}" "${GECX_FACTORY_DIR}" \
-    && su -s /bin/sh scion -c 'PATH="/opt/gcp-fde/.venv/bin:$PATH" cxas --help >/dev/null && PATH="/opt/gcp-fde/.venv/bin:$PATH" python3 /opt/gecx-foundry/scripts/gate-check.py --help >/dev/null && PATH="/opt/gcp-fde/.venv/bin:$PATH" python3 /opt/gecx-factory/scripts/sandbox_janitor.py --help >/dev/null'
+    && su -s /bin/sh scion -c 'PATH="/opt/gcp-fde/.venv/bin:$PATH" cxas --help >/dev/null && PATH="/opt/gcp-fde/.venv/bin:$PATH" python3 /opt/gecx-foundry/scripts/gate-check.py --help >/dev/null && PATH="/opt/gcp-fde/.venv/bin:$PATH" python3 /opt/gecx-factory/scripts/sandbox_janitor.py --help >/dev/null && PATH="/opt/gcp-fde/.venv/bin:$PATH" python3 /opt/gecx-factory/scripts/gecx_sandbox_gate.py --help >/dev/null'
 
 USER ${FINAL_USER}
