@@ -674,8 +674,8 @@ def plan_github_preset(
     """Computes the brownfield-safe file and workflow plan for git_flow.github_preset.
 
     The planner preserves every pre-existing issue template, PR template, and linked-issue workflow.
-    It reports a manual git rm command only when this factory previously enabled issue-driven and no
-    other sibling factory in the repository still requires it.
+    When inactive, it reports a manual git rm command whenever an unmodified managed pr-hygiene
+    workflow remains on disk and no other sibling factory in the repository still requires it.
     """
     gf = cfg.get("git_flow") if isinstance(cfg.get("git_flow"), dict) else {}
     requested = str(gf.get("github_preset") or "none").strip().lower()
@@ -711,8 +711,9 @@ def plan_github_preset(
     effective_pr_template = safe_pr if safe_pr is not None else (gf.get("pr_template") or None)
 
     if not active:
-        # Skip workflow symlink assertions on default 'none' repos that never enabled issue-driven.
-        if was_active and has_repo and repo is not None and not _has_other_issue_driven_sibling(repo, current_config_rel):
+        # Repeat the manual git rm hint while an unmodified managed workflow remains (ISSUE-109).
+        # _inspect_hygiene_target catches symlink escapes without raising on default 'none' repos.
+        if has_repo and repo is not None and not _has_other_issue_driven_sibling(repo, current_config_rel):
             _, hygiene_info, hygiene_symlink = _inspect_hygiene_target(repo)
             if not hygiene_symlink:
                 if hygiene_info["is_managed"] and hygiene_info["gate_kind"] == "pr-hygiene":

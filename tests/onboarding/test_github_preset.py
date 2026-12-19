@@ -1098,3 +1098,77 @@ def test_pr111_residual_n1_dot_message_n2_markers_and_n4_npm_cache_glob(tmp_path
         else:
             assert "cache" not in with_cfg and "cache-dependency-path" not in with_cfg, (sub, with_cfg)
 
+
+@pytest.mark.regression("ISSUE-109")
+def test_issue109_repeat_hygiene_rm_hint_siblings_symlinks_and_human_edits(tmp_path: pathlib.Path) -> None:
+    """Repeats git rm hint after opt-out while skipping active siblings, symlinks, and human edits."""
+    from scripts.lib.github_preset import render_pr_hygiene_workflow
+
+    # AC1: Second summary and emit --dry-run after opt-out still report git rm while file is unmodified.
+    repo = tmp_path / "single"
+    repo.mkdir()
+    prof_on = _base_profile()
+    prof_on["git_flow"]["github_preset"] = "issue-driven"
+    emit_layer3_overlay(repo, prof_on, profile_schema_path=SCHEMA_PATH)
+
+    prof_off = _base_profile()
+    prof_off["git_flow"]["github_preset"] = "none"
+    emit_layer3_overlay(repo, prof_off, profile_schema_path=SCHEMA_PATH)
+
+    saved_off = yaml.safe_load((repo / ".factory" / "factory.yaml").read_text(encoding="utf-8"))
+    summary2 = build_blueprint_summary(saved_off, repo_dir=repo)
+    md2 = render_blueprint_markdown(summary2)
+    expected_cmd = f"git rm {PR_HYGIENE_WORKFLOW_REL}"
+    assert any(
+        s["command"] == expected_cmd
+        for s in summary2["verification_and_toolchain"]["github_preset"]["superseded_managed_workflows"]
+    )
+    assert expected_cmd in md2
+    dry2 = emit_layer3_overlay(repo, saved_off, profile_schema_path=SCHEMA_PATH, dry_run=True)
+    assert any(s["command"] == expected_cmd for s in dry2["superseded_managed_workflows"])
+
+    # AC4: Human-edited workflow is not listed in superseded_managed_workflows on repeat runs.
+    wf_path = repo / PR_HYGIENE_WORKFLOW_REL
+    wf_path.write_text(wf_path.read_text(encoding="utf-8") + "# manual edit\n", encoding="utf-8")
+    dry_edited = emit_layer3_overlay(repo, saved_off, profile_schema_path=SCHEMA_PATH, dry_run=True)
+    assert all(s["path"] != PR_HYGIENE_WORKFLOW_REL for s in dry_edited["superseded_managed_workflows"])
+    assert PR_HYGIENE_WORKFLOW_REL in dry_edited["preserved_workflows"]
+
+    # AC2: Monorepo sibling A active -> sibling B never hints (neither fresh nor after repeated opt-out).
+    mono = tmp_path / "mono"
+    (mono / "apps" / "a").mkdir(parents=True)
+    (mono / "apps" / "b").mkdir(parents=True)
+    a_on = _base_profile(slug="svc-a", pack="generic", monorepo={"enabled": True, "subdir": "apps/a", "agent_prefix": "aa"})
+    a_on["git_flow"]["github_preset"] = "issue-driven"
+    emit_layer3_overlay(mono, a_on, profile_schema_path=SCHEMA_PATH)
+    b_off = _base_profile(slug="svc-b", pack="adk", monorepo={"enabled": True, "subdir": "apps/b", "agent_prefix": "bb"})
+    b_off["git_flow"]["github_preset"] = "none"
+    emit_layer3_overlay(mono, b_off, profile_schema_path=SCHEMA_PATH)
+    b_dry = emit_layer3_overlay(mono, b_off, profile_schema_path=SCHEMA_PATH, dry_run=True)
+    assert all(s["path"] != PR_HYGIENE_WORKFLOW_REL for s in b_dry["superseded_managed_workflows"])
+
+    # AC3: Default 'none' repos with symlinked .github/workflows dir or symlinked workflow file do not raise.
+    ext_dir = tmp_path / "ext-workflows"
+    ext_dir.mkdir()
+    ext_file = ext_dir / "factory-pr-hygiene.yml"
+    ext_file.write_bytes(render_pr_hygiene_workflow())
+
+    sym_dir_repo = tmp_path / "sym-dir"
+    (sym_dir_repo / ".github").mkdir(parents=True)
+    (sym_dir_repo / ".github" / "workflows").symlink_to(ext_dir)
+    prof_none_ci = _base_profile()
+    prof_none_ci["git_flow"]["ci_gate"] = "none"
+    sum_sd = build_blueprint_summary(prof_none_ci, repo_dir=sym_dir_repo)
+    assert sum_sd["verification_and_toolchain"]["github_preset"]["superseded_managed_workflows"] == []
+    res_sd = emit_layer3_overlay(sym_dir_repo, prof_none_ci, profile_schema_path=SCHEMA_PATH, dry_run=True)
+    assert all(s["path"] != PR_HYGIENE_WORKFLOW_REL for s in res_sd["superseded_managed_workflows"])
+
+    sym_file_repo = tmp_path / "sym-file"
+    (sym_file_repo / ".github" / "workflows").mkdir(parents=True)
+    (sym_file_repo / PR_HYGIENE_WORKFLOW_REL).symlink_to(ext_file)
+    sum_sf = build_blueprint_summary(_base_profile(), repo_dir=sym_file_repo)
+    assert sum_sf["verification_and_toolchain"]["github_preset"]["superseded_managed_workflows"] == []
+    res_sf = emit_layer3_overlay(sym_file_repo, _base_profile(), profile_schema_path=SCHEMA_PATH, dry_run=True)
+    assert all(s["path"] != PR_HYGIENE_WORKFLOW_REL for s in res_sf["superseded_managed_workflows"])
+
+
