@@ -28,6 +28,7 @@ from lib.hub_project_parser import (  # noqa: E402, F401
     read_scion_project_id,
     resolve_claude_model_garden,
 )
+from scripts.lib.onboard_roles import normalize_overlay_role  # noqa: E402
 
 # Re-export harness renderer helpers lazily when PyYAML is available, while keeping --defaults stdlib-only.
 try:
@@ -81,7 +82,21 @@ def render_cfg_shell_env(cfg: dict[str, Any], pack_prefix: str = "", keys: list[
     tb = limits.get("token_budgets") if isinstance(limits.get("token_budgets"), dict) else {}
     harnesses = cfg.get("harnesses") if isinstance(cfg.get("harnesses"), dict) else {}
     routing = cfg.get("model_routing") if isinstance(cfg.get("model_routing"), dict) else {}
-    coord_rt = routing.get("coordinator") if isinstance(routing.get("coordinator"), dict) else {}
+    pack_name = str(cfg.get("pack") or "").strip().lower()
+    if isinstance(routing.get("coordinator"), dict):
+        coord_rt = routing["coordinator"]
+    else:
+        # Resolve prefixed coordinator keys (such as sw-coordinator) while keeping literal coordinator precedence (A-12).
+        coord_rt = {}
+        for role_key in sorted(routing):
+            role_cfg = routing[role_key]
+            clean_key = str(role_key).strip()
+            if isinstance(role_cfg, dict) and (
+                normalize_overlay_role(clean_key, pack_name) == "coordinator"
+                or (pack_prefix and clean_key == f"{pack_prefix}-coordinator")
+            ):
+                coord_rt = role_cfg
+                break
     mono = cfg.get("monorepo") if isinstance(cfg.get("monorepo"), dict) else {}
     roster = cfg.get("roster") if isinstance(cfg.get("roster"), dict) else {}
     tc = cfg.get("toolchain") if isinstance(cfg.get("toolchain"), dict) else {}

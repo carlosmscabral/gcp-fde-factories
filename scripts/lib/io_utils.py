@@ -17,6 +17,10 @@ from typing import Any
 
 import yaml
 
+# Shared issue-link keyword fragments reused by PR hygiene and Kaizen cost attribution (ISSUE-114).
+ISSUE_CLOSING_KEYWORDS_PATTERN = r"close[sd]?|fix(?:e[sd])?|resolve[sd]?"
+ISSUE_REF_KEYWORDS_PATTERN = r"refs?"
+
 # Keep token prefixes bracketed so clean-room and git-secrets scanners do not flag the regex itself.
 _SECRET_REDACT_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)", re.DOTALL), "[REDACTED_PRIVATE_KEY]"),

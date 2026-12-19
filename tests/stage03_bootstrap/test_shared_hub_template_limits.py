@@ -454,3 +454,52 @@ def test_m_f2_e_doctor_post_hub_detects_stale_shared_hub_project_limit_clamps() 
             run_fn=lambda _cmd: (0, json.dumps({"revision": 3}), ""),
         )
         assert len(clean) == 1 and clean[0]["status"] == "pass"
+
+
+@pytest.mark.regression("A-12")
+def test_render_cfg_shell_env_resolves_prefixed_coordinator_routing_and_defaults() -> None:
+    """Normalizes prefixed coordinator keys while preserving literal coordinator precedence and --defaults."""
+    import importlib.util
+    import subprocess
+    import sys
+
+    from tests.helpers.paths import REPO_ROOT
+
+    script_path = REPO_ROOT / "deploy" / "03-hub-bootstrap" / "parse_hub_project.py"
+    spec = importlib.util.spec_from_file_location("parse_hub_project_a12", script_path)
+    assert spec is not None and spec.loader is not None
+    parser = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(parser)
+
+    keys = ["CFG_COORD_HARNESS", "CFG_COORD_MODEL", "CFG_COORD_THINKING"]
+    sw_env = parser.render_cfg_shell_env(
+        {"pack": "generic", "model_routing": {"sw-coordinator": {"harness": "claude-vertex", "model": "tier-a", "thinking_level": "high"}}},
+        pack_prefix="sw",
+        keys=keys,
+    )
+    assert "CFG_COORD_HARNESS=claude-vertex" in sw_env and "CFG_COORD_MODEL=tier-a" in sw_env and "CFG_COORD_THINKING=high" in sw_env
+
+    adk_env = parser.render_cfg_shell_env(
+        {"pack": "adk", "model_routing": {"adk-coordinator": {"harness": "antigravity-vertex", "model": "tier-b"}}},
+        pack_prefix="adk",
+        keys=keys,
+    )
+    assert "CFG_COORD_MODEL=tier-b" in adk_env
+
+    both_env = parser.render_cfg_shell_env(
+        {
+            "pack": "generic",
+            "model_routing": {
+                "coordinator": {"harness": "antigravity-vertex", "model": "literal-wins"},
+                "sw-coordinator": {"harness": "claude-vertex", "model": "prefixed-loses"},
+            },
+        },
+        pack_prefix="sw",
+        keys=keys,
+    )
+    assert "CFG_COORD_MODEL=literal-wins" in both_env
+
+    proc = subprocess.run([sys.executable, str(script_path), "--defaults"], capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout)["schema_version"] == "2"
+
