@@ -248,16 +248,30 @@ def check_upstream_pin_consistency(repo_root: pathlib.Path) -> list[str]:
 
     downgrade_floor = str(scion_cfg.get("downgrade_floor") or "").strip()
     upgrade_doc = repo_root / "docs/UPGRADE_AND_MAINTENANCE.md"
-    if downgrade_floor and upgrade_doc.is_file():
-        if f"downgrade_floor: {downgrade_floor}" not in upgrade_doc.read_text(encoding="utf-8"):
+    if downgrade_floor and (repo_root / "docs").is_dir():
+        if not upgrade_doc.is_file():
             errors.append(
-                f"Pin drift: docs/UPGRADE_AND_MAINTENANCE.md missing 'downgrade_floor: {downgrade_floor}' from compat.yaml."
+                f"Pin drift: docs/UPGRADE_AND_MAINTENANCE.md is missing (expected 'downgrade_floor: {downgrade_floor}')."
+            )
+        else:
+            floor_re = re.compile(rf"downgrade_floor:\s*{re.escape(downgrade_floor)}(?![A-Za-z0-9_-])")
+            if not floor_re.search(upgrade_doc.read_text(encoding="utf-8")):
+                errors.append(
+                    f"Pin drift: docs/UPGRADE_AND_MAINTENANCE.md missing 'downgrade_floor: {downgrade_floor}' from compat.yaml."
+                )
+    binary_sha = str(scion_cfg.get("binary_sha256") or "").strip()
+    walkthrough_doc = repo_root / "docs/HANDS_ON_WALKTHROUGH.md"
+    if binary_sha and walkthrough_doc.is_file():
+        if f'SCION_SHA="{binary_sha}"' not in walkthrough_doc.read_text(encoding="utf-8"):
+            errors.append(
+                f"Pin drift: docs/HANDS_ON_WALKTHROUGH.md missing SCION_SHA=\"{binary_sha}\" from compat.yaml."
             )
     errors.extend(check_cloud_init_no_legacy_settings_keys(repo_root))
     return errors
 
 
-_LEGACY_SETTINGS_KEY_RE = re.compile(r"^(active_profile|profiles|runtimes):", re.MULTILINE)
+_LEGACY_SETTINGS_KEY_RE = re.compile(r"""^["']?(active_profile|profiles|runtimes)["']?\s*:""", re.MULTILINE)
+_TF_DIRECTIVE_LINE_RE = re.compile(r"^\s*%\{.*\}\s*$")
 
 
 def check_cloud_init_no_legacy_settings_keys(repo_root: pathlib.Path) -> list[str]:
@@ -275,7 +289,9 @@ def check_cloud_init_no_legacy_settings_keys(repo_root: pathlib.Path) -> list[st
     m = re.search(r"cat > /home/scion/\.scion/settings\.yaml <<'EOF'\n(.*?)\n    EOF", raw, re.DOTALL)
     if not m:
         return ["Pin drift: deploy/02-factory-runtime/lite-vm/cloud-init.tftpl is missing settings.yaml heredoc."]
-    body = textwrap.dedent(m.group(1))
+    # Strip column-0 Terraform template directives before dedent so the 4-space YAML base indent collapses cleanly.
+    yaml_lines = [line for line in m.group(1).splitlines() if not _TF_DIRECTIVE_LINE_RE.match(line)]
+    body = textwrap.dedent("\n".join(yaml_lines))
     found = sorted(set(_LEGACY_SETTINGS_KEY_RE.findall(body)))
     if found:
         return [

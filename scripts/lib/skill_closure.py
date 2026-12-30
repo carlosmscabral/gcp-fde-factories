@@ -25,14 +25,18 @@ from scripts.lib.upstream_patches import load_patched_upstream_template
 # Fallback platform skill set if canaries/scion/cli_contract.json is absent in a miniature fixture.
 _DEFAULT_SCION_PLATFORM_SKILLS: frozenset[str] = frozenset(
     {
+        "agent-design",
         "git-operations",
         "git-sandbox",
+        "jira",
+        "scion-access-token-link",
         "scion-agent-manage",
         "scion-artifacts",
         "scion-cli-operations",
         "scion-conversation",
         "scion-messaging",
         "scion-scheduler",
+        "scion-system-one",
         "scion-triggers",
         "scion-web-serving",
         "team-creation",

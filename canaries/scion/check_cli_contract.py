@@ -38,7 +38,8 @@ REQUIRED_FLAGS: dict[str, tuple[str, ...]] = {
     "doctor": ("--verbose",),
 }
 
-# Scion v0.5.0 promoted --json to list (#6590), while artifact list still omits --json.
+# Scion v0.5.0 promoted --json to list (#6590). In v0.5.0 --json is a global flag accepted by artifact list
+# at runtime, while artifact list --help still omits it from its subcommand-local flag block.
 FORBIDDEN_FLAGS: dict[str, tuple[str, ...]] = {
     "artifact list": ("--json",),
     "schedule create-recurring": ("--template",),
@@ -747,7 +748,18 @@ def check_live_version_and_commit(
     Scion `version --format json` omits `downgrade_floor`, so pin bumps verify `downgrade_floor`
     against `pkg/version/downgrade_floor.go` at the pinned commit.
     """
-    proc = subprocess.run([scion_bin, "version", "--format", "json"], text=True, capture_output=True, timeout=20, check=False)
+    import tempfile
+
+    with tempfile.TemporaryDirectory(prefix="scion-version-") as tmp:
+        proc = subprocess.run(
+            [scion_bin, "version", "--format", "json"],
+            cwd=tmp,
+            env={**os.environ, "HOME": tmp},
+            text=True,
+            capture_output=True,
+            timeout=20,
+            check=False,
+        )
     if proc.returncode != 0:
         return [f"'{scion_bin} version --format json' exited {proc.returncode}."]
     try:
@@ -762,16 +774,22 @@ def check_live_version_and_commit(
     if str(payload.get("version") or "").strip() != expected_ver:
         errors.append(f"Live scion version '{payload.get('version')}' != pinned '{expected_ver}'.")
     got_commit = str(payload.get("commit") or "").strip()
-    if expected_commit and not got_commit.startswith(expected_commit):
+    if not expected_commit:
+        errors.append(f"Snapshot {snapshot_path.name} is missing a pinned 'commit' field.")
+    elif not got_commit.startswith(expected_commit):
         errors.append(f"Live scion commit '{got_commit}' does not start with snapshot commit '{expected_commit}'.")
     return errors
 
 
+_FATAL_PREFLIGHT_CODES = frozenset({"settings.transport_proxy.config_not_loaded"})
+
+
 def check_live_preflight_settings(scion_bin: str, repo_root: pathlib.Path) -> list[str]:
-    """Runs `scion server preflight --settings-only --hosted` on the rendered lite-vm settings.yaml.
+    """Runs `scion server preflight --settings-only --hosted --format json` on rendered lite-vm settings.yaml.
 
     Uses the literal filename `settings.yaml` because Scion v0.5.0 falls back to its legacy
-    parser when given another filename.
+    parser when given another filename. Parses the JSON report because `preflight` exits 0 even
+    when `config_not_loaded` is emitted as a warning.
     """
     import tempfile
     import textwrap
@@ -783,15 +801,10 @@ def check_live_preflight_settings(scion_bin: str, repo_root: pathlib.Path) -> li
     m = re.search(r"cat > /home/scion/\.scion/settings\.yaml <<'EOF'\n(.*?)\n    EOF", raw, re.DOTALL)
     if not m:
         return ["Could not locate settings.yaml heredoc inside cloud-init.tftpl."]
-    body = textwrap.dedent(m.group(1))
-    # Remove Terraform template directives and substitute representative scalar values for static preflight.
-    kept_lines: list[str] = []
-    for line in body.splitlines():
-        if re.match(r"^\s*%\{.*\}\s*$", line):
-            continue
-        substituted = re.sub(r"\$\{[^}]+\}", "example.com", line)
-        kept_lines.append(substituted)
-    rendered = "\n".join(kept_lines) + "\n"
+    # Strip column-0 Terraform template directives before dedent so the 4-space YAML base indent collapses cleanly.
+    stripped_lines = [line for line in m.group(1).splitlines() if not re.match(r"^\s*%\{.*\}\s*$", line)]
+    body = textwrap.dedent("\n".join(stripped_lines))
+    rendered = "\n".join(re.sub(r"\$\{[^}]+\}", "example.com", line) for line in body.splitlines()) + "\n"
     rendered = rendered.replace('public_url: "example.com"', 'public_url: "https://hub.example.com"')
     rendered = rendered.replace('gcp_iam_deny_unknown_policy: "example.com"', 'gcp_iam_deny_unknown_policy: "fail-open"')
     rendered = rendered.replace('default_user_role: "example.com"', 'default_user_role: "viewer"')
@@ -804,7 +817,8 @@ def check_live_preflight_settings(scion_bin: str, repo_root: pathlib.Path) -> li
         cfg_file = pathlib.Path(tmp) / "settings.yaml"
         cfg_file.write_text(rendered, encoding="utf-8")
         proc = subprocess.run(
-            [scion_bin, "server", "preflight", "--config", str(cfg_file), "--settings-only", "--hosted"],
+            [scion_bin, "server", "preflight", "--config", str(cfg_file), "--settings-only", "--hosted", "--format", "json"],
+            cwd=tmp,
             env={**os.environ, "HOME": tmp},
             text=True,
             capture_output=True,
@@ -814,7 +828,36 @@ def check_live_preflight_settings(scion_bin: str, repo_root: pathlib.Path) -> li
         if proc.returncode != 0:
             out = (proc.stdout + "\n" + proc.stderr).strip()
             return [f"scion server preflight failed (rc={proc.returncode}): {out[-600:]}"]
-    return []
+        try:
+            report = json.loads(proc.stdout)
+        except json.JSONDecodeError as exc:
+            return [f"scion server preflight returned invalid JSON: {exc}"]
+        if not isinstance(report, dict):
+            return ["scion server preflight returned a non-object JSON payload."]
+        for req_key in ("version", "checks", "findings", "blocking"):
+            if req_key not in report:
+                return [f"scion server preflight JSON report missing required field '{req_key}'."]
+        if not isinstance(report["checks"], list) or not report["checks"]:
+            return ["scion server preflight JSON report reported zero executed checks."]
+        if not isinstance(report["findings"], list):
+            return ["scion server preflight JSON report field 'findings' is not a list."]
+        blocking = report.get("blocking")
+        if isinstance(blocking, bool) or not isinstance(blocking, int) or blocking != 0:
+            return [f"scion server preflight reported blocking={blocking!r}: {json.dumps(report['findings'])[-400:]}"]
+        errors: list[str] = []
+        for finding in report["findings"]:
+            if not isinstance(finding, dict):
+                errors.append("scion server preflight returned a non-object finding entry.")
+                continue
+            code = str(finding.get("code") or "").strip()
+            sev = str(finding.get("severity") or "").strip().lower()
+            if code in _FATAL_PREFLIGHT_CODES or sev in ("block", "blocking", "error"):
+                errors.append(
+                    f"scion server preflight fatal finding [{sev}] {code}: {str(finding.get('message') or '').strip()}"
+                )
+        if "server config does not load" in proc.stderr.lower():
+            errors.append("scion server preflight stderr reported 'server config does not load'.")
+        return errors
 
 
 def main(argv: list[str] | None = None) -> int:

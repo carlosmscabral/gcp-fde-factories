@@ -281,22 +281,55 @@ def test_scion_v050_downgrade_floor_legacy_keys_helium_and_experiments(tmp_path:
     assert check_cloud_init_no_legacy_settings_keys(REPO_ROOT) == []
     assert check_upstream_pin_consistency(REPO_ROOT) == []
 
-    # Confirm static guard catches active_profile, profiles, and runtimes keys ignored by preflight --settings-only.
+    # Confirm static guard catches active_profile, profiles, and runtimes injected into the REAL template (with %{...} directives),
+    # while ignoring nested keys indented deeper than the 4-space YAML root.
+    real_tpl = (REPO_ROOT / "deploy/02-factory-runtime/lite-vm/cloud-init.tftpl").read_text(encoding="utf-8")
     fake_repo = tmp_path / "repo"
     tpl = fake_repo / "deploy/02-factory-runtime/lite-vm/cloud-init.tftpl"
     tpl.parent.mkdir(parents=True)
     for bad_key in ("active_profile", "profiles", "runtimes"):
-        tpl.write_text(f"    cat > /home/scion/.scion/settings.yaml <<'EOF'\n    schema_version: \"1\"\n    {bad_key}: {{}}\n    EOF\n", encoding="utf-8")
+        mutated = real_tpl.replace('    schema_version: "1"\n', f'    schema_version: "1"\n    {bad_key}: {{}}\n', 1)
+        assert mutated != real_tpl
+        tpl.write_text(mutated, encoding="utf-8")
         errs = check_cloud_init_no_legacy_settings_keys(fake_repo)
         assert any(bad_key in e for e in errs), bad_key
+    nested_ok = real_tpl.replace('    schema_version: "1"\n', '    schema_version: "1"\n    server:\n      profiles: {}\n', 1)
+    tpl.write_text(nested_ok, encoding="utf-8")
+    assert check_cloud_init_no_legacy_settings_keys(fake_repo) == []
 
-    # Confirm downgrade_floor mismatch with UPGRADE_AND_MAINTENANCE.md is flagged.
-    (fake_repo / "compat.yaml").write_text("scion:\n  downgrade_floor: nightly-20990101\n", encoding="utf-8")
+    # Confirm downgrade_floor mismatch (including prefix-extended nightly-209901010) and walkthrough SHA drift are flagged.
+    (fake_repo / "compat.yaml").write_text(
+        "scion:\n  downgrade_floor: nightly-20990101\n  binary_sha256: " + ("a" * 64) + "\n",
+        encoding="utf-8",
+    )
     doc = fake_repo / "docs/UPGRADE_AND_MAINTENANCE.md"
     doc.parent.mkdir(parents=True)
-    doc.write_text("No floor here.\n", encoding="utf-8")
-    tpl.write_text("    cat > /home/scion/.scion/settings.yaml <<'EOF'\n    schema_version: \"1\"\n    EOF\n", encoding="utf-8")
+    tpl.write_text(real_tpl, encoding="utf-8")
+    assert any("missing" in e for e in check_upstream_pin_consistency(fake_repo))
+    doc.write_text("downgrade_floor: nightly-209901010\n", encoding="utf-8")
     assert any("downgrade_floor: nightly-20990101" in e for e in check_upstream_pin_consistency(fake_repo))
+    doc.write_text("downgrade_floor: nightly-20990101\n", encoding="utf-8")
+    wt_doc = fake_repo / "docs/HANDS_ON_WALKTHROUGH.md"
+    wt_doc.write_text('SCION_SHA="deadbeef"\n', encoding="utf-8")
+    assert any("HANDS_ON_WALKTHROUGH.md" in e for e in check_upstream_pin_consistency(fake_repo))
+
+    # Confirm check_live_preflight_settings fails when preflight exits 0 with config_not_loaded or invalid JSON.
+    import importlib.util
+    import stat
+
+    canary_spec = importlib.util.spec_from_file_location("check_cli_contract_b1a", REPO_ROOT / "canaries/scion/check_cli_contract.py")
+    assert canary_spec and canary_spec.loader
+    canary_mod = importlib.util.module_from_spec(canary_spec)
+    canary_spec.loader.exec_module(canary_mod)
+    stub = tmp_path / "fake-scion"
+    stub.write_text(
+        '#!/usr/bin/env bash\n'
+        'printf \'{"version":1,"checks":["settings.transport_proxy"],"findings":[{"code":"settings.transport_proxy.config_not_loaded","severity":"warn","message":"bad"}],"blocking":0,"warnings":1}\\n\'\n',
+        encoding="utf-8",
+    )
+    stub.chmod(stub.stat().st_mode | stat.S_IXUSR)
+    pf_errs = canary_mod.check_live_preflight_settings(str(stub), fake_repo)
+    assert any("config_not_loaded" in e for e in pf_errs), pf_errs
 
     # Confirm gemini-helium stays a distinct family from gemini-4-neon and resolves public Vertex AI list pricing.
     assert model_family("gemini-helium-medium") == "gemini-helium"

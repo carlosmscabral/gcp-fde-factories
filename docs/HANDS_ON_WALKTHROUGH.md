@@ -50,11 +50,12 @@ Garanta os binários locais antes de começar: `gcloud`, `terraform` (`>= 1.9.0`
 ```bash
 # Instale o scion v0.5.0 verificando o SHA-256 exato de compat.yaml
 SCION_VER="v0.5.0"
-SCION_SHA="1ab0b3aa9de8d70ad3c4e145344b1b4b8f1ad41cea49e30450a7f540a3901c31"
-curl -fsSLO "https://github.com/GoogleCloudPlatform/scion/releases/download/${SCION_VER}/scion-linux-amd64.tar.gz"
-echo "${SCION_SHA}  scion-linux-amd64.tar.gz" | sha256sum -c -
-tar -xzf scion-linux-amd64.tar.gz -C ~/.local/bin scion && rm -f scion-linux-amd64.tar.gz
-scion version
+SCION_SHA="1a74c2393c176c50aaf8442bb90de440208c67d011a69a30afc83ae09fc3493f"
+curl -fsSLO "https://github.com/GoogleCloudPlatform/scion/releases/download/${SCION_VER}/scion-linux-amd64.tar.gz" \
+  && echo "${SCION_SHA}  scion-linux-amd64.tar.gz" | sha256sum -c - \
+  && tar -xzf scion-linux-amd64.tar.gz -C ~/.local/bin scion \
+  && rm -f scion-linux-amd64.tar.gz \
+  && scion version
 ```
 
 ### Etapa A — Validar o Catálogo e Gerar o Release Kit Offline
@@ -137,7 +138,7 @@ terraform -chdir=deploy/02-factory-runtime/lite-vm output -json > /tmp/stage02-o
 
 ### Etapa D — Construir Imagens por Digest (`stage-release-kit.sh`)
 
-Constrói **a imagem lean de CI (`<pack>-runtime`)** e **a imagem de agente Scion com `sciontool` (`<pack>-antigravity-runtime`)** dentro do `hub_project_id` do cliente e carimba os `@sha256:` reais no `manifest.json` e nos `harness-configs/*/config.yaml`. O script lê automaticamente os digests `@sha256:` pinados em `compat.yaml` (`scion.harness_base_images`, nunca usando a tag inexistente `:v0.5.0` no GHCR):
+Constrói **a imagem lean de CI (`<pack>-runtime`)** e **a imagem de agente Scion com `sciontool` (`<pack>-antigravity-runtime`)** dentro do `hub_project_id` do cliente e carimba os `@sha256:` reais no `manifest.json` e nos `harness-configs/*/config.yaml`. O script lê automaticamente os digests `@sha256:` pinados em `compat.yaml` (`scion.harness_base_images`, sempre por digest imutável em vez da tag mutável `:v0.5.0` no GHCR):
 
 ```bash
 "/tmp/${PACK}-kit/bootstrap/stage-release-kit.sh" \
