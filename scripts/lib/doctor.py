@@ -106,7 +106,11 @@ def _build_iap_scion_env(
 
 
 def _make_iap_scion_run_fn(run_fn: RunFn, hub_url: str, hub_admin_sa: str, gcloud_config: str) -> RunFn:
-    """Wraps default_run with an explicit stripped IAP env while keeping custom test run_fn signatures intact."""
+    """Wraps default_run with an explicit stripped IAP env while keeping custom run_fn signatures intact.
+
+    Custom or wrapped run_fn callers (such as functools.partial) own their subprocess environment and must
+    strip INHERITED_SCION_AUTH_ENV_VARS and set SCION_TRANSPORT_MODE=iap plus SCION_TRANSPORT_TOKEN_CMD.
+    """
     iap_env = _build_iap_scion_env(hub_url, hub_admin_sa, gcloud_config=gcloud_config)
     if run_fn is not default_run:
         return run_fn
@@ -119,6 +123,27 @@ def _make_iap_scion_run_fn(run_fn: RunFn, hub_url: str, hub_admin_sa: str, gclou
             return 127, "", redact_secrets(str(exc))
 
     return _run_with_iap_env
+def _iap_cli_auth_source_check(native_doctor: dict[str, Any] | None, clean_hub: str) -> dict[str, Any] | None:
+    """Fails closed when scion doctor reports a CLI auth source other than 'transport' in iap-sa mode."""
+    if not isinstance(native_doctor, dict):
+        return None
+    hub_obj = native_doctor.get("hub") if isinstance(native_doctor.get("hub"), dict) else {}
+    auth_obj = hub_obj.get("auth") if isinstance(hub_obj.get("auth"), dict) else {}
+    src = auth_obj.get("source")
+    if not isinstance(src, str) or not src.strip():
+        return None
+    clean_src = src.strip()
+    if clean_src == "transport":
+        return make_check("post_hub_iap_cli_auth_source", "pass", "Scion CLI selected auth source 'transport' for --auth-mode iap-sa.")
+    return make_check(
+        "post_hub_iap_cli_auth_source",
+        "fail",
+        f"Scion CLI selected auth source '{clean_src}' instead of 'transport' for {clean_hub}. "
+        "A stored login or ~/.scion/scion-token overrides --auth-mode iap-sa. "
+        f'Run \'scion hub auth logout --hub "{clean_hub}"\' (or remove ~/.scion/scion-token) and retry.',
+    )
+
+
 def check_hub_token_budgets_readiness(
     scion_bin: str,
     hub_url: str,
@@ -132,6 +157,8 @@ def check_hub_token_budgets_readiness(
     gcloud_config: str = "",
     sign_fn: SignFn | None = None,
     cli_hub_url: str = "",
+    native_doctor: dict[str, Any] | None = None,
+    check_cli_auth_source: bool = True,
 ) -> list[dict[str, Any]]:
     """Checks Hub tokenomics experiments and system-seeded token budget limits when --hub is set (ADR-026, INV-25)."""
     if not hub_url:
@@ -169,6 +196,21 @@ def check_hub_token_budgets_readiness(
             checks.append(make_check("post_hub_iap_sa_auth", "fail", redact_secrets(str(exc))))
             return checks
         checks.append(make_check("post_hub_iap_sa_auth", "pass", f"Minted short-lived IAP JWT for {clean_sa} targeting {clean_hub}."))
+
+    if auth_mode == "iap-sa" and scion_bin and (native_doctor is not None or check_cli_auth_source):
+        doc_payload = native_doctor
+        if doc_payload is None:
+            _, d_out, _ = scion_run_fn([scion_bin, "doctor", "--format", "json", "--hub", effective_cli_hub])
+            if d_out.strip().startswith("{"):
+                try:
+                    parsed_doc = json.loads(d_out)
+                    if isinstance(parsed_doc, dict):
+                        doc_payload = parsed_doc
+                except json.JSONDecodeError:
+                    doc_payload = None
+        src_chk = _iap_cli_auth_source_check(doc_payload, clean_hub)
+        if src_chk is not None:
+            checks.append(src_chk)
 
     if scion_bin:
         rc, out, err = scion_run_fn([scion_bin, "hub", "experiments", "list", "--format", "json", "--hub", effective_cli_hub])
@@ -812,6 +854,10 @@ def run_doctor(
     skip_reason = "Skipped native scion doctor because --auth-mode iap-sa preflight failed." if iap_auth_failed else ""
     scion_checks, native_doctor = _check_scion_cli(repo_root, scion_bin, cli_hub_url, scion_run_fn, skip_native_doctor=skip_native, skip_reason=skip_reason)
     checks.extend(scion_checks)
+    if auth_mode == "iap-sa" and eff_hub_url and not iap_auth_failed:
+        src_chk = _iap_cli_auth_source_check(native_doctor, cli_hub_url)
+        if src_chk is not None:
+            checks.append(src_chk)
 
     tfvars_adjustments: list[str] = []
     shared_hub_delta: dict[str, Any] | None = None
@@ -919,6 +965,7 @@ def run_doctor(
                             gcloud_config=gcloud_config,
                             sign_fn=sign_fn,
                             cli_hub_url=cli_hub_url,
+                            check_cli_auth_source=False,
                         )
                     )
                     checks.extend(
@@ -965,7 +1012,7 @@ def run_doctor(
 
 
 def _redact_nested_secrets(value: Any) -> Any:
-    """Recursively scrubs bearer tokens, JWTs, and loopback IAP session prefixes from doctor JSON payloads (Q09-F1)."""
+    """Recursively scrubs bearer tokens, JWTs, and legacy loopback session prefixes from doctor JSON payloads (Q09-F1)."""
     if isinstance(value, str):
         return redact_secrets(value)
     if isinstance(value, list):

@@ -12,6 +12,7 @@ import json
 import re
 import subprocess
 import sys
+import threading
 import time
 import unicodedata
 import urllib.error
@@ -29,6 +30,7 @@ DEFAULT_TTL_SECONDS = 600
 REFRESH_MARGIN_SECONDS = 120
 # Stay under Scion transportauth cmdsource's 15-second command execution timeout.
 SIGN_TIMEOUT_SECONDS = 12
+_MAX_SIGN_JWT_RESPONSE_BYTES = 65536
 SIGN_JWT_URL_TEMPLATE = "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/{sa}:signJwt"
 
 # Inherited Scion auth variables cleared exclusively in --auth-mode iap-sa (never in token mode).
@@ -216,6 +218,100 @@ def _active_gcloud_quota_project(gcloud_config: str, deadline: float) -> str:
     return val if QUOTA_PROJECT_RE.fullmatch(val) else ""
 
 
+def _set_stream_timeout(stream: object, timeout_s: float) -> None:
+    """Applies the remaining socket timeout to a urllib response or HTTPError stream when exposed."""
+    try:
+        fp = getattr(stream, "fp", None)
+        raw = getattr(fp, "raw", None)
+        sock = getattr(raw, "_sock", None) or getattr(fp, "_sock", None)
+        if sock is not None and hasattr(sock, "settimeout"):
+            sock.settimeout(timeout_s)
+    except OSError:
+        pass
+
+
+def _read_bounded_with_deadline(stream: object, deadline: float, *, max_bytes: int = _MAX_SIGN_JWT_RESPONSE_BYTES) -> bytes:
+    """Reads up to max_bytes from stream while enforcing the cumulative monotonic deadline across chunks."""
+    chunks: list[bytes] = []
+    total = 0
+    read_fn = getattr(stream, "read")
+    while True:
+        rem = _remaining_timeout(deadline)
+        _set_stream_timeout(stream, rem)
+        single_read = False
+        try:
+            chunk = read_fn(min(4096, max_bytes - total + 1))
+        except TypeError:
+            chunk = read_fn()
+            single_read = True
+        _remaining_timeout(deadline)
+        if not chunk:
+            break
+        chunks.append(chunk)
+        total += len(chunk)
+        if total > max_bytes:
+            raise RuntimeError("IAM Credentials signJwt response exceeded 64 KiB.")
+        if single_read:
+            break
+    return b"".join(chunks)
+
+
+def _open_and_read_with_deadline(
+    opener: urllib.request.OpenerDirector,
+    req: urllib.request.Request,
+    deadline: float,
+) -> tuple[int, bytes]:
+    """Executes opener.open and full body read inside one cumulative deadline, including error responses."""
+    done = threading.Event()
+    result: dict[str, object] = {}
+    active: list[object] = []
+
+    def _worker() -> None:
+        try:
+            with opener.open(req, timeout=_remaining_timeout(deadline)) as resp:
+                active.append(resp)
+                status = int(resp.status)
+                data = _read_bounded_with_deadline(resp, deadline)
+                result["ok"] = (status, data)
+        except urllib.error.HTTPError as exc:
+            active.append(exc)
+            try:
+                err_bytes = _read_bounded_with_deadline(exc, deadline, max_bytes=4096) if hasattr(exc, "read") else b""
+            except TimeoutError as t_exc:
+                result["err"] = t_exc
+                return
+            except Exception:
+                err_bytes = b""
+            result["http_error"] = (int(exc.code), err_bytes, str(exc))
+        except Exception as exc:
+            result["err"] = exc
+        finally:
+            done.set()
+
+    thread = threading.Thread(target=_worker, daemon=True)
+    thread.start()
+    if not done.wait(timeout=_remaining_timeout(deadline)):
+        for handle in active:
+            try:
+                close_fn = getattr(handle, "close", None)
+                if callable(close_fn):
+                    close_fn()
+            except Exception:
+                pass
+        raise TimeoutError("Timed out while minting IAP JWT.")
+    if "ok" in result:
+        _remaining_timeout(deadline)
+        return result["ok"]  # type: ignore[return-value]
+    if "http_error" in result:
+        code, err_bytes, msg = result["http_error"]  # type: ignore[misc]
+        detail = _redact_local(err_bytes.decode("utf-8", errors="replace").strip() or msg)[:240]
+        raise RuntimeError(f"IAM Credentials signJwt failed (HTTP {code}): {detail}")
+    exc = result.get("err")
+    if isinstance(exc, RuntimeError):
+        raise exc
+    raise RuntimeError(f"IAM Credentials signJwt failed: {_redact_local(str(exc))}")
+
+
 def _gcloud_sign_jwt(sa_email: str, claims: dict[str, object], gcloud_config: str) -> str:
     """Mints an IAP JWT in memory via `gcloud auth print-access-token` and IAM Credentials `:signJwt`."""
     clean_sa = validate_service_account_email(sa_email)
@@ -247,16 +343,12 @@ def _gcloud_sign_jwt(sa_email: str, claims: dict[str, object], gcloud_config: st
     req = urllib.request.Request(url, data=body, headers=headers, method="POST")
     opener = urllib.request.build_opener(_NoRedirectHandler)
     try:
-        with opener.open(req, timeout=_remaining_timeout(deadline)) as resp:
-            if not (200 <= resp.status < 300):
-                raise RuntimeError(f"IAM Credentials signJwt returned HTTP {resp.status}.")
-            parsed = json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        try:
-            detail = _redact_local(exc.read().decode("utf-8", errors="replace").strip())[:240]
-        except Exception:
-            detail = _redact_local(str(exc))
-        raise RuntimeError(f"IAM Credentials signJwt failed (HTTP {exc.code}): {detail}") from exc
+        status, raw_body = _open_and_read_with_deadline(opener, req, deadline)
+        if not (200 <= status < 300):
+            raise RuntimeError(f"IAM Credentials signJwt returned HTTP {status}.")
+        parsed = json.loads(raw_body.decode("utf-8"))
+    except RuntimeError:
+        raise
     except (urllib.error.URLError, OSError, TimeoutError, json.JSONDecodeError) as exc:
         raise RuntimeError(f"IAM Credentials signJwt failed: {_redact_local(str(exc))}") from exc
 
@@ -307,10 +399,15 @@ def main(argv: list[str] | None = None) -> int:
     p_hint = sub.add_parser("promote-hint", help="Print the canonical Scion v0.5.0 hub_admin SA promotion hint.")
     p_hint.add_argument("--sa", default="")
     p_hint.add_argument("--role", default="")
+    p_norm = sub.add_parser("normalize-url", help="Validate and print the canonical origin-only HTTPS Hub URL.")
+    p_norm.add_argument("--hub", required=True)
     args = parser.parse_args(argv)
     try:
         if args.cmd == "promote-hint":
             print(format_hub_admin_promote_hint(args.sa, role=args.role))
+            return 0
+        if args.cmd == "normalize-url":
+            print(validate_https_hub_url(args.hub))
             return 0
         token, _ = mint_iap_sa_jwt(args.hub, args.sa, ttl_seconds=args.ttl, gcloud_config=args.gcloud_config)
         sys.stdout.write(token)

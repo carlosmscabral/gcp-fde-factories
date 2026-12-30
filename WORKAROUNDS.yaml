@@ -31,7 +31,7 @@ workarounds:
     added_date: "2026-11-22"
     expires_date: "2027-02-20"
     summary: "Run external Delta Watcher for private VPC / IAP Hubs (governed by ADR-018; use native scion trigger github on public Hubs)."
-    reason: "Upstream hub.github_triggers requires inbound webhook delivery and cannot traverse a private VPC or IAP-protected Scion Hub without public exposure. Scion v0.5.0 offers PROXY_MODE=public with server.hub.public_ingress.url for public webhook ingress; this catalog keeps that path documented only and does not add an allUsers toggle to Stage 02."
+    reason: "Upstream hub.github_triggers requires inbound webhook delivery and cannot traverse a private VPC or IAP-protected Scion Hub without public exposure. Scion v0.5.0 offers PROXY_MODE=public with server.hub.public_ingress.url for public webhook ingress. This catalog keeps that path documented only and does not add an allUsers toggle to Stage 02."
     mitigation: "scripts/delta-watcher (ADR-018, INV-19) polls GitHub outbound on private Cloud Run and wakes the coordinator via 2-permission delta-watcher-messenger RBAC."
     removal_test: "Verify GA GitHub App outbound polling or IAP-safe webhook relay in a future Scion release."
 

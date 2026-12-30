@@ -409,7 +409,7 @@ ensure_kaizen_schedule() {
 }
 
 print_canonical_scion_cmd() {
-  # Prints a copy-pasteable `scion` command substituting the canonical Hub URL so loopback session URLs never print (ADV-L7).
+  # Prints a copy-pasteable `scion` command substituting the canonical Hub URL (ADV-L7).
   local arg canonical="${CANONICAL_HUB_URL:-$HUB_URL}"
   printf '  scion'
   for arg in "$@"; do

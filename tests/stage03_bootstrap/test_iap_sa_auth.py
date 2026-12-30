@@ -299,7 +299,7 @@ def test_stage03_iap_sa_bash_token_cmd_cache_refresh_3xx_and_day2_admin_emails(t
         fake_auth_py,
         f"""#!/usr/bin/env python3
 import pathlib, subprocess, sys
-if len(sys.argv) > 1 and sys.argv[1] == "promote-hint":
+if len(sys.argv) > 1 and sys.argv[1] in ("promote-hint", "normalize-url"):
     raise SystemExit(subprocess.call([sys.executable, {str(REPO_ROOT / "scripts" / "lib" / "iap_sa_auth.py")!r}, *sys.argv[1:]]))
 cfile = pathlib.Path({str(mint_count_file)!r})
 n = int(cfile.read_text()) + 1
@@ -606,7 +606,7 @@ def test_doctor_iap_sa_checks_redirects_s02_autodetect_and_terraform_invariants(
     assert by_name["post_hub_token_budget_limits"]["status"] == "pass"
     assert seen_urls == [f"{SAMPLE_HUB}/api/v1/auth/me", f"{SAMPLE_HUB}/api/v1/admin/limits"]
 
-    # Non-admin role prints scion admin promote; mismatched hubPublicUrl fails with remediation; 302 on limits fails.
+    # Non-admin role prints scion admin promote. Mismatched hubPublicUrl fails with remediation. HTTP 302 on limits fails.
     checks_non_admin = check_hub_token_budgets_readiness(
         str(fake_scion), SAMPLE_HUB, run_fn=_run_ok,
         http_get_fn=lambda u, _h: (200, {"role": "viewer", "hubPublicUrl": "https://other-hub.run.app"}) if u.endswith("/auth/me") else (302, {}),
@@ -845,3 +845,128 @@ def test_pr_b1b_doctor_post_hub_public_url_edge_cases() -> None:
             assert "\x1b" not in chk["detail"]
             if forbidden:
                 assert forbidden not in chk["detail"]
+
+
+@pytest.mark.regression("PR-B2-F1")
+@pytest.mark.regression("PR-B2-F2")
+@pytest.mark.regression("PR-B2-G1")
+@pytest.mark.regression("PR-B2-G2")
+def test_pr_b2_r1_url_norm_stored_login_export_newline_xtrace_and_deadline(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Locks PR B2 R1 fixes: URL normalization, stored_login fail-closed, export/xtrace hygiene, LF rejection, and total deadline."""
+    from unittest.mock import patch
+    from scripts.lib import iap_sa_auth
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    py_wrap = bin_dir / "python3"
+    _write_exec(py_wrap, f'#!/usr/bin/env bash\nexec "{sys.executable}" "$@"\n')
+    fake_auth = tmp_path / "fake_auth.py"
+    real_auth = REPO_ROOT / "scripts" / "lib" / "iap_sa_auth.py"
+    _write_exec(
+        fake_auth,
+        f"""#!/usr/bin/env python3
+import subprocess, sys
+if len(sys.argv) > 1 and sys.argv[1] in ("promote-hint", "normalize-url"):
+    raise SystemExit(subprocess.call([sys.executable, {str(real_auth)!r}, *sys.argv[1:]]))
+sys.stdout.write({SYNTH_JWT_1!r})
+""",
+    )
+    scion_mode = tmp_path / "scion.mode"
+    scion_mode.write_text("transport", encoding="utf-8")
+    fake_scion = bin_dir / "scion"
+    _write_exec(
+        fake_scion,
+        f"""#!/usr/bin/env bash
+if [[ "${{1:-}}" == "doctor" ]]; then
+  printf '{{"hub":{{"auth":{{"source":"%s"}}}}}}\\n' "$(cat "{scion_mode}")"
+  exit 0
+fi
+printf '{{"experiments":[]}}\\n'
+""",
+    )
+    hub_api = REPO_ROOT / "deploy" / "03-hub-bootstrap" / "lib" / "hub_api.sh"
+    script_dir = REPO_ROOT / "deploy" / "03-hub-bootstrap"
+    base_env = {**os.environ, "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}", "FDE_PYTHON": str(py_wrap)}
+
+    # G-F1 + C-F3 + C-F4 + C-F5: normalize URL, block LF, clear inherited export + allexport, and hide JWT from bash -x.
+    env_dirty = {**base_env, "IAP_JWT_TOKEN": "stale-exported", "SHELLOPTS": "allexport"}
+    r_ok = subprocess.run(
+        [
+            "bash", "-xc",
+            f'set -euo pipefail; SCRIPT_DIR="{script_dir}"; AUTH_MODE="iap-sa"; '
+            f'CANONICAL_HUB_URL="HTTPS://Example.INVALID:443///"; HUB_ADMIN_SA="{SAMPLE_SA}"; '
+            f'source "{hub_api}"; resolve_iap_sa_auth_py() {{ printf "%s\\n" "{fake_auth}"; }}; '
+            f'if _validate_token_cmd_part $\'/tmp/a\\nb/x\' path 2>/dev/null; then echo LF_ACCEPTED; exit 9; fi; '
+            f'init_iap_sa_auth_session; '
+            f'echo "NORM=$CANONICAL_HUB_URL"; echo "CMD=$SCION_TRANSPORT_TOKEN_CMD"; '
+            f'if printenv IAP_JWT_TOKEN >/dev/null 2>&1; then echo LEAKED_EXPORT; exit 8; fi',
+        ],
+        env=env_dirty, capture_output=True, text=True, timeout=15,
+    )
+    assert r_ok.returncode == 0, r_ok.stdout + r_ok.stderr
+    assert "NORM=https://example.invalid" in r_ok.stdout
+    assert "'https://example.invalid'" in r_ok.stdout
+    assert SYNTH_JWT_1 not in r_ok.stdout and SYNTH_JWT_1 not in r_ok.stderr
+
+    # C-F1 (Bash): stored_login overrides transport auth and must fail closed with logout hint.
+    scion_mode.write_text("stored_login", encoding="utf-8")
+    r_stored = subprocess.run(
+        [
+            "bash", "-c",
+            f'set -euo pipefail; SCRIPT_DIR="{script_dir}"; AUTH_MODE="iap-sa"; '
+            f'CANONICAL_HUB_URL="{SAMPLE_HUB}"; HUB_ADMIN_SA="{SAMPLE_SA}"; '
+            f'source "{hub_api}"; resolve_iap_sa_auth_py() {{ printf "%s\\n" "{fake_auth}"; }}; '
+            f'init_iap_sa_auth_session',
+        ],
+        env=base_env, capture_output=True, text=True, timeout=15,
+    )
+    assert r_stored.returncode == 1
+    assert "stored_login" in r_stored.stderr and "scion hub auth logout" in r_stored.stderr
+
+    # C-F1 (doctor): fails closed on stored_login and agent_token_file, passes on transport.
+    for src, want in (("stored_login", "fail"), ("agent_token_file", "fail"), ("transport", "pass")):
+        doc_res = {
+            c["name"]: c
+            for c in check_hub_token_budgets_readiness(
+                str(fake_scion), SAMPLE_HUB,
+                run_fn=lambda cmd, s=src: (0, json.dumps({"hub": {"auth": {"source": s}}}), "") if "doctor" in cmd else (0, '{"experiments":[]}', ""),
+                http_get_fn=lambda u, _h: (200, {"role": "admin", "hubPublicUrl": SAMPLE_HUB}) if u.endswith("/auth/me") else (200, {"items": []}),
+                auth_mode="iap-sa", hub_admin_sa=SAMPLE_SA, sign_fn=lambda *_a: SYNTH_JWT_1,
+            )
+        }
+        assert doc_res["post_hub_iap_cli_auth_source"]["status"] == want
+
+    # G-F2: cumulative wall-clock deadline rejects slow headers + slow body across subprocesses and HTTP read.
+    monkeypatch.setattr(iap_sa_auth, "SIGN_TIMEOUT_SECONDS", 0.35)
+
+    class _SlowResp:
+        status = 200
+        def __enter__(self) -> "_SlowResp": return self
+        def __exit__(self, *_a: object) -> None: pass
+        def close(self) -> None: pass
+        def read(self, _n: int = -1) -> bytes:
+            time.sleep(0.25)
+            return b'{"signedJwt":"' + SYNTH_JWT_1.encode() + b'"}'
+
+    class _SlowOpener:
+        def open(self, _req: object, timeout: float = 0) -> _SlowResp:
+            time.sleep(0.2)
+            return _SlowResp()
+
+    class _Proc:
+        returncode = 0
+        def __init__(self, out: str) -> None:
+            self.stdout = out
+            self.stderr = ""
+
+    def _fake_sub(cmd: list[str], **_kw: object) -> _Proc:
+        time.sleep(0.05)
+        return _Proc("access-tok-123" if "print-access-token" in cmd else "(unset)")
+
+    t0 = time.monotonic()
+    with patch.object(iap_sa_auth.subprocess, "run", side_effect=_fake_sub), patch.object(
+        iap_sa_auth.urllib.request, "build_opener", return_value=_SlowOpener()
+    ):
+        with pytest.raises(RuntimeError, match="Timed out"):
+            iap_sa_auth._gcloud_sign_jwt(SAMPLE_SA, {"sub": SAMPLE_SA}, "")
+    assert time.monotonic() - t0 < 1.2

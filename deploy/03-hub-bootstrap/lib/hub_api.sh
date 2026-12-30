@@ -61,9 +61,13 @@ validate_hub_url_for_api() {
 }
 
 validate_https_hub_url_for_iap() {
-  # Fails closed on non-HTTPS Hub URLs when using --auth-mode iap-sa (Issue #53).
+  # Fails closed on non-HTTPS Hub URLs (or control characters/whitespace) when using --auth-mode iap-sa (Issue #53).
   local url="$1"
-  if [[ "$url" =~ ^https://[^[:space:]]+$ ]]; then
+  if [[ "$url" == *[[:cntrl:]]* ]]; then
+    echo "ERROR: --auth-mode iap-sa requires an https:// Hub URL without control characters." >&2
+    return 1
+  fi
+  if [[ "$url" =~ ^[Hh][Tt][Tt][Pp][Ss]://[^[:space:]]+$ ]]; then
     return 0
   fi
   echo "ERROR: --auth-mode iap-sa requires an https:// Hub URL (refusing '${url}')." >&2
@@ -125,13 +129,13 @@ IAP_JWT_REFRESH_MARGIN=120
 : "${IAP_AUTH_PY:=}"
 
 _validate_token_cmd_part() {
-  # Rejects single quotes and ASCII control characters before embedding values in SCION_TRANSPORT_TOKEN_CMD.
+  # Rejects single quotes and all control characters (including newlines) before embedding values in SCION_TRANSPORT_TOKEN_CMD.
   local val="$1" label="$2"
   if [[ -z "$val" ]]; then
     echo "ERROR: ${label} must not be empty for SCION_TRANSPORT_TOKEN_CMD." >&2
     return 1
   fi
-  if LC_ALL=C grep -q $'[\x01-\x1f\x7f\']' <<< "$val"; then
+  if [[ "$val" == *[[:cntrl:]]* || "$val" == *"'"* ]]; then
     echo "ERROR: ${label} contains a single quote or control character." >&2
     return 1
   fi
@@ -157,30 +161,42 @@ ensure_fresh_iap_jwt() {
   if [[ -n "${GCLOUD_CONFIG:-}" ]]; then
     mint_args+=(--gcloud-config "$GCLOUD_CONFIG")
   fi
+  local _had_xtrace=0 _had_allexport=0
+  { if [[ $- == *x* ]]; then _had_xtrace=1; set +x; fi; } 2>/dev/null
+  if [[ $- == *a* ]]; then _had_allexport=1; set +a; fi
   minted="$("${FDE_PYTHON:-python3}" "${mint_args[@]}" 2>"$err_file")" || rc=$?
   if [[ "$rc" -ne 0 ]]; then
     echo "ERROR: Failed to mint IAP JWT: $(cat "$err_file" 2>/dev/null || true)" >&2
     rm -f "$err_file"
+    if [[ "$_had_allexport" -eq 1 ]]; then set -a; fi
+    if [[ "$_had_xtrace" -eq 1 ]]; then set -x; fi
     return 1
   fi
   rm -f "$err_file"
   if [[ ! "$minted" =~ ^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$ ]]; then
     echo "ERROR: iap_sa_auth.py mint returned a malformed IAP JWT." >&2
+    if [[ "$_had_allexport" -eq 1 ]]; then set -a; fi
+    if [[ "$_had_xtrace" -eq 1 ]]; then set -x; fi
     return 1
   fi
+  unset IAP_JWT_TOKEN 2>/dev/null || true
   IAP_JWT_TOKEN="$minted"
+  export -n IAP_JWT_TOKEN 2>/dev/null || true
   IAP_JWT_EXP=$((now + IAP_JWT_TTL))
+  if [[ "$_had_allexport" -eq 1 ]]; then set -a; fi
+  if [[ "$_had_xtrace" -eq 1 ]]; then set -x; fi
   return 0
 }
 
 init_iap_sa_auth_session() {
   # Configures stateless SCION_TRANSPORT_TOKEN_CMD for scion CLI and primes the parent-shell IAP JWT cache for REST (WK-009).
   validate_https_hub_url_for_iap "$CANONICAL_HUB_URL" || exit 1
-  local sa_email auth_py py_bin
+  local sa_email auth_py py_bin norm_hub="" norm_err="" norm_rc=0
   sa_email="$(resolve_iap_hub_admin_sa)" || exit 1
   auth_py="$(resolve_iap_sa_auth_py)" || exit 1
   py_bin="${FDE_PYTHON:-python3}"
 
+  # Validate all paths and inputs before invoking auth_py so unsafe single quotes or control chars never execute.
   _validate_token_cmd_part "$py_bin" "Python interpreter path" || exit 1
   _validate_token_cmd_part "$auth_py" "iap_sa_auth.py path" || exit 1
   _validate_token_cmd_part "$CANONICAL_HUB_URL" "Hub URL" || exit 1
@@ -193,6 +209,19 @@ init_iap_sa_auth_session() {
     _validate_token_cmd_part "$GCLOUD_CONFIG" "gcloud configuration" || exit 1
   fi
 
+  # Normalize CANONICAL_HUB_URL via the single-source Python validator so CLI, REST, and .scion/settings.yaml match.
+  norm_err="$(mktemp)"
+  chmod 0600 "$norm_err"
+  norm_hub="$("$py_bin" "$auth_py" normalize-url --hub "$CANONICAL_HUB_URL" 2>"$norm_err")" || norm_rc=$?
+  if [[ "$norm_rc" -ne 0 || -z "$norm_hub" ]]; then
+    echo "ERROR: Invalid Hub URL for --auth-mode iap-sa: $(cat "$norm_err" 2>/dev/null || true)" >&2
+    rm -f "$norm_err"
+    exit 1
+  fi
+  rm -f "$norm_err"
+  _validate_token_cmd_part "$norm_hub" "Hub URL" || exit 1
+  CANONICAL_HUB_URL="$norm_hub"
+
   # Clear inherited Scion auth variables strictly in iap-sa mode so stale tokens or SCION_TRANSPORT_SA cannot override cmdsource.
   unset SCION_HUB_TOKEN SCION_AUTH_TOKEN SCION_TRANSPORT_TOKEN SCION_TRANSPORT_TOKEN_FILE SCION_TRANSPORT_TOKEN_EXPIRY SCION_TRANSPORT_SA SCION_TRANSPORT_AUDIENCE SCION_TRANSPORT_IAP_METHOD
 
@@ -203,13 +232,44 @@ init_iap_sa_auth_session() {
   export SCION_TRANSPORT_MODE="iap"
   export SCION_TRANSPORT_TOKEN_CMD="$token_cmd"
 
+  local _had_allexport=0
+  if [[ $- == *a* ]]; then _had_allexport=1; set +a; fi
   IAP_AUTH_SA="$sa_email"
   HUB_ADMIN_SA="$sa_email"
   IAP_AUTH_PY="$auth_py"
+  unset IAP_JWT_TOKEN 2>/dev/null || true
   IAP_JWT_TOKEN=""
+  export -n IAP_JWT_TOKEN 2>/dev/null || true
   IAP_JWT_EXP=0
+  if [[ "$_had_allexport" -eq 1 ]]; then set -a; fi
   HUB_URL="$CANONICAL_HUB_URL"
   ensure_fresh_iap_jwt || exit 1
+
+  # Fail closed if a stored login (~/.scion/credentials.json) or ~/.scion/scion-token overrides transport auth on scion CLI.
+  if command -v scion >/dev/null 2>&1; then
+    local doc_json="" auth_src=""
+    doc_json="$(scion doctor --format json --hub "$CANONICAL_HUB_URL" 2>/dev/null || true)"
+    if [[ -n "$doc_json" ]]; then
+      auth_src="$("$py_bin" - "$doc_json" <<'PYEOF'
+import json, sys
+try:
+    payload = json.loads(sys.argv[1])
+except Exception:
+    raise SystemExit(0)
+if isinstance(payload, dict):
+    hub = payload.get("hub") if isinstance(payload.get("hub"), dict) else {}
+    auth = hub.get("auth") if isinstance(hub.get("auth"), dict) else {}
+    src = auth.get("source")
+    if isinstance(src, str):
+        print(src.strip())
+PYEOF
+)"
+      if [[ -n "$auth_src" && "$auth_src" != "transport" ]]; then
+        echo "ERROR: Scion CLI selected auth source '${auth_src}' instead of 'transport' for ${CANONICAL_HUB_URL}. A stored login or ~/.scion/scion-token overrides --auth-mode iap-sa. Run 'scion hub auth logout --hub \"${CANONICAL_HUB_URL}\"' (or remove ~/.scion/scion-token) and retry." >&2
+        exit 1
+      fi
+    fi
+  fi
   echo "HEADLESS IAP SA AUTH ACTIVE: ${sa_email} -> ${CANONICAL_HUB_URL} (SCION_TRANSPORT_TOKEN_CMD)"
 }
 
@@ -260,9 +320,6 @@ PYEOF
   elif [[ "$HUB_HTTP_STATUS" == "401" || "$HUB_HTTP_STATUS" == "403" ]]; then
     echo "ERROR: Hub rejected headless IAP SA on GET /api/v1/auth/me (HTTP ${HUB_HTTP_STATUS}). Verify roles/iap.httpsResourceAccessor and server.hub.admin_emails." >&2
     exit 1
-  elif [[ "$HUB_HTTP_STATUS" =~ ^3[0-9][0-9]$ ]]; then
-    echo "ERROR: Refused HTTP ${HUB_HTTP_STATUS} redirect on GET /api/v1/auth/me (credential redirect blocked, ADV-L5)." >&2
-    exit 1
   fi
   echo "WARNING: Could not confirm headless IAP SA admin role via GET /api/v1/auth/me (HTTP ${HUB_HTTP_STATUS}, ADV-R2)." >&2
   return 0
@@ -284,7 +341,11 @@ hub_api_request() {
   if [[ "${AUTH_MODE:-token}" == "iap-sa" ]]; then
     validate_https_hub_url_for_iap "$target_base" || return 1
     ensure_fresh_iap_jwt || return 1
-    if [[ ! "${IAP_JWT_TOKEN:-}" =~ ^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$ ]]; then
+    local _chk_xtrace=0 _jwt_ok=0
+    { if [[ $- == *x* ]]; then _chk_xtrace=1; set +x; fi; } 2>/dev/null
+    if [[ "${IAP_JWT_TOKEN:-}" =~ ^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$ ]]; then _jwt_ok=1; fi
+    if [[ "$_chk_xtrace" -eq 1 ]]; then set -x; fi
+    if [[ "$_jwt_ok" -ne 1 ]]; then
       echo "ERROR: Cached IAP JWT is missing or malformed." >&2
       return 1
     fi
@@ -328,7 +389,10 @@ hub_api_request() {
     curl_args+=(-H "Content-Length: 0")
   fi
   if [[ "${AUTH_MODE:-token}" == "iap-sa" ]]; then
+    local _had_xtrace=0
+    { if [[ $- == *x* ]]; then _had_xtrace=1; set +x; fi; } 2>/dev/null
     status="$(printf 'header = "Proxy-Authorization: Bearer %s"\n' "$IAP_JWT_TOKEN" | curl -q -K - "${curl_args[@]}" "${target_base%/}${path}")" || rc=$?
+    if [[ "$_had_xtrace" -eq 1 ]]; then set -x; fi
   else
     status="$(curl -q -K "$cfg_file" "${curl_args[@]}" "${target_base%/}${path}")" || rc=$?
   fi
@@ -976,7 +1040,7 @@ PYEOF
 }
 
 redact_cli_err() {
-  # Strips bearer tokens, OAuth tokens, and loopback forwarder session paths from CLI error text (Q05-F2, B-12).
+  # Strips bearer tokens, OAuth tokens, and legacy loopback session paths from CLI error text (Q05-F2, B-12).
   local raw="${1:-}" cleaned=""
   cleaned="$(sed -E 's/(Bearer[[:space:]]+|token[=: ]+)[^[:space:]"]+/\1[REDACTED]/gi; s/("access_token"[[:space:]]*:[[:space:]]*")[^"]*"/\1[REDACTED]"/gi; s/[y]a29\.[A-Za-z0-9._-]+/[REDACTED]/g; s/(gh[pousr]|github_pat)_[A-Za-z0-9_]+/[REDACTED]/g; s#(http://(127\.0\.0\.1|localhost):[0-9]+)/[0-9a-fA-F]{16,}#\1/[REDACTED]#g' <<< "${raw:0:4000}")"
   printf '%s' "${cleaned:0:240}"
