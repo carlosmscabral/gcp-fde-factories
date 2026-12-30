@@ -13,6 +13,7 @@ import pathlib
 import re
 import shutil
 import subprocess
+import sys
 import urllib.error
 import urllib.request
 from typing import Any
@@ -24,15 +25,15 @@ from scripts.lib.doctor_gcp import HttpGetFn, HttpPostFn, RunFn, check_post_hub_
 from scripts.lib.doctor_github import GithubGetFn, check_github_control_plane
 from scripts.lib.doctor_probes import is_remote_hub_local_docker_only_fail, platform_health_warnings
 from scripts.lib.iap_sa_auth import (
-    IAPLoopbackProxy,
+    INHERITED_SCION_AUTH_ENV_VARS,
     SignFn,
+    build_transport_token_cmd,
     format_hub_admin_promote_hint,
     mint_iap_sa_jwt,
-    redact_auth_secrets,
     validate_https_hub_url,
     validate_service_account_email,
 )
-from scripts.lib.io_utils import NoRedirectHandler, assert_read_path_inside_repo, load_json, load_yaml
+from scripts.lib.io_utils import NoRedirectHandler, assert_read_path_inside_repo, load_json, load_yaml, redact_secrets
 from scripts.lib.onboard_factory_v2 import compute_harness_config_prefix, resolve_factory_dir_rel
 from scripts.lib.onboard_tier_a import read_git_origin_url
 from scripts.lib.onboard_validator import discover_factory_configs, validate_factory_repo
@@ -59,7 +60,7 @@ def _default_hub_get(url: str, headers: dict[str, str]) -> tuple[int, dict[str, 
             body = {}
         return exc.code, body if isinstance(body, dict) else {}
     except Exception as exc:
-        return 0, {"error": redact_auth_secrets(str(exc))}
+        return 0, {"error": redact_secrets(str(exc))}
 
 
 def _has_active_caps(profile: dict[str, Any] | None) -> bool:
@@ -86,6 +87,63 @@ def _uses_antigravity_with_deny(profile: dict[str, Any] | None) -> bool:
     return any(isinstance(v, dict) and v.get("harness") == "antigravity-vertex" for v in routing.values())
 
 
+def _build_iap_scion_env(
+    hub_url: str,
+    hub_admin_sa: str,
+    gcloud_config: str = "",
+    *,
+    base_env: dict[str, str] | None = None,
+) -> dict[str, str]:
+    """Builds a clean subprocess env for `scion` using SCION_TRANSPORT_TOKEN_CMD with inherited auth keys stripped."""
+    src = os.environ if base_env is None else base_env
+    env = {k: v for k, v in src.items() if k not in INHERITED_SCION_AUTH_ENV_VARS}
+    script_path = str(pathlib.Path(__file__).resolve().with_name("iap_sa_auth.py"))
+    env["SCION_TRANSPORT_MODE"] = "iap"
+    env["SCION_TRANSPORT_TOKEN_CMD"] = build_transport_token_cmd(
+        sys.executable, script_path, hub_url, hub_admin_sa, gcloud_config=gcloud_config
+    )
+    return env
+
+
+def _make_iap_scion_run_fn(run_fn: RunFn, hub_url: str, hub_admin_sa: str, gcloud_config: str) -> RunFn:
+    """Wraps default_run with an explicit stripped IAP env while keeping custom run_fn signatures intact.
+
+    Custom or wrapped run_fn callers (such as functools.partial) own their subprocess environment and must
+    strip INHERITED_SCION_AUTH_ENV_VARS and set SCION_TRANSPORT_MODE=iap plus SCION_TRANSPORT_TOKEN_CMD.
+    """
+    iap_env = _build_iap_scion_env(hub_url, hub_admin_sa, gcloud_config=gcloud_config)
+    if run_fn is not default_run:
+        return run_fn
+
+    def _run_with_iap_env(cmd: list[str]) -> tuple[int, str, str]:
+        try:
+            proc = subprocess.run(cmd, env=iap_env, text=True, capture_output=True, timeout=25, check=False)
+            return proc.returncode, proc.stdout, proc.stderr
+        except (FileNotFoundError, subprocess.TimeoutExpired, OSError) as exc:
+            return 127, "", redact_secrets(str(exc))
+
+    return _run_with_iap_env
+def _iap_cli_auth_source_check(native_doctor: dict[str, Any] | None, clean_hub: str) -> dict[str, Any] | None:
+    """Fails closed when scion doctor reports a CLI auth source other than 'transport' in iap-sa mode."""
+    if not isinstance(native_doctor, dict):
+        return None
+    hub_obj = native_doctor.get("hub") if isinstance(native_doctor.get("hub"), dict) else {}
+    auth_obj = hub_obj.get("auth") if isinstance(hub_obj.get("auth"), dict) else {}
+    src = auth_obj.get("source")
+    if not isinstance(src, str) or not src.strip():
+        return None
+    clean_src = src.strip()
+    if clean_src == "transport":
+        return make_check("post_hub_iap_cli_auth_source", "pass", "Scion CLI selected auth source 'transport' for --auth-mode iap-sa.")
+    return make_check(
+        "post_hub_iap_cli_auth_source",
+        "fail",
+        f"Scion CLI selected auth source '{clean_src}' instead of 'transport' for {clean_hub}. "
+        "A stored login or ~/.scion/scion-token overrides --auth-mode iap-sa. "
+        f'Run \'scion hub auth logout --hub "{clean_hub}"\' (or remove ~/.scion/scion-token) and retry.',
+    )
+
+
 def check_hub_token_budgets_readiness(
     scion_bin: str,
     hub_url: str,
@@ -99,6 +157,8 @@ def check_hub_token_budgets_readiness(
     gcloud_config: str = "",
     sign_fn: SignFn | None = None,
     cli_hub_url: str = "",
+    native_doctor: dict[str, Any] | None = None,
+    check_cli_auth_source: bool = True,
 ) -> list[dict[str, Any]]:
     """Checks Hub tokenomics experiments and system-seeded token budget limits when --hub is set (ADR-026, INV-25)."""
     if not hub_url:
@@ -122,127 +182,128 @@ def check_hub_token_budgets_readiness(
     clean_hub = ""
     effective_sa_email = hub_admin_sa.strip()
     effective_cli_hub = cli_hub_url or hub_url
-    use_loopback_rest = bool(
-        auth_mode == "iap-sa"
-        and http_get_fn is None
-        and cli_hub_url.startswith("http://127.0.0.1:")
-    )
-    proxy: IAPLoopbackProxy | None = None
+    scion_run_fn = run_fn
 
     if auth_mode == "iap-sa":
         try:
-            # Validate clean_hub for every iap-sa call, including pre-bound loopback cli_hub_url runs (PR-B1B R2-01).
             clean_hub = validate_https_hub_url(hub_url)
-            if not use_loopback_rest:
-                clean_sa = validate_service_account_email(hub_admin_sa)
-                effective_sa_email = clean_sa
-                iap_jwt, _ = mint_iap_sa_jwt(clean_hub, clean_sa, gcloud_config=gcloud_config, sign_fn=sign_fn)
+            clean_sa = validate_service_account_email(hub_admin_sa)
+            effective_sa_email = clean_sa
+            effective_cli_hub = cli_hub_url or clean_hub
+            scion_run_fn = _make_iap_scion_run_fn(run_fn, clean_hub, clean_sa, gcloud_config)
+            iap_jwt, _ = mint_iap_sa_jwt(clean_hub, clean_sa, gcloud_config=gcloud_config, sign_fn=sign_fn)
         except (ValueError, RuntimeError) as exc:
-            checks.append(make_check("post_hub_iap_sa_auth", "fail", redact_auth_secrets(str(exc))))
+            checks.append(make_check("post_hub_iap_sa_auth", "fail", redact_secrets(str(exc))))
             return checks
-        if not use_loopback_rest:
-            checks.append(make_check("post_hub_iap_sa_auth", "pass", f"Minted short-lived IAP JWT for {clean_sa} targeting {clean_hub}."))
-            if scion_bin and not cli_hub_url and sign_fn is None and http_get_fn is None:
-                proxy = IAPLoopbackProxy(clean_hub, clean_sa, gcloud_config=gcloud_config)
-                effective_cli_hub = proxy.start()
-                use_loopback_rest = True
+        checks.append(make_check("post_hub_iap_sa_auth", "pass", f"Minted short-lived IAP JWT for {clean_sa} targeting {clean_hub}."))
 
-    try:
-        if scion_bin:
-            rc, out, err = run_fn([scion_bin, "hub", "experiments", "list", "--format", "json", "--hub", effective_cli_hub])
-            if rc == 0 and out.strip():
+    if auth_mode == "iap-sa" and scion_bin and (native_doctor is not None or check_cli_auth_source):
+        doc_payload = native_doctor
+        if doc_payload is None:
+            _, d_out, _ = scion_run_fn([scion_bin, "doctor", "--format", "json", "--hub", effective_cli_hub])
+            if d_out.strip().startswith("{"):
                 try:
-                    parsed = json.loads(out)
-                    items = parsed if isinstance(parsed, list) else (parsed.get("items") or parsed.get("experiments") or [])
-                    enabled = {
-                        str(it.get("key") or it.get("name") or "")
-                        for it in items
-                        if isinstance(it, dict) and bool(it.get("enabled"))
-                    }
-                    missing = [k for k in REQUIRED_EXPERIMENTS if k not in enabled]
-                    if not missing:
-                        checks.append(make_check("post_hub_token_budget_experiments", "pass", "Hub experiments tokenomics.usage_ledger and tokenomics.token_budgets are enabled."))
-                    else:
-                        checks.append(make_check("post_hub_token_budget_experiments", "fail" if caps_active else "warn", f"Disabled Hub tokenomics experiment(s): {missing}. Run platform-init or scion hub experiments set."))
+                    parsed_doc = json.loads(d_out)
+                    if isinstance(parsed_doc, dict):
+                        doc_payload = parsed_doc
                 except json.JSONDecodeError:
-                    checks.append(make_check("post_hub_token_budget_experiments", "warn", "scion hub experiments list returned non-JSON output."))
-            else:
-                checks.append(make_check("post_hub_token_budget_experiments", "warn", f"Could not inspect Hub experiments (rc={rc}): {redact_auth_secrets((err or out).strip())[:140]}"))
+                    doc_payload = None
+        src_chk = _iap_cli_auth_source_check(doc_payload, clean_hub)
+        if src_chk is not None:
+            checks.append(src_chk)
 
-        rest_base = effective_cli_hub.rstrip("/") if use_loopback_rest else hub_url.rstrip("/")
-        limits_url = f"{rest_base}/api/v1/admin/limits"
-        getter = http_get_fn or _default_hub_get
-        if auth_mode == "iap-sa":
-            iap_headers = {"Accept": "application/json"} if use_loopback_rest else {"Proxy-Authorization": f"Bearer {iap_jwt}", "Accept": "application/json"}
-            me_url = f"{rest_base}/api/v1/auth/me"
-            me_code, me_body = getter(me_url, iap_headers)
-            if me_code == 200:
-                body_dict = me_body if isinstance(me_body, dict) else {}
-                user_obj = body_dict.get("user") if isinstance(body_dict.get("user"), dict) else body_dict
-                role = str((user_obj or {}).get("role") or "").strip().lower()
-                if role == "admin":
-                    checks.append(make_check("post_hub_iap_admin_role", "pass", "Headless IAP SA authenticated with Hub role='admin' via /api/v1/auth/me."))
-                elif role:
-                    sa_hint = effective_sa_email or "<HUB_ADMIN_SA>"
-                    checks.append(make_check("post_hub_iap_admin_role", "fail", f"{format_hub_admin_promote_hint(sa_hint, role=role)} (If only admin_emails drifted, run platform-init --stage02-outputs, ADV-M2.)"))
+    if scion_bin:
+        rc, out, err = scion_run_fn([scion_bin, "hub", "experiments", "list", "--format", "json", "--hub", effective_cli_hub])
+        if rc == 0 and out.strip():
+            try:
+                parsed = json.loads(out)
+                items = parsed if isinstance(parsed, list) else (parsed.get("items") or parsed.get("experiments") or [])
+                enabled = {
+                    str(it.get("key") or it.get("name") or "")
+                    for it in items
+                    if isinstance(it, dict) and bool(it.get("enabled"))
+                }
+                missing = [k for k in REQUIRED_EXPERIMENTS if k not in enabled]
+                if not missing:
+                    checks.append(make_check("post_hub_token_budget_experiments", "pass", "Hub experiments tokenomics.usage_ledger and tokenomics.token_budgets are enabled."))
                 else:
-                    checks.append(make_check("post_hub_iap_admin_role", "warn", "GET /api/v1/auth/me returned HTTP 200 without a role field (ADV-R2)."))
-                # Always emit post_hub_public_url on HTTP 200 and validate strictly via validate_https_hub_url without echoing raw remote text.
-                hub_pub_raw = body_dict.get("hubPublicUrl")
-                if hub_pub_raw is None and user_obj is not body_dict:
-                    hub_pub_raw = user_obj.get("hubPublicUrl")
-                if hub_pub_raw is None or (isinstance(hub_pub_raw, str) and not hub_pub_raw.strip()):
-                    checks.append(make_check("post_hub_public_url", "warn", "GET /api/v1/auth/me returned HTTP 200 without hubPublicUrl. On Scion v0.5.0, set SCION_SERVER_BASE_URL in /home/scion/.scion/hub.env and server.hub.public_url, then restart scion-hub.service."))
-                elif not isinstance(hub_pub_raw, str):
-                    checks.append(make_check("post_hub_public_url", "fail", f"GET /api/v1/auth/me returned non-string hubPublicUrl ({type(hub_pub_raw).__name__})."))
+                    checks.append(make_check("post_hub_token_budget_experiments", "fail" if caps_active else "warn", f"Disabled Hub tokenomics experiment(s): {missing}. Run platform-init or scion hub experiments set."))
+            except json.JSONDecodeError:
+                checks.append(make_check("post_hub_token_budget_experiments", "warn", "scion hub experiments list returned non-JSON output."))
+        else:
+            checks.append(make_check("post_hub_token_budget_experiments", "warn", f"Could not inspect Hub experiments (rc={rc}): {redact_secrets((err or out).strip())[:140]}"))
+
+    rest_base = clean_hub if auth_mode == "iap-sa" else hub_url.strip().rstrip("/")
+    limits_url = f"{rest_base}/api/v1/admin/limits"
+    getter = http_get_fn or _default_hub_get
+    if auth_mode == "iap-sa":
+        iap_headers = {"Proxy-Authorization": f"Bearer {iap_jwt}", "Accept": "application/json"}
+        me_url = f"{rest_base}/api/v1/auth/me"
+        me_code, me_body = getter(me_url, iap_headers)
+        if me_code == 200:
+            body_dict = me_body if isinstance(me_body, dict) else {}
+            user_obj = body_dict.get("user") if isinstance(body_dict.get("user"), dict) else body_dict
+            role = str((user_obj or {}).get("role") or "").strip().lower()
+            if role == "admin":
+                checks.append(make_check("post_hub_iap_admin_role", "pass", "Headless IAP SA authenticated with Hub role='admin' via /api/v1/auth/me."))
+            elif role:
+                sa_hint = effective_sa_email or "<HUB_ADMIN_SA>"
+                checks.append(make_check("post_hub_iap_admin_role", "fail", f"{format_hub_admin_promote_hint(sa_hint, role=role)} (If only admin_emails drifted, run platform-init --stage02-outputs, ADV-M2.)"))
+            else:
+                checks.append(make_check("post_hub_iap_admin_role", "warn", "GET /api/v1/auth/me returned HTTP 200 without a role field (ADV-R2)."))
+            # Always emit post_hub_public_url on HTTP 200 and validate strictly via validate_https_hub_url without echoing raw remote text.
+            hub_pub_raw = body_dict.get("hubPublicUrl")
+            if hub_pub_raw is None and user_obj is not body_dict:
+                hub_pub_raw = user_obj.get("hubPublicUrl")
+            if hub_pub_raw is None or (isinstance(hub_pub_raw, str) and not hub_pub_raw.strip()):
+                checks.append(make_check("post_hub_public_url", "warn", "GET /api/v1/auth/me returned HTTP 200 without hubPublicUrl. On Scion v0.5.0, set SCION_SERVER_BASE_URL in /home/scion/.scion/hub.env and server.hub.public_url, then restart scion-hub.service."))
+            elif not isinstance(hub_pub_raw, str):
+                checks.append(make_check("post_hub_public_url", "fail", f"GET /api/v1/auth/me returned non-string hubPublicUrl ({type(hub_pub_raw).__name__})."))
+            else:
+                try:
+                    norm_pub = validate_https_hub_url(hub_pub_raw)
+                except ValueError:
+                    checks.append(make_check("post_hub_public_url", "fail", "GET /api/v1/auth/me returned an invalid hubPublicUrl (expected a canonical origin-only https:// URL). Update SCION_SERVER_BASE_URL in /home/scion/.scion/hub.env and server.hub.public_url, then restart scion-hub.service."))
                 else:
-                    try:
-                        norm_pub = validate_https_hub_url(hub_pub_raw)
-                    except ValueError:
-                        checks.append(make_check("post_hub_public_url", "fail", "GET /api/v1/auth/me returned an invalid hubPublicUrl (expected a canonical origin-only https:// URL). Update SCION_SERVER_BASE_URL in /home/scion/.scion/hub.env and server.hub.public_url, then restart scion-hub.service."))
+                    if norm_pub == clean_hub:
+                        checks.append(make_check("post_hub_public_url", "pass", f"Hub hubPublicUrl matches target Hub URL ({clean_hub})."))
                     else:
-                        if norm_pub == clean_hub:
-                            checks.append(make_check("post_hub_public_url", "pass", f"Hub hubPublicUrl matches target Hub URL ({clean_hub})."))
-                        else:
-                            safe_pub = redact_auth_secrets(norm_pub)[:140]
-                            checks.append(make_check("post_hub_public_url", "fail", f"Hub hubPublicUrl ({safe_pub}) does not match target Hub URL ({clean_hub}). Update SCION_SERVER_BASE_URL in /home/scion/.scion/hub.env, run 'scion hub settings set server.hub.public_url {clean_hub}', and restart scion-hub.service."))
-            elif me_code in (401, 403):
-                checks.append(make_check("post_hub_iap_admin_role", "fail", f"Hub rejected headless IAP SA on GET /api/v1/auth/me (HTTP {me_code}). Verify roles/iap.httpsResourceAccessor and server.hub.admin_emails."))
-            elif 300 <= me_code < 400:
-                checks.append(make_check("post_hub_iap_admin_role", "fail", f"Refused HTTP {me_code} redirect on GET /api/v1/auth/me (credential redirect blocked, ADV-L5)."))
-            else:
-                checks.append(make_check("post_hub_iap_admin_role", "warn", f"Could not confirm headless IAP SA admin role via GET /api/v1/auth/me (HTTP {me_code}, ADV-R2)."))
-            code, body = getter(limits_url, iap_headers)
+                        safe_pub = redact_secrets(norm_pub)[:140]
+                        checks.append(make_check("post_hub_public_url", "fail", f"Hub hubPublicUrl ({safe_pub}) does not match target Hub URL ({clean_hub}). Update SCION_SERVER_BASE_URL in /home/scion/.scion/hub.env, run 'scion hub settings set server.hub.public_url {clean_hub}', and restart scion-hub.service."))
+        elif me_code in (401, 403):
+            checks.append(make_check("post_hub_iap_admin_role", "fail", f"Hub rejected headless IAP SA on GET /api/v1/auth/me (HTTP {me_code}). Verify roles/iap.httpsResourceAccessor and server.hub.admin_emails."))
+        elif 300 <= me_code < 400:
+            checks.append(make_check("post_hub_iap_admin_role", "fail", f"Refused HTTP {me_code} redirect on GET /api/v1/auth/me (credential redirect blocked, ADV-L5)."))
         else:
-            token = os.environ.get("SCION_HUB_TOKEN", "").strip() if hub_token is None else hub_token.strip()
-            if "\r" in token or "\n" in token:
-                checks.append(make_check("post_hub_token_budget_limits", "fail", "SCION_HUB_TOKEN contains embedded CR/LF characters. Export a single-line token."))
-                return checks
-            if not token:
-                checks.append(make_check("post_hub_token_budget_limits", "warn", "SCION_HUB_TOKEN unset. Export a token with quota:read scope or pass --auth-mode iap-sa to verify system-seeded token budget limits."))
-                return checks
-            code, body = getter(limits_url, {"Authorization": f"Bearer {token}", "Accept": "application/json"})
+            checks.append(make_check("post_hub_iap_admin_role", "warn", f"Could not confirm headless IAP SA admin role via GET /api/v1/auth/me (HTTP {me_code}, ADV-R2)."))
+        code, body = getter(limits_url, iap_headers)
+    else:
+        token = os.environ.get("SCION_HUB_TOKEN", "").strip() if hub_token is None else hub_token.strip()
+        if "\r" in token or "\n" in token:
+            checks.append(make_check("post_hub_token_budget_limits", "fail", "SCION_HUB_TOKEN contains embedded CR/LF characters. Export a single-line token."))
+            return checks
+        if not token:
+            checks.append(make_check("post_hub_token_budget_limits", "warn", "SCION_HUB_TOKEN unset. Export a token with quota:read scope or pass --auth-mode iap-sa to verify system-seeded token budget limits."))
+            return checks
+        code, body = getter(limits_url, {"Authorization": f"Bearer {token}", "Accept": "application/json"})
 
-        if code == 200:
-            raw_items = body.get("items") or body.get("limits") or []
-            names = {str(it.get("name") or "") for it in raw_items if isinstance(it, dict)}
-            missing = [n for n in REQUIRED_SEEDED_LIMITS if n not in names]
-            if not missing:
-                checks.append(make_check("post_hub_token_budget_limits", "pass", "System-seeded Hub limits llm_tokens_per_project_day and llm_tokens_per_project_month are present."))
-            else:
-                checks.append(make_check("post_hub_token_budget_limits", "fail" if caps_active else "warn", f"Missing system-seeded Hub token limit(s): {missing}. Verify tokenomics.token_budgets is enabled."))
-        elif 300 <= code < 400:
-            checks.append(make_check("post_hub_token_budget_limits", "warn", f"Refused HTTP {code} redirect on /api/v1/admin/limits so auth credentials are never sent cross-host (ADV-L5)."))
-        elif code == 403:
-            checks.append(make_check("post_hub_token_budget_limits", "fail" if caps_active else "warn", "Hub returned HTTP 403 on GET /api/v1/admin/limits (caller requires quota:read scope, INV-18)."))
-        elif code in (404, 501):
-            checks.append(make_check("post_hub_token_budget_limits", "warn", f"Hub returned HTTP {code} on /api/v1/admin/limits. Upgrade Hub to Scion v0.4.0+."))
+    if code == 200:
+        raw_items = body.get("items") or body.get("limits") or []
+        names = {str(it.get("name") or "") for it in raw_items if isinstance(it, dict)}
+        missing = [n for n in REQUIRED_SEEDED_LIMITS if n not in names]
+        if not missing:
+            checks.append(make_check("post_hub_token_budget_limits", "pass", "System-seeded Hub limits llm_tokens_per_project_day and llm_tokens_per_project_month are present."))
         else:
-            checks.append(make_check("post_hub_token_budget_limits", "warn", f"Could not probe /api/v1/admin/limits (HTTP {code})."))
-        return checks
-    finally:
-        if proxy is not None:
-            proxy.stop()
+            checks.append(make_check("post_hub_token_budget_limits", "fail" if caps_active else "warn", f"Missing system-seeded Hub token limit(s): {missing}. Verify tokenomics.token_budgets is enabled."))
+    elif 300 <= code < 400:
+        checks.append(make_check("post_hub_token_budget_limits", "fail", f"Refused HTTP {code} redirect on /api/v1/admin/limits so auth credentials are never sent cross-host (ADV-L5)."))
+    elif code == 403:
+        checks.append(make_check("post_hub_token_budget_limits", "fail" if caps_active else "warn", "Hub returned HTTP 403 on GET /api/v1/admin/limits (caller requires quota:read scope, INV-18)."))
+    elif code in (404, 501):
+        checks.append(make_check("post_hub_token_budget_limits", "warn", f"Hub returned HTTP {code} on /api/v1/admin/limits. Upgrade Hub to Scion v0.5.0+."))
+    else:
+        checks.append(make_check("post_hub_token_budget_limits", "warn", f"Could not probe /api/v1/admin/limits (HTTP {code})."))
+    return checks
 
 
 def check_shared_hub_project_limit_clamps(
@@ -281,7 +342,7 @@ def check_shared_hub_project_limit_clamps(
             make_check(
                 "post_hub_shared_hub_project_limit_clamps",
                 "warn",
-                f"Could not inspect project settings on '{proj_target}' (rc={rc}): {redact_auth_secrets((err or out).strip())[:140]}",
+                f"Could not inspect project settings on '{proj_target}' (rc={rc}): {redact_secrets((err or out).strip())[:140]}",
             )
         ]
     try:
@@ -772,7 +833,7 @@ def run_doctor(
 
     cli_hub_url = eff_hub_url
     iap_auth_failed = False
-    iap_proxy: IAPLoopbackProxy | None = None
+    scion_run_fn = run_fn
 
     if auth_mode not in ("token", "iap-sa"):
         checks.append(make_check("post_hub_auth_mode", "fail", f"Invalid --auth-mode '{auth_mode}'. Expected 'token' or 'iap-sa'."))
@@ -781,158 +842,158 @@ def run_doctor(
         try:
             clean_hub = validate_https_hub_url(eff_hub_url)
             clean_sa = validate_service_account_email(eff_hub_admin_sa)
-            # Route real scion CLI and Hub REST calls through one in-memory loopback forwarder (P-2).
-            if run_fn is default_run and sign_fn is None and http_get_fn is None:
-                iap_proxy = IAPLoopbackProxy(clean_hub, clean_sa, gcloud_config=gcloud_config)
-                cli_hub_url = iap_proxy.start()
-                checks.append(make_check("post_hub_iap_sa_auth", "pass", f"Bound loopback IAP forwarder for {clean_sa} targeting {clean_hub}."))
+            cli_hub_url = clean_hub
+            scion_run_fn = _make_iap_scion_run_fn(run_fn, clean_hub, clean_sa, gcloud_config)
+            if resolved_mode != "post-hub" and run_fn is default_run and sign_fn is None and http_get_fn is None:
+                checks.append(make_check("post_hub_iap_sa_auth", "pass", f"Configured SCION_TRANSPORT_TOKEN_CMD IAP auth for {clean_sa} targeting {clean_hub}."))
         except (ValueError, RuntimeError) as exc:
-            checks.append(make_check("post_hub_iap_sa_auth", "fail", redact_auth_secrets(str(exc))))
+            checks.append(make_check("post_hub_iap_sa_auth", "fail", redact_secrets(str(exc))))
             iap_auth_failed = True
 
-    try:
-        skip_native = (resolved_mode in ("pre-hub", "post-hub", "delta") and not eff_hub_url) or iap_auth_failed
-        skip_reason = "Skipped native scion doctor because --auth-mode iap-sa preflight failed." if iap_auth_failed else ""
-        scion_checks, native_doctor = _check_scion_cli(repo_root, scion_bin, cli_hub_url, run_fn, skip_native_doctor=skip_native, skip_reason=skip_reason)
-        checks.extend(scion_checks)
+    skip_native = (resolved_mode in ("pre-hub", "post-hub", "delta") and not eff_hub_url) or iap_auth_failed
+    skip_reason = "Skipped native scion doctor because --auth-mode iap-sa preflight failed." if iap_auth_failed else ""
+    scion_checks, native_doctor = _check_scion_cli(repo_root, scion_bin, cli_hub_url, scion_run_fn, skip_native_doctor=skip_native, skip_reason=skip_reason)
+    checks.extend(scion_checks)
+    if auth_mode == "iap-sa" and eff_hub_url and not iap_auth_failed:
+        src_chk = _iap_cli_auth_source_check(native_doctor, cli_hub_url)
+        if src_chk is not None:
+            checks.append(src_chk)
 
-        tfvars_adjustments: list[str] = []
-        shared_hub_delta: dict[str, Any] | None = None
+    tfvars_adjustments: list[str] = []
+    shared_hub_delta: dict[str, Any] | None = None
 
-        if resolved_mode == "pre-hub":
-            if not has_projects:
-                checks.append(make_check("mode_input", "fail", "pre-hub mode requires --hub-project, --inference-project, or --sandbox-project."))
-            else:
-                try:
-                    plan = generate_prereqs_plan(
-                        repo_root,
-                        profile,
-                        runtime=runtime,
-                        hub_project_id=eff_hub,
-                        inference_project_id=eff_inf,
-                        sandbox_project_id=eff_sbx,
-                        create_custom_vpc=create_custom_vpc,
-                        existing_inference_predict_role_id=existing_inference_predict_role_id,
-                        enable_delta_watcher=enable_delta_watcher,
-                        enable_scheduled_janitor=enable_scheduled_janitor,
-                        github_repo=github_repo,
+    if resolved_mode == "pre-hub":
+        if not has_projects:
+            checks.append(make_check("mode_input", "fail", "pre-hub mode requires --hub-project, --inference-project, or --sandbox-project."))
+        else:
+            try:
+                plan = generate_prereqs_plan(
+                    repo_root,
+                    profile,
+                    runtime=runtime,
+                    hub_project_id=eff_hub,
+                    inference_project_id=eff_inf,
+                    sandbox_project_id=eff_sbx,
+                    create_custom_vpc=create_custom_vpc,
+                    existing_inference_predict_role_id=existing_inference_predict_role_id,
+                    enable_delta_watcher=enable_delta_watcher,
+                    enable_scheduled_janitor=enable_scheduled_janitor,
+                    github_repo=github_repo,
+                    target_repo=target_repo,
+                    enable_github_wif=enable_github_wif,
+                    enable_iap_proxy=enable_iap_proxy,
+                    strict_project_ids=False,
+                ) if profile else None
+                post_kw = {"http_post_fn": http_post_fn} if http_post_fn is not None else {}
+                gcp_checks, tfvars_adjustments = check_pre_hub_readiness(
+                    eff_hub,
+                    eff_inf,
+                    eff_sbx,
+                    plan=plan,
+                    create_custom_vpc=create_custom_vpc,
+                    enable_delta_watcher=enable_delta_watcher,
+                    existing_inference_predict_role_id=existing_inference_predict_role_id,
+                    runtime=runtime,
+                    gcloud_config=gcloud_config,
+                    run_fn=run_fn,
+                    **post_kw,
+                )
+                checks.extend(gcp_checks)
+            except ValueError as exc:
+                checks.append(make_check("pre_hub_input", "fail", str(exc)))
+    elif resolved_mode == "post-hub":
+        if landing_zone is None:
+            checks.append(make_check("mode_input", "fail", "post-hub mode requires a readable --landing-zone JSON file."))
+        elif profile is None:
+            checks.append(make_check("post_hub_profile", "fail", "post-hub mode requires --profile or a single factory config under --repo."))
+        else:
+            try:
+                eff_rt = runtime or "lite-vm"
+                # D-1 / D-2 / H3: derive IAP enablement from Stage 02 iap_proxy_service_uri (never Stage 01 iap_proxy_sa_email).
+                # Preserve legacy Stage 01 outputs lacking scheduled_janitor_enabled by passing False when omitted.
+                lz_jan = lz_bool(landing_zone, "scheduled_janitor_enabled")
+                eff_jan = bool(lz_jan) if lz_jan is not None else False
+                eff_iap = enable_iap_proxy if enable_iap_proxy is not None else bool(s02_iap_uri)
+                plan = generate_prereqs_plan(repo_root, profile, runtime=eff_rt, hub_project_id=lz_val(landing_zone, "hub_project_id"), inference_project_id=lz_val(landing_zone, "inference_project_id"), sandbox_project_id=lz_val(landing_zone, "sandbox_project_id"), enable_scheduled_janitor=eff_jan, enable_github_wif=enable_github_wif, enable_iap_proxy=eff_iap, github_repo=github_repo, target_repo=target_repo, strict_project_ids=False)
+                ci_gate_post = resolve_effective_ci_gate(target_repo, profile)
+                if ci_gate_post.get("inv07_manual_wiring_required"):
+                    src_gate = str(ci_gate_post.get("manual_verdict_gate_source") or "")
+                    checks.append(
+                        make_check(
+                            "post_hub_inv07_manual_wiring",
+                            "warn",
+                            f"INV-07 Verdict Gate is inactive on this brownfield '{profile.get('pack', '')}' repository. "
+                            f"Copy '{src_gate}' into .github/workflows/ or set git_flow.ci_gate=verdict-gate.",
+                        )
+                    )
+                checks.extend(
+                    check_github_control_plane(
                         target_repo=target_repo,
-                        enable_github_wif=enable_github_wif,
-                        enable_iap_proxy=enable_iap_proxy,
-                        strict_project_ids=False,
-                    ) if profile else None
-                    post_kw = {"http_post_fn": http_post_fn} if http_post_fn is not None else {}
-                    gcp_checks, tfvars_adjustments = check_pre_hub_readiness(
-                        eff_hub,
-                        eff_inf,
-                        eff_sbx,
-                        plan=plan,
-                        create_custom_vpc=create_custom_vpc,
-                        enable_delta_watcher=enable_delta_watcher,
-                        existing_inference_predict_role_id=existing_inference_predict_role_id,
-                        runtime=runtime,
+                        profile=profile,
+                        ci_gate_plan=ci_gate_post,
+                        github_repo=github_repo,
+                        github_token=github_token,
+                        github_get_fn=github_get_fn,
+                    )
+                )
+                http_kw: dict[str, Any] = {}
+                if http_get_fn is not None:
+                    http_kw["http_get_fn"] = http_get_fn
+                if http_post_fn is not None:
+                    http_kw["http_post_fn"] = http_post_fn
+                checks.extend(
+                    check_post_hub_readiness(
+                        landing_zone,
+                        plan,
                         gcloud_config=gcloud_config,
                         run_fn=run_fn,
-                        **post_kw,
+                        explicit_github_wif=(enable_github_wif is True),
+                        **http_kw,
                     )
-                    checks.extend(gcp_checks)
-                except ValueError as exc:
-                    checks.append(make_check("pre_hub_input", "fail", str(exc)))
-        elif resolved_mode == "post-hub":
-            if landing_zone is None:
-                checks.append(make_check("mode_input", "fail", "post-hub mode requires a readable --landing-zone JSON file."))
-            elif profile is None:
-                checks.append(make_check("post_hub_profile", "fail", "post-hub mode requires --profile or a single factory config under --repo."))
-            else:
-                try:
-                    eff_rt = runtime or "lite-vm"
-                    # D-1 / D-2 / H3: derive IAP enablement from Stage 02 iap_proxy_service_uri (never Stage 01 iap_proxy_sa_email).
-                    # Preserve legacy Stage 01 outputs lacking scheduled_janitor_enabled by passing False when omitted.
-                    lz_jan = lz_bool(landing_zone, "scheduled_janitor_enabled")
-                    eff_jan = bool(lz_jan) if lz_jan is not None else False
-                    eff_iap = enable_iap_proxy if enable_iap_proxy is not None else bool(s02_iap_uri)
-                    plan = generate_prereqs_plan(repo_root, profile, runtime=eff_rt, hub_project_id=lz_val(landing_zone, "hub_project_id"), inference_project_id=lz_val(landing_zone, "inference_project_id"), sandbox_project_id=lz_val(landing_zone, "sandbox_project_id"), enable_scheduled_janitor=eff_jan, enable_github_wif=enable_github_wif, enable_iap_proxy=eff_iap, github_repo=github_repo, target_repo=target_repo, strict_project_ids=False)
-                    ci_gate_post = resolve_effective_ci_gate(target_repo, profile)
-                    if ci_gate_post.get("inv07_manual_wiring_required"):
-                        src_gate = str(ci_gate_post.get("manual_verdict_gate_source") or "")
-                        checks.append(
-                            make_check(
-                                "post_hub_inv07_manual_wiring",
-                                "warn",
-                                f"INV-07 Verdict Gate is inactive on this brownfield '{profile.get('pack', '')}' repository. "
-                                f"Copy '{src_gate}' into .github/workflows/ or set git_flow.ci_gate=verdict-gate.",
-                            )
-                        )
+                )
+                if eff_hub_url and not iap_auth_failed:
+                    resolved_scion = _resolve_scion_bin(scion_bin)
                     checks.extend(
-                        check_github_control_plane(
-                            target_repo=target_repo,
+                        check_hub_token_budgets_readiness(
+                            resolved_scion,
+                            eff_hub_url,
                             profile=profile,
-                            ci_gate_plan=ci_gate_post,
-                            github_repo=github_repo,
-                            github_token=github_token,
-                            github_get_fn=github_get_fn,
-                        )
-                    )
-                    http_kw: dict[str, Any] = {}
-                    if http_get_fn is not None:
-                        http_kw["http_get_fn"] = http_get_fn
-                    if http_post_fn is not None:
-                        http_kw["http_post_fn"] = http_post_fn
-                    checks.extend(
-                        check_post_hub_readiness(
-                            landing_zone,
-                            plan,
+                            run_fn=scion_run_fn,
+                            http_get_fn=http_get_fn,
+                            auth_mode=auth_mode,
+                            hub_admin_sa=eff_hub_admin_sa,
                             gcloud_config=gcloud_config,
-                            run_fn=run_fn,
-                            explicit_github_wif=(enable_github_wif is True),
-                            **http_kw,
+                            sign_fn=sign_fn,
+                            cli_hub_url=cli_hub_url,
+                            check_cli_auth_source=False,
                         )
                     )
-                    if eff_hub_url and not iap_auth_failed:
-                        resolved_scion = _resolve_scion_bin(scion_bin)
-                        checks.extend(
-                            check_hub_token_budgets_readiness(
-                                resolved_scion,
-                                eff_hub_url,
-                                profile=profile,
-                                run_fn=run_fn,
-                                http_get_fn=http_get_fn,
-                                auth_mode=auth_mode,
-                                hub_admin_sa=eff_hub_admin_sa,
-                                gcloud_config=gcloud_config,
-                                sign_fn=sign_fn,
-                                cli_hub_url=cli_hub_url,
-                            )
+                    checks.extend(
+                        check_shared_hub_project_limit_clamps(
+                            resolved_scion,
+                            eff_hub_url,
+                            profile=profile,
+                            target_repo=target_repo,
+                            run_fn=scion_run_fn,
+                            cli_hub_url=cli_hub_url,
                         )
-                        checks.extend(
-                            check_shared_hub_project_limit_clamps(
-                                resolved_scion,
-                                eff_hub_url,
-                                profile=profile,
-                                target_repo=target_repo,
-                                run_fn=run_fn,
-                                cli_hub_url=cli_hub_url,
-                            )
-                        )
-                except ValueError as exc:
-                    checks.append(make_check("post_hub_input", "fail", str(exc)))
-        elif resolved_mode == "delta":
-            if landing_zone is None:
-                checks.append(make_check("mode_input", "fail", "delta mode requires a readable --landing-zone JSON file."))
-            else:
-                try:
-                    shared_hub_delta = compute_shared_hub_delta(
-                        repo_root, landing_zone, profile or {"pack": "generic", "existing_hub": True},
-                        target_repo=target_repo, profile_path=eff_prof_path, github_repo=github_repo,
-                        enable_github_wif=enable_github_wif, enable_scheduled_janitor=enable_scheduled_janitor,
-                        runtime=runtime,
                     )
-                    checks.extend(shared_hub_delta["checks"])
-                except ValueError as exc:
-                    checks.append(make_check("delta_input", "fail", str(exc)))
-    finally:
-        if iap_proxy is not None:
-            iap_proxy.stop()
+            except ValueError as exc:
+                checks.append(make_check("post_hub_input", "fail", str(exc)))
+    elif resolved_mode == "delta":
+        if landing_zone is None:
+            checks.append(make_check("mode_input", "fail", "delta mode requires a readable --landing-zone JSON file."))
+        else:
+            try:
+                shared_hub_delta = compute_shared_hub_delta(
+                    repo_root, landing_zone, profile or {"pack": "generic", "existing_hub": True},
+                    target_repo=target_repo, profile_path=eff_prof_path, github_repo=github_repo,
+                    enable_github_wif=enable_github_wif, enable_scheduled_janitor=enable_scheduled_janitor,
+                    runtime=runtime,
+                )
+                checks.extend(shared_hub_delta["checks"])
+            except ValueError as exc:
+                checks.append(make_check("delta_input", "fail", str(exc)))
 
     statuses = {c["status"] for c in checks}
     overall = "fail" if "fail" in statuses else ("warn" if "warn" in statuses else "pass")
@@ -951,9 +1012,9 @@ def run_doctor(
 
 
 def _redact_nested_secrets(value: Any) -> Any:
-    """Recursively scrubs bearer tokens, JWTs, and loopback IAP session prefixes from doctor JSON payloads (Q09-F1)."""
+    """Recursively scrubs bearer tokens, JWTs, and legacy loopback session prefixes from doctor JSON payloads (Q09-F1)."""
     if isinstance(value, str):
-        return redact_auth_secrets(value)
+        return redact_secrets(value)
     if isinstance(value, list):
         return [_redact_nested_secrets(item) for item in value]
     if isinstance(value, dict):

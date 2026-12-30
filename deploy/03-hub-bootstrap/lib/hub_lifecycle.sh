@@ -348,6 +348,7 @@ do_backup() {
     bkp_max_turns="$CFG_MAX_TURNS"
     bkp_max_calls="$CFG_MAX_MODEL_CALLS"
     if [[ "$ACTION" == "backup" && -z "$bkp_proj_id" ]]; then
+      ensure_fresh_iap_jwt || exit 1
       bkp_proj_id="$(resolve_project_id "$bkp_cfg")"
       if [[ -n "$bkp_proj_id" ]]; then
         RESOLVED_HUB_PROJECT_ID="$bkp_proj_id"
@@ -422,6 +423,7 @@ do_apply() {
   # via exact SkillBaseURI add-before-remove and managed-skills tracking (H3, M-F3-a, M-F3-b).
   local early_proj_id="${RESOLVED_HUB_PROJECT_ID:-}"
   if [[ -z "$early_proj_id" ]]; then
+    ensure_fresh_iap_jwt || exit 1
     early_proj_id="$(resolve_project_id "$repo_cfg" || true)"
   fi
   local pack_skill_proj_key="${early_proj_id:-${PROJECT_SLUG:-default}}"
@@ -619,6 +621,7 @@ do_apply() {
 
   # 4. Register and verify factory SAs idempotently (never register sandbox_janitor on the Hub).
   local resolved_proj_id coord_sa="" worker_sa="" deploy_target="$CFG_DEPLOY_TARGET"
+  ensure_fresh_iap_jwt || exit 1
   resolved_proj_id="$(resolve_project_id "$repo_cfg")"
   if [[ -n "$resolved_proj_id" ]]; then
     RESOLVED_HUB_PROJECT_ID="$resolved_proj_id"
@@ -679,6 +682,7 @@ do_apply() {
   # Reconcile project-scoped Scion native token budgets on both dedicated and shared Hubs (ADR-026, fail-closed H1).
   local tb_proj_id="${RESOLVED_HUB_PROJECT_ID:-${resolved_proj_id:-}}"
   if [[ -z "$tb_proj_id" && -n "$PROJECT_SLUG" ]]; then
+    ensure_fresh_iap_jwt || exit 1
     tb_proj_id="$(resolve_project_id "$repo_cfg")"
   fi
   if ! reconcile_project_token_budgets "$repo_cfg" "$tb_proj_id"; then
@@ -691,6 +695,7 @@ do_apply() {
   if [[ -n "$inf_proj" ]]; then
     local proj_id="${RESOLVED_HUB_PROJECT_ID:-${resolved_proj_id:-}}"
     if [[ -z "$proj_id" && -n "$PROJECT_SLUG" ]]; then
+      ensure_fresh_iap_jwt || exit 1
       proj_id="$(resolve_project_id "$repo_cfg")"
     fi
     local env_target="${PROJECT_SLUG:-$proj_id}"
@@ -757,6 +762,7 @@ do_overlay_sync() {
 
   # Scion v0.4 requires the Hub project UUID in project-scoped skill URIs:
   # skill://scion/project/<project_id>/<name>@<version> (HC-03 F2, P0-2).
+  ensure_fresh_iap_jwt || exit 1
   proj_id="$(resolve_project_id "$repo_cfg")"
   if [[ -n "$proj_id" ]]; then
     RESOLVED_HUB_PROJECT_ID="$proj_id"
@@ -950,6 +956,7 @@ do_rollback() {
     rb_max_turns="$CFG_MAX_TURNS"
     rb_max_calls="$CFG_MAX_MODEL_CALLS"
     rb_exclude_json="$CFG_EXCLUDE_SKILLS_JSON"
+    ensure_fresh_iap_jwt || exit 1
     rb_proj_id="$(resolve_project_id "$rb_cfg")"
   else
     if [[ "$rb_has_existing_hub_field" != "true" ]]; then
@@ -960,6 +967,7 @@ do_rollback() {
       if is_valid_uuid "$PROJECT_SLUG"; then
         rb_proj_id="$PROJECT_SLUG"
       elif has_hub_api_auth; then
+        ensure_fresh_iap_jwt || exit 1
         rb_proj_id="$(SIBLING_ROOT_SETTINGS_IGNORED="true" resolve_project_id)"
       fi
     fi
