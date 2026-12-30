@@ -31,29 +31,29 @@ _tb_handle_error() {
 }
 
 _is_valid_limits_envelope() {
-  # Verifies GET /api/v1/admin/limits returned a JSON array or an object whose items or limits field is an array.
+  # Verifies GET /api/v1/admin/limits returned a JSON array (or items/limits array) of objects.
   jq -e '
-    (type == "array")
-    or (type == "object" and (((.items | type) == "array") or ((.limits | type) == "array")))
+    ((if type == "array" then . elif type == "object" and (.items | type) == "array" then .items elif type == "object" and (.limits | type) == "array" then .limits else null end)) as $arr
+    | ($arr | type) == "array" and all($arr[]; type == "object")
   ' <<< "${1:-}" >/dev/null 2>&1
 }
 
 _is_valid_entitlements_envelope() {
-  # Verifies an entitlements response is a JSON array or an object whose items or entitlements field is an array.
+  # Verifies an entitlements response is a JSON array (or items/entitlements array) of objects.
   jq -e '
-    (type == "array")
-    or (type == "object" and (((.items | type) == "array") or ((.entitlements | type) == "array")))
+    ((if type == "array" then . elif type == "object" and (.items | type) == "array" then .items elif type == "object" and (.entitlements | type) == "array" then .entitlements else null end)) as $arr
+    | ($arr | type) == "array" and all($arr[]; type == "object")
   ' <<< "${1:-}" >/dev/null 2>&1
 }
 
 _extract_superseding_system_entitlement() {
   # Returns "unlimited" or the highest integer when a system-scoped system_default grant beats cap_value (most-generous-wins).
+  # Matches Scion v0.5.0 pkg/hub/quota.go matchesScope: any scopeType == "system" applies regardless of scopeId.
   local entitlements_json="$1" cap_value="$2"
   jq -r --argjson cap "$cap_value" '
     (if type == "array" then . else (.items // .entitlements // []) end)
     | map(select(
         (.scopeType // "") == "system"
-        and ((.scopeId // "") == "")
         and (.subjectType // "") == "system_default"
         and ((.subjectId // "") == "")
         and ((.value | type) == "number")

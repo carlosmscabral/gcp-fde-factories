@@ -243,7 +243,7 @@ do_plan() {
   repo_cfg="$(parse_repo_cfg "$pack_name")"
   local plan_cfg_env=""
   if ! plan_cfg_env="$(load_cfg_env "$repo_cfg" "$pack_prefix" "CFG_DISABLED_ROLES_JSON,CFG_MODE,CFG_DEPLOY_TARGET,CFG_EXISTING_HUB,CFG_MAX_DURATION,CFG_MAX_TURNS,CFG_MAX_MODEL_CALLS,CFG_CI_GATE,CFG_RESOLVED_CI_GATE,CFG_KZ_COORD,CFG_CLAUDE_MG_ENABLED,CFG_DF_REL,CFG_TESTER_DF_REL,CFG_KZ_ENABLED,CFG_KZ_CRON,CFG_KZ_TZ,CFG_TB_CONFIGURED,CFG_TB_DAILY,CFG_TB_MONTHLY,CFG_TB_ACTION,CFG_TB_UNMEASURED,CFG_AQ_MAX_AGENTS_STATE,CFG_AQ_MAX_AGENTS_VALUE,CFG_AQ_MAX_NEVER_SUSPEND_STATE,CFG_AQ_MAX_NEVER_SUSPEND_VALUE")" || [[ -z "$plan_cfg_env" ]]; then
-    echo "PLAN FAILED: could not extract configuration fields from ${repo_cfg}." >&2
+    echo "PLAN FAILED: could not extract configuration fields from parsed factory config." >&2
     return 1
   fi
   eval "$plan_cfg_env"

@@ -845,3 +845,23 @@ def test_agent_quotas_r1_adversarial_regressions(tmp_path: pathlib.Path) -> None
         f'if ! reconcile_project_agent_quotas "{{}}" "{proj_id}"; then exit 44; fi'
     )
     assert r_mal.returncode == 44 and "AGENT QUOTAS: FAILED" in r_mal.stdout
+
+    # R2-A / R2-B: system-scoped grant with non-empty scopeId="global" (0 and 10) still supersedes. Scalar item fails closed.
+    for sys_val, expect_eff in ((0, "unlimited"), (10, "10")):
+        (repo / ".scion" / "settings.yaml").write_text(f"hub:\n  project_id: {proj_id}\n", encoding="utf-8")
+        c_sg = _run_doc({"limits": {"max_agents_per_project": 8}}, lambda u, _h, sv=sys_val: (200, ok_limits) if u.endswith("/limits") else (200, {"items": [proj_row, {"id": "eg", "scopeType": "system", "scopeId": "global", "subjectType": "system_default", "subjectId": "", "value": sv}]}))
+        assert c_sg["post_hub_agent_quotas"]["status"] == "warn" and f"effective={expect_eff}" in c_sg["post_hub_agent_quotas"]["detail"]
+        r_sg = _bash(
+            f'has_hub_api_auth() {{ return 0; }}; '
+            f'load_cfg_env() {{ echo "CFG_AQ_MAX_AGENTS_STATE=set CFG_AQ_MAX_AGENTS_VALUE=8 CFG_AQ_MAX_NEVER_SUSPEND_STATE=omitted CFG_AQ_MAX_NEVER_SUSPEND_VALUE="; }}; '
+            f'hub_api_request() {{ HUB_HTTP_STATUS=200; if [[ "$2" == "/api/v1/admin/limits" ]]; then HUB_HTTP_BODY=\'{{"items":[{{"id":"la","name":"max_agents_per_project"}}]}}\'; else HUB_HTTP_BODY=\'{{"items":[{{"id":"e1","scopeType":"project","scopeId":"{proj_id}","subjectType":"system_default","subjectId":"","value":8}},{{"id":"eg","scopeType":"system","scopeId":"global","subjectType":"system_default","subjectId":"","value":{sys_val}}}]}}\'; fi; }}; '
+            f'reconcile_project_agent_quotas "{{}}" "{proj_id}"'
+        )
+        assert r_sg.returncode == 0 and "RECONCILED (OVERRIDDEN BY SYSTEM GRANT)" in r_sg.stdout and f"effective={expect_eff}" in r_sg.stderr
+    r_scalar = _bash(
+        f'has_hub_api_auth() {{ return 0; }}; '
+        f'load_cfg_env() {{ echo "CFG_AQ_MAX_AGENTS_STATE=clear CFG_AQ_MAX_AGENTS_VALUE= CFG_AQ_MAX_NEVER_SUSPEND_STATE=omitted CFG_AQ_MAX_NEVER_SUSPEND_VALUE="; }}; '
+        f'hub_api_request() {{ HUB_HTTP_STATUS=200; if [[ "$2" == "/api/v1/admin/limits" ]]; then HUB_HTTP_BODY=\'{{"items":[{{"id":"la","name":"max_agents_per_project"}}]}}\'; else HUB_HTTP_BODY=\'{{"items":[42]}}\'; fi; }}; '
+        f'if ! reconcile_project_agent_quotas "{{}}" "{proj_id}"; then exit 45; fi'
+    )
+    assert r_scalar.returncode == 45 and "AGENT QUOTAS: FAILED" in r_scalar.stdout

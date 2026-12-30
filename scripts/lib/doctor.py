@@ -161,6 +161,7 @@ def _extract_envelope_list(body: Any, keys: tuple[str, ...]) -> list[Any] | None
 
 def _superseding_system_grant(rows: list[Any], cap_value: int) -> str | None:
     """Returns 'unlimited' or the highest integer when a system-scoped system_default grant beats cap_value."""
+    # Matches Scion v0.5.0 pkg/hub/quota.go matchesScope: any scopeType == "system" applies regardless of scopeId.
     if cap_value <= 0:
         return None
     highest: int | None = None
@@ -169,7 +170,6 @@ def _superseding_system_grant(rows: list[Any], cap_value: int) -> str | None:
             continue
         if (
             str(row.get("scopeType") or "") == "system"
-            and not str(row.get("scopeId") or "")
             and str(row.get("subjectType") or "") == "system_default"
             and not str(row.get("subjectId") or "")
         ):
