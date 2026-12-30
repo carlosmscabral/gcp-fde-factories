@@ -5,7 +5,7 @@ Reads native `scion conversation list`, `scion conversation messages`, and agent
 Direct-message capture requires Coordinator agent mode (`SCION_CLI_MODE=agent`) because Scion
 sets `dmPeer.kind="agent"` when a human host caller lists its DM with the Coordinator (Q10-F6).
 Tracks per-conversation cursors and a separate Coordinator decisions cursor bounded before
-collection, orders direct messages first and oldest-scanned first to prevent starvation,
+collection, orders oldest-scanned first with direct messages as tie-breaker to prevent starvation,
 quarantines repeatedly failing conversations, enforces fail-closed human sender checks, applies
 NFKC before comment stripping and redaction, and returns explicit directives alongside passive chat.
 """
@@ -329,8 +329,9 @@ def _prune_conversation_cursors(
     protected_ids: Iterable[str] = (),
     global_cursor_utc: str | None = None,
     warnings_out: list[str] | None = None,
+    dropped_out: list[str] | None = None,
 ) -> dict[str, str]:
-    """Retains up to `cap` per-conversation cursors, preserving protected and lagging (< global) anchors."""
+    """Retains at most `cap` cursors, preferring lagging (< global), then protected, then newest."""
     if len(cursors) <= cap:
         return dict(cursors)
 
@@ -346,22 +347,28 @@ def _prune_conversation_cursors(
             if c_dt is None or c_dt < global_dt:
                 lagging.add(cid)
 
-    protected = {
+    explicit_protected = {
         str(cid).strip()
         for cid in protected_ids
-        if isinstance(cid, str) and cid.strip() and cid.strip() in cursors
-    } | lagging
+        if isinstance(cid, str) and cid.strip() and cid.strip() in cursors and cid.strip() not in lagging
+    }
     kept: dict[str, str] = {}
-    if protected:
-        # Keep all protected and lagging anchors (up to 5x cap) so cursors older than the global watermark are not dropped (C4-2, G1).
-        prot_ordered = sorted(((cid, cursors[cid]) for cid in protected), key=_sort_key)
-        hard_limit = max(cap, cap * 5) if global_dt is not None else cap
-        for cid, ts in prot_ordered[:hard_limit]:
+    if lagging or explicit_protected:
+        # Preserve strictly lagging anchors first (oldest first), then other protected anchors, strictly bounded by cap (C4-2, G1, R2.5).
+        prot_ordered = [
+            *sorted(((cid, cursors[cid]) for cid in lagging), key=_sort_key),
+            *sorted(((cid, cursors[cid]) for cid in explicit_protected), key=_sort_key),
+        ]
+        for cid, ts in prot_ordered[:cap]:
             kept[cid] = ts
-        if len(protected) > cap and warnings_out is not None:
-            dropped = max(0, len(protected) - len(kept))
-            detail = f" ({dropped} dropped at hard ceiling {hard_limit})" if dropped else " (retained above cap)"
-            warnings_out.append(f"operator_feedback: {len(protected)} protected conversation anchors exceed cap {cap}{detail}")
+        if len(prot_ordered) > cap:
+            dropped = [cid for cid, _ in prot_ordered[cap:]]
+            if dropped_out is not None:
+                dropped_out.extend(dropped)
+            if warnings_out is not None:
+                msg = f"operator_feedback: {len(prot_ordered)} protected conversation anchors exceed cap {cap} ({len(dropped)} dropped)"
+                if msg not in warnings_out:
+                    warnings_out.append(msg)
     remaining_cap = max(0, cap - len(kept))
     if remaining_cap > 0:
         others = sorted(((cid, ts) for cid, ts in cursors.items() if cid not in kept), key=_sort_key, reverse=True)
@@ -1062,20 +1069,28 @@ def collect_operator_feedback(
         else ("skipped" if conv_status == "skipped" else "incomplete")
     )
     if cursor_plan_out is not None:
+        anchor_global_ref = prior_cursor_utc or anchor_fb_cursor
+        anchor_dropped: list[str] = []
+        pruned_anchors = _prune_conversation_cursors(
+            anchor_conv_cursors,
+            protected_ids=required_anchored_convs,
+            global_cursor_utc=anchor_global_ref,
+            warnings_out=errors,
+            dropped_out=anchor_dropped,
+        )
+        effective_required = list(dict.fromkeys([*required_anchored_convs, *anchor_dropped]))
+        # Hold the global watermark when cap=100 drops a protected anchor so dropped streams keep the prior fallback (R2.5).
+        if anchor_dropped:
+            fb_cursor_next = None
         cursor_plan_out.update({
             "window_end_utc": window_end_z,
             "anchor_feedback_cursor_utc": anchor_fb_cursor,
             "anchor_decisions_cursor_utc": anchor_dec_cursor,
-            "anchor_conversation_cursors": _prune_conversation_cursors(
-                anchor_conv_cursors,
-                protected_ids=required_anchored_convs,
-                global_cursor_utc=fb_cursor_next or prior_cursor_utc or anchor_fb_cursor,
-                warnings_out=errors,
-            ),
+            "anchor_conversation_cursors": pruned_anchors,
             "pending_feedback_cursor_utc": fb_cursor_next,
             "pending_conversation_cursors": _prune_conversation_cursors(
                 completed_cursors,
-                global_cursor_utc=fb_cursor_next or prior_cursor_utc or anchor_fb_cursor,
+                global_cursor_utc=anchor_global_ref,
             ),
             "pending_decisions_cursor_utc": dec_cursor_next,
             "conversation_failures": dict(list(next_failures.items())[-200:]),
@@ -1083,7 +1098,7 @@ def collect_operator_feedback(
             "decisions_status": dec_status,
             "conversations_status": conv_status,
             "decisions_needs_anchor": bool(dec_status != "ok" or t_dec or budget_exceeded),
-            "required_anchored_conversations": required_anchored_convs,
+            "required_anchored_conversations": effective_required,
             "quarantined_conversations": quarantined_list,
             "overflow_conversations": overflow_list,
             "skipped_conversations": skipped_list,

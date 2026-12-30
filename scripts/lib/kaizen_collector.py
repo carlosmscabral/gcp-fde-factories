@@ -55,7 +55,7 @@ from scripts.lib.kaizen_verifier import (
     write_proposal_state,
 )
 from scripts.lib.pr_cost_estimate import build_unit_economics
-from scripts.lib.schema_validator import validate_against_schema
+from scripts.lib.schema_validator import find_schema_path, validate_against_schema
 
 EXIT_CODE_IDLE = 3
 EXIT_CODE_RETRY = 4
@@ -150,6 +150,36 @@ def _load_configured_coordinator_slugs(repo_dir: pathlib.Path | None) -> set[str
     return slugs
 
 
+_OPERATOR_SENDERS_SPEC_CACHE: tuple[int, re.Pattern[str]] | None = None
+
+
+def _get_operator_senders_spec() -> tuple[int, re.Pattern[str]] | None:
+    """Loads kaizen.operator_senders maxItems and item pattern from schemas/factory.schema.json once."""
+    global _OPERATOR_SENDERS_SPEC_CACHE
+    if _OPERATOR_SENDERS_SPEC_CACHE is not None:
+        return _OPERATOR_SENDERS_SPEC_CACHE
+    schema_path = find_schema_path("factory.schema.json")
+    if schema_path is None:
+        return None
+    try:
+        schema = json.loads(schema_path.read_text(encoding="utf-8"))
+        spec = schema["properties"]["kaizen"]["properties"]["operator_senders"]
+        max_items = int(spec["maxItems"])
+        pattern = re.compile(str(spec["items"]["pattern"]), re.ASCII)
+    except (OSError, UnicodeDecodeError, ValueError, KeyError, TypeError, re.error):
+        return None
+    _OPERATOR_SENDERS_SPEC_CACHE = (max_items, pattern)
+    return _OPERATOR_SENDERS_SPEC_CACHE
+
+
+def _format_factory_read_error(filename: str, exc: BaseException) -> str:
+    """Returns a redacted factory.yaml read error without leaking raw YAML line text into shared snapshots."""
+    code = "yaml_parse_error" if type(exc).__module__.startswith("yaml") else "file_read_error"
+    mark = getattr(exc, "problem_mark", None)
+    loc = f", line={mark.line + 1}, col={mark.column + 1}" if (mark is not None and hasattr(mark, "line") and hasattr(mark, "column")) else ""
+    return f"operator_feedback: failed to read {filename} (code={code}, error={type(exc).__name__}{loc})"
+
+
 def _load_configured_operator_senders(
     repo_dir: pathlib.Path | None,
     coordinator_slug: str | None = None,
@@ -175,26 +205,38 @@ def _load_configured_operator_senders(
         try:
             data = yaml.safe_load(path.read_text(encoding="utf-8"))
         except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
-            parse_errors.append(f"operator_feedback: failed to read {path.name} for operator_senders: {exc}")
+            # Omit raw exception prose because PyYAML includes config lines from outside kaizen.operator_senders (R2.3).
+            parse_errors.append(_format_factory_read_error(path.name, exc))
             continue
         if not isinstance(data, dict):
-            parse_errors.append(f"operator_feedback: invalid {path.name} root (expected mapping)")
+            parse_errors.append(f"operator_feedback: invalid {path.name} root (code=invalid_root)")
+            continue
+        if "kaizen" not in data:
             continue
         if not isinstance(data.get("kaizen"), dict):
-            if "kaizen" in data and data.get("kaizen") is not None:
-                parse_errors.append(f"operator_feedback: invalid kaizen section in {path.name} (expected mapping)")
+            parse_errors.append(f"operator_feedback: invalid kaizen section in {path.name} (code=invalid_kaizen)")
             continue
         kz = data["kaizen"]
         # Match schemas/factory.schema.json default `coordinator` when coordinator_agent is omitted.
         coord = str(kz.get("coordinator_agent") or "").strip().lower() or "coordinator"
         ops: list[str] = []
         entry_err: str | None = None
-        if "operator_senders" in kz and kz.get("operator_senders") is not None:
+        if "operator_senders" in kz:
             raw_ops = kz.get("operator_senders")
-            if not isinstance(raw_ops, list) or any(not isinstance(s, str) or not s.strip() for s in raw_ops):
-                entry_err = f"operator_feedback: invalid kaizen.operator_senders in {path.name} (expected list of non-empty strings)"
+            spec = _get_operator_senders_spec()
+            if spec is None:
+                entry_err = f"operator_feedback: cannot validate kaizen.operator_senders in {path.name} (code=schema_missing)"
             else:
-                ops = [s.strip() for s in raw_ops]
+                max_items, item_re = spec
+                # Distinguish omitted key and empty list from null, oversized lists, or entries failing factory.schema.json (R2.4).
+                if (
+                    not isinstance(raw_ops, list)
+                    or len(raw_ops) > max_items
+                    or any(not isinstance(s, str) or "\n" in s or "\r" in s or not item_re.fullmatch(s) for s in raw_ops)
+                ):
+                    entry_err = f"operator_feedback: invalid kaizen.operator_senders in {path.name} (code=invalid_operator_senders)"
+                else:
+                    ops = list(raw_ops)
         entries.append((coord, ops, entry_err))
     if parse_errors:
         return [], True, parse_errors
@@ -605,26 +647,27 @@ def ack_pending_feedback(
             advanced = _advance_iso(merged_conv_cursors.get(cid), pending_ts)
             if advanced:
                 merged_conv_cursors[cid] = advanced
-        cand_fb = _advance_iso(state["feedback_cursor_utc"], state["pending_feedback_cursor_utc"])
-        eff_global_ack = _max_utc_iso(state["feedback_cursor_utc"], cand_fb)
-        lagging_ack = _lagging_cursor_ids(merged_conv_cursors, eff_global_ack)
+        prior_fb = state["feedback_cursor_utc"]
+        cand_fb = _advance_iso(prior_fb, state["pending_feedback_cursor_utc"])
+        lagging_prior_ack = _lagging_cursor_ids(merged_conv_cursors, prior_fb)
+        lagging_cand_ack = _lagging_cursor_ids(merged_conv_cursors, cand_fb)
         next_conv_cursors = _prune_conversation_cursors(
             merged_conv_cursors,
-            protected_ids=[*required_anchors, *lagging_ack],
-            global_cursor_utc=eff_global_ack,
+            protected_ids=[*required_anchors, *lagging_cand_ack],
+            global_cursor_utc=prior_fb,
         )
         if (
             cand_fb
-            and cand_fb != state["feedback_cursor_utc"]
+            and cand_fb != prior_fb
             and not _can_advance_global_feedback_cursor(
                 cand_fb,
                 final_conv_cursors=next_conv_cursors,
                 final_dec_cursor=next_dec_cursor,
                 decisions_needs_anchor=decisions_needs_anchor and state["pending_decisions_cursor_utc"] is None,
-                required_convs=[*required_anchors, *_lagging_cursor_ids(merged_conv_cursors, cand_fb)],
+                required_convs=[*required_anchors, *lagging_prior_ack, *lagging_cand_ack],
             )
         ):
-            next_fb_cursor = state["feedback_cursor_utc"]
+            next_fb_cursor = prior_fb
         else:
             next_fb_cursor = cand_fb
 
@@ -650,6 +693,7 @@ def ack_pending_feedback(
             iid = str(item.get("id") or "").strip()
             if iid:
                 deferred_by_id[iid] = {**item, "already_proposed": False}
+        remaining_pending_set = set(remaining_pending_ids)
         remaining_pending_explicit: list[dict[str, Any]] = []
         for item in state["pending_explicit_directives"]:
             if not isinstance(item, dict) or item.get("already_proposed") is True:
@@ -659,7 +703,7 @@ def ack_pending_feedback(
                 continue
             if iid in delivered_set:
                 deferred_by_id[iid] = {**item, "already_proposed": False}
-            else:
+            elif iid in remaining_pending_set:
                 remaining_pending_explicit.append({**item, "already_proposed": False})
         next_created_at = (
             (_min_utc_iso(remaining_first_seen.values()) or state.get("pending_created_at_utc"))
@@ -857,8 +901,10 @@ def compute_activity_delta(
     pending_explicit_directives: Iterable[dict[str, Any]] | None = None,
     pending_directive_ids: Iterable[str] | None = None,
     pending_delivered_ids: Iterable[str] | None = None,
+    prior_feedback_cursor_utc: str | None = None,
     prior_conversation_cursors: dict[str, str] | None = None,
     prior_decisions_cursor_utc: str | None = None,
+    has_operator_senders_error: bool = False,
     window_end_utc: str | None = None,
 ) -> dict[str, Any]:
     """Computes a WK-008-safe, self-wake-free quiet-wake activity delta against prior_snapshot."""
@@ -1020,12 +1066,17 @@ def compute_activity_delta(
     if new_operator_directives > 0:
         reasons.append("new_operator_directives")
 
-    # Aging operator feedback (>5d) from deliverable fresh items, carried pending_explicit_directives, or active delivered run.
+    # Aging operator feedback (>5d) from deliverable fresh items, carried pending_explicit_directives, or active pending run.
+    ops_err = bool(
+        has_operator_senders_error
+        or (isinstance(cursor_plan, dict) and cursor_plan.get("operator_senders_error"))
+    )
     ref_end_dt = _parse_iso(window_end_utc) or _parse_iso(current_snapshot.get("collected_at_utc"))
     if ref_end_dt is not None:
         aging_timestamps: list[str] = []
         fb_obj = current_snapshot.get("operator_feedback")
-        if isinstance(fb_obj, dict):
+        # Omit fresh items while operator_senders has an error because active runs cannot clear downgraded items (R2-1).
+        if isinstance(fb_obj, dict) and not ops_err:
             for bucket in ("human_chat_signals", "decided_prompts", "explicit_directives"):
                 for item in fb_obj.get(bucket) or ():
                     if isinstance(item, dict) and isinstance(item.get("ts_utc"), str):
@@ -1042,8 +1093,9 @@ def compute_activity_delta(
             reasons.append("aging_operator_feedback")
 
     # Heal-gated operator_feedback_floor_gap: controls ONLY adding this reason, never suppressing other reasons.
+    # Omit while operator_senders has an error because the active writer holds cursors and cannot heal (R2-1, R2.2).
     fl_list = [str(s) for s in (floored_streams or ()) if str(s)]
-    if fl_list and isinstance(cursor_plan, dict):
+    if fl_list and isinstance(cursor_plan, dict) and not ops_err:
         plan_fb = cursor_plan.get("pending_feedback_cursor_utc")
         plan_dec = cursor_plan.get("pending_decisions_cursor_utc")
         plan_conv = cursor_plan.get("pending_conversation_cursors") or {}
@@ -1064,13 +1116,11 @@ def compute_activity_delta(
                     adv = _advance_iso(proj_conv.get(cid), pts)
                     if adv:
                         proj_conv[cid] = adv
-                eff_global_proj = _max_utc_iso(
-                    (current_snapshot.get("operator_feedback") or {}).get("window_start_utc") if isinstance(current_snapshot.get("operator_feedback"), dict) else None,
-                    plan_fb,
-                )
-                proj_lag = _lagging_cursor_ids(proj_conv, plan_fb)
+                prior_fb_proj = prior_feedback_cursor_utc or cursor_plan.get("anchor_feedback_cursor_utc")
+                proj_lag_prior = _lagging_cursor_ids(proj_conv, prior_fb_proj)
+                proj_lag_cand = _lagging_cursor_ids(proj_conv, plan_fb)
                 proj_conv = _prune_conversation_cursors(
-                    proj_conv, protected_ids=[*req_convs, *proj_lag], global_cursor_utc=eff_global_proj
+                    proj_conv, protected_ids=[*req_convs, *proj_lag_cand], global_cursor_utc=prior_fb_proj
                 )
                 proj_dec = _advance_iso(
                     prior_decisions_cursor_utc or cursor_plan.get("anchor_decisions_cursor_utc"),
@@ -1081,7 +1131,7 @@ def compute_activity_delta(
                     final_conv_cursors=proj_conv,
                     final_dec_cursor=proj_dec,
                     decisions_needs_anchor=dec_needs_anchor,
-                    required_convs=[*req_convs, *proj_lag],
+                    required_convs=[*req_convs, *proj_lag_prior, *proj_lag_cand],
                     conv_list_outcome=list_outcome,
                 ):
                     all_healable = False
@@ -1473,8 +1523,10 @@ def build_kaizen_snapshot(
         pending_explicit_directives=prior_pending_explicit,
         pending_directive_ids=prior_pending_ids,
         pending_delivered_ids=prior_pending_delivered,
+        prior_feedback_cursor_utc=prior_cursor_utc,
         prior_conversation_cursors=prior_conv_cursors,
         prior_decisions_cursor_utc=prior_dec_cursor_utc,
+        has_operator_senders_error=bool(ops_errs),
         window_end_utc=feedback_window_end.isoformat().replace("+00:00", "Z"),
     )
     return snapshot
@@ -1603,11 +1655,11 @@ def write_validated_snapshot(
                     for cid, ats in (plan.get("anchor_conversation_cursors") or {}).items():
                         if cid not in committed_conv and isinstance(ats, str) and _parse_iso(ats) is not None:
                             committed_conv[cid] = ats
-                    eff_global_a = _max_utc_iso(existing["feedback_cursor_utc"], committed_fb)
+                    prior_fb_a = existing["feedback_cursor_utc"] or committed_fb
                     committed_conv = _prune_conversation_cursors(
                         committed_conv,
-                        protected_ids=[*req_convs, *_lagging_cursor_ids(committed_conv, eff_global_a)],
-                        global_cursor_utc=eff_global_a,
+                        protected_ids=[*req_convs, *_lagging_cursor_ids(committed_conv, committed_fb)],
+                        global_cursor_utc=prior_fb_a,
                         warnings_out=eviction_log,
                     )
                     committed_dec = existing["decisions_cursor_utc"]
@@ -1648,6 +1700,13 @@ def write_validated_snapshot(
                         has_operator_senders_error=ops_err,
                         eviction_log=eviction_log,
                     )
+                    # Drop stored explicit-directive payloads whose IDs were evicted so they cannot wake future cycles (R2.1).
+                    surviving_idle_ids = set(next_pending_ids) | protected_delivered
+                    next_pending_explicit = [
+                        it
+                        for it in next_pending_explicit
+                        if isinstance(it, dict) and str(it.get("id") or "").strip() in surviving_idle_ids
+                    ]
                     if next_pending_ids:
                         next_pending_created = _min_utc_iso(next_first_seen.values()) or next_pending_created
                     elif not next_pending_run_id:
@@ -1698,12 +1757,12 @@ def write_validated_snapshot(
                                 promoted_conv[cid] = adv
                         promoted_dec = _promote_stream(committed_dec, next_pending_dec, plan.get("pending_decisions_cursor_utc"))
                         cand_fb = _promote_stream(committed_fb, next_pending_fb, plan.get("pending_feedback_cursor_utc"))
-                        eff_global_b = _max_utc_iso(committed_fb, cand_fb)
-                        lagging_b = _lagging_cursor_ids(promoted_conv, eff_global_b)
+                        lagging_prior_b = _lagging_cursor_ids(promoted_conv, committed_fb)
+                        lagging_cand_b = _lagging_cursor_ids(promoted_conv, cand_fb)
                         promoted_conv = _prune_conversation_cursors(
                             promoted_conv,
-                            protected_ids=[*req_convs, *lagging_b],
-                            global_cursor_utc=eff_global_b,
+                            protected_ids=[*req_convs, *lagging_cand_b],
+                            global_cursor_utc=committed_fb,
                             warnings_out=eviction_log,
                         )
                         if (
@@ -1714,7 +1773,7 @@ def write_validated_snapshot(
                                 final_conv_cursors=promoted_conv,
                                 final_dec_cursor=promoted_dec,
                                 decisions_needs_anchor=dec_needs_anchor,
-                                required_convs=[*req_convs, *_lagging_cursor_ids(promoted_conv, cand_fb), *lagging_b],
+                                required_convs=[*req_convs, *lagging_prior_b, *lagging_cand_b],
                                 conv_list_outcome=list_outcome,
                             )
                         ):
@@ -1809,11 +1868,11 @@ def write_validated_snapshot(
                         for cid, ats in raw_anchors.items():
                             if cid not in committed_conv_cursors and isinstance(ats, str) and _parse_iso(ats) is not None:
                                 committed_conv_cursors[cid] = ats
-                        eff_global_act_a = _max_utc_iso(existing["feedback_cursor_utc"], committed_fb_cursor)
+                        prior_fb_act_a = existing["feedback_cursor_utc"] or committed_fb_cursor
                         committed_conv_cursors = _prune_conversation_cursors(
                             committed_conv_cursors,
-                            protected_ids=[*req_convs, *_lagging_cursor_ids(committed_conv_cursors, eff_global_act_a)],
-                            global_cursor_utc=eff_global_act_a,
+                            protected_ids=[*req_convs, *_lagging_cursor_ids(committed_conv_cursors, committed_fb_cursor)],
+                            global_cursor_utc=prior_fb_act_a,
                             warnings_out=eviction_log,
                         )
                 elif committed_fb_cursor is None and isinstance(fb, dict) and isinstance(fb.get("window_start_utc"), str):
@@ -1891,12 +1950,12 @@ def write_validated_snapshot(
                         adv = _advance_iso(proj_conv.get(cid), pts)
                         if adv:
                             proj_conv[cid] = adv
-                    eff_global_act_p = _max_utc_iso(committed_fb_cursor, pending_fb_cursor)
-                    lagging_act_p = _lagging_cursor_ids(proj_conv, pending_fb_cursor)
+                    lagging_prior_act_p = _lagging_cursor_ids(proj_conv, committed_fb_cursor)
+                    lagging_cand_act_p = _lagging_cursor_ids(proj_conv, pending_fb_cursor)
                     proj_conv = _prune_conversation_cursors(
                         proj_conv,
-                        protected_ids=[*req_convs, *lagging_act_p],
-                        global_cursor_utc=eff_global_act_p,
+                        protected_ids=[*req_convs, *lagging_cand_act_p],
+                        global_cursor_utc=committed_fb_cursor,
                     )
                     proj_dec = _advance_iso(committed_dec_cursor, pending_dec_cursor)
                     if not _can_advance_global_feedback_cursor(
@@ -1904,7 +1963,7 @@ def write_validated_snapshot(
                         final_conv_cursors=proj_conv,
                         final_dec_cursor=proj_dec,
                         decisions_needs_anchor=dec_needs_anchor,
-                        required_convs=[*req_convs, *lagging_act_p],
+                        required_convs=[*req_convs, *lagging_prior_act_p, *lagging_cand_act_p],
                         conv_list_outcome=list_outcome,
                     ):
                         pending_fb_cursor = None
@@ -1938,9 +1997,20 @@ def write_validated_snapshot(
                 for pid in next_pending_ids:
                     next_first_seen.setdefault(pid, now_z)
 
+                # Filter stored explicit payloads against surviving or delivered IDs so evicted payloads cannot loop (R2.1).
+                keep_explicit_ids = set(surviving_ids) | set(delivered_ids)
+                pending_explicit = [
+                    it for it in pending_explicit
+                    if isinstance(it, dict) and str(it.get("id") or "").strip() in keep_explicit_ids
+                ]
+                overflow_carried_explicit = [
+                    it for it in overflow_carried_explicit
+                    if isinstance(it, dict) and str(it.get("id") or "").strip() in keep_explicit_ids
+                ]
                 all_pending_explicit = [*pending_explicit, *overflow_carried_explicit]
+                # Do not mint pending_run_id solely for undelivered overflow payloads absent from this snapshot (R2.1).
                 has_pending = bool(
-                    pending_fb_cursor or pending_conv_cursors or pending_dec_cursor or delivered_ids or all_pending_explicit
+                    pending_fb_cursor or pending_conv_cursors or pending_dec_cursor or delivered_ids or pending_explicit
                 )
                 pending_run_id = uuid.uuid4().hex[:16] if has_pending else None
                 file_id = pending_run_id or uuid.uuid4().hex[:16]
@@ -1970,6 +2040,8 @@ def write_validated_snapshot(
                     or existing["pending_run_id"]
                     or existing["pending_directive_ids"]
                     or next_pending_ids
+                    or existing["pending_explicit_directives"]
+                    or all_pending_explicit
                     or has_pending
                 )
                 if should_write:
@@ -1997,7 +2069,10 @@ def write_validated_snapshot(
                     )
                 if eviction_log:
                     src_errs = list(snapshot.get("source_errors") or ())
-                    src_errs.extend(msg[:240] for msg in eviction_log)
+                    for msg in eviction_log:
+                        trimmed = msg[:240]
+                        if trimmed not in src_errs:
+                            src_errs.append(trimmed)
                     snapshot["source_errors"] = src_errs
                     rendered = json.dumps(snapshot, indent=2) + "\n"
                     rendered_bytes = rendered.encode("utf-8")

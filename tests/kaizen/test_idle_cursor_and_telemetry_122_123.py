@@ -582,3 +582,97 @@ def test_c4_r1_lagging_cap_rotation_legacy_aging_and_ops_error(tmp_path: pathlib
     loaded_ops = load_kaizen_state(ops_state, strict=True) if ops_state.exists() else {}
     assert loaded_ops.get("feedback_cursor_utc") is None
     assert "msg:sig" not in (loaded_ops.get("acked_directive_ids") or [])
+
+
+@pytest.mark.regression("C4-R2")
+def test_c4_r2_eviction_payload_ops_err_loop_yaml_redaction_schema_and_cap(tmp_path: pathlib.Path) -> None:
+    """Locks R2-1/R2.2 (no ops_err wake loop), R2.1 (evicted payload purge), R2.3 (redaction), R2.4 (schema), and R2.5 (strict cap)."""
+    from scripts.lib.kaizen_collector import (
+        _load_configured_operator_senders,
+        ack_pending_feedback,
+        write_validated_snapshot,
+    )
+    from scripts.lib.kaizen_verifier import write_proposal_state
+
+    # R2.3: YAML parse error omits raw config line text; R2.4: null/invalid/oversized fail closed, omitted and [] allowed.
+    repo = tmp_path / "sel"
+    f = repo / ".factory" / "factory.yaml"
+    f.parent.mkdir(parents=True)
+    f.write_text("kaizen:\n  operator_senders: [alice]\n  note: [SAMPLE_SECRET_LINE\n", encoding="utf-8")
+    ops, enf, errs = _load_configured_operator_senders(repo)
+    assert ops == [] and enf is True and errs and "SAMPLE_SECRET_LINE" not in " ".join(errs)
+    for bad_yaml in (
+        "kaizen: null\n",
+        "kaizen:\n  operator_senders: null\n",
+        "kaizen:\n  operator_senders: ['bad value']\n",
+        "kaizen:\n  operator_senders: [" + ", ".join(f"u{i:02d}" for i in range(51)) + "]\n",
+    ):
+        f.write_text(bad_yaml, encoding="utf-8")
+        ops, enf, errs = _load_configured_operator_senders(repo)
+        assert ops == [] and enf is True and errs, bad_yaml
+    for ok_yaml in ("kaizen: {}\n", "kaizen:\n  operator_senders: []\n"):
+        f.write_text(ok_yaml, encoding="utf-8")
+        ops, enf, errs = _load_configured_operator_senders(repo)
+        assert ops == [] and enf is False and errs == [], ok_yaml
+
+    # R2-1/R2.2: ops_err omits floor_gap and fresh aging wakes; recovers once cleared.
+    stale_fb = _empty_fb("2026-12-20T00:00:00Z", "2026-12-30T00:00:00Z")
+    stale_fb["human_chat_signals"] = [
+        {"id": "msg:old", "channel": "hub_conversation", "ts_utc": "2026-12-21T00:00:00Z", "author_ref": "user:1234abcd", "conversation_ref": "c1", "excerpt": "passive", "already_proposed": False}
+    ]
+    snap_err = _base_snapshot("2026-12-30T00:00:00Z", fb=stale_fb)
+    plan_ok = {"pending_feedback_cursor_utc": "2026-12-29T23:58:00Z", "pending_decisions_cursor_utc": "2026-12-29T23:58:00Z"}
+    for day in range(3):
+        ts = f"2026-12-{28 + day}T00:00:00Z"
+        d_err = compute_activity_delta(
+            snap_err, snap_err, floored_streams=["default"], cursor_plan={**plan_ok, "operator_senders_error": True},
+            window_end_utc=ts, has_operator_senders_error=True,
+        )
+        assert d_err["reasons"] == [] and d_err["has_new_activity"] is False
+    d_fixed = compute_activity_delta(
+        snap_err, snap_err, floored_streams=["default"], cursor_plan=plan_ok,
+        window_end_utc="2026-12-30T00:00:00Z", has_operator_senders_error=False,
+    )
+    assert "operator_feedback_floor_gap" in d_fixed["reasons"] and "aging_operator_feedback" in d_fixed["reasons"]
+
+    # R2.1: age-evicted ID purges its stored pending_explicit_directives payload across active/idle and ack.
+    st_path = tmp_path / "evict.json"
+    scr = tmp_path / "scr"
+    scr.mkdir()
+    item = {"id": "msg:old-exp", "channel": "hub_conversation", "ts_utc": "2026-12-01T00:00:00Z", "author_ref": "user:1234abcd", "conversation_ref": "c1", "excerpt": "keep", "already_proposed": False}
+    write_proposal_state(
+        st_path, [], pending_run_id=None, pending_directive_ids=["msg:old-exp"],
+        pending_delivered_ids=None, pending_directive_first_seen={"msg:old-exp": "2026-12-01T00:00:00Z"},
+        pending_explicit_directives=[item], pending_created_at_utc="2026-12-01T00:00:00Z",
+    )
+    res_ev: dict[str, Any] = {}
+    write_validated_snapshot(
+        _base_snapshot("2026-12-12T00:00:00Z", fb=None), scr / "out.json", SCHEMA_PATH,
+        proposal_state_path=st_path, idle=False, scratchpad_dir=scr,
+        now_utc=dt.datetime(2026, 12, 12, 0, 0, tzinfo=dt.timezone.utc), write_result_out=res_ev,
+    )
+    st_after = load_kaizen_state(st_path, strict=True)
+    assert st_after["pending_directive_ids"] == [] and st_after["pending_explicit_directives"] == []
+    assert res_ev.get("pending_run_id") is None
+
+    # R2.1 ack: orphaned pending_explicit_directives without ID is dropped on ack.
+    st_ack = tmp_path / "ack.json"
+    write_proposal_state(st_ack, [], pending_run_id="0123456789abcdef", pending_directive_ids=[], pending_delivered_ids=[], pending_explicit_directives=[item])
+    ack_pending_feedback(st_ack, run_id="0123456789abcdef", scratchpad_dir=scr)
+    assert load_kaizen_state(st_ack, strict=True)["pending_explicit_directives"] == []
+
+    # R2.5 + R2-2: cap stays strictly at 100, preserves 100 lagging anchors, drops 101st with deduplicated warning.
+    cursors = {f"lag-{i:03d}": "2026-12-17T00:00:00Z" for i in range(100)}
+    cursors["new-at-global"] = "2026-12-19T00:00:00Z"
+    warns: list[str] = []
+    dropped: list[str] = []
+    pruned = _prune_conversation_cursors(
+        cursors, cap=100, protected_ids=["new-at-global"], global_cursor_utc="2026-12-19T00:00:00Z",
+        warnings_out=warns, dropped_out=dropped,
+    )
+    _prune_conversation_cursors(
+        cursors, cap=100, protected_ids=["new-at-global"], global_cursor_utc="2026-12-19T00:00:00Z",
+        warnings_out=warns,
+    )
+    assert len(pruned) == 100 and "new-at-global" not in pruned and dropped == ["new-at-global"]
+    assert len(warns) == 1 and "1 dropped" in warns[0]
