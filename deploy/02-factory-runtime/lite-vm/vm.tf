@@ -53,8 +53,8 @@ resource "google_compute_instance" "scion_hub_vm" {
       # Keep hub_admin_sa_email in admin_emails: in Scion v0.5.0 domain_restricted checks admission before user lookup (promote separately via scion admin promote).
       admin_emails              = distinct(concat(var.admin_emails, var.enable_iap_proxy && length(trimspace(var.hub_admin_sa_email)) > 0 ? [trimspace(var.hub_admin_sa_email)] : []))
       oidc_allowed_domains      = var.oidc_allowed_domains
-      oidc_allowed_gcp_projects = distinct(concat(var.oidc_allowed_gcp_projects, var.enable_delta_watcher ? [var.hub_project_id] : []))
-      oidc_allowed_sa_emails    = length(var.oidc_allowed_sa_emails) > 0 ? distinct(concat([for e in var.oidc_allowed_sa_emails : trimspace(e)], var.enable_delta_watcher && length(trimspace(var.delta_watcher_sa_email)) > 0 ? [trimspace(var.delta_watcher_sa_email)] : [])) : (var.enable_delta_watcher && length(trimspace(var.delta_watcher_sa_email)) > 0 && length(var.oidc_allowed_gcp_projects) == 0 ? [trimspace(var.delta_watcher_sa_email)] : [])
+      oidc_allowed_gcp_projects = distinct(concat(var.oidc_allowed_gcp_projects, local.any_delta_watcher_enabled ? [var.hub_project_id] : []))
+      oidc_allowed_sa_emails    = length(var.oidc_allowed_sa_emails) > 0 ? distinct(concat([for e in var.oidc_allowed_sa_emails : trimspace(e)], local.any_delta_watcher_enabled && length(trimspace(var.delta_watcher_sa_email)) > 0 ? [trimspace(var.delta_watcher_sa_email)] : [])) : (local.any_delta_watcher_enabled && length(trimspace(var.delta_watcher_sa_email)) > 0 && length(var.oidc_allowed_gcp_projects) == 0 ? [trimspace(var.delta_watcher_sa_email)] : [])
       enable_iap_proxy          = var.enable_iap_proxy
       iap_proxy_audience        = var.enable_iap_proxy ? "/projects/${data.google_project.hub[0].number}/locations/${var.region}/services/${var.name_prefix}-iap-proxy" : ""
       iap_authorized_domains    = var.iap_authorized_domains
@@ -77,13 +77,38 @@ resource "google_compute_instance" "scion_hub_vm" {
     }
 
     precondition {
-      condition     = !var.enable_delta_watcher || var.iap_default_user_role == "viewer"
-      error_message = "Q10-F7: iap_default_user_role must be \"viewer\" when enable_delta_watcher is true so the Delta Watcher SA cannot receive member (project.create/broker.create) at first sign-in."
+      condition     = !(var.enable_delta_watcher && length(var.delta_watchers) > 0)
+      error_message = "enable_delta_watcher = true cannot be combined with a non-empty delta_watchers map."
     }
 
     precondition {
-      condition     = length(var.oidc_allowed_sa_emails) == 0 || var.enable_delta_watcher || length([for p in var.oidc_allowed_gcp_projects : p if length(trimspace(p)) > 0]) > 0
-      error_message = "Q10-F7: oidc_allowed_sa_emails requires oidc_allowed_gcp_projects or enable_delta_watcher = true so the allowlist is never silently dropped."
+      condition     = !local.any_delta_watcher_enabled || var.iap_default_user_role == "viewer"
+      error_message = "Q10-F7: iap_default_user_role must be \"viewer\" when any Delta Watcher is enabled so the Delta Watcher SA cannot receive member (project.create/broker.create) at first sign-in."
+    }
+
+    precondition {
+      condition     = length(var.oidc_allowed_sa_emails) == 0 || local.any_delta_watcher_enabled || length([for p in var.oidc_allowed_gcp_projects : p if length(trimspace(p)) > 0]) > 0
+      error_message = "Q10-F7: oidc_allowed_sa_emails requires oidc_allowed_gcp_projects or an enabled Delta Watcher so the allowlist is never silently dropped."
+    }
+
+    precondition {
+      condition     = !local.any_delta_watcher_enabled || can(regex("^[a-z0-9-]+@[a-z0-9-]+\\.iam\\.gserviceaccount\\.com$", trimspace(var.delta_watcher_sa_email)))
+      error_message = "delta_watcher_sa_email must be a valid IAM service account email when enable_delta_watcher or delta_watchers is configured."
+    }
+
+    precondition {
+      condition     = alltrue([for k, _ in var.delta_watchers : can(regex("^[a-z]([a-z0-9-]*[a-z0-9])?$", "${var.name_prefix}-${k}")) && length("${var.name_prefix}-${k}-delta-watcher") <= 49])
+      error_message = "Each delta_watchers composite prefix '${var.name_prefix}-<key>' must match ^[a-z]([a-z0-9-]*[a-z0-9])?$ and keep '${var.name_prefix}-<key>-delta-watcher' at most 49 characters (composite prefix <= 35 chars)."
+    }
+
+    precondition {
+      condition     = local.delta_watcher_sibling_scopes_valid
+      error_message = "When 2 or more delta_watchers entries share a repository (including paused entries), every entry must declare a distinct non-empty ASCII scope_label (case-insensitive)."
+    }
+
+    precondition {
+      condition     = local.delta_watcher_sibling_configs_valid
+      error_message = "When 2 or more delta_watchers entries share a repository (including paused entries), every entry must declare a distinct normalized config_path."
     }
   }
 }

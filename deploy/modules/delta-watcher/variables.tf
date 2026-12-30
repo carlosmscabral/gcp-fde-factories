@@ -12,8 +12,13 @@ variable "region" {
 }
 
 variable "name_prefix" {
-  description = "Resource name prefix matching Stage 01 naming conventions."
+  description = "Resource name prefix matching Stage 01 naming conventions (defensive 49-char cap on '<name_prefix>-delta-watcher' for execution-suffix headroom, so prefix <= 35 chars. Cloud Run Job v2 API accepts up to 63 chars)."
   type        = string
+
+  validation {
+    condition     = can(regex("^[a-z]([a-z0-9-]*[a-z0-9])?$", var.name_prefix)) && length("${var.name_prefix}-delta-watcher") <= 49
+    error_message = "name_prefix must match ^[a-z]([a-z0-9-]*[a-z0-9])?$ and keep '${var.name_prefix}-delta-watcher' at most 49 characters."
+  }
 }
 
 variable "subnet_self_link" {
@@ -54,6 +59,22 @@ variable "delta_watcher_state_bucket" {
 variable "delta_watcher_tracker_repo" {
   description = "Target GitHub repository slug (owner/repo) polled by the External Delta Watcher."
   type        = string
+
+  validation {
+    condition     = can(regex("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", trimspace(var.delta_watcher_tracker_repo))) && !endswith(lower(trimspace(var.delta_watcher_tracker_repo)), ".git")
+    error_message = "delta_watcher_tracker_repo must match 'owner/repo' without a '.git' suffix."
+  }
+}
+
+variable "delta_watcher_state_object" {
+  description = "GCS object key inside delta_watcher_state_bucket storing cursor state."
+  type        = string
+  default     = "delta-watcher/cursor.json"
+
+  validation {
+    condition     = can(regex("^delta-watcher/([a-z0-9-]+/)?cursor\\.json$", trimspace(var.delta_watcher_state_object)))
+    error_message = "delta_watcher_state_object must match ^delta-watcher/([a-z0-9-]+/)?cursor\\.json$."
+  }
 }
 
 variable "delta_watcher_config_path" {
@@ -105,9 +126,14 @@ variable "delta_watcher_hold_label" {
 }
 
 variable "delta_watcher_scope_label" {
-  description = "Fallback multi-factory scope label when .factory/factory.yaml is unavailable."
+  description = "Fallback multi-factory ASCII scope label when .factory/factory.yaml is unavailable."
   type        = string
   default     = ""
+
+  validation {
+    condition     = can(regex("^[ -~]*$", var.delta_watcher_scope_label))
+    error_message = "delta_watcher_scope_label must contain printable ASCII characters only."
+  }
 }
 
 variable "delta_watcher_veto_labels" {
@@ -136,6 +162,30 @@ variable "delta_watcher_paused" {
   description = "Fallback pause flag when .factory/factory.yaml is unavailable."
   type        = bool
   default     = false
+}
+
+variable "scheduler_paused" {
+  description = "If true, creates or keeps the Cloud Scheduler job paused (required for operational-stop cutovers and 2-pass NONE -> MAP deploys)."
+  type        = bool
+  default     = false
+}
+
+variable "delta_watcher_sibling_scope_labels" {
+  description = "Sorted list of normalized ASCII scope labels shared by 2+ sibling watchers targeting the same repository (empty for single-watcher repos)."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition = (
+      length(var.delta_watcher_sibling_scope_labels) == 0 ||
+      (
+        length(var.delta_watcher_sibling_scope_labels) >= 2 &&
+        alltrue([for s in var.delta_watcher_sibling_scope_labels : length(trimspace(s)) > 0 && can(regex("^[ -~]+$", s))]) &&
+        length(distinct([for s in var.delta_watcher_sibling_scope_labels : lower(trimspace(s))])) == length(var.delta_watcher_sibling_scope_labels)
+      )
+    )
+    error_message = "delta_watcher_sibling_scope_labels must be empty or contain at least 2 distinct non-empty ASCII labels (case-insensitive)."
+  }
 }
 
 variable "delta_watcher_github_graphql_url" {

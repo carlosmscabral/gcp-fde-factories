@@ -36,6 +36,7 @@ github_repository = ""
 # Optional portable Cloud Run v2 Job External Delta Watcher (ADR-018) and hourly Scheduled Sandbox Janitor (ADR-005, default true with sandbox).
 # enable_delta_watcher               = false
 # delta_watcher_token_secret_id      = "delta-watcher-github-token"
+# delta_watcher_token_secret_ids     = ["delta-watcher-repo-b-token"]
 # delta_watcher_bucket_force_destroy = true
 # enable_scheduled_janitor           = true
 # enable_agent_engine_re_ar_reader   = false

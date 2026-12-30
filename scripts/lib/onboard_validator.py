@@ -303,6 +303,13 @@ def validate_intake_config(profile: dict[str, Any], *, source_label: str = "fact
                 f"Invalid intake.max_concurrent_issues range in {source_label}. "
                 f"Allowed range is 1..{MAX_CONCURRENT_ISSUES_CEILING}."
             )
+    if "scope_label" in intake and intake.get("scope_label") is not None:
+        raw_scope = intake.get("scope_label")
+        if not isinstance(raw_scope, str) or (raw_scope and not all(0x20 <= ord(ch) <= 0x7E for ch in raw_scope)):
+            errors.append(
+                f"Invalid intake.scope_label in {source_label}. "
+                "Use printable ASCII characters only so Terraform and Delta Watcher normalization match."
+            )
     if "veto_labels" in intake:
         raw_veto = intake.get("veto_labels")
         if not isinstance(raw_veto, list):
@@ -498,7 +505,7 @@ def check_monorepo_sibling_collisions(
     seen_prefixes: dict[str, str] = {}
     seen_coords: dict[str, str] = {}
     seen_overlays: dict[str, str] = {}
-    intake_enabled_cfgs: list[str] = []
+    intake_enabled_entries: list[tuple[str, str, str]] = []
     errors: list[str] = []
     for rel, data in entries:
         mono = data.get("monorepo") if isinstance(data.get("monorepo"), dict) else {}
@@ -523,13 +530,37 @@ def check_monorepo_sibling_collisions(
                 seen_overlays[odir] = rel
         intake = data.get("intake") if isinstance(data.get("intake"), dict) else {}
         if bool(intake.get("enabled")):
-            intake_enabled_cfgs.append(rel)
-    if len(intake_enabled_cfgs) > 1 and (not pending_rel or pending_rel in intake_enabled_cfgs):
-        errors.append(
-            f"Multiple factories enable intake.enabled=true ({', '.join(intake_enabled_cfgs)}). "
-            "Stage 02 deploys one singleton External Delta Watcher per Hub deployment. "
-            "Enable intake on at most one factory per Stage 02 deployment or trigger siblings via Scion Hub Chat."
-        )
+            raw_scope = str(intake.get("scope_label") or "")
+            intake_enabled_entries.append((rel, raw_scope, raw_scope.strip().lower()))
+    intake_enabled_cfgs = [rel for rel, _, _ in intake_enabled_entries]
+    if len(intake_enabled_entries) > 1 and (not pending_rel or pending_rel in intake_enabled_cfgs):
+        missing_scope = [rel for rel, _, norm in intake_enabled_entries if not norm]
+        non_ascii_scope = [rel for rel, raw, norm in intake_enabled_entries if norm and not all(0x20 <= ord(c) <= 0x7E for c in raw)]
+        by_scope: dict[str, list[str]] = {}
+        for rel, _, norm in intake_enabled_entries:
+            if norm:
+                by_scope.setdefault(norm, []).append(rel)
+        dup_scopes = {s: rels for s, rels in by_scope.items() if len(rels) > 1}
+        by_norm_path: dict[str, list[str]] = {}
+        for rel, _, _ in intake_enabled_entries:
+            norm_p = rel.strip().removeprefix("./").lstrip("/")
+            by_norm_path.setdefault(norm_p, []).append(rel)
+        dup_paths = {p: rels for p, rels in by_norm_path.items() if len(rels) > 1}
+        reasons: list[str] = []
+        if missing_scope:
+            reasons.append(f"missing intake.scope_label in {', '.join(missing_scope)}")
+        if non_ascii_scope:
+            reasons.append(f"non-ASCII intake.scope_label in {', '.join(non_ascii_scope)}")
+        for scope_val, rels in sorted(dup_scopes.items()):
+            reasons.append(f"duplicate intake.scope_label '{scope_val}' (case-insensitive) in {', '.join(rels)}")
+        for path_val, rels in sorted(dup_paths.items()):
+            reasons.append(f"duplicate config path '{path_val}' in {', '.join(rels)}")
+        if reasons:
+            errors.append(
+                f"Multiple factories enable intake.enabled=true ({', '.join(intake_enabled_cfgs)}): "
+                + "; ".join(reasons)
+                + ". Deploy Stage 02 var.delta_watchers (for_each) with distinct non-empty ASCII intake.scope_label values and distinct config paths, or keep intake enabled on at most one factory."
+            )
     return errors
 
 

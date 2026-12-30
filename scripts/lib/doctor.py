@@ -601,6 +601,148 @@ def check_shared_hub_project_limit_clamps(
     ]
 
 
+def check_post_hub_delta_watchers(
+    stage02_outputs: dict[str, Any] | None,
+    landing_zone: dict[str, Any],
+    *,
+    profile: dict[str, Any] | None = None,
+    profile_path: pathlib.Path | None = None,
+    target_repo: pathlib.Path | None = None,
+    gcloud_config: str = "",
+    run_fn: RunFn | None = None,
+) -> list[dict[str, Any]]:
+    """Verifies live Cloud Run v2 Jobs from Stage 02 delta_watchers map share exact sibling scopes, --sibling-contract=1, and destinations."""
+    if not isinstance(stage02_outputs, dict):
+        return []
+    raw_map = stage02_outputs.get("delta_watchers")
+    dw_map = raw_map.get("value") if isinstance(raw_map, dict) and "value" in raw_map else raw_map
+    if not isinstance(dw_map, dict) or not dw_map:
+        return []
+    hub_project = lz_val(landing_zone, "hub_project_id")
+    region = lz_val(landing_zone, "region") or "us-central1"
+    if not hub_project:
+        return [make_check("post_hub_delta_watchers", "warn", "Cannot inspect live delta_watchers jobs because hub_project_id is missing from landing-zone outputs.")]
+    def _fallback_run(cmd: list[str]) -> tuple[int, str, str]:
+        try:
+            proc = subprocess.run(cmd, text=True, capture_output=True, timeout=25, check=False)
+            return proc.returncode, proc.stdout, proc.stderr
+        except OSError as exc:
+            return 127, "", str(exc)
+
+    exec_fn = run_fn or _fallback_run
+    base = ["gcloud", f"--configuration={gcloud_config}"] if gcloud_config else ["gcloud"]
+
+    inspected: dict[str, dict[str, Any]] = {}
+    checks: list[dict[str, Any]] = []
+    seen_objects: dict[str, str] = {}
+    lz_singular_secret = lz_val(landing_zone, "delta_watcher_token_secret_id")
+
+    for key in sorted(dw_map):
+        entry = dw_map[key]
+        if not isinstance(entry, dict) or not str(entry.get("job_name") or "").strip():
+            checks.append(make_check(f"post_hub_delta_watcher:{key}", "fail", f"Stage 02 delta_watchers['{key}'] is missing job_name."))
+            continue
+        job_name = str(entry["job_name"]).strip()
+        rc, out, err = exec_fn([*base, "run", "jobs", "describe", job_name, f"--project={hub_project}", f"--region={region}", "--format=json"])
+        if rc != 0:
+            checks.append(make_check(f"post_hub_delta_watcher:{key}", "warn", f"Could not describe Cloud Run Job '{job_name}' (rc={rc}): {redact_secrets((err or out).strip())[:140]}"))
+            continue
+        try:
+            job = json.loads(out)
+        except json.JSONDecodeError:
+            checks.append(make_check(f"post_hub_delta_watcher:{key}", "warn", f"gcloud run jobs describe '{job_name}' returned non-JSON output."))
+            continue
+        containers = (((job.get("template") or {}).get("template") or {}).get("containers")) or []
+        container = containers[0] if containers and isinstance(containers[0], dict) else {}
+        args = [str(a) for a in (container.get("args") or [])]
+        env_map: dict[str, str] = {}
+        token_secret = ""
+        for item in container.get("env") or []:
+            if not isinstance(item, dict) or not item.get("name"):
+                continue
+            name = str(item["name"])
+            if "value" in item:
+                env_map[name] = str(item.get("value") or "")
+            elif name == "GITHUB_TOKEN":
+                token_secret = str((((item.get("valueSource") or {}).get("secretKeyRef")) or {}).get("secret") or "").strip()
+        repo = env_map.get("DELTA_WATCHER_REPO", "").strip().lower()
+        scope = env_map.get("DELTA_WATCHER_SCOPE_LABEL", "").strip().lower()
+        proj_id = env_map.get("SCION_HUB_PROJECT_ID", "").strip()
+        coord = env_map.get("DELTA_WATCHER_COORDINATOR_AGENT", "").strip()
+        state_obj = env_map.get("DELTA_WATCHER_STATE_OBJECT", "").strip()
+        cfg_path = env_map.get("DELTA_WATCHER_CONFIG_PATH", "").strip().removeprefix("./")
+        if not proj_id or not coord:
+            checks.append(make_check(f"post_hub_delta_watcher:{key}", "fail", f"Job '{job_name}' is missing SCION_HUB_PROJECT_ID or DELTA_WATCHER_COORDINATOR_AGENT."))
+        if state_obj:
+            if state_obj in seen_objects:
+                checks.append(make_check(f"post_hub_delta_watcher:{key}", "fail", f"Job '{job_name}' shares cursor object '{state_obj}' with '{seen_objects[state_obj]}'."))
+            seen_objects[state_obj] = key
+        if token_secret and "delta_watcher_token_secret_id" in landing_zone and not lz_singular_secret and token_secret == "delta-watcher-github-token":
+            checks.append(make_check(f"post_hub_delta_watcher_secret:{key}", "warn", f"Job '{job_name}' references '{token_secret}' while Stage 01 singular delta_watcher_token_secret_id is empty."))
+        inspected[key] = {
+            "job_name": job_name,
+            "args": args,
+            "repo": repo,
+            "scope": scope,
+            "siblings_raw": env_map.get("DELTA_WATCHER_SIBLING_SCOPE_LABELS", ""),
+            "proj_id": proj_id,
+            "coord": coord,
+            "cfg_path": cfg_path,
+        }
+
+    # Verify sibling repo groups share identical sorted DELTA_WATCHER_SIBLING_SCOPE_LABELS and --sibling-contract=1.
+    groups: dict[str, list[str]] = {}
+    for key, info in inspected.items():
+        if info["repo"]:
+            groups.setdefault(info["repo"], []).append(key)
+    for repo, keys in sorted(groups.items()):
+        if len(keys) < 2:
+            continue
+        expected_scopes = sorted(inspected[k]["scope"] for k in keys)
+        if any(not s for s in expected_scopes) or len(set(expected_scopes)) != len(keys):
+            checks.append(make_check(f"post_hub_delta_watcher_siblings:{repo}", "fail", f"Repo '{repo}' siblings ({', '.join(keys)}) lack distinct non-empty DELTA_WATCHER_SCOPE_LABEL values."))
+            continue
+        group_ok = True
+        for k in keys:
+            info = inspected[k]
+            if "--sibling-contract=1" not in info["args"]:
+                checks.append(make_check(f"post_hub_delta_watcher:{k}", "fail", f"Sibling job '{info['job_name']}' for '{repo}' is missing '--sibling-contract=1' container arg."))
+                group_ok = False
+            try:
+                parsed_sibs = json.loads(info["siblings_raw"]) if info["siblings_raw"] else []
+            except json.JSONDecodeError:
+                parsed_sibs = None
+            if parsed_sibs != expected_scopes:
+                checks.append(make_check(f"post_hub_delta_watcher:{k}", "fail", f"Sibling job '{info['job_name']}' DELTA_WATCHER_SIBLING_SCOPE_LABELS drifted (got {parsed_sibs!r}, expected {expected_scopes!r})."))
+                group_ok = False
+        if group_ok:
+            checks.append(make_check(f"post_hub_delta_watcher_siblings:{repo}", "pass", f"All {len(keys)} sibling jobs for '{repo}' enforce --sibling-contract=1 with identical scopes {expected_scopes}."))
+
+    # Verify matching local factory profile scope/coordinator against its live job when config path aligns.
+    if isinstance(profile, dict) and (profile.get("intake") or {}).get("enabled") and profile_path and target_repo:
+        try:
+            rel_cfg = profile_path.resolve().relative_to(target_repo.resolve()).as_posix().removeprefix("./")
+        except ValueError:
+            rel_cfg = ""
+        if rel_cfg:
+            expected_scope = str((profile.get("intake") or {}).get("scope_label") or "").strip().lower()
+            expected_coord = str((profile.get("kaizen") or {}).get("coordinator_agent") or "").strip()
+            for k, info in inspected.items():
+                if info["cfg_path"] == rel_cfg:
+                    mismatches: list[str] = []
+                    if expected_scope and info["scope"] != expected_scope:
+                        mismatches.append(f"scope_label '{info['scope']}' != '{expected_scope}'")
+                    if expected_coord and info["coord"] != expected_coord:
+                        mismatches.append(f"coordinator_agent '{info['coord']}' != '{expected_coord}'")
+                    if mismatches:
+                        checks.append(make_check(f"post_hub_delta_watcher_profile:{k}", "fail", f"Job '{info['job_name']}' disagrees with {rel_cfg}: {', '.join(mismatches)}."))
+                    else:
+                        checks.append(make_check(f"post_hub_delta_watcher_profile:{k}", "pass", f"Job '{info['job_name']}' matches {rel_cfg}."))
+    if inspected and not any(c["status"] in ("fail", "warn") for c in checks):
+        checks.append(make_check("post_hub_delta_watchers", "pass", f"Verified {len(inspected)} live delta_watchers Cloud Run Job(s)."))
+    return checks
+
+
 def _profile_has_dockerfile(profile: dict[str, Any]) -> bool:
     """Checks whether a factory profile builds custom container images in CI."""
     tc = profile.get("toolchain") if isinstance(profile.get("toolchain"), dict) else {}
@@ -620,7 +762,11 @@ def _detect_sibling_collisions(
     new_slug = str(new_profile.get("slug") or "")
     new_mono = new_profile.get("monorepo") if isinstance(new_profile.get("monorepo"), dict) else {}
     new_agent_prefix = str(new_mono.get("agent_prefix") or "") if new_mono.get("enabled") else ""
-    new_intake_enabled = bool((new_profile.get("intake") if isinstance(new_profile.get("intake"), dict) else {}).get("enabled"))
+    new_intake = new_profile.get("intake") if isinstance(new_profile.get("intake"), dict) else {}
+    new_intake_enabled = bool(new_intake.get("enabled"))
+    new_scope_raw = str(new_intake.get("scope_label") or "")
+    new_scope_norm = new_scope_raw.strip().lower()
+    new_scope_ascii = all(0x20 <= ord(ch) <= 0x7E for ch in new_scope_raw)
     has_df = _profile_has_dockerfile(new_profile)
     origin_url = read_git_origin_url(target_repo.resolve())
     new_hc = compute_harness_config_prefix(new_pack, new_slug, new_mono, has_df, origin_url=origin_url)
@@ -659,12 +805,19 @@ def _detect_sibling_collisions(
         sib_hc = compute_harness_config_prefix(str(raw.get("pack") or "generic"), sib_slug, sib_mono, sib_df, origin_url=origin_url)
         if has_df and sib_df and new_hc == sib_hc:
             collisions.append(f"harness_config_prefix '{new_hc}' collides with {rel_cfg}.")
-        sib_intake_enabled = bool((raw.get("intake") if isinstance(raw.get("intake"), dict) else {}).get("enabled"))
+        sib_intake = raw.get("intake") if isinstance(raw.get("intake"), dict) else {}
+        sib_intake_enabled = bool(sib_intake.get("enabled"))
         if new_intake_enabled and sib_intake_enabled:
-            collisions.append(
-                f"intake.enabled=true collides with sibling {rel_cfg} "
-                "(Stage 02 deploys one singleton External Delta Watcher per Hub deployment)."
-            )
+            sib_scope_raw = str(sib_intake.get("scope_label") or "")
+            sib_scope_norm = sib_scope_raw.strip().lower()
+            sib_scope_ascii = all(0x20 <= ord(ch) <= 0x7E for ch in sib_scope_raw)
+            if not new_scope_norm or not sib_scope_norm or not new_scope_ascii or not sib_scope_ascii or new_scope_norm == sib_scope_norm:
+                collisions.append(
+                    f"intake.enabled=true collides with sibling {rel_cfg} "
+                    "(2+ intake-enabled factories in one repo require distinct non-empty ASCII intake.scope_label values and Stage 02 var.delta_watchers)."
+                )
+            else:
+                notes.append(f"sibling_intake={sib_slug or cfg_path.parent.name}({sib_scope_norm})")
         notes.append(f"sibling={sib_slug or cfg_path.parent.name}")
     return collisions, notes, parse_warnings
 
@@ -786,15 +939,15 @@ def compute_shared_hub_delta(
         checks.append(make_check("delta_external_watcher", "warn", "Factory enables intake, but Landing Zone lacks Delta Watcher outputs."))
     elif req["enable_delta_watcher"] and has_dw:
         secops_items.append(
-            "Verify no other factory on this shared Hub already uses the singleton Stage 02 External Delta Watcher "
-            "(at most one factory per Stage 02 deployment can bind intake.enabled=true)."
+            "Shared Hub already has a Stage 01 External Delta Watcher SA and bucket. "
+            "If running 2+ intake factories on this Hub, use Stage 02 var.delta_watchers (for_each) with per-project cursors and distinct non-empty ASCII scope_label values for same-repo siblings (keep enable_delta_watcher = true in Stage 01)."
         )
         checks.append(
             make_check(
                 "delta_external_watcher_singleton",
                 "warn",
-                "Shared Hub already has a singleton Stage 02 External Delta Watcher. "
-                "Updating Stage 02 target variables for this factory disconnects any previous intake factory.",
+                "Shared Hub already has Stage 01 External Delta Watcher infrastructure. "
+                "If Stage 02 still uses singleton enable_delta_watcher = true, migrate to var.delta_watchers (for_each) with isolated state_object paths instead of overwriting the existing target.",
             )
         )
 
@@ -1148,6 +1301,17 @@ def run_doctor(
                         run_fn=run_fn,
                         explicit_github_wif=(enable_github_wif is True),
                         **http_kw,
+                    )
+                )
+                checks.extend(
+                    check_post_hub_delta_watchers(
+                        stage02_outputs,
+                        landing_zone,
+                        profile=profile,
+                        profile_path=profile_path,
+                        target_repo=target_repo,
+                        gcloud_config=gcloud_config,
+                        run_fn=run_fn,
                     )
                 )
                 if eff_hub_url and not iap_auth_failed:

@@ -392,6 +392,7 @@ def test_github_adapter_parses_graphql_issues_prs_comments_and_closed_deps() -> 
             return {
                 "data": {
                     "repository": {
+                        "nameWithOwner": "o/r",
                         "issues": {
                             "pageInfo": {"hasNextPage": False, "endCursor": None},
                             "nodes": [
@@ -426,6 +427,7 @@ def test_github_adapter_parses_graphql_issues_prs_comments_and_closed_deps() -> 
             return {
                 "data": {
                     "repository": {
+                        "nameWithOwner": "o/r",
                         "pullRequests": {
                             "pageInfo": {"hasNextPage": False, "endCursor": None},
                             "nodes": [
@@ -447,7 +449,7 @@ def test_github_adapter_parses_graphql_issues_prs_comments_and_closed_deps() -> 
                     }
                 }
             }
-        return {"data": {"repository": {"i3": {"number": 3, "state": "CLOSED"}}}}
+        return {"data": {"repository": {"nameWithOwner": "o/r", "i3": {"number": 3, "state": "CLOSED"}}}}
 
     adapter = GitHubTrackerAdapter("o/r", token="ghp_test", http_post=fake_post)
     items = adapter.list_open_items()

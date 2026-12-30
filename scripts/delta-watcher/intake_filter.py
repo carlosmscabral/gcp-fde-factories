@@ -5,6 +5,8 @@ portfolio concurrency caps, and anti-echo comment/PR rules at zero LLM tokens.
 """
 from __future__ import annotations
 
+import json
+import logging
 import re
 import unicodedata
 from typing import Any
@@ -20,9 +22,12 @@ from intake_models import (
     WakeupEvent,
     WatcherState,
     WorkItem,
+    normalize_scope_label,
     normalize_veto_label_key,
     sanitize_untrusted_text,
 )
+
+LOG = logging.getLogger("delta_watcher.filter")
 
 # Tolerates LLM spacing, casing, NFKC compatibility forms, and HTML-escaped brackets on the canonical marker (M4).
 _DEFAULT_ECHO_MARKER_RE = re.compile(r"(?:<|&lt;)!--\s*scion-factory\s*--(?:>|&gt;)", re.IGNORECASE)
@@ -93,6 +98,56 @@ def _is_echo_comment(comment: CommentEvent, policy: IntakePolicy) -> bool:
     return policy.echo_marker in normalized
 
 
+def _is_cross_scope_pr(
+    pr: PullRequestEvent,
+    sibling_set: frozenset[str],
+    own_scope: str,
+    norm_repo: str,
+    open_by_num: dict[int, WorkItem],
+) -> bool:
+    """Returns True when a PR touches a sibling scope, another repository, or truncated/unresolved linked metadata."""
+    if pr.closing_issues_truncated:
+        return True
+    for ref in pr.linked_issue_metadata:
+        ref_repo = (ref.repo_slug or "").strip().lower()
+        if ref_repo and norm_repo and ref_repo != norm_repo:
+            return True
+        if ref.unresolved or ref.labels_truncated:
+            return True
+        ref_labels = {normalize_scope_label(lbl) for lbl in ref.labels if lbl.strip()}
+        if (ref_labels & sibling_set) - {own_scope}:
+            return True
+    # Also inspect any already-fetched open linked issues when callers construct PullRequestEvent directly.
+    for num in pr.linked_issue_numbers:
+        item = open_by_num.get(num)
+        if item is None:
+            continue
+        if item.labels_truncated:
+            return True
+        item_labels = {normalize_scope_label(lbl) for lbl in item.labels if lbl.strip()}
+        if (item_labels & sibling_set) - {own_scope}:
+            return True
+    return False
+
+
+def _next_watcher_state(
+    state: WatcherState,
+    active_dispatched: dict[str, dict[str, Any]],
+    seen_comments: list[str],
+    pr_signals: dict[str, str],
+) -> WatcherState:
+    """Builds the next WatcherState while preserving additive cursor owner metadata."""
+    return WatcherState(
+        dispatched_issues=active_dispatched,
+        seen_comment_ids=seen_comments,
+        seen_pr_signals=pr_signals,
+        owner_repo=state.owner_repo,
+        owner_project_id=state.owner_project_id,
+        owner_coordinator=state.owner_coordinator,
+        owner_scope_label=state.owner_scope_label,
+    )
+
+
 def evaluate_tick(
     policy: IntakePolicy,
     state: WatcherState,
@@ -100,6 +155,8 @@ def evaluate_tick(
     comments: list[CommentEvent],
     open_prs: list[PullRequestEvent],
     closed_dependency_numbers: set[int] | None = None,
+    *,
+    repo_slug: str = "",
 ) -> TickDecision:
     """Evaluates tracker snapshots against IntakePolicy and returns wakeup events and next state."""
     closed_deps = set(closed_dependency_numbers or set())
@@ -125,7 +182,7 @@ def evaluate_tick(
     if not policy.enabled:
         return TickDecision(
             events=[],
-            next_state=WatcherState(active_dispatched, next_seen_comments, next_pr_signals),
+            next_state=_next_watcher_state(state, active_dispatched, next_seen_comments, next_pr_signals),
             metrics={
                 "scanned_items": len(open_items),
                 "eligible_items": 0,
@@ -135,21 +192,76 @@ def evaluate_tick(
             },
         )
 
-    # 1. Select newly eligible open issues under default-deny opt-in, veto, and dependency gates.
+    sibling_set = frozenset(normalize_scope_label(s) for s in policy.sibling_scope_labels if s and s.strip())
+    own_scope = normalize_scope_label(policy.trusted_env_scope_label) if sibling_set else ""
+    eff_scope = normalize_scope_label(policy.scope_label)
+    norm_repo = repo_slug.strip().lower()
+
+    # Defense-in-depth: fail closed before reading/forwarding anything if sibling mode lacks a trusted own scope in S.
+    if sibling_set and (not own_scope or own_scope not in sibling_set):
+        LOG.error(json.dumps({"event": "scope_misconfigured", "own_scope": own_scope, "sibling_count": len(sibling_set)}))
+        for item in open_items:
+            if str(item.number) not in active_dispatched:
+                _bump("scope_misconfigured")
+        return TickDecision(
+            events=[],
+            next_state=_next_watcher_state(state, active_dispatched, next_seen_comments, next_pr_signals),
+            metrics={
+                "scanned_items": len(open_items),
+                "eligible_items": 0,
+                "dispatched_ids": [],
+                "skipped_reasons": skipped or {"scope_misconfigured": 1},
+                "active_dispatched": sorted(int(k) for k in active_dispatched),
+            },
+        )
+
+    # 0. Re-check label completeness and sibling scope on active_dispatched before counting WIP or forwarding events (C3-01, G04).
+    suspended_active: set[int] = set()
+    released_transferred: set[int] = set()
+    for key in list(active_dispatched):
+        num = int(key)
+        item = open_by_num[num]
+        if item.labels_truncated:
+            suspended_active.add(num)
+            _bump("truncated_labels")
+            continue
+        if sibling_set:
+            matches = {normalize_scope_label(lbl) for lbl in item.labels if lbl.strip()} & sibling_set
+            if matches == {own_scope}:
+                continue
+            if not matches:
+                suspended_active.add(num)
+                _bump("active_missing_scope")
+            elif own_scope in matches:
+                suspended_active.add(num)
+                _bump("ambiguous_scope_label")
+            else:
+                del active_dispatched[key]
+                released_transferred.add(num)
+                _bump("scope_transferred")
+
+    # 1. Select newly eligible open issues under default-deny opt-in, scope, veto, and dependency gates.
     release_lbl = policy.release_label.strip().lower()
     hold_lbl = policy.hold_label.strip().lower()
-    scope_lbl = policy.scope_label.strip().lower()
     veto_lbls = {k for lbl in policy.veto_labels if (k := normalize_veto_label_key(lbl))}
     candidates: list[WorkItem] = []
 
     for item in open_items:
-        if str(item.number) in active_dispatched:
+        if str(item.number) in active_dispatched or item.number in released_transferred:
             continue
         lowered = {lbl.strip().lower() for lbl in item.labels}
         if release_lbl not in lowered:
             _bump("missing_release_label")
             continue
-        if scope_lbl and scope_lbl not in lowered:
+        if sibling_set:
+            matches = lowered & sibling_set
+            if not matches:
+                _bump("missing_scope_label")
+                continue
+            if matches != {own_scope}:
+                _bump("ambiguous_scope_label" if len(matches) >= 2 else "other_scope")
+                continue
+        elif eff_scope and eff_scope not in lowered:
             _bump("missing_scope_label")
             continue
         if hold_lbl in lowered or "wontfix" in lowered:
@@ -199,11 +311,25 @@ def evaluate_tick(
         )
 
     active_nums = {int(k) for k in active_dispatched}
+    forwardable_active = active_nums - suspended_active
     newly_dispatched_set = set(dispatched_now)
+
+    # Determine cross-scope PRs before forwarding PR comments or PR signals so nothing is marked delivered (C3-06, G05).
+    cross_scope_prs: set[int] = set()
+    counted_cross_scope_prs: set[int] = set()
+    if sibling_set:
+        for pr in open_prs:
+            if _is_cross_scope_pr(pr, sibling_set, own_scope, norm_repo, open_by_num):
+                cross_scope_prs.add(pr.number)
 
     # 2. Seed pre-existing comments on newly dispatched issues and forward new human replies on active issues.
     for comment in comments:
-        if comment.item_number not in active_nums or comment.id in seen_comment_set:
+        if comment.item_number not in forwardable_active or comment.id in seen_comment_set:
+            continue
+        if comment.target_kind == "pr" and comment.pr_number is not None and comment.pr_number in cross_scope_prs:
+            if comment.pr_number not in counted_cross_scope_prs:
+                counted_cross_scope_prs.add(comment.pr_number)
+                _bump("cross_scope_pr")
             continue
         seen_comment_set.add(comment.id)
         next_seen_comments.append(comment.id)
@@ -231,8 +357,13 @@ def evaluate_tick(
     # 3. Forward actionable linked PR signals from trusted human roles or configured factory bots (ADV-M20).
     bot_logins = {b.strip().lower() for b in policy.bot_logins if b.strip()}
     for pr in open_prs:
-        linked_active = sorted(n for n in pr.linked_issue_numbers if n in active_nums)
+        linked_active = sorted(n for n in pr.linked_issue_numbers if n in forwardable_active)
         if not linked_active:
+            continue
+        if pr.number in cross_scope_prs:
+            if pr.number not in counted_cross_scope_prs:
+                counted_cross_scope_prs.add(pr.number)
+                _bump("cross_scope_pr")
             continue
         if not (_is_trusted_association(pr.author_association, policy) or pr.author.strip().lower() in bot_logins):
             _bump("untrusted_pr_author")
@@ -266,7 +397,7 @@ def evaluate_tick(
 
     return TickDecision(
         events=events,
-        next_state=WatcherState(active_dispatched, next_seen_comments, next_pr_signals),
+        next_state=_next_watcher_state(state, active_dispatched, next_seen_comments, next_pr_signals),
         metrics={
             "scanned_items": len(open_items),
             "eligible_items": len(candidates),

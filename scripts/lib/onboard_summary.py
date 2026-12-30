@@ -1001,7 +1001,7 @@ def render_blueprint_markdown(summary: dict[str, Any]) -> str:
         )
         if ident.get("existing_hub") or bf.get("monorepo_detected"):
             lines.append(
-                "- **Delta Watcher Singleton Limit:** Stage 02 deploys one External Delta Watcher per Hub deployment. Keep `intake.enabled=true` on at most one factory per Hub and trigger sibling factories via Scion Hub Chat."
+                "- **Delta Watcher Multi-Factory Mode:** Stage 02 supports multiple External Delta Watcher jobs per Hub via `var.delta_watchers` (`for_each`) with isolated GCS cursors. Keep `enable_delta_watcher = true` in Stage 01, and declare a distinct non-empty ASCII `intake.scope_label` on every intake-enabled factory sharing one repository."
             )
     else:
         lines.append("- **External Delta Watcher:** `enabled=false` (manual trigger via Scion Hub Chat)")

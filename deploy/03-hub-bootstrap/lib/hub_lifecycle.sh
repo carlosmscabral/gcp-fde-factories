@@ -761,7 +761,13 @@ do_apply() {
     "$mono_enabled"
   warn_adk_ge_license_preflight "$pack_name"
   print_github_ci_variables "$pack_name" "$CFG_RESOLVED_CI_GATE"
-  print_delta_watcher_alignment "$repo_cfg" "$pack_prefix" "${resolved_proj_id:-}"
+  local dw_cfg_rel=".factory/factory.yaml"
+  if [[ -n "${CONFIG_PATH:-}" && "$CONFIG_PATH" == "${TARGET_REPO}/"* ]]; then
+    dw_cfg_rel="${CONFIG_PATH#"${TARGET_REPO}/"}"
+  elif [[ "$mono_enabled" == "true" && -n "$pack_prefix" ]]; then
+    dw_cfg_rel=".factory/${pack_prefix}/factory.yaml"
+  fi
+  print_delta_watcher_alignment "$repo_cfg" "$pack_prefix" "${resolved_proj_id:-}" "$dw_cfg_rel"
   echo "APPLY COMPLETE."
 }
 

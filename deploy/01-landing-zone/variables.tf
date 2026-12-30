@@ -185,6 +185,24 @@ variable "delta_watcher_token_secret_id" {
   default     = ""
 }
 
+variable "delta_watcher_token_secret_ids" {
+  description = "Additional Secret Manager secret IDs in hub_project_id for multi-project delta_watchers (separate for_each resources so the singular count resource stays untouched). Must not overlap delta_watcher_token_secret_id."
+  type        = set(string)
+  default     = []
+
+  validation {
+    condition = (
+      alltrue([for id in var.delta_watcher_token_secret_ids : can(regex("^[A-Za-z0-9_-]{1,255}$", trimspace(id)))]) &&
+      length(distinct([for id in var.delta_watcher_token_secret_ids : lower(trimspace(id))])) == length(var.delta_watcher_token_secret_ids) &&
+      (
+        length(trimspace(var.delta_watcher_token_secret_id)) == 0 ||
+        !contains([for id in var.delta_watcher_token_secret_ids : lower(trimspace(id))], lower(trimspace(var.delta_watcher_token_secret_id)))
+      )
+    )
+    error_message = "delta_watcher_token_secret_ids must contain distinct non-empty IDs matching ^[A-Za-z0-9_-]{1,255}$ (case-insensitive) and must not duplicate delta_watcher_token_secret_id."
+  }
+}
+
 variable "delta_watcher_bucket_kms_key_name" {
   description = "Optional Cloud KMS key resource name for CMEK encryption on the Delta Watcher cursor bucket."
   type        = string

@@ -11,6 +11,7 @@ stage01_variables:
   - delta_watcher_bucket_force_destroy
   - delta_watcher_bucket_kms_key_name
   - delta_watcher_token_secret_id
+  - delta_watcher_token_secret_ids
   - enable_agent_engine_re_ar_reader
   - enable_delta_watcher
   - enable_github_wif

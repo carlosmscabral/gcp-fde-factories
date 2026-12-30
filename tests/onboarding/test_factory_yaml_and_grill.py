@@ -957,7 +957,7 @@ def test_p0_3_singleton_delta_watcher_guard_in_validate_doctor_and_summary(tmp_p
     sum_web = build_blueprint_summary(web, repo_dir=repo)
     assert any("Multiple factories enable intake.enabled=true" in w for w in sum_web["validation_warnings"])
     md = render_blueprint_markdown(sum_web)
-    assert "Delta Watcher Singleton Limit" in md
+    assert "Delta Watcher Multi-Factory Mode" in md
 
     # Disabling intake on the second sibling via a seeded Day-2 draft resolves the collision without --replace-existing (N-2).
     seeded_web_path = tmp_path / "seeded-web.yaml"

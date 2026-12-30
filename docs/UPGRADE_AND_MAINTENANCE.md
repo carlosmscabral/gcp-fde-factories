@@ -213,3 +213,32 @@ gcloud compute addresses list \
 # gcloud compute addresses delete <ADDRESS_NAME> --region="${REGION}" --project="${NETWORK_PROJECT_ID}"
 ```
 
+---
+
+## 11. Multi-Project External Delta Watcher (`delta_watchers`) Cutover and Day-2 Operations
+
+Stage 02 supports both singleton mode (`enable_delta_watcher = true`) and multi-project map mode (`delta_watchers = { ... }`, mutually exclusive with `enable_delta_watcher = true`). Always keep `enable_delta_watcher = true` in Stage 01 while Stage 02 uses `delta_watchers` so the shared SA and GCS cursor bucket persist.
+
+> [!NOTE]
+> All Delta Watcher jobs in one Hub share `delta_watcher_sa_email`. This provides logical isolation across cursors, scopes, and Hub wakes, not IAM isolation. See [ADR-018](adr/ADR-018-external-delta-watcher-and-hub-rbac.md).
+
+1. **Operational stop vs. intake pause:** Setting `intake.paused = true` only blocks new dispatches and can be overridden from `HEAD:.factory/[<prefix>/]factory.yaml`. Before every cutover, sibling addition or removal, owner migration, or rollback, perform an **operational stop**: pause every affected Cloud Scheduler job (`gcloud scheduler jobs pause`), wait up to `180 s` until zero Cloud Run Job executions remain running, deploy replacement schedulers with `scheduler_paused = true`, verify a single writer per cursor, then resume.
+2. **Fresh install (`NONE -> MAP`, two-pass flow):** Because Hub `project_id` UUIDs exist only after Stage 03, run Pass 1 with `delta_watchers = {}`, `iap_default_user_role = "viewer"`, and the OIDC allowlists. Run Stage 03 to create projects, then run Pass 2 with `delta_watchers` and `scheduler_paused = true`. Reconcile live `/home/scion/.scion/settings.yaml` if needed, confirm the SA role is `viewer` and per-project RBAC bindings exist, then resume schedulers.
+3. **Two-apply rule when adding a same-repo sibling:** Whenever a previously unscoped watcher (`scope_label = ""`) gains a sibling on the same repository, run Apply 1 first to pin `scope_label` on the existing watcher, drain cross-scope active issues, and label **both the backlog and every issue in `active_dispatched`** with the watcher's own scope label. Run Apply 2 to add the second entry (enabling `DELTA_WATCHER_SIBLING_SCOPE_LABELS` and `--sibling-contract=1`).
+4. **Migrating singleton to map (`SINGLETON -> MAP`) and cursor copy:** Perform an operational stop first. Either point the migrated map entry's `state_object` to `"delta-watcher/cursor.json"` (option A) or copy the cursor safely to the per-project path (option B):
+   ```bash
+   gcloud storage cp --if-generation-match=0 \
+     "gs://${DW_STATE_BUCKET}/delta-watcher/cursor.json" \
+     "gs://${DW_STATE_BUCKET}/delta-watcher/<key>/cursor.json"
+   ```
+   Keep the original `delta-watcher/cursor.json` until the first green tick on the new path. Reverse cutover (`MAP(k1) -> SINGLETON`) follows the same operational stop and sets singleton `delta_watcher_state_object` (with `delta_watcher_scheduler_paused = true` until verified).
+5. **Updating cursor owner metadata (`--migrate-owner`):** The watcher aborts on any `owner_repo` mismatch and on any non-empty `X -> Y` change to `owner_project_id`, `owner_coordinator`, or `owner_scope_label` (initial `"" -> non-empty` stamps log `cursor_owner_initialized`). During an operational stop, migrate explicitly with optimistic concurrency (`ifGenerationMatch`) and matching prior values:
+   ```bash
+   python3 /app/watcher.py --migrate-owner \
+     --expect-owner-project-id="<OLD_UUID>" \
+     --expect-owner-coordinator="<OLD_COORD>" \
+     --expect-owner-scope-label="<OLD_SCOPE>"
+   ```
+   (Pass `--clear-owner-scope-label` when intentionally clearing `owner_scope_label` on return to unscoped singleton mode.)
+6. **Removing one sibling vs. disabling all watchers:** Pause and drain affected schedulers before relaxing `DELTA_WATCHER_SIBLING_SCOPE_LABELS`. When removing `k2`, revoke and verify **only** `k2`'s Hub project role-binding (keep `k1`'s binding). When removing the last watcher (`MAP(k1) -> NONE`), revoke remaining Hub project role-bindings **before** disabling `enable_delta_watcher` in Stage 01 so the SA email lookup still succeeds.
+7. **Stage 01 secret preservation (`count[0]` vs. `for_each`):** Map entries may keep referencing the singular `delta_watcher_token_secret_id` without moving it. Add extra secrets via `var.delta_watcher_token_secret_ids` (distinct and disjoint from `delta_watcher_token_secret_id`). Moving a secret ID between `count[0]` and `for_each["id"]` requires explicit `terraform state mv` for both `google_secret_manager_secret` and `google_secret_manager_secret_iam_member`, with zero destroy or replace actions in `terraform plan`.
