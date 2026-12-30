@@ -21,6 +21,7 @@ RunCmdFn = Callable[[list[str], pathlib.Path | None], tuple[int, str, str]]
 # Fields that newer gh releases expose but gh 2.46.0 rejects (Q04-B-F4).
 OPTIONAL_GH_JSON_FIELDS: tuple[str, ...] = ("closingIssuesReferences", "statusCheckRollup")
 
+
 def count_pr_review_rounds(pr: dict[str, Any]) -> int:
     """Counts review rounds for one PR across repo, verifier, and cost-estimation adapters."""
     reviews = pr.get("reviews") if isinstance(pr.get("reviews"), list) else []

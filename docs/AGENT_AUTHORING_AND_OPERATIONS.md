@@ -485,13 +485,13 @@ Abaixo está uma **noite completa de operação real** do `kaizen-analyst` no no
      --no-history \
      --out /scion-volumes/scratchpad/kaizen-snapshot.json
    ```
-5. O script produz um snapshot compacto validado por `schemas/kaizen-snapshot.schema.json`, degradando graciosamente se alguma fonte opcional estiver desligada (`skipped` nunca bloqueia a coleta):
+5. O script produz um snapshot compacto validado por `schemas/kaizen-snapshot.schema.json`, degradando graciosamente se alguma fonte opcional estiver desligada (`skipped` nunca bloqueia a coleta). Em rollback apenas da imagem de container para a release anterior (`v0.12.0`) mantendo o `--history-dir` privado, remova os arquivos `YYYY-MM-DD.json` gravados após o upgrade (ou restaure o arquivo pré-upgrade), pois o schema antigo exige `sources_status.gcp_observability` e trata o próximo ciclo ocioso como `no_prior_snapshot`:
 
 ```json
 {
   "sources_status": {
     "hub_metrics": "ok", "scion_control_plane": "ok", "github_ci": "ok",
-    "scratchpad": "ok", "repo_drift": "ok", "gcp_observability": "skipped"
+    "scratchpad": "ok", "repo_drift": "ok"
   },
   "proposal_verifications": [
     {
