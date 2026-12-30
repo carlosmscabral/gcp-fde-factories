@@ -475,15 +475,31 @@ def test_pyyaml_safe_dump_escapes_midword_apostrophe_unclosed_flow_and_64_char_b
     unclosed = "intake:\n  veto_labels: [\n    a,\n  paused: true\n"
     assert parse_intake_yaml_block(unclosed) == {"paused": True}
 
-    # 64-char NFKC expansion ending on a trailing space at index 63 stays idempotent across merge and evaluate_tick.
+    # 64-char NFKC expansion ending on a trailing space at index 63 stays idempotent through yaml.safe_dump end-to-end.
     boundary_lbl = ("…" * 21) + " x"
-    pol = apply_repo_intake_overrides(IntakePolicy(veto_labels=()), {"veto_labels": [boundary_lbl]})
-    dec_b = evaluate_tick(
-        pol,
-        WatcherState(),
-        [WorkItem("99", 99, "T", "", "OPEN", ("factory:ready", boundary_lbl), "po", "https://example/99", "2026-12-30T00:00:00Z")],
-        [],
-        [],
-    )
-    assert dec_b.metrics["dispatched_ids"] == []
-    assert dec_b.metrics["skipped_reasons"] == {"vetoed_boundary_label": 1}
+    wrapped_labels = [
+        boundary_lbl,
+        "顧客承認が必要な手動レビューチケット",
+        "🔒 注文処理には手動承認が必要です",
+        ("café " * 12).strip(),
+        "revisão " * 4 + "\\ trailing",
+        "a'b'c'd'e'f'g'h'i'j'k'l'm'n'o'p'q'r's't'u'v'w'x'y'z'0'1'2'3'4'5",
+    ]
+    wrapped_yaml = yaml.safe_dump({"intake": {"veto_labels": wrapped_labels}}, sort_keys=False)
+    assert wrapped_yaml.count("\n") > len(wrapped_labels) + 2
+    wrapped_parsed = parse_intake_yaml_block(wrapped_yaml)
+    pol = apply_repo_intake_overrides(IntakePolicy(veto_labels=()), wrapped_parsed)
+    for idx, lbl in enumerate(wrapped_labels, start=100):
+        dec_w = evaluate_tick(
+            pol,
+            WatcherState(),
+            [WorkItem(str(idx), idx, "T", "", "OPEN", ("factory:ready", lbl), "po", f"https://example/{idx}", "2026-12-30T00:00:00Z")],
+            [],
+            [],
+        )
+        assert dec_w.metrics["dispatched_ids"] == [], f"Wrapped PyYAML label {lbl!r} bypassed veto"
+        assert dec_w.metrics["skipped_reasons"] == {"vetoed_boundary_label": 1}
+
+    # Flow sequence keeps PyYAML 1.1 strings (1e3, 1.0e3) and rejects non-ASCII-hex escapes without raising.
+    assert parse_intake_yaml_block("intake:\n  veto_labels: [1e3, 1.0e3, 1.0e+3]\n")["veto_labels"] == ["1e3", "1.0e3"]
+    assert parse_intake_yaml_block('intake:\n  veto_labels:\n    - "\\x-1"\n    - "\\x+1"\n    - "\\u1_23"\n    - "\\x 1"\n')["veto_labels"] == []

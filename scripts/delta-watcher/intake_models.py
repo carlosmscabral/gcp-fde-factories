@@ -94,6 +94,7 @@ _YAML_DQ_ESCAPES: dict[str, str] = {
     "P": "\u2029",
 }
 _YAML_HEX_ESCAPES: dict[str, int] = {"x": 2, "u": 4, "U": 8}
+_ASCII_HEX_RE = re.compile(r"^[0-9a-fA-F]+$")
 
 
 def normalize_veto_label_key(raw: str) -> str:
@@ -133,12 +134,10 @@ def _decode_yaml_double_quoted(inner: str) -> str | None:
         elif esc in _YAML_HEX_ESCAPES:
             width = _YAML_HEX_ESCAPES[esc]
             hex_part = inner[i + 1 : i + 1 + width]
-            if len(hex_part) != width:
+            # Reject signs, underscores, and spaces accepted by Python int(..., 16).
+            if len(hex_part) != width or not _ASCII_HEX_RE.fullmatch(hex_part):
                 return None
-            try:
-                cp = int(hex_part, 16)
-            except ValueError:
-                return None
+            cp = int(hex_part, 16)
             if cp > 0x10FFFF or 0xD800 <= cp <= 0xDFFF:
                 return None
             out.append(chr(cp))
@@ -209,6 +208,89 @@ def _count_unquoted_brackets(text: str) -> int:
                 depth -= 1
         i += 1
     return depth
+
+
+def _has_closing_quote_on_line(raw: str) -> bool:
+    """Returns True when a line segment starting with ' or \" closes its matching quote on the same line."""
+    if not raw or raw[0] not in ("'", '"'):
+        return True
+    quote = raw[0]
+    n = len(raw)
+    i = 1
+    if quote == '"':
+        escape = False
+        while i < n:
+            ch = raw[i]
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
+                return True
+            i += 1
+        return False
+    while i < n:
+        if raw[i] == "'":
+            if i + 1 < n and raw[i + 1] == "'":
+                i += 2
+                continue
+            return True
+        i += 1
+    return False
+
+
+def _join_quoted_yaml_lines(parts: list[str], quote: str) -> str:
+    """Joins line-wrapped YAML quoted scalar lines according to YAML 1.1 folding and escaped-newline rules."""
+    if len(parts) == 1:
+        return parts[0]
+    acc = parts[0]
+    empty_breaks = 0
+    for nxt in parts[1:]:
+        stripped_nxt = nxt.lstrip(" \t")
+        if not stripped_nxt:
+            empty_breaks += 1
+            continue
+        if quote == '"':
+            # An odd trailing backslash count escapes the line break (preserving leading \  on the next line).
+            trailing_bs = len(acc) - len(acc.rstrip("\\"))
+            if trailing_bs % 2 == 1 and empty_breaks == 0:
+                acc = acc[:-1] + stripped_nxt
+                continue
+        acc = acc.rstrip(" \t") + ("\n" * empty_breaks if empty_breaks else " ") + stripped_nxt
+        empty_breaks = 0
+    return acc
+
+
+def _collect_multiline_quoted_scalar(
+    lines: list[str], start_idx: int, initial_raw: str, min_cont_indent: int
+) -> tuple[str, int]:
+    """Collects continuation lines for a YAML quoted scalar wrapped by PyYAML safe_dump (default width 80)."""
+    first = initial_raw.lstrip(" \t")
+    if not first or first[0] not in ("'", '"') or _has_closing_quote_on_line(first):
+        return first, start_idx
+    quote = first[0]
+    parts = [first]
+    idx = start_idx + 1
+    closed = False
+    while idx < len(lines):
+        nxt = lines[idx]
+        if not nxt.strip():
+            parts.append("")
+            idx += 1
+            continue
+        nxt_indent = len(nxt) - len(nxt.lstrip(" "))
+        if nxt_indent <= min_cont_indent:
+            break
+        parts.append(nxt)
+        joined = _join_quoted_yaml_lines(parts, quote)
+        idx += 1
+        if _has_closing_quote_on_line(joined):
+            closed = True
+            return joined, idx - 1
+    if not closed:
+        # Leave unclosed scalars untouched for caller warning without swallowing sibling lines.
+        return first, start_idx
+    return _join_quoted_yaml_lines(parts, quote), idx - 1
 
 
 def _parse_yaml_scalar(raw_val: str) -> tuple[str | None, bool]:
@@ -285,24 +367,7 @@ def _parse_flow_string_list(raw_val: str) -> tuple[list[str] | None, int]:
     inner = raw_val.strip()
     if not (inner.startswith("[") and inner.endswith("]")):
         return None, 0
-    try:
-        decoded = json.loads(inner)
-    except json.JSONDecodeError:
-        decoded = None
-    if isinstance(decoded, list):
-        items: list[str] = []
-        skipped = 0
-        for elem in decoded:
-            if not isinstance(elem, str):
-                skipped += 1
-                continue
-            tok = sanitize_untrusted_text(elem)[:64]
-            if tok:
-                items.append(tok)
-            else:
-                skipped += 1
-        return items, skipped
-
+    # Parse through the YAML 1.1 scalar path instead of json.loads so 1e3/1.0e3 stay strings and \xHH/\UHHHHHHHH decode.
     body = inner[1:-1].strip()
     if not body:
         return [], 0
@@ -355,7 +420,7 @@ def _parse_flow_string_list(raw_val: str) -> tuple[list[str] | None, int]:
     if parts and not parts[-1].strip():
         parts.pop()
 
-    items = []
+    items: list[str] = []
     skipped = 0
     for raw_part in parts:
         tok_raw = raw_part.strip()
@@ -419,7 +484,10 @@ def parse_intake_yaml_block(raw_yaml: str) -> dict[str, Any]:
     pending_flow_depth = 0
     parsed: dict[str, Any] = {}
 
-    for line in lines:
+    idx = 0
+    while idx < len(lines):
+        line = lines[idx]
+        idx += 1
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
             continue
@@ -468,7 +536,9 @@ def parse_intake_yaml_block(raw_yaml: str) -> dict[str, Any]:
         if intake_indent is None:
             intake_indent = indent
         if active_list_key is not None and indent >= intake_indent and stripped.startswith("-") and (len(stripped) == 1 or stripped[1] in " \t"):
-            item_no_comment = _strip_inline_yaml_comment(stripped[1:]).strip()
+            raw_after_dash, end_idx = _collect_multiline_quoted_scalar(lines, idx - 1, stripped[1:], indent)
+            idx = end_idx + 1
+            item_no_comment = _strip_inline_yaml_comment(raw_after_dash).strip()
             item_val, was_quoted = _parse_yaml_scalar(item_no_comment)
             if item_val is None or (not was_quoted and (item_val.startswith(("[", "{")) or _is_unquoted_non_string_yaml(item_val))):
                 LOG.warning(
@@ -497,12 +567,15 @@ def parse_intake_yaml_block(raw_yaml: str) -> dict[str, Any]:
         val_no_comment = _strip_inline_yaml_comment(raw_val).strip()
         val, was_quoted = _parse_yaml_scalar(val_no_comment)
         if key in ("release_label", "hold_label", "scope_label"):
-            if val is None:
+            raw_scalar, end_idx = _collect_multiline_quoted_scalar(lines, idx - 1, raw_val, indent)
+            idx = end_idx + 1
+            lbl_val, lbl_quoted = _parse_yaml_scalar(_strip_inline_yaml_comment(raw_scalar).strip())
+            if lbl_val is None:
                 continue
-            if not was_quoted and val.lower() in ("null", "~"):
+            if not lbl_quoted and lbl_val.lower() in ("null", "~"):
                 parsed[key] = ""
             else:
-                parsed[key] = sanitize_untrusted_text(val)[:80]
+                parsed[key] = sanitize_untrusted_text(lbl_val)[:80]
         elif key == "veto_labels":
             if not val_no_comment:
                 parsed[key] = []
