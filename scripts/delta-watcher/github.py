@@ -25,9 +25,17 @@ from runtime_io import urlopen_with_retry
 
 DEFAULT_GRAPHQL_URL = "https://api.github.com/graphql"
 MAX_LABEL_PAGES = 10
-ISSUE_REF_RE = re.compile(r"(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|refs?)\s+#(\d+)", re.IGNORECASE)
-_QUALIFIED_ISSUE_REF_RE = re.compile(r"(?<![A-Za-z0-9_./-])([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#(\d+)\b")
-_BARE_ISSUE_REF_RE = re.compile(r"(?<![A-Za-z0-9_&#/-])#(\d+)\b")
+MAX_GITHUB_ISSUE_NUMBER = 2_147_483_647
+MAX_BODY_SCOPE_REFS_PER_PR = 50
+MAX_BODY_REF_BATCHES_PER_TICK = 10
+ISSUE_REF_RE = re.compile(r"(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|refs?)\s+#(\d{1,10})(?!\d)", re.IGNORECASE)
+_SCOPE_REF_TOKEN = r"(?:[A-Za-z0-9-]+/[A-Za-z0-9_.-]+)?#\d{1,10}(?!\d)"
+_SCOPE_REF_LIST_RE = re.compile(
+    rf"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|refs?)(?:\s*:\s*|\s+)"
+    rf"({_SCOPE_REF_TOKEN}(?:(?:\s*,\s*(?:and\s+|&\s+)?|\s+(?:and|&)\s+){_SCOPE_REF_TOKEN})*)",
+    re.IGNORECASE,
+)
+_SCOPE_REF_ITEM_RE = re.compile(r"(?:([A-Za-z0-9-]+/[A-Za-z0-9_.-]+))?#(\d{1,10})(?!\d)")
 HttpPostFn = Callable[[str, dict[str, Any], dict[str, str], float], dict[str, Any]]
 
 OPEN_ISSUES_QUERY = """
@@ -175,43 +183,89 @@ def extract_linked_issues(pr_node: dict[str, Any]) -> tuple[int, ...]:
     refs: set[int] = set()
     closing = (pr_node.get("closingIssuesReferences") or {}).get("nodes") or []
     for node in closing:
-        if isinstance(node, dict) and isinstance(node.get("number"), int):
-            refs.add(node["number"])
+        if isinstance(node, dict) and not isinstance(node.get("number"), bool) and isinstance(node.get("number"), int):
+            num = int(node["number"])
+            if 1 <= num <= MAX_GITHUB_ISSUE_NUMBER:
+                refs.add(num)
     for match in ISSUE_REF_RE.finditer(str(pr_node.get("body") or "")):
-        refs.add(int(match.group(1)))
+        num = int(match.group(1))
+        if 1 <= num <= MAX_GITHUB_ISSUE_NUMBER:
+            refs.add(num)
     return tuple(sorted(refs))
 
 
-def extract_scope_issue_refs(body: str, own_repo_lower: str) -> tuple[set[int], bool]:
-    """Extracts same-repo #N references and flags cross-repo owner/repo#N references for scope gating only.
+def _strip_markdown_ignored_spans(text: str) -> str:
+    """Removes closed HTML comments, fenced code blocks, and inline code spans in linear time.
 
-    Kept separate from extract_linked_issues so cross-scope gating inspects lists (Refs #1, #2),
-    colon syntax (Closes: #2), and qualified refs (other/repo#2) without widening delivery triggers.
+    Leaves unclosed delimiters intact so untrusted PR text cannot hide trailing link references.
     """
-    text = str(body or "")
-    if not text:
-        return set(), False
+    out: list[str] = []
+    n = len(text)
+    i = 0
+    while i < n:
+        ch = text[i]
+        if ch == "<" and text.startswith("<!--", i):
+            end = text.find("-->", i + 4)
+            if end != -1:
+                out.append(" ")
+                i = end + 3
+                continue
+        elif ch == "`" and text.startswith("```", i):
+            end = text.find("```", i + 3)
+            if end != -1:
+                out.append(" ")
+                i = end + 3
+                continue
+        elif ch == "~" and text.startswith("~~~", i):
+            end = text.find("~~~", i + 3)
+            if end != -1:
+                out.append(" ")
+                i = end + 3
+                continue
+        elif ch == "`":
+            end = text.find("`", i + 1)
+            nl = text.find("\n", i + 1)
+            if end != -1 and (nl == -1 or end < nl):
+                out.append(" ")
+                i = end + 1
+                continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def extract_scope_issue_refs(
+    body: str,
+    own_repo_lower: str,
+    *,
+    max_refs: int = MAX_BODY_SCOPE_REFS_PER_PR,
+) -> tuple[set[int], bool, bool]:
+    """Extracts keyword-led same-repo #N links and flags cross-repo links or cap overflow for scope gating.
+
+    Requires a link keyword (such as Closes, Fixes, Resolves, or Refs) outside HTML comments and code blocks
+    so ordinary prose mentions, file paths, and comments do not suppress PR forwarding. Returns
+    (same_repo_numbers, has_cross_repo, overflowed).
+    """
+    raw = str(body or "")
+    if not raw:
+        return set(), False, False
+    cleaned = _strip_markdown_ignored_spans(raw)
     same_repo: set[int] = set()
     has_cross_repo = False
     norm_own = own_repo_lower.strip().lower()
-
-    def _consume_qualified(match: re.Match[str]) -> str:
-        nonlocal has_cross_repo
-        slug = match.group(1).strip().lower()
-        num = int(match.group(2))
-        if num > 0:
-            if norm_own and slug == norm_own:
-                same_repo.add(num)
-            else:
+    for list_match in _SCOPE_REF_LIST_RE.finditer(cleaned):
+        for item_match in _SCOPE_REF_ITEM_RE.finditer(list_match.group(1)):
+            num = int(item_match.group(2))
+            if not (1 <= num <= MAX_GITHUB_ISSUE_NUMBER):
+                continue
+            slug = (item_match.group(1) or "").strip().lower()
+            if slug and slug != norm_own:
                 has_cross_repo = True
-        return " "
-
-    remainder = _QUALIFIED_ISSUE_REF_RE.sub(_consume_qualified, text)
-    for match in _BARE_ISSUE_REF_RE.finditer(remainder):
-        num = int(match.group(1))
-        if num > 0:
-            same_repo.add(num)
-    return same_repo, has_cross_repo
+            else:
+                same_repo.add(num)
+                if len(same_repo) > max_refs:
+                    return set(), has_cross_repo, True
+    return same_repo, has_cross_repo, False
 
 
 def extract_checks_state(pr_node: dict[str, Any]) -> str:
@@ -309,7 +363,7 @@ def parse_pr_node(node: dict[str, Any]) -> tuple[PullRequestEvent, tuple[int, ..
             closing_nodes = c_nodes
     for cnode in closing_nodes:
         # Treat null or malformed closing issue nodes (such as inaccessible issues) as truncated fail-closed.
-        if not isinstance(cnode, dict) or not isinstance(cnode.get("number"), int):
+        if not isinstance(cnode, dict) or isinstance(cnode.get("number"), bool) or not isinstance(cnode.get("number"), int):
             closing_truncated = True
             continue
         c_repo = str(((cnode.get("repository") or {}).get("nameWithOwner")) or "").strip()
@@ -453,10 +507,13 @@ class GitHubTrackerAdapter:
         if not isinstance(node, dict):
             return LinkedIssueRef(number=number, repo_slug=self._repo_lower, unresolved=True)
         typename = str(node.get("__typename") or "")
-        if typename and typename != "Issue":
+        if typename == "PullRequest":
             return None
-        if not isinstance(node.get("number"), int):
-            return None
+        if typename != "Issue":
+            return LinkedIssueRef(number=number, repo_slug=self._repo_lower, unresolved=True)
+        node_num = node.get("number")
+        if isinstance(node_num, bool) or not isinstance(node_num, int) or node_num != number:
+            return LinkedIssueRef(number=number, repo_slug=self._repo_lower, unresolved=True)
         labels, truncated = self._complete_labels(number, node.get("labels"))
         return LinkedIssueRef(
             number=number,
@@ -465,13 +522,27 @@ class GitHubTrackerAdapter:
             labels_truncated=truncated,
         )
 
-    def _resolve_body_issue_batch(self, batch: list[int], *, allow_isolate: bool) -> dict[int, LinkedIssueRef | None]:
-        """Resolves one alias batch while ignoring per-alias NOT_FOUND errors and isolating other errors per alias."""
+    def _resolve_body_issue_batch(
+        self,
+        batch: list[int],
+        *,
+        allow_isolate: bool,
+        budget: list[int] | None = None,
+    ) -> dict[int, LinkedIssueRef | None]:
+        """Resolves one alias batch while ignoring per-alias NOT_FOUND errors and respecting call budget."""
+        if budget is not None:
+            if budget[0] <= 0:
+                return {n: LinkedIssueRef(number=n, repo_slug=self._repo_lower, unresolved=True) for n in batch}
+            budget[0] -= 1
         try:
             result, errors = self._graphql_raw(
                 build_issue_labels_batch_query(batch),
                 {"owner": self._owner, "name": self._name},
             )
+        except TimeoutError:
+            if budget is not None:
+                budget[0] = 0
+            return {n: LinkedIssueRef(number=n, repo_slug=self._repo_lower, unresolved=True) for n in batch}
         except Exception:  # noqa: BLE001
             return {n: LinkedIssueRef(number=n, repo_slug=self._repo_lower, unresolved=True) for n in batch}
         repo = self._verify_repository_slug(result)
@@ -493,10 +564,11 @@ class GitHubTrackerAdapter:
             else:
                 unscoped_error = True
         if unscoped_error:
-            if allow_isolate and len(batch) > 1 and len(batch) <= 20:
+            can_isolate = allow_isolate and len(batch) > 1 and (budget is None and len(batch) <= 20 or (budget is not None and len(batch) <= budget[0]))
+            if can_isolate:
                 isolated: dict[int, LinkedIssueRef | None] = {}
                 for n in batch:
-                    isolated.update(self._resolve_body_issue_batch([n], allow_isolate=False))
+                    isolated.update(self._resolve_body_issue_batch([n], allow_isolate=False, budget=budget))
                 return isolated
             return {n: LinkedIssueRef(number=n, repo_slug=self._repo_lower, unresolved=True) for n in batch}
         out: dict[int, LinkedIssueRef | None] = {}
@@ -514,14 +586,19 @@ class GitHubTrackerAdapter:
         return out
 
     def _resolve_body_issue_refs(self, numbers: set[int]) -> dict[int, LinkedIssueRef | None]:
-        """Resolves PR-body #N references via issueOrPullRequest, ignoring PRs/NOT_FOUND and flagging errors unresolved."""
+        """Resolves PR-body #N references via bounded issueOrPullRequest batches, marking excess or errors unresolved."""
         if not numbers:
             return {}
         resolved: dict[int, LinkedIssueRef | None] = {}
+        budget = [MAX_BODY_REF_BATCHES_PER_TICK]
         sorted_nums = sorted(numbers)
         for start in range(0, len(sorted_nums), 50):
             batch = sorted_nums[start : start + 50]
-            resolved.update(self._resolve_body_issue_batch(batch, allow_isolate=True))
+            if budget[0] <= 0:
+                for n in batch:
+                    resolved[n] = LinkedIssueRef(number=n, repo_slug=self._repo_lower, unresolved=True)
+                continue
+            resolved.update(self._resolve_body_issue_batch(batch, allow_isolate=True, budget=budget))
         return resolved
 
     def _graphql_raw(self, query: str, variables: dict[str, Any]) -> tuple[dict[str, Any], list[Any]]:
@@ -621,7 +698,7 @@ class GitHubTrackerAdapter:
             cursor = str(page["endCursor"])
         return items
 
-    def list_open_prs(self) -> list[PullRequestEvent]:
+    def list_open_prs(self, *, relevant_issue_numbers: set[int] | None = None) -> list[PullRequestEvent]:
         """Fetches open pull requests, linked-issue scope metadata, and caches recent comments by linked issue."""
         raw_entries: list[tuple[PullRequestEvent, tuple[int, ...], list[Any], dict[str, Any]]] = []
         pr_cache = self._pr_cache()
@@ -646,27 +723,33 @@ class GitHubTrackerAdapter:
                 raise RuntimeError("GitHub GraphQL returned pullRequests hasNextPage=true without endCursor.")
             cursor = str(page["endCursor"])
 
-        body_scope_refs: dict[int, tuple[set[int], bool]] = {}
+        body_scope_refs: dict[int, tuple[set[int], bool, bool]] = {}
         body_only_nums: set[int] = set()
         if self._resolve_pr_issue_labels:
-            for pr, _, _, node in raw_entries:
+            for pr, linked, _, node in raw_entries:
+                if not linked or pr.closing_issues_truncated:
+                    continue
+                if relevant_issue_numbers is not None and not (set(linked) & relevant_issue_numbers):
+                    continue
                 same_repo_closing = {
                     ref.number
                     for ref in pr.linked_issue_metadata
                     if ref.repo_slug and ref.repo_slug.strip().lower() == self._repo_lower
                 }
-                same_nums, has_cross = extract_scope_issue_refs(str(node.get("body") or ""), self._repo_lower)
-                body_scope_refs[pr.number] = (same_nums, has_cross)
-                body_only_nums.update(same_nums - same_repo_closing)
+                same_nums, has_cross, overflowed = extract_scope_issue_refs(str(node.get("body") or ""), self._repo_lower)
+                body_scope_refs[pr.number] = (same_nums, has_cross, overflowed)
+                if not has_cross and not overflowed:
+                    body_only_nums.update(same_nums - same_repo_closing)
         resolved_body = self._resolve_body_issue_refs(body_only_nums) if body_only_nums else {}
 
         prs: list[PullRequestEvent] = []
         for pr, linked, raw_comments, node in raw_entries:
-            if self._resolve_pr_issue_labels:
+            if self._resolve_pr_issue_labels and pr.number in body_scope_refs:
                 closing_nodes = {
                     int(cn["number"]): cn
                     for cn in (((node.get("closingIssuesReferences") or {}).get("nodes")) or [])
                     if isinstance(cn, dict)
+                    and not isinstance(cn.get("number"), bool)
                     and isinstance(cn.get("number"), int)
                     and bool((cn.get("repository") or {}).get("nameWithOwner"))
                     and str(cn["repository"]["nameWithOwner"]).strip().lower() == self._repo_lower
@@ -681,16 +764,22 @@ class GitHubTrackerAdapter:
                             full_labels, still_trunc = self._complete_labels(ref.number, closing_nodes[ref.number].get("labels"))
                             ref = replace(ref, labels=full_labels, labels_truncated=still_trunc)
                     enriched_refs.append(ref)
-                same_nums, has_cross = body_scope_refs.get(pr.number, (set(), False))
+                same_nums, has_cross, overflowed = body_scope_refs[pr.number]
                 if has_cross:
-                    enriched_refs.append(LinkedIssueRef(number=0, repo_slug="external/cross-repo"))
-                for n in sorted(same_nums):
-                    if n in seen_same_repo:
-                        continue
-                    body_ref = resolved_body.get(n)
-                    if body_ref is not None:
-                        enriched_refs.append(body_ref)
-                pr = replace(pr, linked_issue_metadata=tuple(enriched_refs))
+                    # Mark cross-repo body link unresolved without using a valid repo slug sentinel (R2-G3).
+                    enriched_refs.append(LinkedIssueRef(number=0, repo_slug="", unresolved=True))
+                elif not overflowed:
+                    for n in sorted(same_nums):
+                        if n in seen_same_repo:
+                            continue
+                        body_ref = resolved_body.get(n)
+                        if body_ref is not None:
+                            enriched_refs.append(body_ref)
+                pr = replace(
+                    pr,
+                    linked_issue_metadata=tuple(enriched_refs),
+                    closing_issues_truncated=(pr.closing_issues_truncated or overflowed),
+                )
             prs.append(pr)
             for issue_num in linked:
                 pr_cache.setdefault(issue_num, []).extend(parse_comments(raw_comments, issue_num, "pr", pr_number=pr.number))

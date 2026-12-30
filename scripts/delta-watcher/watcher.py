@@ -556,7 +556,10 @@ def _run_tick_loop(
             open_items.extend(extra_open)
             open_nums.update(item.number for item in extra_open)
 
-        open_prs = adapter.list_open_prs()
+        if getattr(adapter, "_resolve_pr_issue_labels", False):
+            open_prs = adapter.list_open_prs(relevant_issue_numbers=active_prev_nums | open_nums)
+        else:
+            open_prs = adapter.list_open_prs()
 
         referenced_deps: set[int] = set()
         for item in open_items:

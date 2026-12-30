@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import pathlib
+import shutil
 import sys
 from typing import Any
 
@@ -14,7 +15,12 @@ DW_DIR = REPO_ROOT / "scripts" / "delta-watcher"
 if str(DW_DIR) not in sys.path:
     sys.path.insert(0, str(DW_DIR))
 
-from github import GitHubTrackerAdapter  # noqa: E402
+from github import (  # noqa: E402
+    MAX_BODY_REF_BATCHES_PER_TICK,
+    MAX_BODY_SCOPE_REFS_PER_PR,
+    GitHubTrackerAdapter,
+    extract_scope_issue_refs,
+)
 from intake_filter import evaluate_tick  # noqa: E402
 from intake_models import (  # noqa: E402
     CommentEvent,
@@ -456,11 +462,11 @@ def test_github_null_repo_missing_metadata_not_found_isolation_and_scope_refs() 
     """Locks C3-R1 G1/G2/F9/F2/G14/G3/F8 in GitHubTrackerAdapter."""
     from github import extract_scope_issue_refs
 
-    # G3/F8: dedicated scope ref extractor captures lists, colons, qualified same-repo, and cross-repo refs.
-    same, cross = extract_scope_issue_refs("Refs #1, #2\nCloses: #3\nSee acme/mono#4", "acme/mono")
-    assert same == {1, 2, 3, 4} and cross is False
-    same_x, cross_x = extract_scope_issue_refs("Refs #1 and other/repo#2", "acme/mono")
-    assert same_x == {1} and cross_x is True
+    # G3/F8/N2: dedicated scope ref extractor captures keyword-led lists, colons, qualified same-repo, and cross-repo refs.
+    same, cross, overflow = extract_scope_issue_refs("Refs #1, #2\nCloses: #3\nRefs acme/mono#4", "acme/mono")
+    assert same == {1, 2, 3, 4} and cross is False and overflow is False
+    same_x, cross_x, overflow_x = extract_scope_issue_refs("Refs #1 and other/repo#2", "acme/mono")
+    assert same_x == {1} and cross_x is True and overflow_x is False
 
     # G1: null repository raises instead of wiping active state.
     with pytest.raises(RuntimeError, match="null or missing repository"):
@@ -586,8 +592,10 @@ def test_prereqs_delta_preserves_secret_and_stage03_hcl_hint_and_sibling_check(t
     delta_tf = render_stage01_delta_tfvars(plan)
     assert "\ndelta_watcher_token_secret_id =" not in f"\n{delta_tf}"
     assert "delta_watcher_token_secret_ids" in delta_tf
+    assert "delta_watchers = {" in delta_tf
+    assert "First watcher on this shared Hub" in delta_tf
 
-    # F10: HCL2 map hint parses cleanly through terraform fmt -check and keeps all fields.
+    # F10: HCL2 map hint contains all configured fields and valid block shape without requiring terraform on PATH.
     spec = importlib.util.spec_from_file_location("php_c3r1", REPO_ROOT / "deploy" / "03-hub-bootstrap" / "parse_hub_project.py")
     assert spec and spec.loader
     mod = importlib.util.module_from_spec(spec)
@@ -600,12 +608,11 @@ def test_prereqs_delta_preserves_secret_and_stage03_hcl_hint_and_sibling_check(t
         repo_slug="acme/web",
     )
     uncommented = "\n".join(ln.removeprefix("  # ").removeprefix("  #") for ln in hint.splitlines())
+    assert 'delta_watchers = {' in uncommented
     assert 'release_label = "ship"' in uncommented and 'hold_label = "pause"' in uncommented
     assert 'cadence_cron = "*/12 * * * *"' in uncommented and "paused = true" in uncommented
-    fmt = subprocess.run(["terraform", "fmt", "-"], input=uncommented, text=True, capture_output=True, check=False)
-    assert fmt.returncode == 0, fmt.stderr
 
-    # G9: Stage 03 --check-sibling-collisions rejects duplicate case-insensitive scope_label including paused sibling.
+    # G9 + R2-G9: Stage 03 --check-sibling-collisions rejects duplicate scope_label in .factory/ and custom --config paths.
     repo = tmp_path / "mono"
     (repo / ".factory" / "a").mkdir(parents=True)
     (repo / ".factory" / "b").mkdir(parents=True)
@@ -618,3 +625,175 @@ def test_prereqs_delta_preserves_secret_and_stage03_hcl_hint_and_sibling_check(t
         check=False,
     )
     assert proc.returncode == 1 and "duplicate intake.scope_label" in proc.stderr
+    (repo / ".factory" / "b" / "factory.yaml").unlink()
+    (repo / "custom").mkdir(parents=True)
+    custom_cfg = repo / "custom" / "web.yaml"
+    custom_cfg.write_text(yaml.safe_dump({"slug": "web", "intake": {"enabled": True, "paused": True, "scope_label": "API"}}), encoding="utf-8")
+    proc_custom = subprocess.run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "deploy" / "03-hub-bootstrap" / "parse_hub_project.py"),
+            "--check-sibling-collisions",
+            "--repo",
+            str(repo),
+            "--config",
+            str(custom_cfg),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_custom.returncode == 1 and "duplicate intake.scope_label" in proc_custom.stderr
+
+
+@pytest.mark.regression("C3-R2")
+@pytest.mark.skipif(shutil.which("terraform") is None, reason="terraform CLI not installed on PATH")
+def test_hcl_map_hint_passes_terraform_fmt() -> None:
+    """R2-G10: validates uncommented Stage 03 HCL2 map hint with terraform fmt independently of collision checks."""
+    import importlib.util
+    import subprocess
+
+    spec = importlib.util.spec_from_file_location("php_c3r2_fmt", REPO_ROOT / "deploy" / "03-hub-bootstrap" / "parse_hub_project.py")
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    hint = mod.render_delta_watcher_hcl_map_hint(
+        {
+            "slug": "123-web_factory",
+            "config_rel_path": ".factory/web/factory.yaml",
+            "kaizen": {"coordinator_agent": "web-coord"},
+            "intake": {"release_label": "ship", "hold_label": "pause", "cadence_cron": "*/12 * * * *", "paused": True, "veto_labels": ["type:epic", 'q"x', "${var}"]},
+        },
+        pack_prefix="sw",
+        project_id=UUID_A,
+        name_prefix="hub",
+        repo_slug="acme/web",
+    )
+    uncommented = "\n".join(ln.removeprefix("  # ").removeprefix("  #") for ln in hint.splitlines())
+    assert '"web-factory" =' in uncommented
+    fmt = subprocess.run(["terraform", "fmt", "-"], input=uncommented, text=True, capture_output=True, check=False)
+    assert fmt.returncode == 0, fmt.stderr
+
+
+@pytest.mark.regression("C3-R2")
+def test_scope_ref_extractor_keyword_only_and_bounded() -> None:
+    """N1 & N2: extracts keyword-led link lists outside comments/code blocks and bounds digit length and count."""
+    assert extract_scope_issue_refs("Refs #1, #2 and acme/mono#3", "acme/mono") == ({1, 2, 3}, False, False)
+    assert extract_scope_issue_refs("Closes: #4, other/repo#5", "acme/mono") == ({4}, True, False)
+    assert extract_scope_issue_refs("Refs #1 and other/repo#2", "external/cross-repo") == ({1}, True, False)
+    for benign in (
+        "Closes #1. Workaround for GoogleCloudPlatform/scion#812",
+        "Closes #1. See docs/setup.md#3",
+        "Closes #1. Covers AC #2 of the spec",
+        "Closes #1\n```\nRefs #2\n```",
+        "Closes #1 <!-- template: Refs #2 -->",
+        "Closes #1 `Refs #2`",
+        "Closes #1. Refs #" + "9" * 5000,
+    ):
+        assert extract_scope_issue_refs(benign, "acme/mono") == ({1}, False, False), benign
+    many = "Refs " + ", ".join(f"#{i}" for i in range(1, MAX_BODY_SCOPE_REFS_PER_PR + 2))
+    assert extract_scope_issue_refs(many, "acme/mono") == (set(), False, True)
+
+
+@pytest.mark.regression("C3-R2")
+def test_body_ref_resolver_bounds_malformed_alias_and_no_slug_sentinel() -> None:
+    """N1, R2-G2, R2-G3: skips irrelevant PRs, caps batches, rejects malformed aliases, and avoids repo-slug sentinels."""
+    calls: list[str] = []
+
+    def _pr_node(num: int, body: str) -> dict[str, Any]:
+        return {
+            "number": num,
+            "title": f"PR {num}",
+            "body": body,
+            "state": "OPEN",
+            "url": f"https://example.invalid/pr/{num}",
+            "updatedAt": "2026-12-30T00:00:00Z",
+            "reviewDecision": "",
+            "authorAssociation": "MEMBER",
+            "author": {"login": "dev"},
+            "closingIssuesReferences": {"pageInfo": {"hasNextPage": False}, "nodes": []},
+            "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "FAILURE"}}}]},
+            "comments": {"nodes": []},
+        }
+
+    # R2-G2: malformed Issue alias without number -> unresolved=True; PullRequest -> None.
+    def post_malformed(_url: str, payload: dict[str, Any], _headers: dict[str, str], _timeout: float) -> dict[str, Any]:
+        q = payload["query"]
+        if "pullRequests(" in q:
+            return {"data": {"repository": {"nameWithOwner": "external/cross-repo", "pullRequests": {"pageInfo": {"hasNextPage": False}, "nodes": [
+                _pr_node(10, "Refs #1, #2, #3, #4"),
+                _pr_node(11, "Refs #1 and other/repo#9"),
+                _pr_node(12, "Refs #999"),
+            ]}}}}
+        calls.append(q)
+        return {"data": {"repository": {
+            "nameWithOwner": "external/cross-repo",
+            "i1": {"__typename": "Issue", "number": 1, "labels": {"pageInfo": {"hasNextPage": False}, "nodes": [{"name": "a"}]}},
+            "i2": {"__typename": "Issue", "labels": {"pageInfo": {"hasNextPage": False}, "nodes": [{"name": "b"}]}},
+            "i3": {"__typename": "PullRequest", "number": 3},
+            "i4": {"number": 4},
+        }}}
+
+    ad = GitHubTrackerAdapter("external/cross-repo", token="tok", http_post=post_malformed, resolve_pr_issue_labels=True)
+    prs = ad.list_open_prs(relevant_issue_numbers={1})
+    by_num = {p.number: p for p in prs}
+    assert len(calls) == 1 and "i999:" not in calls[0]
+    pol = IntakePolicy(scope_label="a", trusted_env_scope_label="a", sibling_scope_labels=("a", "b"))
+    dec = evaluate_tick(pol, WatcherState(dispatched_issues={"1": {}}), [_item(1, ("factory:ready", "a"))], [], [by_num[10]], repo_slug="external/cross-repo")
+    assert dec.events == [] and dec.metrics["skipped_reasons"] == {"cross_scope_pr": 1}
+    dec_cross = evaluate_tick(pol, WatcherState(dispatched_issues={"1": {}}), [_item(1, ("factory:ready", "a"))], [], [by_num[11]], repo_slug="external/cross-repo")
+    assert dec_cross.events == [] and dec_cross.metrics["skipped_reasons"] == {"cross_scope_pr": 1}
+    assert all(r.repo_slug == "" and r.unresolved for r in by_num[11].linked_issue_metadata)
+
+    # N1: batch cap limits total GraphQL calls per tick.
+    batch_calls = 0
+
+    def post_cap(_url: str, _payload: dict[str, Any], _headers: dict[str, str], _timeout: float) -> dict[str, Any]:
+        nonlocal batch_calls
+        batch_calls += 1
+        return {"data": {"repository": {"nameWithOwner": "acme/mono"}}}
+
+    ad_cap = GitHubTrackerAdapter("acme/mono", token="tok", http_post=post_cap, resolve_pr_issue_labels=True)
+    out = ad_cap._resolve_body_issue_refs(set(range(1, (MAX_BODY_REF_BATCHES_PER_TICK + 5) * 50 + 1)))
+    assert batch_calls == MAX_BODY_REF_BATCHES_PER_TICK
+    assert all(v is not None and v.unresolved for v in out.values())
+
+
+@pytest.mark.regression("C3-R2")
+def test_doctor_partial_describe_failure_does_not_false_fail_siblings() -> None:
+    """N3: when 1 of 3 siblings fails describe, the 2 healthy siblings do not get a false sibling-group fail."""
+    from scripts.lib.doctor import check_post_hub_delta_watchers
+
+    u3 = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+    sibs = ["a", "b", "c"]
+    def _mk_v1(repo: str, scope: str, pid: str, coord: str, obj: str, cfg: str) -> dict[str, Any]:
+        env = [
+            {"name": "DELTA_WATCHER_REPO", "value": repo},
+            {"name": "DELTA_WATCHER_SCOPE_LABEL", "value": scope},
+            {"name": "SCION_HUB_PROJECT_ID", "value": pid},
+            {"name": "DELTA_WATCHER_COORDINATOR_AGENT", "value": coord},
+            {"name": "DELTA_WATCHER_STATE_OBJECT", "value": obj},
+            {"name": "DELTA_WATCHER_CONFIG_PATH", "value": cfg},
+            {"name": "DELTA_WATCHER_SIBLING_SCOPE_LABELS", "value": json.dumps(sibs)},
+        ]
+        return {"apiVersion": "run.googleapis.com/v1", "spec": {"template": {"spec": {"template": {"spec": {"containers": [{"command": ["python3", "/app/watcher.py"], "args": ["--sibling-contract=1"], "env": env}]}}}}}}
+
+    jobs = {
+        "j-a": _mk_v1("acme/mono", "a", UUID_A, "ca", "dw/a.json", ".factory/a/factory.yaml"),
+        "j-b": _mk_v1("acme/mono", "b", UUID_B, "cb", "dw/b.json", ".factory/b/factory.yaml"),
+    }
+
+    def run_fn(cmd: list[str]) -> tuple[int, str, str]:
+        name = cmd[cmd.index("describe") + 1]
+        if name == "j-c":
+            return 1, "", "transient RPC error"
+        return 0, json.dumps(jobs[name]), ""
+
+    s02 = {"delta_watchers": {
+        "a": {"job_name": "j-a", "tracker_repo": "acme/mono", "project_id": UUID_A, "coordinator_agent": "ca", "scope_label": "a", "sibling_scope_labels": sibs, "config_path": ".factory/a/factory.yaml", "state_object": "dw/a.json"},
+        "b": {"job_name": "j-b", "tracker_repo": "acme/mono", "project_id": UUID_B, "coordinator_agent": "cb", "scope_label": "b", "sibling_scope_labels": sibs, "config_path": ".factory/b/factory.yaml", "state_object": "dw/b.json"},
+        "c": {"job_name": "j-c", "tracker_repo": "acme/mono", "project_id": u3, "coordinator_agent": "cc", "scope_label": "c", "sibling_scope_labels": sibs, "config_path": ".factory/c/factory.yaml", "state_object": "dw/c.json"},
+    }}
+    checks = check_post_hub_delta_watchers(s02, {"hub_project_id": "h", "region": "us-central1"}, run_fn=run_fn)
+    assert any(c["name"] == "post_hub_delta_watcher:c" and c["status"] == "warn" for c in checks)
+    assert not any(c["status"] == "fail" for c in checks), checks

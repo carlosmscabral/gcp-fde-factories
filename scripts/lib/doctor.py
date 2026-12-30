@@ -831,17 +831,17 @@ def check_post_hub_delta_watchers(
                     parsed_sibs = json.loads(info["siblings_raw"]) if info["siblings_raw"] else []
                 except json.JSONDecodeError:
                     parsed_sibs = None
-                if parsed_sibs != expected_scopes:
+                if all_inspected and parsed_sibs != expected_scopes:
                     checks.append(make_check(f"post_hub_delta_watcher:{k}", "fail", f"Sibling job '{info['job_name']}' DELTA_WATCHER_SIBLING_SCOPE_LABELS drifted (got {parsed_sibs!r}, expected {expected_scopes!r})."))
                     group_ok = False
             else:
                 out_sibs = sorted(str(s).strip().lower() for s in (info["entry"].get("sibling_scope_labels") or []) if str(s).strip())
-                if out_sibs != expected_scopes:
+                if all_inspected and out_sibs != expected_scopes:
                     checks.append(make_check(f"post_hub_delta_watcher:{k}", "fail", f"Sibling job '{info['job_name']}' Stage 02 sibling_scope_labels {out_sibs!r} disagrees with repo group scopes {expected_scopes!r}."))
                     group_ok = False
                 elif any(c["name"] == f"post_hub_delta_watcher:{k}" and c["status"] == "fail" for c in checks):
                     group_ok = False
-        if group_ok:
+        if group_ok and all_inspected:
             checks.append(make_check(f"post_hub_delta_watcher_siblings:{repo}", "pass", f"All {len(keys)} sibling jobs for '{repo}' enforce --sibling-contract=1 with identical scopes {expected_scopes}."))
 
     # Correlate local factory profile by both target repository slug and effective config path (F3, G6).
@@ -1435,7 +1435,7 @@ def run_doctor(
                         stage02_outputs,
                         landing_zone,
                         profile=profile,
-                        profile_path=profile_path,
+                        profile_path=eff_prof_path,
                         target_repo=target_repo,
                         gcloud_config=gcloud_config,
                         run_fn=run_fn,

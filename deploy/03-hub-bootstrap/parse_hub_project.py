@@ -353,6 +353,7 @@ def check_stage03_sibling_and_stage02(
     project_id: str = "",
 ) -> list[str]:
     """Runs shared monorepo sibling collision checks and verifies matching Stage 02 delta_watchers entry when present."""
+    from scripts.lib.io_utils import assert_read_path_inside_repo, load_yaml
     from scripts.lib.onboard_roles import PACK_PREFIXES
     from scripts.lib.onboard_tier_a import read_git_origin_url
     from scripts.lib.onboard_validator import check_monorepo_sibling_collisions
@@ -360,6 +361,20 @@ def check_stage03_sibling_and_stage02(
 
     repo = repo_dir.resolve()
     errors = list(check_monorepo_sibling_collisions(repo))
+    if config_path is not None:
+        raw_cfg = config_path if config_path.is_absolute() else (repo / config_path)
+        try:
+            safe_cfg = assert_read_path_inside_repo(repo, raw_cfg)
+            pending_data = load_yaml(safe_cfg)
+        except Exception as exc:  # noqa: BLE001
+            return [*errors, f"Failed to read explicit config '{config_path}' for sibling collision check: {exc}"]
+        if not isinstance(pending_data, dict):
+            return [*errors, f"Explicit config '{config_path}' must contain a YAML mapping."]
+        rel_pending = safe_cfg.relative_to(repo).as_posix()
+        # Include explicit --config paths outside .factory/ (and override matching relative paths without duplicating).
+        for msg in check_monorepo_sibling_collisions(repo, pending_config=(rel_pending, pending_data)):
+            if msg not in errors:
+                errors.append(msg)
     if errors or stage02_outputs is None or not stage02_outputs.is_file():
         return errors
     raw_s02 = json.loads(stage02_outputs.read_text(encoding="utf-8"))
