@@ -405,7 +405,7 @@ def test_github_adapter_parses_graphql_issues_prs_comments_and_closed_deps() -> 
                                     "url": "https://github.com/o/r/issues/7",
                                     "updatedAt": "2026-11-28T00:00:00Z",
                                     "author": {"login": "human-po"},
-                                    "labels": {"nodes": [{"name": "factory:ready"}]},
+                                    "labels": {"pageInfo": {"hasNextPage": False}, "nodes": [{"name": "factory:ready"}]},
                                     "comments": {
                                         "nodes": [
                                             {
@@ -440,7 +440,10 @@ def test_github_adapter_parses_graphql_issues_prs_comments_and_closed_deps() -> 
                                     "updatedAt": "2026-11-28T00:10:00Z",
                                     "reviewDecision": "CHANGES_REQUESTED",
                                     "author": {"login": "dev-agent"},
-                                    "closingIssuesReferences": {"nodes": [{"number": 7}]},
+                                    "closingIssuesReferences": {
+                                        "pageInfo": {"hasNextPage": False},
+                                        "nodes": [{"number": 7, "repository": {"nameWithOwner": "o/r"}, "labels": {"pageInfo": {"hasNextPage": False}, "nodes": []}}],
+                                    },
                                     "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "FAILURE"}}}]},
                                     "comments": {"nodes": []},
                                 }

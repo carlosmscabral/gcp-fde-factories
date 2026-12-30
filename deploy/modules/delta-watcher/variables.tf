@@ -87,6 +87,11 @@ variable "delta_watcher_token_secret_id" {
   description = "Optional Secret Manager secret ID in hub_project_id mounted as GITHUB_TOKEN. For GitHub fine-grained PATs, grant Read-only repository access to Contents, Issues, Pull requests, and Commit statuses (Q10-F5)."
   type        = string
   default     = ""
+
+  validation {
+    condition     = var.delta_watcher_token_secret_id == "" || (var.delta_watcher_token_secret_id == trimspace(var.delta_watcher_token_secret_id) && can(regex("^[A-Za-z0-9_-]{1,255}$", var.delta_watcher_token_secret_id)))
+    error_message = "delta_watcher_token_secret_id must be empty or match ^[A-Za-z0-9_-]{1,255}$ without surrounding whitespace."
+  }
 }
 
 variable "delta_watcher_scion_project_id" {
@@ -117,6 +122,11 @@ variable "delta_watcher_release_label" {
   description = "Fallback opt-in tracker label when .factory/factory.yaml is unavailable."
   type        = string
   default     = "factory:ready"
+
+  validation {
+    condition     = length(trimspace(var.delta_watcher_release_label)) > 0
+    error_message = "delta_watcher_release_label must not be blank."
+  }
 }
 
 variable "delta_watcher_hold_label" {
@@ -165,7 +175,13 @@ variable "delta_watcher_paused" {
 }
 
 variable "scheduler_paused" {
-  description = "If true, creates or keeps the Cloud Scheduler job paused (required for operational-stop cutovers and 2-pass NONE -> MAP deploys)."
+  description = "Optional override for Cloud Scheduler paused state. Null (default) preserves the live paused state set via gcloud. Set true during operational-stop cutovers and 2-pass NONE -> MAP deploys."
+  type        = bool
+  default     = null
+}
+
+variable "delta_watcher_require_scoped_destination" {
+  description = "If true, requires a valid UUID delta_watcher_scion_project_id and non-empty delta_watcher_coordinator_agent at plan time and runtime (set automatically for delta_watchers map entries)."
   type        = bool
   default     = false
 }

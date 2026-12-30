@@ -114,6 +114,8 @@ run "sibling_scope_labels_inject_sorted_env_and_contract_arg" {
   variables {
     delta_watcher_scope_label          = "Scope:B"
     delta_watcher_sibling_scope_labels = ["Scope:B", "scope:a"]
+    delta_watcher_scion_project_id     = "11111111-1111-4111-8111-111111111111"
+    delta_watcher_coordinator_agent    = "coord-b"
   }
 
   assert {
@@ -144,6 +146,26 @@ run "rejects_own_scope_missing_from_sibling_list" {
   variables {
     delta_watcher_scope_label          = "scope:c"
     delta_watcher_sibling_scope_labels = ["scope:a", "scope:b"]
+    delta_watcher_scion_project_id     = "11111111-1111-4111-8111-111111111111"
+    delta_watcher_coordinator_agent    = "coord-c"
   }
   expect_failures = [google_cloud_run_v2_job.delta_watcher]
+}
+
+run "rejects_scoped_destination_without_uuid_project_id" {
+  command = plan
+  variables {
+    delta_watcher_require_scoped_destination = true
+    delta_watcher_scion_project_id           = "not-a-uuid"
+  }
+  expect_failures = [google_cloud_run_v2_job.delta_watcher]
+}
+
+run "scheduler_paused_defaults_to_null_preserving_live_state" {
+  command = plan
+
+  assert {
+    condition     = var.scheduler_paused == null
+    error_message = "scheduler_paused must default to null so terraform apply does not resume a scheduler paused via gcloud."
+  }
 }

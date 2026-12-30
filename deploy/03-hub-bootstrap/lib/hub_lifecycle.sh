@@ -57,6 +57,12 @@ do_preflight() {
         fi
       fi
       check_kit_harness_placeholders "$pre_cfg"
+      # Run shared monorepo sibling collision and optional Stage 02 delta_watchers parity checks before any Hub mutation (G9).
+      local sib_cmd=("${FDE_PYTHON:-python3}" "$SCRIPT_DIR/parse_hub_project.py" --check-sibling-collisions --repo "$TARGET_REPO" --expected-pack "$pre_pack")
+      if [[ -n "${CONFIG_PATH:-}" ]]; then sib_cmd+=(--config "$CONFIG_PATH"); fi
+      if [[ -n "${STAGE02_OUTPUTS_JSON:-}" && -f "$STAGE02_OUTPUTS_JSON" ]]; then sib_cmd+=(--stage02-outputs "$STAGE02_OUTPUTS_JSON"); fi
+      if [[ -n "${PROJECT_SLUG:-}" ]] && is_valid_uuid "$PROJECT_SLUG"; then sib_cmd+=(--project-id "$PROJECT_SLUG"); fi
+      "${sib_cmd[@]}" || exit 1
       check_customer_image_prereqs "$pre_cfg" "$pre_pack"
     else
       if [[ "$ACTION" == "preflight" ]]; then
@@ -761,13 +767,7 @@ do_apply() {
     "$mono_enabled"
   warn_adk_ge_license_preflight "$pack_name"
   print_github_ci_variables "$pack_name" "$CFG_RESOLVED_CI_GATE"
-  local dw_cfg_rel=".factory/factory.yaml"
-  if [[ -n "${CONFIG_PATH:-}" && "$CONFIG_PATH" == "${TARGET_REPO}/"* ]]; then
-    dw_cfg_rel="${CONFIG_PATH#"${TARGET_REPO}/"}"
-  elif [[ "$mono_enabled" == "true" && -n "$pack_prefix" ]]; then
-    dw_cfg_rel=".factory/${pack_prefix}/factory.yaml"
-  fi
-  print_delta_watcher_alignment "$repo_cfg" "$pack_prefix" "${resolved_proj_id:-}" "$dw_cfg_rel"
+  print_delta_watcher_alignment "$repo_cfg" "$pack_prefix" "${resolved_proj_id:-}"
   echo "APPLY COMPLETE."
 }
 

@@ -48,6 +48,7 @@ from runtime_io import (
 
 LOG = logging.getLogger("delta_watcher")
 _REPO_SLUG_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+_UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 
 
 @dataclass
@@ -63,6 +64,7 @@ class WatcherRuntime:
     project_id: str = ""
     coordinator_agent: str = ""
     sibling_contract: bool = False
+    require_scoped_destination: bool = False
 
 
 def _env_bool(name: str, default: bool) -> bool:
@@ -199,13 +201,21 @@ def build_runtime_from_env(*, sibling_contract: bool = False) -> WatcherRuntime:
         own_scope_label=scope_env,
     )
     active_sibling = sibling_contract or bool(sibling_scopes)
+    require_scoped = _env_bool("DELTA_WATCHER_REQUIRE_SCOPED_DESTINATION", False) or active_sibling
 
     raw_project_id = os.environ.get("SCION_HUB_PROJECT_ID", "").strip()
     raw_coordinator = os.environ.get("DELTA_WATCHER_COORDINATOR_AGENT", "").strip()
-    if active_sibling and (not raw_project_id or not raw_coordinator):
-        raise ValueError(
-            "scope_misconfigured: sibling contract requires non-empty SCION_HUB_PROJECT_ID and DELTA_WATCHER_COORDINATOR_AGENT."
-        )
+    if require_scoped:
+        if not raw_project_id or not _UUID_RE.fullmatch(raw_project_id):
+            raise ValueError(
+                "scope_misconfigured: map or sibling mode requires a valid UUID SCION_HUB_PROJECT_ID."
+            )
+        if not raw_coordinator:
+            raise ValueError(
+                "scope_misconfigured: map or sibling mode requires a non-empty DELTA_WATCHER_COORDINATOR_AGENT."
+            )
+    elif raw_project_id and not _UUID_RE.fullmatch(raw_project_id):
+        raise ValueError("scope_misconfigured: SCION_HUB_PROJECT_ID must be a valid UUID when set.")
     effective_coordinator = raw_coordinator or "coordinator"
 
     extra_bots = [
@@ -271,6 +281,7 @@ def build_runtime_from_env(*, sibling_contract: bool = False) -> WatcherRuntime:
         project_id=raw_project_id,
         coordinator_agent=raw_coordinator,
         sibling_contract=active_sibling,
+        require_scoped_destination=require_scoped,
     )
 
 
@@ -318,41 +329,54 @@ def _reconcile_cursor_owner(
     owner_coordinator: str,
     owner_scope_label: str,
 ) -> tuple[dict[str, str], list[str]]:
-    """Checks cursor owner metadata fail-closed and returns resolved owner fields plus newly initialized keys."""
+    """Checks cursor owner metadata fail-closed and returns resolved owner fields plus newly initialized keys.
+
+    Rejects both non-empty X -> Y changes and implicit non-empty X -> empty clears so a reverse cutover
+    cannot silently drop destination or scope ownership. Stamps owner_coordinator only when project_id is
+    non-empty so a pre-Stage-03 tick using the default 'coordinator' slug does not block Day-0 setup.
+    """
     norm_repo = owner_repo.strip().lower()
     prev_repo = prev_state.owner_repo.strip().lower()
-    if prev_repo and norm_repo and prev_repo != norm_repo:
+    if prev_repo and (not norm_repo or prev_repo != norm_repo):
         raise ValueError(
-            f"Cursor owner_repo mismatch: cursor belongs to '{prev_repo}', watcher targets '{norm_repo}'."
+            f"Cursor owner_repo mismatch: cursor belongs to '{prev_repo}', watcher targets '{norm_repo or '<empty>'}'."
         )
-    desired = {
-        "owner_repo": norm_repo or prev_repo,
-        "owner_project_id": owner_project_id.strip() or prev_state.owner_project_id.strip(),
-        "owner_coordinator": owner_coordinator.strip() or prev_state.owner_coordinator.strip(),
-        "owner_scope_label": normalize_scope_label(owner_scope_label) or normalize_scope_label(prev_state.owner_scope_label),
-    }
     previous = {
         "owner_repo": prev_repo,
         "owner_project_id": prev_state.owner_project_id.strip(),
         "owner_coordinator": prev_state.owner_coordinator.strip(),
         "owner_scope_label": normalize_scope_label(prev_state.owner_scope_label),
     }
+    in_proj = owner_project_id.strip()
+    in_coord = owner_coordinator.strip()
+    in_scope = normalize_scope_label(owner_scope_label)
     incoming = {
         "owner_repo": norm_repo,
-        "owner_project_id": owner_project_id.strip(),
-        "owner_coordinator": owner_coordinator.strip(),
-        "owner_scope_label": normalize_scope_label(owner_scope_label),
+        "owner_project_id": in_proj,
+        "owner_coordinator": in_coord,
+        "owner_scope_label": in_scope,
     }
-    initialized: list[str] = []
     for key in ("owner_project_id", "owner_coordinator", "owner_scope_label"):
-        if previous[key] and incoming[key] and previous[key] != incoming[key]:
+        if previous[key] and previous[key] != incoming[key]:
+            needs_clear = not incoming[key] or (key == "owner_coordinator" and not in_proj)
+            clear_hint = f" Pass --clear-{key.replace('_', '-')} if clearing intentionally." if needs_clear else ""
             raise ValueError(
-                f"Cursor {key} mismatch: cursor belongs to '{previous[key]}', watcher targets '{incoming[key]}'. "
-                "Stop the scheduler, drain running executions, and run --migrate-owner during cutover."
+                f"Cursor {key} mismatch: cursor belongs to '{previous[key]}', watcher targets '{incoming[key] or '<empty>'}'. "
+                f"Stop the scheduler, drain running executions, and run --migrate-owner during cutover.{clear_hint}"
             )
-    for key in ("owner_repo", "owner_project_id", "owner_coordinator", "owner_scope_label"):
-        if not previous[key] and incoming[key]:
-            initialized.append(key)
+    effective_has_project = bool(in_proj or previous["owner_project_id"])
+    stamp_coord = in_coord if effective_has_project else ""
+    desired = {
+        "owner_repo": norm_repo or prev_repo,
+        "owner_project_id": in_proj or previous["owner_project_id"],
+        "owner_coordinator": previous["owner_coordinator"] or stamp_coord,
+        "owner_scope_label": previous["owner_scope_label"] or in_scope,
+    }
+    initialized: list[str] = [
+        key
+        for key in ("owner_repo", "owner_project_id", "owner_coordinator", "owner_scope_label")
+        if not previous[key] and desired[key]
+    ]
     return desired, initialized
 
 
@@ -362,6 +386,8 @@ def migrate_cursor_owner(
     expect_project_id: str | None = None,
     expect_coordinator: str | None = None,
     expect_scope_label: str | None = None,
+    clear_project_id: bool = False,
+    clear_coordinator: bool = False,
     clear_scope_label: bool = False,
 ) -> dict[str, Any]:
     """Explicitly updates cursor owner metadata via optimistic concurrency after validating prior owner."""
@@ -375,15 +401,34 @@ def migrate_cursor_owner(
         raise ValueError(
             f"Refusing --migrate-owner across repositories: cursor belongs to '{prev_repo}', watcher targets '{norm_repo}'."
         )
-    target_proj = runtime.project_id.strip() or prev.owner_project_id.strip()
-    target_coord = runtime.coordinator_agent.strip() or prev.owner_coordinator.strip()
-    raw_target_scope = runtime.policy.trusted_env_scope_label or runtime.policy.scope_label
-    target_scope = "" if clear_scope_label else (normalize_scope_label(raw_target_scope) or normalize_scope_label(prev.owner_scope_label))
+    env_proj = runtime.project_id.strip()
+    env_coord = runtime.coordinator_agent.strip()
+    env_scope = normalize_scope_label(runtime.policy.trusted_env_scope_label)
+    if clear_project_id and env_proj:
+        raise ValueError("Refusing --clear-owner-project-id while SCION_HUB_PROJECT_ID is set in the environment.")
+    target_proj = "" if clear_project_id else (env_proj or prev.owner_project_id.strip())
+    if clear_coordinator and target_proj and env_coord:
+        raise ValueError(
+            "Refusing --clear-owner-coordinator while SCION_HUB_PROJECT_ID and DELTA_WATCHER_COORDINATOR_AGENT are both set."
+        )
+    if clear_scope_label and env_scope:
+        raise ValueError("Refusing --clear-owner-scope-label while DELTA_WATCHER_SCOPE_LABEL is set in the environment.")
+    if clear_coordinator:
+        target_coord = ""
+    elif target_proj and env_coord:
+        target_coord = env_coord
+    else:
+        target_coord = prev.owner_coordinator.strip()
+    # Read owner_scope_label strictly from trusted env, never from mutable HEAD policy.scope_label (F4, G8).
+    target_scope = "" if clear_scope_label else (env_scope or normalize_scope_label(prev.owner_scope_label))
 
+    old_proj = prev.owner_project_id.strip()
+    old_coord = prev.owner_coordinator.strip()
+    old_scope = normalize_scope_label(prev.owner_scope_label)
     checks = (
-        ("owner_project_id", prev.owner_project_id.strip(), target_proj, expect_project_id),
-        ("owner_coordinator", prev.owner_coordinator.strip(), target_coord, expect_coordinator),
-        ("owner_scope_label", normalize_scope_label(prev.owner_scope_label), target_scope, expect_scope_label),
+        ("owner_project_id", old_proj, target_proj, expect_project_id),
+        ("owner_coordinator", old_coord, target_coord, expect_coordinator),
+        ("owner_scope_label", old_scope, target_scope, expect_scope_label),
     )
     for field_name, old_val, new_val, expected in checks:
         norm_expected = normalize_scope_label(expected) if (expected is not None and field_name == "owner_scope_label") else (expected.strip() if expected is not None else None)
@@ -400,6 +445,17 @@ def migrate_cursor_owner(
             raise ValueError(
                 f"--migrate-owner prior {field_name} mismatch: expected '{norm_expected}', found '{old_val}'."
             )
+
+    if (norm_repo, target_proj, target_coord, target_scope) == (prev_repo, old_proj, old_coord, old_scope):
+        return {
+            "status": "unchanged",
+            "previous_generation": generation,
+            "new_generation": generation,
+            "owner_repo": prev_repo,
+            "owner_project_id": old_proj,
+            "owner_coordinator": old_coord,
+            "owner_scope_label": old_scope,
+        }
 
     updated = WatcherState(
         dispatched_issues=dict(prev.dispatched_issues),
@@ -464,7 +520,13 @@ def _run_tick_loop(
 ) -> dict[str, Any]:
     """Runs bounded optimistic-concurrency poll-filter-persist-wake attempts."""
     last_conflict: ConcurrencyConflictError | None = None
-    eff_owner_scope = policy.trusted_env_scope_label or policy.scope_label
+    # Stamp and compare owner_scope_label strictly from trusted env, never mutable HEAD policy.scope_label (F4, G8).
+    eff_owner_scope = policy.trusted_env_scope_label
+    eff_owner_coord = (
+        notifier.coordinator_agent.strip()
+        if (notifier is not None and not owner_coordinator.strip() and getattr(notifier, "coordinator_agent", ""))
+        else owner_coordinator.strip()
+    )
     for _ in range(max(1, max_conflict_retries + 1)):
         raw_state, generation = state_store.load()
         prev_state = WatcherState.from_dict(raw_state)
@@ -472,7 +534,7 @@ def _run_tick_loop(
             prev_state,
             owner_repo=repo_slug,
             owner_project_id=owner_project_id,
-            owner_coordinator=owner_coordinator,
+            owner_coordinator=eff_owner_coord,
             owner_scope_label=eff_owner_scope,
         )
         has_existing_cursor = generation != "0" or bool(raw_state)
@@ -614,6 +676,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--expect-owner-project-id", default=None, help="Expected prior owner_project_id for --migrate-owner.")
     parser.add_argument("--expect-owner-coordinator", default=None, help="Expected prior owner_coordinator for --migrate-owner.")
     parser.add_argument("--expect-owner-scope-label", default=None, help="Expected prior owner_scope_label for --migrate-owner.")
+    parser.add_argument("--clear-owner-project-id", action="store_true", help="Clear owner_project_id during --migrate-owner.")
+    parser.add_argument("--clear-owner-coordinator", action="store_true", help="Clear owner_coordinator during --migrate-owner.")
     parser.add_argument("--clear-owner-scope-label", action="store_true", help="Clear owner_scope_label during --migrate-owner.")
     args = parser.parse_args(argv)
 
@@ -641,6 +705,8 @@ def main(argv: list[str] | None = None) -> int:
                 expect_project_id=args.expect_owner_project_id,
                 expect_coordinator=args.expect_owner_coordinator,
                 expect_scope_label=args.expect_owner_scope_label,
+                clear_project_id=args.clear_owner_project_id,
+                clear_coordinator=args.clear_owner_coordinator,
                 clear_scope_label=args.clear_owner_scope_label,
             )
             LOG.info(json.dumps({"event": "delta_watcher_owner_migrated", **summary}, sort_keys=True))

@@ -119,6 +119,14 @@ output "delta_watcher_state_bucket" {
   value       = var.enable_delta_watcher ? google_storage_bucket.delta_watcher_state[0].name : null
 }
 
+output "delta_watcher_token_secret_ids" {
+  description = "Configured Secret Manager secret IDs for External Delta Watcher tracker tokens (IDs only, no versions or values)."
+  value = var.enable_delta_watcher ? sort(distinct(compact(concat(
+    [trimspace(var.delta_watcher_token_secret_id)],
+    [for id in var.delta_watcher_token_secret_ids : trimspace(id)]
+  )))) : []
+}
+
 output "gecx_sandbox_roles_enabled" {
   description = "True when Stage 01 provisioned GECX CES/TTS Sandbox custom roles and APIs."
   value       = var.enable_sandbox_project && local.enable_gecx_sandbox_roles

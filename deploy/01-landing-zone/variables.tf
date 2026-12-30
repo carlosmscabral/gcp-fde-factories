@@ -183,6 +183,11 @@ variable "delta_watcher_token_secret_id" {
   description = "Optional Secret Manager secret ID in hub_project_id storing the tracker token accessed by the Delta Watcher SA. For GitHub fine-grained PATs, grant Read-only repository access to Contents, Issues, Pull requests, and Commit statuses (Q10-F5)."
   type        = string
   default     = ""
+
+  validation {
+    condition     = var.delta_watcher_token_secret_id == "" || (var.delta_watcher_token_secret_id == trimspace(var.delta_watcher_token_secret_id) && can(regex("^[A-Za-z0-9_-]{1,255}$", var.delta_watcher_token_secret_id)))
+    error_message = "delta_watcher_token_secret_id must be empty or match ^[A-Za-z0-9_-]{1,255}$ without surrounding whitespace."
+  }
 }
 
 variable "delta_watcher_token_secret_ids" {

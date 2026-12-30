@@ -88,6 +88,13 @@ resource "google_cloud_run_v2_job" "delta_watcher" {
         }
 
         dynamic "env" {
+          for_each = (var.delta_watcher_require_scoped_destination || length(var.delta_watcher_sibling_scope_labels) > 0) ? [1] : []
+          content {
+            name  = "DELTA_WATCHER_REQUIRE_SCOPED_DESTINATION"
+            value = "true"
+          }
+        }
+        dynamic "env" {
           for_each = length(var.delta_watcher_sibling_scope_labels) > 0 ? [1] : []
           content {
             name  = "DELTA_WATCHER_SIBLING_SCOPE_LABELS"
@@ -115,7 +122,7 @@ resource "google_cloud_run_v2_job" "delta_watcher" {
             name = "GITHUB_TOKEN"
             value_source {
               secret_key_ref {
-                secret  = var.delta_watcher_token_secret_id
+                secret  = trimspace(var.delta_watcher_token_secret_id)
                 version = "latest"
               }
             }
@@ -139,6 +146,16 @@ resource "google_cloud_run_v2_job" "delta_watcher" {
         )
       )
       error_message = "When delta_watcher_sibling_scope_labels is non-empty, delta_watcher_scope_label must be non-empty and included in the sibling list (case-insensitive)."
+    }
+    precondition {
+      condition = (
+        !(var.delta_watcher_require_scoped_destination || length(var.delta_watcher_sibling_scope_labels) > 0) ||
+        (
+          can(regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$", trimspace(var.delta_watcher_scion_project_id))) &&
+          length(trimspace(var.delta_watcher_coordinator_agent)) > 0
+        )
+      )
+      error_message = "When delta_watcher_require_scoped_destination is true or sibling scope labels are set, delta_watcher_scion_project_id must be a valid UUID and delta_watcher_coordinator_agent must be non-empty."
     }
   }
 }

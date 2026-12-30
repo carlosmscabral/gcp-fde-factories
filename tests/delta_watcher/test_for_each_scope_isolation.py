@@ -353,39 +353,268 @@ def test_validator_and_doctor_allow_distinct_ascii_scopes_and_check_live_jobs(tm
     assert check_post_hub_delta_watchers({}, {"hub_project_id": {"value": "h"}}, run_fn=lambda c: (calls.append(c) or (0, "{}", ""))) == []
     assert calls == []
 
-    def _job_json(scope: str, sibs: str, args: list[str], obj: str) -> str:
-        return json.dumps({
-            "template": {"template": {"containers": [{
-                "args": args,
-                "env": [
-                    {"name": "DELTA_WATCHER_REPO", "value": "acme/mono"},
-                    {"name": "DELTA_WATCHER_SCOPE_LABEL", "value": scope},
-                    {"name": "DELTA_WATCHER_SIBLING_SCOPE_LABELS", "value": sibs},
-                    {"name": "SCION_HUB_PROJECT_ID", "value": UUID_A},
-                    {"name": "DELTA_WATCHER_COORDINATOR_AGENT", "value": "coord"},
-                    {"name": "DELTA_WATCHER_STATE_OBJECT", "value": obj},
-                ],
-            }]}}
-        })
+    def _job_json_v1(
+        scope: str,
+        sibs: str,
+        args: list[str],
+        obj: str,
+        *,
+        command: list[str] | None = None,
+        repo_slug: str = "acme/mono",
+        project_id: str = UUID_A,
+        coord: str = "coord",
+        cfg_path: str = ".factory/factory.yaml",
+        secret_name: str = "my-tok",
+        req_scoped: bool = True,
+    ) -> str:
+        env = [
+            {"name": "DELTA_WATCHER_REPO", "value": repo_slug},
+            {"name": "DELTA_WATCHER_SCOPE_LABEL", "value": scope},
+            {"name": "SCION_HUB_PROJECT_ID", "value": project_id},
+            {"name": "DELTA_WATCHER_COORDINATOR_AGENT", "value": coord},
+            {"name": "DELTA_WATCHER_STATE_OBJECT", "value": obj},
+            {"name": "DELTA_WATCHER_CONFIG_PATH", "value": cfg_path},
+            {"name": "GITHUB_TOKEN", "valueFrom": {"secretKeyRef": {"name": secret_name, "key": "latest"}}},
+        ]
+        if sibs:
+            env.append({"name": "DELTA_WATCHER_SIBLING_SCOPE_LABELS", "value": sibs})
+        if req_scoped:
+            env.append({"name": "DELTA_WATCHER_REQUIRE_SCOPED_DESTINATION", "value": "true"})
+        container: dict[str, Any] = {"args": args, "env": env}
+        if command is not None:
+            container["command"] = command
+        return json.dumps({"spec": {"template": {"spec": {"template": {"spec": {"containers": [container]}}}}}})
 
-    s02 = {"delta_watchers": {"value": {"api": {"job_name": "fac-api-delta-watcher"}, "web": {"job_name": "fac-web-delta-watcher"}}}}
-    lz = {"hub_project_id": {"value": "h"}, "region": {"value": "us-central1"}}
+    s02 = {
+        "delta_watchers": {
+            "value": {
+                "api": {
+                    "job_name": "fac-api-delta-watcher",
+                    "tracker_repo": "acme/mono",
+                    "project_id": UUID_A,
+                    "coordinator_agent": "coord",
+                    "config_path": ".factory/api/factory.yaml",
+                    "state_object": "delta-watcher/api/cursor.json",
+                    "scope_label": "scope:api",
+                    "sibling_scope_labels": ["scope:api", "scope:web"],
+                    "token_secret_id": "my-tok",
+                    "require_scoped_destination": True,
+                },
+                "web": {
+                    "job_name": "fac-web-delta-watcher",
+                    "tracker_repo": "acme/mono",
+                    "project_id": UUID_A,
+                    "coordinator_agent": "coord",
+                    "config_path": ".factory/web/factory.yaml",
+                    "state_object": "delta-watcher/web/cursor.json",
+                    "scope_label": "scope:web",
+                    "sibling_scope_labels": ["scope:api", "scope:web"],
+                    "token_secret_id": "my-tok",
+                    "require_scoped_destination": True,
+                },
+            }
+        }
+    }
+    lz = {"hub_project_id": {"value": "h"}, "region": {"value": "us-central1"}, "delta_watcher_token_secret_ids": {"value": ["my-tok"]}}
 
     def fake_ok(cmd: list[str]) -> tuple[int, str, str]:
         if "fac-api-delta-watcher" in cmd:
-            return 0, _job_json("scope:api", '["scope:api","scope:web"]', ["--sibling-contract=1"], "delta-watcher/api/cursor.json"), ""
-        return 0, _job_json("scope:web", '["scope:api","scope:web"]', ["--sibling-contract=1"], "delta-watcher/web/cursor.json"), ""
+            return 0, _job_json_v1("scope:api", '["scope:api","scope:web"]', ["--sibling-contract=1"], "delta-watcher/api/cursor.json", command=["python3", "/app/watcher.py"], cfg_path=".factory/api/factory.yaml"), ""
+        return 0, _job_json_v1("scope:web", '["scope:api","scope:web"]', ["--sibling-contract=1"], "delta-watcher/web/cursor.json", command=["python3", "/app/watcher.py"], cfg_path=".factory/web/factory.yaml"), ""
 
     ok_checks = check_post_hub_delta_watchers(s02, lz, run_fn=fake_ok)
     assert all(c["status"] == "pass" for c in ok_checks), ok_checks
 
     def fake_drift(cmd: list[str]) -> tuple[int, str, str]:
         if "fac-api-delta-watcher" in cmd:
-            return 0, _job_json("scope:api", '["scope:api","scope:web"]', [], "delta-watcher/api/cursor.json"), ""
-        return 0, _job_json("scope:web", '["scope:web","scope:z"]', ["--sibling-contract=1"], "delta-watcher/api/cursor.json"), ""
+            return 0, _job_json_v1("scope:api", '["scope:api","scope:web"]', [], "delta-watcher/api/cursor.json", command=None, cfg_path=".factory/api/factory.yaml", project_id="not-a-uuid"), ""
+        return 0, _job_json_v1("scope:web", '["scope:web","scope:z"]', ["--sibling-contract=1"], "delta-watcher/api/cursor.json", command=["python3", "/app/watcher.py"], cfg_path=".factory/api/factory.yaml", secret_name="missing-sec"), ""
 
     bad_checks = check_post_hub_delta_watchers(s02, lz, run_fn=fake_drift)
     fails = [c["detail"] for c in bad_checks if c["status"] == "fail"]
+    warns = [c["detail"] for c in bad_checks if c["status"] == "warn"]
     assert any("--sibling-contract=1" in m for m in fails)
+    assert any("command live=" in m for m in fails)
+    assert any("non-UUID" in m for m in fails)
     assert any("drifted" in m for m in fails)
     assert any("shares cursor object" in m for m in fails)
+    assert any("shares config_path" in m for m in fails)
+    assert any("missing-sec" in m for m in warns)
+
+    # Unrecognized JSON envelope emits warn rather than false missing-env fail.
+    bad_shape = check_post_hub_delta_watchers({"delta_watchers": {"value": {"x": {"job_name": "j"}}}}, lz, run_fn=lambda _c: (0, '{"unexpected": true}', ""))
+    assert len(bad_shape) == 1 and bad_shape[0]["status"] == "warn" and "unrecognized" in bad_shape[0]["detail"]
+
+    # Stale --sibling-contract=1 fails when Stage 02 sibling_scope_labels is empty.
+    sole_s02 = {"delta_watchers": {"value": {"api": {"job_name": "j", "tracker_repo": "acme/mono", "project_id": UUID_A, "coordinator_agent": "coord", "config_path": ".factory/factory.yaml", "state_object": "delta-watcher/api/cursor.json", "scope_label": "scope:api", "sibling_scope_labels": [], "token_secret_id": "my-tok", "require_scoped_destination": True}}}}
+    stale_checks = check_post_hub_delta_watchers(sole_s02, lz, run_fn=lambda _c: (0, _job_json_v1("scope:api", "", ["--sibling-contract=1"], "delta-watcher/api/cursor.json"), ""))
+    assert any("stale '--sibling-contract=1'" in c["detail"] for c in stale_checks if c["status"] == "fail")
+
+
+@pytest.mark.regression("C3-R1")
+def test_github_null_repo_missing_metadata_not_found_isolation_and_scope_refs() -> None:
+    """Locks C3-R1 G1/G2/F9/F2/G14/G3/F8 in GitHubTrackerAdapter."""
+    from github import extract_scope_issue_refs
+
+    # G3/F8: dedicated scope ref extractor captures lists, colons, qualified same-repo, and cross-repo refs.
+    same, cross = extract_scope_issue_refs("Refs #1, #2\nCloses: #3\nSee acme/mono#4", "acme/mono")
+    assert same == {1, 2, 3, 4} and cross is False
+    same_x, cross_x = extract_scope_issue_refs("Refs #1 and other/repo#2", "acme/mono")
+    assert same_x == {1} and cross_x is True
+
+    # G1: null repository raises instead of wiping active state.
+    with pytest.raises(RuntimeError, match="null or missing repository"):
+        GitHubTrackerAdapter("acme/mono", token="tok", http_post=lambda *_a: {"data": {"repository": None}}).list_open_items()
+
+    # G2/F9: follow-up label page returning issue: null marks labels_truncated=True.
+    def null_page_post(_u: str, payload: dict[str, Any], _h: dict[str, str], _t: float) -> dict[str, Any]:
+        if "issues(states: OPEN" in payload["query"]:
+            return {"data": {"repository": {"nameWithOwner": "acme/mono", "issues": {"pageInfo": {"hasNextPage": False}, "nodes": [{"id": "I1", "number": 1, "title": "A", "labels": {"pageInfo": {"hasNextPage": True, "endCursor": "c1"}, "nodes": [{"name": "factory:ready"}]}}]}}}}
+        return {"data": {"repository": {"nameWithOwner": "acme/mono", "issue": None}}}
+
+    items = GitHubTrackerAdapter("acme/mono", token="tok", http_post=null_page_post).list_open_items()
+    assert items[0].labels_truncated is True
+
+    # F2/G14: per-alias NOT_FOUND error does not poison unrelated refs in the same batch; FORBIDDEN stays unresolved.
+    def partial_post(_u: str, payload: dict[str, Any], _h: dict[str, str], _t: float) -> dict[str, Any]:
+        q = payload["query"]
+        if "pullRequests(states: OPEN" in q:
+            return {
+                "data": {
+                    "repository": {
+                        "nameWithOwner": "acme/mono",
+                        "pullRequests": {
+                            "pageInfo": {"hasNextPage": False},
+                            "nodes": [
+                                {"number": 10, "title": "OK", "body": "Refs #1, #999999", "state": "OPEN", "url": "u", "updatedAt": "t", "reviewDecision": "CHANGES_REQUESTED", "authorAssociation": "MEMBER", "author": {"login": "dev"}, "closingIssuesReferences": {"pageInfo": {"hasNextPage": False}, "nodes": []}, "commits": {"nodes": []}, "comments": {"nodes": []}},
+                                {"number": 11, "title": "Cross", "body": "Refs #1 and other/repo#2", "state": "OPEN", "url": "u", "updatedAt": "t", "reviewDecision": "CHANGES_REQUESTED", "authorAssociation": "MEMBER", "author": {"login": "dev"}, "closingIssuesReferences": {"pageInfo": {"hasNextPage": False}, "nodes": []}, "commits": {"nodes": []}, "comments": {"nodes": []}},
+                                {"number": 12, "title": "NullNode", "body": "Refs #1", "state": "OPEN", "url": "u", "updatedAt": "t", "reviewDecision": "CHANGES_REQUESTED", "authorAssociation": "MEMBER", "author": {"login": "dev"}, "closingIssuesReferences": {"pageInfo": {"hasNextPage": False}, "nodes": [None]}, "commits": {"nodes": []}, "comments": {"nodes": []}},
+                                {"number": 13, "title": "Forbidden", "body": "Refs #1, #77", "state": "OPEN", "url": "u", "updatedAt": "t", "reviewDecision": "CHANGES_REQUESTED", "authorAssociation": "MEMBER", "author": {"login": "dev"}, "closingIssuesReferences": {"pageInfo": {"hasNextPage": False}, "nodes": []}, "commits": {"nodes": []}, "comments": {"nodes": []}},
+                                {"number": 14, "title": "MissingMeta", "body": "Refs #1", "state": "OPEN", "url": "u", "updatedAt": "t", "reviewDecision": "CHANGES_REQUESTED", "authorAssociation": "MEMBER", "author": {"login": "dev"}, "closingIssuesReferences": {"nodes": []}, "commits": {"nodes": []}, "comments": {"nodes": []}},
+                            ],
+                        },
+                    }
+                }
+            }
+        return {
+            "data": {
+                "repository": {
+                    "nameWithOwner": "acme/mono",
+                    "i1": {"__typename": "Issue", "number": 1, "labels": {"pageInfo": {"hasNextPage": False}, "nodes": [{"name": "scope:a"}]}},
+                    "i77": None,
+                    "i999999": None,
+                }
+            },
+            "errors": [
+                {"type": "NOT_FOUND", "path": ["repository", "i999999"], "message": "not found"},
+                {"type": "FORBIDDEN", "path": ["repository", "i77"], "message": "denied"},
+            ],
+        }
+
+    adapter = GitHubTrackerAdapter("acme/mono", token="tok", http_post=partial_post, resolve_pr_issue_labels=True)
+    prs = adapter.list_open_prs()
+    pol = IntakePolicy(scope_label="scope:a", trusted_env_scope_label="scope:a", sibling_scope_labels=("scope:a", "scope:b"))
+    dec = evaluate_tick(pol, WatcherState(dispatched_issues={"1": {"title": "Own", "url": "u", "updated_at": "t"}}), [_item(1, ("scope:a",))], [], prs, repo_slug="acme/mono")
+    assert [e.pr_number for e in dec.events] == [10]
+    assert dec.metrics["skipped_reasons"]["cross_scope_pr"] == 4
+
+
+@pytest.mark.regression("C3-R1")
+def test_owner_scope_head_only_day0_placeholder_reverse_clear_and_uuid_guard(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Locks C3-R1 F4/G8 (HEAD scope not stamped), F5 (Day-0 coordinator), G4 (implicit clear blocked), G11 (UUID/scoped)."""
+    cursor = tmp_path / "cursor.json"
+    store = LocalFileStateStore(cursor)
+    store.save({"dispatched_issues": {}, "seen_comment_ids": [], "seen_pr_signals": {}}, "0")
+
+    # F5: pre-Stage-03 tick with default 'coordinator' and empty project_id does not stamp owner_coordinator.
+    run_tick(_StubAdapter([]), store, IntakePolicy(scope_label="scope:a"), "acme/mono", owner_project_id="", owner_coordinator="coordinator")
+    saved = json.loads(cursor.read_text(encoding="utf-8"))
+    assert saved.get("owner_coordinator") is None
+    # F4/G8: HEAD scope_label ('scope:a') without trusted_env_scope_label is never stamped, so changing to 'scope:b' succeeds.
+    assert saved.get("owner_scope_label") is None
+    run_tick(_StubAdapter([]), store, IntakePolicy(scope_label="scope:b"), "acme/mono", owner_project_id=UUID_A, owner_coordinator="api-coord")
+    saved2 = json.loads(cursor.read_text(encoding="utf-8"))
+    assert saved2["owner_project_id"] == UUID_A and saved2["owner_coordinator"] == "api-coord" and saved2.get("owner_scope_label") is None
+
+    # G4: implicit non-empty -> empty clear fails closed until explicit --migrate-owner --clear-owner-*.
+    with pytest.raises(ValueError, match="owner_project_id mismatch"):
+        run_tick(_StubAdapter([]), store, IntakePolicy(), "acme/mono", owner_project_id="", owner_coordinator="")
+
+    monkeypatch.setenv("DELTA_WATCHER_REPO", "acme/mono")
+    monkeypatch.setenv("DELTA_WATCHER_LOCAL_CURSOR", str(cursor))
+    monkeypatch.delenv("DELTA_WATCHER_STATE_BUCKET", raising=False)
+    monkeypatch.delenv("DELTA_WATCHER_SIBLING_SCOPE_LABELS", raising=False)
+    monkeypatch.delenv("DELTA_WATCHER_SCOPE_LABEL", raising=False)
+    monkeypatch.delenv("DELTA_WATCHER_REQUIRE_SCOPED_DESTINATION", raising=False)
+    monkeypatch.setenv("SCION_HUB_PROJECT_ID", "")
+    monkeypatch.setenv("DELTA_WATCHER_COORDINATOR_AGENT", "")
+    assert main(["--migrate-owner", "--expect-owner-project-id", UUID_A, "--expect-owner-coordinator", "api-coord", "--clear-owner-project-id", "--clear-owner-coordinator"]) == 0
+    cleared = json.loads(cursor.read_text(encoding="utf-8"))
+    assert "owner_project_id" not in cleared and "owner_coordinator" not in cleared
+
+    # G11: DELTA_WATCHER_REQUIRE_SCOPED_DESTINATION rejects empty or non-UUID project_id even with empty S.
+    monkeypatch.setenv("DELTA_WATCHER_REQUIRE_SCOPED_DESTINATION", "true")
+    monkeypatch.setenv("DELTA_WATCHER_COORDINATOR_AGENT", "api-coord")
+    for bad_pid in ("", "not-a-uuid"):
+        monkeypatch.setenv("SCION_HUB_PROJECT_ID", bad_pid)
+        assert main([]) == 1
+
+
+@pytest.mark.regression("C3-R1")
+def test_prereqs_delta_preserves_secret_and_stage03_hcl_hint_and_sibling_check(tmp_path: pathlib.Path) -> None:
+    """Locks C3-R1 G7/F12 (prereqs delta secret preservation), F10 (valid HCL2 map hint), and G9 (Stage 03 sibling gate)."""
+    import importlib.util
+    import subprocess
+    import sys
+
+    from scripts.lib.prereqs_generator import generate_prereqs_plan
+    from scripts.lib.prereqs_tfvars import render_stage01_delta_tfvars
+
+    prof = {
+        "schema_version": "2",
+        "slug": "web-factory",
+        "pack": "generic",
+        "pack_version": "0.12.0",
+        "confirmed_by": "Ana Silva",
+        "mode": "ci-only",
+        "deploy_target": "none",
+        "existing_hub": True,
+        "diversity_profile": "cross-model",
+        "intake": {"enabled": True, "provider": "github", "release_label": "ship", "hold_label": "pause", "cadence_cron": "*/12 * * * *", "paused": True, "scope_label": "scope:web"},
+    }
+    plan = generate_prereqs_plan(REPO_ROOT, prof, strict_project_ids=False, github_repo="acme/web")
+    delta_tf = render_stage01_delta_tfvars(plan)
+    assert "\ndelta_watcher_token_secret_id =" not in f"\n{delta_tf}"
+    assert "delta_watcher_token_secret_ids" in delta_tf
+
+    # F10: HCL2 map hint parses cleanly through terraform fmt -check and keeps all fields.
+    spec = importlib.util.spec_from_file_location("php_c3r1", REPO_ROOT / "deploy" / "03-hub-bootstrap" / "parse_hub_project.py")
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    hint = mod.render_delta_watcher_hcl_map_hint(
+        {**prof, "config_rel_path": ".factory/web/factory.yaml", "kaizen": {"coordinator_agent": "web-coord"}},
+        pack_prefix="sw",
+        project_id=UUID_A,
+        name_prefix="hub",
+        repo_slug="acme/web",
+    )
+    uncommented = "\n".join(ln.removeprefix("  # ").removeprefix("  #") for ln in hint.splitlines())
+    assert 'release_label = "ship"' in uncommented and 'hold_label = "pause"' in uncommented
+    assert 'cadence_cron = "*/12 * * * *"' in uncommented and "paused = true" in uncommented
+    fmt = subprocess.run(["terraform", "fmt", "-"], input=uncommented, text=True, capture_output=True, check=False)
+    assert fmt.returncode == 0, fmt.stderr
+
+    # G9: Stage 03 --check-sibling-collisions rejects duplicate case-insensitive scope_label including paused sibling.
+    repo = tmp_path / "mono"
+    (repo / ".factory" / "a").mkdir(parents=True)
+    (repo / ".factory" / "b").mkdir(parents=True)
+    (repo / ".factory" / "a" / "factory.yaml").write_text(yaml.safe_dump({"slug": "a", "intake": {"enabled": True, "scope_label": "api"}}), encoding="utf-8")
+    (repo / ".factory" / "b" / "factory.yaml").write_text(yaml.safe_dump({"slug": "b", "intake": {"enabled": True, "paused": True, "scope_label": "API"}}), encoding="utf-8")
+    proc = subprocess.run(
+        [sys.executable, str(REPO_ROOT / "deploy" / "03-hub-bootstrap" / "parse_hub_project.py"), "--check-sibling-collisions", "--repo", str(repo)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 1 and "duplicate intake.scope_label" in proc.stderr

@@ -4,14 +4,23 @@
 
 print_delta_watcher_alignment() {
   # Prints copy-ready Stage 02 Delta Watcher variables synchronized with .factory/[<prefix>/]factory.yaml intake and coordinator_agent (UX-C2, #92).
-  local repo_cfg="$1" pack_prefix="$2" proj_id="${3:-}" cfg_rel="${4:-.factory/factory.yaml}"
-  cfg_rel="${cfg_rel#./}"
-  local CFG_SLUG="" CFG_INTAKE_ENABLED="false" CFG_INTAKE_PROVIDER="github" CFG_INTAKE_CAP="4" CFG_INTAKE_REL="factory:ready" CFG_INTAKE_HOLD="factory:hold" CFG_INTAKE_SCOPE="" CFG_INTAKE_VETO_LABELS_JSON='["type:epic","owner:human","epic","type/epic","kind/epic"]' CFG_INTAKE_CRON="*/5 * * * *" CFG_INTAKE_TZ="America/Sao_Paulo" CFG_INTAKE_PAUSED="false" CFG_KZ_COORD="${pack_prefix}-coordinator"
-  eval "$(load_cfg_env "$repo_cfg" "$pack_prefix" "CFG_SLUG,CFG_INTAKE_ENABLED,CFG_INTAKE_PROVIDER,CFG_INTAKE_CAP,CFG_INTAKE_REL,CFG_INTAKE_HOLD,CFG_INTAKE_SCOPE,CFG_INTAKE_VETO_LABELS_JSON,CFG_INTAKE_CRON,CFG_INTAKE_TZ,CFG_INTAKE_PAUSED,CFG_KZ_COORD")"
+  local repo_cfg="$1" pack_prefix="$2" proj_id="${3:-}" cfg_rel_override="${4:-}"
+  local CFG_SLUG="" CFG_CONFIG_REL_PATH=".factory/factory.yaml" CFG_INTAKE_ENABLED="false" CFG_INTAKE_PROVIDER="github" CFG_INTAKE_CAP="4" CFG_INTAKE_REL="factory:ready" CFG_INTAKE_HOLD="factory:hold" CFG_INTAKE_SCOPE="" CFG_INTAKE_VETO_LABELS_JSON='["type:epic","owner:human","epic","type/epic","kind/epic"]' CFG_INTAKE_CRON="*/5 * * * *" CFG_INTAKE_TZ="America/Sao_Paulo" CFG_INTAKE_PAUSED="false" CFG_KZ_COORD="${pack_prefix}-coordinator"
+  eval "$(load_cfg_env "$repo_cfg" "$pack_prefix" "CFG_SLUG,CFG_CONFIG_REL_PATH,CFG_INTAKE_ENABLED,CFG_INTAKE_PROVIDER,CFG_INTAKE_CAP,CFG_INTAKE_REL,CFG_INTAKE_HOLD,CFG_INTAKE_SCOPE,CFG_INTAKE_VETO_LABELS_JSON,CFG_INTAKE_CRON,CFG_INTAKE_TZ,CFG_INTAKE_PAUSED,CFG_KZ_COORD")"
   [[ "$CFG_INTAKE_ENABLED" == "true" ]] || return 0
+  local cfg_rel="${cfg_rel_override:-$CFG_CONFIG_REL_PATH}"
+  cfg_rel="${cfg_rel#./}"
   local map_key="${CFG_SLUG:-$pack_prefix}"
   map_key="$(printf '%s' "$map_key" | tr '[:upper:]_' '[:lower:]-' | tr -cd 'a-z0-9-' | sed 's/^-*//;s/-*$//')"
   [[ -n "$map_key" ]] || map_key="factory"
+  local dw_proj="<HUB_PROJECT_ID>" dw_reg="<REGION>" dw_pfx="<NAME_PREFIX>"
+  if [[ -n "${LANDING_ZONE_JSON:-}" && -f "$LANDING_ZONE_JSON" ]]; then
+    local LZ_HUB_PROJECT_ID="" LZ_REGION="" LZ_NAME_PREFIX=""
+    eval "$(load_lz_env "$LANDING_ZONE_JSON" "LZ_HUB_PROJECT_ID,LZ_REGION,LZ_NAME_PREFIX")"
+    dw_proj="${LZ_HUB_PROJECT_ID:-<HUB_PROJECT_ID>}"
+    dw_reg="${LZ_REGION:-<REGION>}"
+    dw_pfx="${LZ_NAME_PREFIX:-<NAME_PREFIX>}"
+  fi
   echo "=== NEXT STEP: Stage 02 External Delta Watcher Alignment (provider=${CFG_INTAKE_PROVIDER}) ==="
   if [[ "$CFG_INTAKE_PROVIDER" != "github" ]]; then
     echo "  NOTE: External Delta Watcher natively polls GitHub. For '${CFG_INTAKE_PROVIDER}', keep enable_delta_watcher = false and trigger runs manually via Hub UI/CLI."
@@ -31,19 +40,14 @@ print_delta_watcher_alignment() {
   echo "  delta_watcher_time_zone             = \"${CFG_INTAKE_TZ}\""
   echo "  delta_watcher_paused                = ${CFG_INTAKE_PAUSED}"
   echo "  # Multi-project map mode (set enable_delta_watcher = false in Stage 02, keep enable_delta_watcher = true in Stage 01):"
-  echo "  # delta_watchers.${map_key} = { tracker_repo = \"<OWNER/REPO>\", project_id = \"${proj_id:-<PROJECT_UUID>}\", coordinator_agent = \"${CFG_KZ_COORD}\", config_path = \"${cfg_rel}\", state_object = \"delta-watcher/${map_key}/cursor.json\", scope_label = \"${CFG_INTAKE_SCOPE}\", veto_labels = ${CFG_INTAKE_VETO_LABELS_JSON}, max_concurrent_issues = ${CFG_INTAKE_CAP}, scheduler_paused = true }"
+  "${FDE_PYTHON:-python3}" "$SCRIPT_DIR/parse_hub_project.py" --format-hcl-map-hint \
+    --pack-prefix "$pack_prefix" \
+    --project-id "$proj_id" \
+    --name-prefix "$dw_pfx" <<< "$repo_cfg"
   if [[ -n "$proj_id" ]]; then
-    local dw_proj="<HUB_PROJECT_ID>" dw_reg="<REGION>" dw_pfx="<NAME_PREFIX>"
-    if [[ -n "${LANDING_ZONE_JSON:-}" && -f "$LANDING_ZONE_JSON" ]]; then
-      local LZ_HUB_PROJECT_ID="" LZ_REGION="" LZ_NAME_PREFIX=""
-      eval "$(load_lz_env "$LANDING_ZONE_JSON" "LZ_HUB_PROJECT_ID,LZ_REGION,LZ_NAME_PREFIX")"
-      dw_proj="${LZ_HUB_PROJECT_ID:-<HUB_PROJECT_ID>}"
-      dw_reg="${LZ_REGION:-<REGION>}"
-      dw_pfx="${LZ_NAME_PREFIX:-<NAME_PREFIX>}"
-    fi
-    echo "  # Quick Day-0 env sync (singleton: ${dw_pfx}-delta-watcher; map mode: ${dw_pfx}-${map_key}-delta-watcher):"
+    echo "  # Quick Day-0 env sync (singleton: ${dw_pfx}-delta-watcher, map mode: ${dw_pfx}-${map_key}-delta-watcher):"
     echo "  # gcloud run jobs update ${dw_pfx}-delta-watcher --project=${dw_proj} --region=${dw_reg} --update-env-vars=SCION_HUB_PROJECT_ID=${proj_id},DELTA_WATCHER_COORDINATOR_AGENT=${CFG_KZ_COORD}"
-    echo "  # Map-mode cutover or owner-field change: pause the scheduler, drain running executions, run the job with --migrate-owner --expect-owner-<field>=<OLD> (see docs/UPGRADE_AND_MAINTENANCE.md §11), then resume."
+    echo "  # Map-mode cutover or owner-field change: pause the scheduler, drain running executions, run --migrate-owner via gcloud run jobs execute (see docs/UPGRADE_AND_MAINTENANCE.md §11.5), then resume."
     echo "  # Note (Q10-F7): cloud-init writes settings.yaml only at VM creation. For 2-pass or existing VMs, set server.auth.default_user_role='viewer' and allowed_emails (or pre-configure oidc_allowed_gcp_projects + oidc_allowed_sa_emails on Pass 1), restart scion-hub.service, and verify /healthz before the first tick (see docs/UPGRADE_AND_MAINTENANCE.md)."
   fi
 }

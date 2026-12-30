@@ -92,7 +92,7 @@ resource "google_compute_instance" "scion_hub_vm" {
     }
 
     precondition {
-      condition     = !local.any_delta_watcher_enabled || can(regex("^[a-z0-9-]+@[a-z0-9-]+\\.iam\\.gserviceaccount\\.com$", trimspace(var.delta_watcher_sa_email)))
+      condition     = !local.any_delta_watcher_enabled || can(regex("^[a-z0-9-]+@[a-z0-9-]+(\\.[a-z0-9-]+)*\\.iam\\.gserviceaccount\\.com$", trimspace(var.delta_watcher_sa_email)))
       error_message = "delta_watcher_sa_email must be a valid IAM service account email when enable_delta_watcher or delta_watchers is configured."
     }
 

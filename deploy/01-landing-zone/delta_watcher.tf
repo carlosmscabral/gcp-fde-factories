@@ -82,7 +82,7 @@ resource "google_secret_manager_secret" "delta_watcher_tracker_token" {
   count = var.enable_delta_watcher && length(trimspace(var.delta_watcher_token_secret_id)) > 0 ? 1 : 0
 
   project   = var.hub_project_id
-  secret_id = var.delta_watcher_token_secret_id
+  secret_id = trimspace(var.delta_watcher_token_secret_id)
 
   replication {
     auto {}

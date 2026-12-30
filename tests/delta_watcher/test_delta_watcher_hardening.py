@@ -56,7 +56,7 @@ def test_github_adapter_multipage_pagination_and_graphql_errors() -> None:
                                     "url": "https://github.com/org/repo/issues/1",
                                     "author": {"login": "alice"},
                                     "authorAssociation": "MEMBER",
-                                    "labels": {"nodes": [{"name": "factory:ready"}]},
+                                    "labels": {"pageInfo": {"hasNextPage": False}, "nodes": [{"name": "factory:ready"}]},
                                     "comments": {"nodes": []},
                                 }
                             ],
@@ -81,7 +81,7 @@ def test_github_adapter_multipage_pagination_and_graphql_errors() -> None:
                                 "url": "https://github.com/org/repo/issues/2",
                                 "author": {"login": "bob"},
                                 "authorAssociation": "OWNER",
-                                "labels": {"nodes": [{"name": "factory:ready"}]},
+                                "labels": {"pageInfo": {"hasNextPage": False}, "nodes": [{"name": "factory:ready"}]},
                                 "comments": {"nodes": []},
                             }
                         ],

@@ -32,13 +32,20 @@ output "delta_watcher_scheduler_job" {
 }
 
 output "delta_watchers" {
-  description = "Map of deployed per-project External Delta Watcher instances (job name, scheduler job name, config path, and GCS cursor object)."
+  description = "Map of deployed per-project External Delta Watcher instances and expected non-secret configuration for doctor parity checks."
   value = {
     for k, m in module.delta_watchers : k => {
-      job_name           = m.job_name
-      scheduler_job_name = m.scheduler_job_name
-      config_path        = m.config_path
-      state_object       = m.state_object
+      job_name                   = m.job_name
+      scheduler_job_name         = m.scheduler_job_name
+      tracker_repo               = m.tracker_repo
+      project_id                 = m.project_id
+      coordinator_agent          = m.coordinator_agent
+      config_path                = m.config_path
+      state_object               = m.state_object
+      scope_label                = m.scope_label
+      sibling_scope_labels       = m.sibling_scope_labels
+      token_secret_id            = m.token_secret_id
+      require_scoped_destination = true
     }
   }
 }

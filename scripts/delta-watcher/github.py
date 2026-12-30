@@ -26,6 +26,8 @@ from runtime_io import urlopen_with_retry
 DEFAULT_GRAPHQL_URL = "https://api.github.com/graphql"
 MAX_LABEL_PAGES = 10
 ISSUE_REF_RE = re.compile(r"(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|refs?)\s+#(\d+)", re.IGNORECASE)
+_QUALIFIED_ISSUE_REF_RE = re.compile(r"(?<![A-Za-z0-9_./-])([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#(\d+)\b")
+_BARE_ISSUE_REF_RE = re.compile(r"(?<![A-Za-z0-9_&#/-])#(\d+)\b")
 HttpPostFn = Callable[[str, dict[str, Any], dict[str, str], float], dict[str, Any]]
 
 OPEN_ISSUES_QUERY = """
@@ -180,6 +182,38 @@ def extract_linked_issues(pr_node: dict[str, Any]) -> tuple[int, ...]:
     return tuple(sorted(refs))
 
 
+def extract_scope_issue_refs(body: str, own_repo_lower: str) -> tuple[set[int], bool]:
+    """Extracts same-repo #N references and flags cross-repo owner/repo#N references for scope gating only.
+
+    Kept separate from extract_linked_issues so cross-scope gating inspects lists (Refs #1, #2),
+    colon syntax (Closes: #2), and qualified refs (other/repo#2) without widening delivery triggers.
+    """
+    text = str(body or "")
+    if not text:
+        return set(), False
+    same_repo: set[int] = set()
+    has_cross_repo = False
+    norm_own = own_repo_lower.strip().lower()
+
+    def _consume_qualified(match: re.Match[str]) -> str:
+        nonlocal has_cross_repo
+        slug = match.group(1).strip().lower()
+        num = int(match.group(2))
+        if num > 0:
+            if norm_own and slug == norm_own:
+                same_repo.add(num)
+            else:
+                has_cross_repo = True
+        return " "
+
+    remainder = _QUALIFIED_ISSUE_REF_RE.sub(_consume_qualified, text)
+    for match in _BARE_ISSUE_REF_RE.finditer(remainder):
+        num = int(match.group(1))
+        if num > 0:
+            same_repo.add(num)
+    return same_repo, has_cross_repo
+
+
 def extract_checks_state(pr_node: dict[str, Any]) -> str:
     """Extracts the latest commit statusCheckRollup state from a GitHub PR node."""
     commits = (pr_node.get("commits") or {}).get("nodes") or []
@@ -215,16 +249,21 @@ def parse_comments(
 
 
 def _extract_label_connection(conn: Any) -> tuple[tuple[str, ...], bool, str | None]:
-    """Extracts label names, hasNextPage flag, and endCursor from a GraphQL label connection."""
+    """Extracts label names, hasNextPage flag, and endCursor, failing closed as truncated when metadata is absent."""
     if not isinstance(conn, dict):
-        return (), False, None
+        return (), True, None
+    nodes = conn.get("nodes")
+    page = conn.get("pageInfo")
+    if not isinstance(nodes, list) or not isinstance(page, dict) or not isinstance(page.get("hasNextPage"), bool):
+        return (), True, None
     labels = tuple(
         str(lbl["name"])
-        for lbl in (conn.get("nodes") or [])
+        for lbl in nodes
         if isinstance(lbl, dict) and lbl.get("name")
     )
-    page = conn.get("pageInfo") if isinstance(conn.get("pageInfo"), dict) else {}
-    has_next = bool(page.get("hasNextPage"))
+    if len(labels) != len(nodes):
+        return labels, True, None
+    has_next = page["hasNextPage"]
     end_cursor = str(page["endCursor"]) if page.get("endCursor") else None
     return labels, has_next, end_cursor
 
@@ -254,15 +293,36 @@ def parse_pr_node(node: dict[str, Any]) -> tuple[PullRequestEvent, tuple[int, ..
     """Normalizes one GraphQL PullRequest node and returns its linked issue numbers and raw comments."""
     pr_num = int(node["number"])
     linked = extract_linked_issues(node)
-    closing_conn = node.get("closingIssuesReferences") if isinstance(node.get("closingIssuesReferences"), dict) else {}
-    closing_truncated = bool((closing_conn.get("pageInfo") or {}).get("hasNextPage"))
+    closing_raw = node.get("closingIssuesReferences")
     refs: list[LinkedIssueRef] = []
-    for cnode in closing_conn.get("nodes") or []:
+    if not isinstance(closing_raw, dict):
+        closing_truncated = True
+        closing_nodes: list[Any] = []
+    else:
+        c_page = closing_raw.get("pageInfo")
+        c_nodes = closing_raw.get("nodes")
+        if not isinstance(c_page, dict) or not isinstance(c_page.get("hasNextPage"), bool) or not isinstance(c_nodes, list):
+            closing_truncated = True
+            closing_nodes = c_nodes if isinstance(c_nodes, list) else []
+        else:
+            closing_truncated = c_page["hasNextPage"]
+            closing_nodes = c_nodes
+    for cnode in closing_nodes:
+        # Treat null or malformed closing issue nodes (such as inaccessible issues) as truncated fail-closed.
         if not isinstance(cnode, dict) or not isinstance(cnode.get("number"), int):
+            closing_truncated = True
             continue
         c_repo = str(((cnode.get("repository") or {}).get("nameWithOwner")) or "").strip()
         c_labels, c_trunc, _ = _extract_label_connection(cnode.get("labels"))
-        refs.append(LinkedIssueRef(number=int(cnode["number"]), repo_slug=c_repo, labels=c_labels, labels_truncated=c_trunc))
+        refs.append(
+            LinkedIssueRef(
+                number=int(cnode["number"]),
+                repo_slug=c_repo,
+                labels=c_labels,
+                labels_truncated=c_trunc,
+                unresolved=(not c_repo),
+            )
+        )
     pr = PullRequestEvent(
         number=pr_num,
         title=str(node.get("title") or ""),
@@ -347,19 +407,22 @@ class GitHubTrackerAdapter:
             self._local.pr_comments = cache
         return cache
 
-    def _verify_repository_slug(self, data: dict[str, Any]) -> None:
-        """Fails closed when GitHub resolves a renamed or mismatched repository alias (C3-02)."""
+    def _verify_repository_slug(self, data: dict[str, Any]) -> dict[str, Any]:
+        """Fails closed when GitHub returns a null, missing, renamed, or mismatched repository object (C3-02, G1)."""
+        if not isinstance(data, dict):
+            raise RuntimeError(f"GitHub GraphQL returned invalid data envelope for '{self._repo_lower}'.")
         repo = data.get("repository")
         if not isinstance(repo, dict):
-            return
+            raise RuntimeError(f"GitHub GraphQL returned null or missing repository for '{self._repo_lower}'.")
         actual = str(repo.get("nameWithOwner") or "").strip().lower()
         if not actual or actual != self._repo_lower:
             raise RuntimeError(
                 f"GitHub repository slug mismatch: expected '{self._repo_lower}', got '{actual or 'missing'}'."
             )
+        return repo
 
     def _complete_labels(self, number: int, labels_conn: Any) -> tuple[tuple[str, ...], bool]:
-        """Paginates remaining issue labels up to max_label_pages, flagging truncation on overflow or error (G06)."""
+        """Paginates remaining issue labels up to max_label_pages, flagging truncation on missing data, overflow, or error (G06)."""
         initial, has_next, cursor = _extract_label_connection(labels_conn)
         if not has_next:
             return initial, False
@@ -374,57 +437,95 @@ class GitHubTrackerAdapter:
                 )
             except Exception:  # noqa: BLE001
                 return tuple(collected), True
-            issue_node = (data.get("repository") or {}).get("issue") or {}
+            issue_node = (data.get("repository") or {}).get("issue")
+            if not isinstance(issue_node, dict):
+                return tuple(collected), True
             page_labels, has_next, cursor = _extract_label_connection(issue_node.get("labels"))
             collected.extend(page_labels)
             if not has_next:
                 return tuple(collected), False
         return tuple(collected), True
 
+    def _parse_body_ref_alias(self, number: int, node: Any) -> LinkedIssueRef | None:
+        """Converts one issueOrPullRequest alias node into LinkedIssueRef, ignoring PRs and missing entries."""
+        if node is None:
+            return None
+        if not isinstance(node, dict):
+            return LinkedIssueRef(number=number, repo_slug=self._repo_lower, unresolved=True)
+        typename = str(node.get("__typename") or "")
+        if typename and typename != "Issue":
+            return None
+        if not isinstance(node.get("number"), int):
+            return None
+        labels, truncated = self._complete_labels(number, node.get("labels"))
+        return LinkedIssueRef(
+            number=number,
+            repo_slug=self._repo_lower,
+            labels=labels,
+            labels_truncated=truncated,
+        )
+
+    def _resolve_body_issue_batch(self, batch: list[int], *, allow_isolate: bool) -> dict[int, LinkedIssueRef | None]:
+        """Resolves one alias batch while ignoring per-alias NOT_FOUND errors and isolating other errors per alias."""
+        try:
+            result, errors = self._graphql_raw(
+                build_issue_labels_batch_query(batch),
+                {"owner": self._owner, "name": self._name},
+            )
+        except Exception:  # noqa: BLE001
+            return {n: LinkedIssueRef(number=n, repo_slug=self._repo_lower, unresolved=True) for n in batch}
+        repo = self._verify_repository_slug(result)
+        alias_set = {f"i{n}" for n in batch}
+        not_found: set[str] = set()
+        failed: set[str] = set()
+        unscoped_error = False
+        for err in errors:
+            if not isinstance(err, dict):
+                unscoped_error = True
+                continue
+            path = err.get("path")
+            err_type = str(err.get("type") or "").upper()
+            if isinstance(path, list) and len(path) >= 2 and path[0] == "repository" and path[1] in alias_set:
+                if len(path) == 2 and err_type == "NOT_FOUND":
+                    not_found.add(str(path[1]))
+                else:
+                    failed.add(str(path[1]))
+            else:
+                unscoped_error = True
+        if unscoped_error:
+            if allow_isolate and len(batch) > 1 and len(batch) <= 20:
+                isolated: dict[int, LinkedIssueRef | None] = {}
+                for n in batch:
+                    isolated.update(self._resolve_body_issue_batch([n], allow_isolate=False))
+                return isolated
+            return {n: LinkedIssueRef(number=n, repo_slug=self._repo_lower, unresolved=True) for n in batch}
+        out: dict[int, LinkedIssueRef | None] = {}
+        for n in batch:
+            alias = f"i{n}"
+            if alias in failed or alias not in repo:
+                out[n] = LinkedIssueRef(number=n, repo_slug=self._repo_lower, unresolved=True)
+            elif alias in not_found:
+                if repo.get(alias) is None:
+                    out[n] = None
+                else:
+                    out[n] = LinkedIssueRef(number=n, repo_slug=self._repo_lower, unresolved=True)
+            else:
+                out[n] = self._parse_body_ref_alias(n, repo.get(alias))
+        return out
+
     def _resolve_body_issue_refs(self, numbers: set[int]) -> dict[int, LinkedIssueRef | None]:
-        """Resolves PR-body #N references via issueOrPullRequest, ignoring PRs/missing and flagging errors unresolved."""
+        """Resolves PR-body #N references via issueOrPullRequest, ignoring PRs/NOT_FOUND and flagging errors unresolved."""
         if not numbers:
             return {}
         resolved: dict[int, LinkedIssueRef | None] = {}
         sorted_nums = sorted(numbers)
         for start in range(0, len(sorted_nums), 50):
             batch = sorted_nums[start : start + 50]
-            try:
-                data = self._graphql(
-                    build_issue_labels_batch_query(batch),
-                    {"owner": self._owner, "name": self._name},
-                )
-            except Exception:  # noqa: BLE001
-                for n in batch:
-                    resolved[n] = LinkedIssueRef(number=n, repo_slug=self._repo_lower, unresolved=True)
-                continue
-            repo = data.get("repository") or {}
-            for n in batch:
-                node = repo.get(f"i{n}")
-                if node is None:
-                    resolved[n] = None
-                    continue
-                if not isinstance(node, dict):
-                    resolved[n] = LinkedIssueRef(number=n, repo_slug=self._repo_lower, unresolved=True)
-                    continue
-                typename = str(node.get("__typename") or "")
-                if typename and typename != "Issue":
-                    resolved[n] = None
-                    continue
-                if not isinstance(node.get("number"), int):
-                    resolved[n] = None
-                    continue
-                labels, truncated = self._complete_labels(n, node.get("labels"))
-                resolved[n] = LinkedIssueRef(
-                    number=n,
-                    repo_slug=self._repo_lower,
-                    labels=labels,
-                    labels_truncated=truncated,
-                )
+            resolved.update(self._resolve_body_issue_batch(batch, allow_isolate=True))
         return resolved
 
-    def _graphql(self, query: str, variables: dict[str, Any]) -> dict[str, Any]:
-        """Executes one GraphQL query using the configured or environment token."""
+    def _graphql_raw(self, query: str, variables: dict[str, Any]) -> tuple[dict[str, Any], list[Any]]:
+        """Posts one GraphQL query and returns (data_dict, errors_list) without raising on partial GraphQL errors."""
         raw_token = self._token if self._token is not None else os.environ.get("GITHUB_TOKEN", "")
         token = raw_token.strip()
         if not token:
@@ -436,9 +537,24 @@ class GitHubTrackerAdapter:
             "Content-Type": "application/json",
             "User-Agent": "gcp-fde-factories-delta-watcher",
         }
-        data = self._http_post(self._api_url, {"query": query, "variables": variables}, headers, self._timeout)
-        if data.get("errors"):
-            first = data["errors"][0]
+        payload = self._http_post(self._api_url, {"query": query, "variables": variables}, headers, self._timeout)
+        if not isinstance(payload, dict):
+            raise RuntimeError("GitHub GraphQL returned a non-object JSON payload.")
+        raw_errors = payload.get("errors")
+        if raw_errors is None:
+            errors: list[Any] = []
+        elif isinstance(raw_errors, list):
+            errors = raw_errors
+        else:
+            errors = [raw_errors]
+        raw_data = payload.get("data")
+        return (raw_data if isinstance(raw_data, dict) else {}), errors
+
+    def _graphql(self, query: str, variables: dict[str, Any]) -> dict[str, Any]:
+        """Executes one GraphQL query, failing closed on any GraphQL error or missing/mismatched repository."""
+        result, errors = self._graphql_raw(query, variables)
+        if errors:
+            first = errors[0]
             hint = ""
             if isinstance(first, dict):
                 err_type = str(first.get("type") or "").upper()
@@ -451,7 +567,6 @@ class GitHubTrackerAdapter:
                         "Contents, Issues, Pull requests, and Commit statuses."
                     )
             raise RuntimeError(f"GitHub GraphQL error: {first}{hint}")
-        result = data.get("data") or {}
         self._verify_repository_slug(result)
         return result
 
@@ -484,19 +599,25 @@ class GitHubTrackerAdapter:
                 "labels": list(self._filter_labels) or None,
             }
             data = self._graphql(OPEN_ISSUES_QUERY, variables)
-            conn = (data.get("repository") or {}).get("issues") or {}
-            for node in conn.get("nodes") or []:
+            conn = (data.get("repository") or {}).get("issues")
+            if not isinstance(conn, dict) or not isinstance(conn.get("nodes"), list) or not isinstance(conn.get("pageInfo"), dict):
+                raise RuntimeError("GitHub GraphQL returned incomplete issues connection.")
+            for node in conn["nodes"]:
                 if not isinstance(node, dict):
-                    continue
+                    raise RuntimeError("GitHub GraphQL returned a null or non-object issue node.")
                 item, node_comments = parse_issue_node(node)
                 if item.labels_truncated:
                     full_labels, still_trunc = self._complete_labels(item.number, node.get("labels"))
                     item = replace(item, labels=full_labels, labels_truncated=still_trunc)
                 items.append(item)
                 issue_cache[item.number] = node_comments
-            page = conn.get("pageInfo") or {}
-            if not page.get("hasNextPage") or not page.get("endCursor"):
+            page = conn["pageInfo"]
+            if not isinstance(page.get("hasNextPage"), bool):
+                raise RuntimeError("GitHub GraphQL returned issues pageInfo without boolean hasNextPage.")
+            if not page["hasNextPage"]:
                 break
+            if not page.get("endCursor"):
+                raise RuntimeError("GitHub GraphQL returned issues hasNextPage=true without endCursor.")
             cursor = str(page["endCursor"])
         return items
 
@@ -508,27 +629,35 @@ class GitHubTrackerAdapter:
         cursor: str | None = None
         for _ in range(self._max_pages):
             data = self._graphql(OPEN_PRS_QUERY, {"owner": self._owner, "name": self._name, "cursor": cursor})
-            conn = (data.get("repository") or {}).get("pullRequests") or {}
-            for node in conn.get("nodes") or []:
+            conn = (data.get("repository") or {}).get("pullRequests")
+            if not isinstance(conn, dict) or not isinstance(conn.get("nodes"), list) or not isinstance(conn.get("pageInfo"), dict):
+                raise RuntimeError("GitHub GraphQL returned incomplete pullRequests connection.")
+            for node in conn["nodes"]:
                 if not isinstance(node, dict):
-                    continue
+                    raise RuntimeError("GitHub GraphQL returned a null or non-object pull request node.")
                 pr, linked, raw_comments = parse_pr_node(node)
                 raw_entries.append((pr, linked, raw_comments, node))
-            page = conn.get("pageInfo") or {}
-            if not page.get("hasNextPage") or not page.get("endCursor"):
+            page = conn["pageInfo"]
+            if not isinstance(page.get("hasNextPage"), bool):
+                raise RuntimeError("GitHub GraphQL returned pullRequests pageInfo without boolean hasNextPage.")
+            if not page["hasNextPage"]:
                 break
+            if not page.get("endCursor"):
+                raise RuntimeError("GitHub GraphQL returned pullRequests hasNextPage=true without endCursor.")
             cursor = str(page["endCursor"])
 
+        body_scope_refs: dict[int, tuple[set[int], bool]] = {}
         body_only_nums: set[int] = set()
         if self._resolve_pr_issue_labels:
             for pr, _, _, node in raw_entries:
                 same_repo_closing = {
                     ref.number
                     for ref in pr.linked_issue_metadata
-                    if not ref.repo_slug or ref.repo_slug.strip().lower() == self._repo_lower
+                    if ref.repo_slug and ref.repo_slug.strip().lower() == self._repo_lower
                 }
-                body_nums = {int(m.group(1)) for m in ISSUE_REF_RE.finditer(str(node.get("body") or ""))}
-                body_only_nums.update(body_nums - same_repo_closing)
+                same_nums, has_cross = extract_scope_issue_refs(str(node.get("body") or ""), self._repo_lower)
+                body_scope_refs[pr.number] = (same_nums, has_cross)
+                body_only_nums.update(same_nums - same_repo_closing)
         resolved_body = self._resolve_body_issue_refs(body_only_nums) if body_only_nums else {}
 
         prs: list[PullRequestEvent] = []
@@ -539,20 +668,23 @@ class GitHubTrackerAdapter:
                     for cn in (((node.get("closingIssuesReferences") or {}).get("nodes")) or [])
                     if isinstance(cn, dict)
                     and isinstance(cn.get("number"), int)
-                    and (not ((cn.get("repository") or {}).get("nameWithOwner")) or str(cn["repository"]["nameWithOwner"]).strip().lower() == self._repo_lower)
+                    and bool((cn.get("repository") or {}).get("nameWithOwner"))
+                    and str(cn["repository"]["nameWithOwner"]).strip().lower() == self._repo_lower
                 }
                 enriched_refs: list[LinkedIssueRef] = []
                 seen_same_repo: set[int] = set()
                 for ref in pr.linked_issue_metadata:
-                    is_same = not ref.repo_slug or ref.repo_slug.strip().lower() == self._repo_lower
+                    is_same = bool(ref.repo_slug) and ref.repo_slug.strip().lower() == self._repo_lower
                     if is_same:
                         seen_same_repo.add(ref.number)
                         if ref.labels_truncated and ref.number in closing_nodes:
                             full_labels, still_trunc = self._complete_labels(ref.number, closing_nodes[ref.number].get("labels"))
                             ref = replace(ref, labels=full_labels, labels_truncated=still_trunc)
                     enriched_refs.append(ref)
-                body_nums = {int(m.group(1)) for m in ISSUE_REF_RE.finditer(str(node.get("body") or ""))}
-                for n in sorted(body_nums):
+                same_nums, has_cross = body_scope_refs.get(pr.number, (set(), False))
+                if has_cross:
+                    enriched_refs.append(LinkedIssueRef(number=0, repo_slug="external/cross-repo"))
+                for n in sorted(same_nums):
                     if n in seen_same_repo:
                         continue
                     body_ref = resolved_body.get(n)

@@ -22,6 +22,11 @@ variable "name_prefix" {
   description = "Prefix matching Stage 01 network tags and service accounts."
   type        = string
   default     = "gecx-factory"
+
+  validation {
+    condition     = can(regex("^[a-z]([a-z0-9-]*[a-z0-9])?$", var.name_prefix))
+    error_message = "name_prefix must match ^[a-z]([a-z0-9-]*[a-z0-9])?$ (lowercase letters, digits, and internal hyphens only)."
+  }
 }
 
 variable "subnet_self_link" {
@@ -206,6 +211,11 @@ variable "delta_watcher_token_secret_id" {
   description = "Optional Secret Manager secret ID in hub_project_id mounted as GITHUB_TOKEN. For GitHub fine-grained PATs, grant Read-only repository access to Contents, Issues, Pull requests, and Commit statuses (Q10-F5)."
   type        = string
   default     = ""
+
+  validation {
+    condition     = var.delta_watcher_token_secret_id == "" || (var.delta_watcher_token_secret_id == trimspace(var.delta_watcher_token_secret_id) && can(regex("^[A-Za-z0-9_-]{1,255}$", var.delta_watcher_token_secret_id)))
+    error_message = "delta_watcher_token_secret_id must be empty or match ^[A-Za-z0-9_-]{1,255}$ without surrounding whitespace."
+  }
 }
 
 variable "delta_watcher_scion_project_id" {
@@ -238,9 +248,9 @@ variable "delta_watcher_state_object" {
 }
 
 variable "delta_watcher_scheduler_paused" {
-  description = "If true, creates or keeps the singleton Cloud Scheduler job paused (for operational-stop cutovers)."
+  description = "Optional override for singleton Cloud Scheduler paused state. Null (default) preserves the live paused state set via gcloud."
   type        = bool
-  default     = false
+  default     = null
 }
 
 variable "delta_watchers" {
@@ -261,7 +271,7 @@ variable "delta_watchers" {
     veto_labels           = optional(list(string), ["type:epic", "owner:human", "epic", "type/epic", "kind/epic"])
     max_concurrent_issues = optional(number, 4)
     paused                = optional(bool, false)
-    scheduler_paused      = optional(bool, false)
+    scheduler_paused      = optional(bool, null)
     github_graphql_url    = optional(string, "")
     allowed_associations  = optional(string, "")
   }))
@@ -335,6 +345,15 @@ variable "delta_watchers" {
   validation {
     condition     = alltrue([for _, w in var.delta_watchers : trimspace(w.image) == "" || can(regex("^[a-z0-9-]+-docker\\.pkg\\.dev/.+@sha256:[0-9a-f]{64}$", trimspace(w.image)))])
     error_message = "Every delta_watchers image override must be empty or a digest-pinned Artifact Registry image (INV-06)."
+  }
+
+  validation {
+    condition = alltrue([
+      for _, w in var.delta_watchers :
+      (w.token_secret_id == "" || (w.token_secret_id == trimspace(w.token_secret_id) && can(regex("^[A-Za-z0-9_-]{1,255}$", w.token_secret_id)))) &&
+      length(trimspace(w.release_label)) > 0
+    ])
+    error_message = "Every delta_watchers token_secret_id must be empty or match ^[A-Za-z0-9_-]{1,255}$ without surrounding whitespace, and release_label must not be blank."
   }
 }
 

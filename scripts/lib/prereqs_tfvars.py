@@ -157,7 +157,8 @@ def render_stage01_delta_tfvars(plan: dict[str, Any]) -> str:
     for target_pack in flags.get("packs") or []:
         lines.append(f'# Ensure "{target_pack}" is included in Stage 01 packs = [...] on the shared Hub.')
     if flags.get("enable_delta_watcher") and flags.get("delta_watcher_token_secret_id"):
-        lines.append(f'delta_watcher_token_secret_id = "{flags["delta_watcher_token_secret_id"]}"')
+        lines.append("# Preserve your existing Stage 01 delta_watcher_token_secret_id unchanged (changing it destroys the singular secret and its versions).")
+        lines.append('# Append any additional tracker token secret IDs to delta_watcher_token_secret_ids = ["<NEW_SECRET_ID>"] instead.')
     if flags.get("enable_github_wif"):
         if ident.get("wif_pool_preserved_only"):
             lines.append("# Preserve the existing Stage 01 WIF pool and github_repositories list unchanged (do not append this repo).")
@@ -260,6 +261,10 @@ def render_stage02_tfvars(plan: dict[str, Any]) -> str:
             else ["type:epic", "owner:human", "epic", "type/epic", "kind/epic"]
         )
         veto_hcl = format_hcl_string_list(veto_labels)
+        if ident.get("existing_hub"):
+            lines.append(
+                "# Shared Hub: if another factory already uses the singleton watcher, set enable_delta_watcher = false and add an entry under delta_watchers = { ... } instead of overwriting the singleton variables below."
+            )
         lines.extend([
             'delta_watcher_image            = "<DIGEST_PINNED_DELTA_WATCHER_IMAGE>"',
             f'delta_watcher_sa_email         = "{_from_s1("delta_watcher_sa_email")}"',
