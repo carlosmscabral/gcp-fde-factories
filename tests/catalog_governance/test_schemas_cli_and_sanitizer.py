@@ -67,7 +67,7 @@ def test_gecx_context_budget_and_workarounds_pass() -> None:
     assert errs == []
     assert "gecx-deployer" in report["roles"]
     assert "gecx-eval-tester" in report["roles"]
-    assert check_workarounds_ttl(REPO_ROOT / "WORKAROUNDS.yaml", today=dt.date(2026, 11, 22)) == []
+    assert check_workarounds_ttl(REPO_ROOT / "WORKAROUNDS.yaml", today=dt.date(2026, 12, 30)) == []
 
 
 def test_overlay_skill_name_collision_fails_closed(tmp_path: pathlib.Path) -> None:
@@ -94,6 +94,60 @@ def test_expired_workaround_triggers_ttl_failure() -> None:
     errs = check_workarounds_ttl(REPO_ROOT / "WORKAROUNDS.yaml", today=dt.date(2027, 4, 1))
     assert len(errs) >= 1
     assert any("WK-001" in e for e in errs)
+
+
+@pytest.mark.regression("PR-A2-WK-TTL")
+def test_workaround_ttl_enforces_90_day_window_and_last_verified_date(tmp_path: pathlib.Path) -> None:
+    """Verifies last_verified_date anchors renewed 90-day windows and rejects spans exceeding 90 days."""
+    wk_path = tmp_path / "WORKAROUNDS.yaml"
+    wk_path.write_text(
+        (
+            'schema_version: "1"\nmax_age_days: 90\nworkarounds:\n'
+            '  - id: "WK-T1"\n    component: "pkg==1.2.0"\n'
+            '    added_date: "2026-11-22"\n    last_verified_date: "2026-12-30"\n'
+            '    expires_date: "2027-03-30"\n    removal_test: "run probe"\n'
+        ),
+        encoding="utf-8",
+    )
+    assert check_workarounds_ttl(wk_path, today=dt.date(2027, 3, 30)) == []
+    day_91 = check_workarounds_ttl(wk_path, today=dt.date(2027, 3, 31))
+    assert any("WK-T1" in e and "age=91d" in e for e in day_91)
+
+    wk_path.write_text(
+        (
+            'schema_version: "1"\nmax_age_days: 90\nworkarounds:\n'
+            '  - id: "WK-T2"\n    component: "pkg==1.2.0"\n'
+            '    added_date: "2026-11-22"\n    expires_date: "2027-03-30"\n'
+            '    removal_test: "run probe"\n'
+        ),
+        encoding="utf-8",
+    )
+    span_errs = check_workarounds_ttl(wk_path, today=dt.date(2026, 12, 30))
+    assert any("WK-T2" in e and "128d" in e for e in span_errs)
+
+    wk_path.write_text(
+        (
+            'schema_version: "1"\nmax_age_days: 90\nworkarounds:\n'
+            '  - id: "WK-T3"\n    component: "pkg==1.2.0"\n'
+            '    added_date: "2026-12-30"\n    last_verified_date: "2026-12-01"\n'
+            '    expires_date: "2027-02-01"\n    removal_test: "run probe"\n'
+        ),
+        encoding="utf-8",
+    )
+    order_errs = check_workarounds_ttl(wk_path, today=dt.date(2026, 12, 30))
+    assert any("WK-T3" in e and "earlier than added_date" in e for e in order_errs)
+
+    wk_path.write_text(
+        (
+            'schema_version: "1"\nmax_age_days: 90\nworkarounds:\n'
+            '  - id: "WK-T4"\n    component: "pkg==1.2.0"\n'
+            '    added_date: "2026-11-22"\n    last_verified_date: "2027-06-01"\n'
+            '    expires_date: "2027-08-30"\n    removal_test: "run probe"\n'
+        ),
+        encoding="utf-8",
+    )
+    future_errs = check_workarounds_ttl(wk_path, today=dt.date(2026, 12, 30))
+    assert any("WK-T4" in e and "in the future" in e for e in future_errs)
 
 
 def test_repository_passes_public_sanitization() -> None:

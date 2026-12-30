@@ -1,5 +1,5 @@
 # Runtime container layer for packs/gecx.
-# Installs pinned cxas-scrapi==1.11.0 into /opt/gcp-fde/.venv, vendors Apache-2.0
+# Installs pinned cxas-scrapi==1.12.0 into /opt/gcp-fde/.venv, vendors Apache-2.0
 # cxas-agent-foundry scripts into /opt/gecx-foundry/, and copies pack scripts into /opt/gecx-factory/.
 # Keeps /opt/gcp-fde, /opt/gecx-foundry, and /opt/gecx-factory root-owned (0555/0444) against agent tampering.
 ARG CORE_BASE_IMAGE=core-gcp-fde-base
@@ -7,9 +7,9 @@ FROM ${CORE_BASE_IMAGE}
 
 USER root
 ARG FINAL_USER=scion
-ARG CXAS_VERSION=1.11.0
-ARG FOUNDRY_COMMIT=2a9d1cf555e6085b2b5cefd2cd7771a1dcac0c7e
-ARG FOUNDRY_TARBALL_SHA256=fbb11baa6e8d0572b0179f1866bd613d8dbf6946bf9aab4555a77e5c05584090
+ARG CXAS_VERSION=1.12.0
+ARG FOUNDRY_COMMIT=34223288c6301a113f20412376724c4e03abdd22
+ARG FOUNDRY_TARBALL_SHA256=7e99a17b242ac4f707a043f52a8ba2e4171ed80613f65798236fd71bc7b2ac00
 
 ENV GECX_FOUNDRY_DIR=/opt/gecx-foundry \
     GECX_FACTORY_DIR=/opt/gecx-factory

@@ -12,7 +12,7 @@ pack:
 
 upstream:
   agent_team_repo: "scion-frontiers/agent-team"
-  agent_team_commit: "fa07e578d7b79b25ef9b9edddaebc5f0228989d3"
+  agent_team_commit: "421b5ca7fc074b58764607f7ec9fd659a067ac47"
   skills_lock: "skills.lock"
 
 context_budget:
@@ -140,6 +140,7 @@ specialist_templates:
     delta_dir: templates/doc-writer
     role_skills:
       - artifact-durability
+      - docs-update
 
   - name: release-notes
     base_role: release-notes
@@ -204,6 +205,11 @@ project_skills:
     attach_to_project: false
   - name: code-review
     local_dir: vendor/agent-team/skills/code-review
+    version: "1.0.0"
+    scope: global
+    attach_to_project: false
+  - name: docs-update
+    local_dir: vendor/agent-team/skills/docs-update
     version: "1.0.0"
     scope: global
     attach_to_project: false

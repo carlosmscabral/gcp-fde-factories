@@ -56,7 +56,7 @@ Before merging a `scion` or runtime toolchain bump into `main`:
 1. When `fde-factory bump` detects drift for a component (such as `scion` or `cxas-scrapi`), it prints every matching `WORKAROUNDS.yaml` `removal_test` item in the alert issue and terminal output.
 2. During Stage 2 live qualification, execute each listed `removal_test` against the upgraded version.
 3. If the upstream defect is fixed, delete the workaround code path, remove the entry from `WORKAROUNDS.yaml`, and record the retirement in `CHANGELOG.md` and the `WORKAROUNDS.yaml` header comment.
-4. If the upstream defect remains open, document the live verification result, update `component` and `expires_date` within a new 90-day window, and keep the regression test active.
+4. If the upstream defect remains open, record the verification result in `reason`, keep `added_date` unchanged, update `component`, and set `last_verified_date` and `expires_date` within a new 90-day window. Keep the regression test active.
 
 ---
 

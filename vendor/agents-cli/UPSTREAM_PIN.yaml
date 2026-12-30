@@ -1,6 +1,6 @@
 repository: "google/agents-cli"
-tag: "v1.18.0"
-commit: "0a7dacd87a6785c8b842f3edf3110af2bccf256c"
+tag: "v1.19.0"
+commit: "e03bee121cbfe5761964b3ddbdc1ac252f45b756"
 license: "Apache-2.0"
 upstream_skills:
   - google-agents-cli-adk-code

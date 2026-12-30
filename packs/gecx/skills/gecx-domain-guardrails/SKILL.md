@@ -13,7 +13,7 @@ description: Distilled Google Cloud CX Agent Studio (GECX / CES) engineering gua
 ## 2. Deterministic Callbacks vs. LLM Prompting
 - Implement strict state transitions, silence counters, session-start greetings, and deterministic escalation payloads in `before_model_callbacks` rather than relying solely on prompt prose.
 - Provide matching `evals/callback_tests/tests/<agent>/<type>/<name>/test.py` tests and sync them via `sync-callbacks.py --from-local` before running `cxas test-callbacks`.
-- source: https://github.com/GoogleCloudPlatform/cxas-scrapi/tree/2a9d1cf555e6085b2b5cefd2cd7771a1dcac0c7e/.agents/skills/cxas-agent-foundry
+- source: https://github.com/GoogleCloudPlatform/cxas-scrapi/tree/34223288c6301a113f20412376724c4e03abdd22/.agents/skills/cxas-agent-foundry
 
 ## 3. Zero-PII Sandbox and Evaluation Hygiene
 - Never use predefined `roles/ces.*` for factory agents because all 11 predefined roles include `contactcenterinsights.*` and `ces.conversations.*` permissions.
@@ -27,7 +27,7 @@ description: Distilled Google Cloud CX Agent Studio (GECX / CES) engineering gua
 
 ## 5. Runtime State, Security, and Session Traps Outside `cxas lint`
 - Declare every client `SessionInput.variables` key in `app.json` (`variableDeclarations`), declare IDs and postal codes as `STRING` (`NUMBER` arrives as Python `float` such as `94107.0`), and compare boolean flags with `.lower() == "true"` (`"false"` is truthy).
-- Assign one writer tool per session variable because `App.toolExecutionMode` defaults to `PARALLEL` with a shared `ToolContext` (not enforced by `cxas-scrapi 1.11.0` lint).
+- Assign one writer tool per session variable because `App.toolExecutionMode` defaults to `PARALLEL` with a shared `ToolContext` (`cxas-scrapi 1.12.0` `V105` emits `WARNING` and exits `0` by default).
 - Treat `VpcScSettings.allowedOrigins` as exact-origin allowlisting for OpenAPI tools only. It does not cover Python tool direct HTTP egress.
 - Send `variables` and `text` as separate `SessionInput` items (`oneof input_type`), send `SessionConfig` first on `BidiRunSession`, and half-close after `EndSession`.
 - Set `ChannelProfile.disableBargeInControl` instead of deprecated `BargeInConfig.disableBargeIn`, and use `Part.from_customized_response(..., disable_barge_in=True)` for per-turn locks.
@@ -37,4 +37,4 @@ description: Distilled Google Cloud CX Agent Studio (GECX / CES) engineering gua
 - source: https://docs.cloud.google.com/gemini-enterprise-cx/cx-agent-studio/redaction
 - source: https://docs.cloud.google.com/gemini-enterprise-cx/cx-agent-studio/variable
 - source: https://ces.googleapis.com/$discovery/rest?version=v1
-- source: https://github.com/GoogleCloudPlatform/cxas-scrapi/blob/2a9d1cf555e6085b2b5cefd2cd7771a1dcac0c7e/.agents/skills/cxas-agent-foundry/references/callback-api.md
+- source: https://github.com/GoogleCloudPlatform/cxas-scrapi/blob/34223288c6301a113f20412376724c4e03abdd22/.agents/skills/cxas-agent-foundry/references/callback-api.md

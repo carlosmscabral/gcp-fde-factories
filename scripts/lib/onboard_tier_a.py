@@ -47,6 +47,7 @@ DEFAULT_RESERVED_SKILLS = frozenset({
     "agent-state-continuity",
     "artifact-durability",
     "code-review",
+    "docs-update",
     "release-notes-daily",
 })
 
