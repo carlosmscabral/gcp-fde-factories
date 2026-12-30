@@ -164,7 +164,10 @@ def test_stage01_removed_blocks_and_doctor_hub_token_budgets_readiness() -> None
         http_get_fn=lambda _u, _t: (200, {"items": [{"name": "llm_tokens_per_project_day"}, {"name": "llm_tokens_per_project_month"}]}),
         hub_token="tok",
     )
-    assert [c["status"] for c in checks_ok] == ["pass", "pass"]
+    ok_by_name = {c["name"]: c["status"] for c in checks_ok}
+    assert ok_by_name["post_hub_token_budget_experiments"] == "pass"
+    assert ok_by_name["post_hub_token_budget_limits"] == "pass"
+    assert ok_by_name["post_hub_agent_quotas"] == "pass"
 
     checks_403 = check_hub_token_budgets_readiness(
         "scion",

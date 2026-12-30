@@ -81,7 +81,6 @@
             ]
           }
         },
-        "max_wip": { "type": "integer", "minimum": 1, "maximum": 20, "default": 3 },
         "reviewer_replicas": { "type": "integer", "minimum": 1, "maximum": 5, "default": 1 }
       }
     },
@@ -93,6 +92,18 @@
         "default_max_turns": { "type": "integer", "minimum": 10, "maximum": 200, "default": 60 },
         "default_max_model_calls": { "type": "integer", "minimum": 10, "maximum": 500, "default": 150 },
         "auto_suspend_idle": { "type": "boolean", "default": true },
+        "max_agents_per_project": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "maximum": 10000,
+          "description": "Project-scoped active agent quota reconciled on Scion Hub without tokenAction. Counts active agents including coordinator and kaizen-analyst. Omit to leave existing entitlements unchanged. Set 0 for explicit unlimited (overrides a lower global cap). Set null to delete the project system_default entitlement."
+        },
+        "max_never_suspend_agents_per_project": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "maximum": 10000,
+          "description": "Project-scoped never-suspend agent quota reconciled on Scion Hub without tokenAction. Counts non-deleted agents with suspend_policy='never', including stopped agents. Omit to leave existing entitlements unchanged. Set 0 for explicit unlimited. Set null to delete the project system_default entitlement."
+        },
         "token_budgets": {
           "type": ["object", "null"],
           "additionalProperties": false,

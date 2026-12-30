@@ -271,12 +271,13 @@ def test_markdown_sanitization_heavy_prefix_safe_types_and_cross_vendor_checks(t
         "commands": {"build": "", "lint": "ruff check .", "test": "pytest -q", "e2e": ""},
         "missing_binaries": [], "heavy_test_binaries": ["playwright"], "diversity_profile": "cross-vendor",
         "harnesses": {"default": "antigravity-vertex", "claude_model_garden_enabled": True},
-        "roster": {**draft["roster"], "max_wip": "not-an-int"},
+        "roster": {**draft["roster"], "max_wip": 3, "reviewer_replicas": "not-an-int"},
     })
     s_auto = build_blueprint_summary(draft, repo_dir=repo)
     assert s_auto["identity"]["existing_hub"] is False
     assert s_auto["identity"]["harness_config_prefix"].startswith("sw-sec-repo")
-    assert any("roster.max_wip" in w for w in s_auto["validation_warnings"])
+    assert any("roster.max_wip" in w and "limits.max_agents_per_project" in w for w in s_auto["validation_warnings"])
+    assert any("roster.reviewer_replicas" in w for w in s_auto["validation_warnings"])
     rev_row = next(r for r in s_auto["roles_and_models"]["enabled"] if r["role"] == "code-reviewer")
     assert rev_row["harness"] == "claude-vertex"
 
@@ -573,7 +574,6 @@ def test_dogfood_greenfield_scan_emit_routing_and_overlay_role_parity(tmp_path: 
             "preset": "full",
             "enabled_roles": ["coordinator", "developer", "code-reviewer", "security-auditor", "test-engineer", "qa-tester"],
             "disabled_roles": ["web-builder"],
-            "max_wip": 3,
             "reviewer_replicas": 1,
         },
         "overlay_skills": [

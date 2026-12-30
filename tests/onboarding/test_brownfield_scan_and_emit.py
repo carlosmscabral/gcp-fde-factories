@@ -461,7 +461,7 @@ def test_generic_library_deploy_none_ado_queue_and_wip_warning(tmp_path: pathlib
     scan = scan_repository_facts(repo, GENERIC_TOOLCHAIN, pack="generic", track="complete")
 
     assert scan["suggested_deploy_target"] == "none"
-    proposed = propose_roles(scan, pack="generic", deploy_target="none", track="complete", max_wip=4)
+    proposed = propose_roles(scan, pack="generic", deploy_target="none", track="complete", max_concurrent_issues=4)
     disabled_map = {r["role"]: r["reason"] for r in proposed["disabled_roles"]}
     assert "generic-deployer" in disabled_map
     assert "web-builder" in disabled_map
@@ -480,7 +480,7 @@ def test_generic_library_deploy_none_ado_queue_and_wip_warning(tmp_path: pathlib
         "glossary": [{"term": "Ledger", "definition": "Double-entry CSV batch file validated by the CLI."}],
         "evaluation_pyramid": {"l1_offline": "pytest -q"},
         "not_verifiable_in_sandbox": ["Production ERP SFTP dropbox credentials"],
-        "roster": {"preset": "lean", "enabled_roles": [r["role"] for r in proposed["enabled_roles"]], "disabled_roles": proposed["disabled_roles"], "max_wip": 4, "reviewer_replicas": 1},
+        "roster": {"preset": "lean", "enabled_roles": [r["role"] for r in proposed["enabled_roles"]], "disabled_roles": proposed["disabled_roles"], "reviewer_replicas": 1},
         "git_flow": scan["git_flow"],
         "commands": {"build": "", "lint": "python3 -m py_compile tests/test_smoke.py", "test": "pytest -q", "e2e": ""},
         "detected_binaries": scan["detected_binaries"], "missing_binaries": scan["missing_binaries"],
@@ -490,7 +490,14 @@ def test_generic_library_deploy_none_ado_queue_and_wip_warning(tmp_path: pathlib
 
     gate = check_v2_readiness(profile, FACTORY_SCHEMA)
     assert gate["ready"] is True
-    assert any("reviewer_replicas" in w for w in gate["warnings"])
+    # Confirm reviewer_replicas warning triggers when intake.max_concurrent_issues >= 4 (schema ceiling rises to 20 in PR C2).
+    relaxed_schema = tmp_path / "factory.relaxed.schema.json"
+    schema_obj = json.loads(FACTORY_SCHEMA.read_text(encoding="utf-8"))
+    schema_obj["properties"]["intake"]["properties"]["max_concurrent_issues"]["maximum"] = 20
+    relaxed_schema.write_text(json.dumps(schema_obj), encoding="utf-8")
+    gate_high_conc = check_v2_readiness({**profile, "intake": {"max_concurrent_issues": 4}}, relaxed_schema)
+    assert gate_high_conc["ready"] is True
+    assert any("reviewer_replicas" in w for w in gate_high_conc["warnings"])
 
     profile["roster"]["reviewer_replicas"] = 2
     img = "us-central1-docker.pkg.dev/demo/repo/generic-runtime@sha256:" + ("c" * 64)

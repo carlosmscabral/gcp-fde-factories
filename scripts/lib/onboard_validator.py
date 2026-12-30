@@ -32,6 +32,13 @@ from scripts.lib.sdd_preset import validate_sdd_preset
 AGENTS_MD_MAX_BYTES = 6144
 FACTORY_BLOCK_MAX_BYTES = 2048
 ADVISORY_OVERLAY_SKILL_LINES = 500
+AGENT_QUOTA_LIMIT_KEYS = ("max_agents_per_project", "max_never_suspend_agents_per_project")
+AGENT_QUOTA_MAX_VALUE = 10_000
+LEGACY_MAX_WIP_ERROR = (
+    "roster.max_wip was removed in v0.13.0 and is not converted automatically. "
+    "Remove roster.max_wip and set limits.max_agents_per_project for active Hub containers "
+    "and intake.max_concurrent_issues for issue concurrency."
+)
 _FRONTMATTER_RE = re.compile(r"^---\s*\n(.*?)\n---\s*(?:\n|$)", re.DOTALL)
 _LEADING_KNOWLEDGE_ID_RE = re.compile(r"^(?:##\s+|-\s+\*\*)((?:ADR|REQ)-\d{3,})\b")
 FORBIDDEN_PROVENANCE_TOKENS = frozenset({
@@ -214,6 +221,38 @@ def validate_confirmed_by(profile: dict[str, Any]) -> list[str]:
     return []
 
 
+def validate_no_legacy_max_wip(profile: dict[str, Any]) -> list[str]:
+    """Rejects removed roster.max_wip before schema validation so operators see the migration message."""
+    roster = profile.get("roster")
+    if isinstance(roster, dict) and "max_wip" in roster:
+        return [LEGACY_MAX_WIP_ERROR]
+    return []
+
+
+def validate_agent_quotas(profile: dict[str, Any], *, source_label: str = "factory.yaml") -> list[str]:
+    """Enforces strict int (rejecting bool and whole-number float such as 1.0) or null on project agent quotas."""
+    limits = profile.get("limits")
+    if not isinstance(limits, dict):
+        return []
+    errors: list[str] = []
+    for quota_key in AGENT_QUOTA_LIMIT_KEYS:
+        if quota_key not in limits:
+            continue
+        raw_q = limits.get(quota_key)
+        if raw_q is None:
+            continue
+        if isinstance(raw_q, bool) or not isinstance(raw_q, int):
+            errors.append(
+                f"Invalid limits.{quota_key} in {source_label}. Use an integer 0..{AGENT_QUOTA_MAX_VALUE}, null, or omit."
+            )
+            continue
+        if raw_q < 0 or raw_q > AGENT_QUOTA_MAX_VALUE:
+            errors.append(
+                f"Invalid limits.{quota_key} range in {source_label}. Allowed range is 0..{AGENT_QUOTA_MAX_VALUE}."
+            )
+    return errors
+
+
 def check_v2_readiness(profile: dict[str, Any], schema_path: pathlib.Path) -> dict[str, Any]:
     """Validates a Wave 2 factory.yaml mapping against factory.schema.json and semantic rules (M7)."""
     # Strip ephemeral in-draft seed provenance before strict additionalProperties=false schema validation (N-1).
@@ -223,7 +262,15 @@ def check_v2_readiness(profile: dict[str, Any], schema_path: pathlib.Path) -> di
     ep_raw = clean_profile.get("evaluation_pyramid") if isinstance(clean_profile.get("evaluation_pyramid"), dict) else None
     if ep_raw is not None and not str(ep_raw.get("l1_offline") or "").strip() and str(cmds_raw.get("test") or "").strip():
         clean_profile["evaluation_pyramid"] = {**ep_raw, "l1_offline": str(cmds_raw["test"]).strip()}
-    issues = validate_against_schema(clean_profile, schema_path)
+    # Check removed roster.max_wip and strict integer agent quotas (JSON Schema integer allows 1.0) before schema validation.
+    # Strip max_wip from the schema target only so other unknown roster keys stay reported.
+    legacy_max_wip_errs = validate_no_legacy_max_wip(clean_profile)
+    quota_errs = validate_agent_quotas(clean_profile)
+    schema_target = dict(clean_profile)
+    if legacy_max_wip_errs and isinstance(schema_target.get("roster"), dict):
+        schema_target["roster"] = {k: v for k, v in schema_target["roster"].items() if k != "max_wip"}
+    schema_issues = validate_against_schema(schema_target, schema_path)
+    issues = legacy_max_wip_errs + quota_errs + schema_issues
     warnings: list[str] = []
     # Return early on structural schema errors so malformed types never trigger AttributeError (M7).
     if issues:
@@ -274,8 +321,13 @@ def check_v2_readiness(profile: dict[str, Any], schema_path: pathlib.Path) -> di
             )
 
     roster = profile.get("roster") or {}
-    if int(roster.get("max_wip") or 0) >= 4 and int(roster.get("reviewer_replicas") or 1) < 2:
-        warnings.append("roster.max_wip >= 4 with reviewer_replicas < 2 may bottleneck PR reviews. Set reviewer_replicas: 2.")
+    intake_cfg = profile.get("intake") if isinstance(profile.get("intake"), dict) else {}
+    raw_conc = intake_cfg.get("max_concurrent_issues")
+    conc_issues = raw_conc if (isinstance(raw_conc, int) and not isinstance(raw_conc, bool)) else 2
+    if conc_issues >= 4 and int(roster.get("reviewer_replicas") or 1) < 2:
+        warnings.append(
+            "intake.max_concurrent_issues >= 4 with reviewer_replicas < 2 may bottleneck PR reviews. Set reviewer_replicas: 2."
+        )
 
     # Fail closed when daily Kaizen is active while kaizen-analyst is explicitly disabled (P0-4).
     # Warn rather than break existing v0.9.0 lean configs that auto-deferred kaizen-analyst (H-4).

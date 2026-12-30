@@ -598,7 +598,7 @@ def build_blueprint_summary(
         "Stage 03 stamps default_max_duration, default_max_turns, and default_max_model_calls onto project-scoped "
         "worker templates (keeping orchestrator templates with hub_role='full' such as coordinator and eng-manager "
         "exempt at 0s/400/800) and unsets project defaultMax* clamps. Project-scoped limits.token_budgets still "
-        "reconcile fail-closed (requires SCION_HUB_TOKEN with quota:read/create/update or --allow-missing-project-limits). "
+        "reconcile fail-closed (requires SCION_HUB_TOKEN with quota:read/create/update/delete or --allow-missing-project-limits). "
         "auto_suspend_idle and lifecycle.* experiments stay inherited from Phase A platform-init."
         if existing_hub
         else None
@@ -647,7 +647,6 @@ def build_blueprint_summary(
         },
     }
 
-    max_wip = _safe_int(roster.get("max_wip"), 3, "roster.max_wip", validation_warnings)
     reviewer_replicas = _safe_int(roster.get("reviewer_replicas"), 1, "roster.reviewer_replicas", validation_warnings)
 
     catalog_root = pathlib.Path(__file__).resolve().parent.parent.parent
@@ -678,7 +677,6 @@ def build_blueprint_summary(
         "harnesses": harnesses,
         "roles_and_models": {
             "preset": str(roster.get("preset") or "lean"),
-            "max_wip": max_wip,
             "reviewer_replicas": reviewer_replicas,
             "enabled": role_table,
             "disabled": disabled_roles,
@@ -917,7 +915,7 @@ def render_blueprint_markdown(summary: dict[str, Any]) -> str:
         f"- **Non-Goals:** {non_goals_txt}",
         f"- **Approver (`confirmed_by`):** {_md_code(ident['confirmed_by'])}",
         "",
-        f"## 3. Team Roster, Harnesses, and Per-Role Model Routing (`preset: {_strip_unsafe_chars(rm['preset'])}`, `max_wip: {rm['max_wip']}`, `reviewer_replicas: {rm['reviewer_replicas']}`)",
+        f"## 3. Team Roster, Harnesses, and Per-Role Model Routing (`preset: {_strip_unsafe_chars(rm['preset'])}`, `reviewer_replicas: {rm['reviewer_replicas']}`)",
         "| Role | Template | Harness | Model Tier / ID | Thinking |",
         "| :--- | :--- | :--- | :--- | :--- |",
     ]
@@ -942,10 +940,21 @@ def render_blueprint_markdown(summary: dict[str, Any]) -> str:
         "All USD figures in PR comments and Kaizen snapshots are public Vertex AI list-price estimates only and are not Cloud Billing invoices (ADR-026)."
     )
 
+    def _fmt_quota(key: str) -> str:
+        if key not in lim:
+            return "unmanaged"
+        val = lim.get(key)
+        if val is None:
+            return "remove override (null)"
+        if val == 0 and not isinstance(val, bool):
+            return "0 (unlimited)"
+        return _strip_unsafe_chars(val)
+
     lines.extend([
         "",
         "## 4. Cost Controls, Limits, Intake, and Schedules",
         f"- **Agent Limits:** `max_duration={_strip_unsafe_chars(lim['default_max_duration'])}` | `max_turns={_strip_unsafe_chars(lim['default_max_turns'])}` | `max_model_calls={_strip_unsafe_chars(lim['default_max_model_calls'])}` | `auto_suspend_idle={str(lim['auto_suspend_idle']).lower()}`",
+        f"- **Project Agent Quotas:** `max_agents_per_project={_fmt_quota('max_agents_per_project')}` | `max_never_suspend_agents_per_project={_fmt_quota('max_never_suspend_agents_per_project')}`",
         f"- **Scion Native Token Budgets (`ADR-026`):** `daily={daily_txt}` | `monthly={monthly_txt}` | `action={tb_action}` | `unmeasured={tb_unmeasured}` (resets `{tb_reset}`)",
         f"- **USD Estimate Disclosure:** {_md_cell(usd_note)}",
     ])

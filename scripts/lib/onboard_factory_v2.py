@@ -21,8 +21,10 @@ from scripts.lib.onboard_tier_a import read_git_origin_url
 from scripts.lib.onboard_validator import (
     AGENTS_MD_MAX_BYTES,
     check_v2_readiness,
+    validate_agent_quotas,
     validate_confirmed_by,
     validate_factory_repo,
+    validate_no_legacy_max_wip,
 )
 from scripts.lib.schema_validator import (
     extract_schema_defaults,
@@ -438,6 +440,15 @@ def merge_factory_v2_config(
         merged_limits = _merge_section_preserving_day2(
             "limits", DEFAULT_FACTORY_LIMITS, existing_limits, profile_limits, preserved_notes
         )
+        # Preserve optional three-state agent quotas (omitted, null, or int >= 0) because they carry no schema default.
+        for aq_key in ("max_agents_per_project", "max_never_suspend_agents_per_project"):
+            if aq_key in profile_limits:
+                merged_limits[aq_key] = profile_limits[aq_key]
+            elif aq_key in existing_limits:
+                merged_limits[aq_key] = existing_limits[aq_key]
+                preserved_notes.append(
+                    f"limits.{aq_key}: kept Day-2 '{existing_limits[aq_key]}' because unseeded draft omitted it"
+                )
     # Preserve Day-2 project token budgets without silently injecting caps into pre-ADR repos or clobbering partial edits (ADR-026).
     existing_tb = existing_limits.get("token_budgets") if isinstance(existing_limits.get("token_budgets"), dict) else {}
     profile_tb = profile_limits.get("token_budgets") if isinstance(profile_limits.get("token_budgets"), dict) else {}
@@ -615,6 +626,9 @@ def merge_factory_v2_config(
         if existing_roster.get("preset") == "full" and profile_roster.get("preset") == "lean":
             unified["roster"] = dict(existing_roster)
             preserved_notes.append("roster: kept Day-2 preset 'full' over unseeded draft default 'lean'")
+        if "max_wip" in existing_roster and isinstance(unified.get("roster"), dict) and "max_wip" not in unified["roster"]:
+            # Retain legacy roster.max_wip on unseeded merges so emit raises the migration error instead of dropping it silently.
+            unified["roster"] = {**unified["roster"], "max_wip": existing_roster["max_wip"]}
         existing_intake = existing.get("intake") if isinstance(existing.get("intake"), dict) else {}
         profile_intake = profile.get("intake") if isinstance(profile.get("intake"), dict) else {}
         if existing_intake:
@@ -766,6 +780,12 @@ def build_unified_factory_yaml(
         strict_routing=True,
         explicit_token_budgets=explicit_token_budgets,
     )
+    legacy_errs = validate_no_legacy_max_wip(unified)
+    if legacy_errs:
+        raise ValueError(" | ".join(legacy_errs))
+    quota_errs = validate_agent_quotas(unified)
+    if quota_errs:
+        raise ValueError(" | ".join(quota_errs))
     if factory_schema_path.is_file():
         errs = validate_against_schema(unified, factory_schema_path)
         if errs:

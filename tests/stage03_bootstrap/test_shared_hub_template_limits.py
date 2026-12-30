@@ -193,7 +193,6 @@ def test_h2_m_f2_multi_cycle_apply_overlay_sync_rollback_and_existing_hub_flip(t
                 "preset": "full",
                 "enabled_roles": ["coordinator", "eng-manager", "developer", "qa-tester"],
                 "disabled_roles": ["architect", "investigator", "doc-writer", "researcher", "release-notes", "web-builder"],
-                "max_wip": 3,
                 "reviewer_replicas": 1,
             },
             "limits": {

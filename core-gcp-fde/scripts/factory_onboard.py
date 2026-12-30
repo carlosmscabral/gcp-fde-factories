@@ -345,6 +345,10 @@ def main(argv: list[str] | None = None) -> int:
                 subdir=effective_subdir,
             )
             if args.emit_draft:
+                if isinstance(seed_cfg, dict):
+                    from scripts.lib.onboard_validator import validate_no_legacy_max_wip
+                    for mw_err in validate_no_legacy_max_wip(seed_cfg):
+                        print(f"WARNING: {mw_err}", file=sys.stderr)
                 draft = build_draft_profile(
                     payload,
                     pack=args.pack,

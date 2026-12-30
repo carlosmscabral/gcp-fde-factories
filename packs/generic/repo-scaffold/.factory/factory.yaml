@@ -16,7 +16,6 @@ non_goals:
   - "Direct production deployment without human approval."
 roster:
   preset: "lean"
-  max_wip: 3
   reviewer_replicas: 1
 limits:
   default_max_duration: "2h"

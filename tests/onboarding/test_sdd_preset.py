@@ -104,7 +104,6 @@ def _base_profile(**overrides: Any) -> dict[str, Any]:
                 "kaizen-analyst",
             ],
             "disabled_roles": [],
-            "max_wip": 3,
             "reviewer_replicas": 1,
         },
     }
@@ -229,7 +228,6 @@ def test_effective_role_ownership_for_lean_and_full_rosters() -> None:
                 "test-engineer", "architect", "eng-manager", "qa-tester", "kaizen-analyst",
             ],
             "disabled_roles": ["doc-writer"],
-            "max_wip": 3,
             "reviewer_replicas": 1,
         },
     )
