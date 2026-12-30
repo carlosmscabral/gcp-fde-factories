@@ -300,6 +300,9 @@ def _seed_draft_from_existing(
             "disabled_roles": proposed["disabled_roles"],
             "reviewer_replicas": proposed["reviewer_replicas"],
         }
+        if "max_wip" in existing_roster:
+            # Keep legacy roster.max_wip on preset switch so the validator prints the migration error instead of dropping it silently.
+            draft["roster"]["max_wip"] = existing_roster["max_wip"]
         # Scale untouched default token_budgets to match the newly requested preset while keeping custom caps (L-4).
         limits_cfg = draft.get("limits") if isinstance(draft.get("limits"), dict) else {}
         cur_tb = limits_cfg.get("token_budgets") if isinstance(limits_cfg.get("token_budgets"), dict) else None

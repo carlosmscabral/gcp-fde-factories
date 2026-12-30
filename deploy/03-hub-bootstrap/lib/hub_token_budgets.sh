@@ -30,6 +30,52 @@ _tb_handle_error() {
   return 0
 }
 
+_is_valid_limits_envelope() {
+  # Verifies GET /api/v1/admin/limits returned a JSON array or an object whose items or limits field is an array.
+  jq -e '
+    (type == "array")
+    or (type == "object" and (((.items | type) == "array") or ((.limits | type) == "array")))
+  ' <<< "${1:-}" >/dev/null 2>&1
+}
+
+_is_valid_entitlements_envelope() {
+  # Verifies an entitlements response is a JSON array or an object whose items or entitlements field is an array.
+  jq -e '
+    (type == "array")
+    or (type == "object" and (((.items | type) == "array") or ((.entitlements | type) == "array")))
+  ' <<< "${1:-}" >/dev/null 2>&1
+}
+
+_extract_superseding_system_entitlement() {
+  # Returns "unlimited" or the highest integer when a system-scoped system_default grant beats cap_value (most-generous-wins).
+  local entitlements_json="$1" cap_value="$2"
+  jq -r --argjson cap "$cap_value" '
+    (if type == "array" then . else (.items // .entitlements // []) end)
+    | map(select(
+        (.scopeType // "") == "system"
+        and ((.scopeId // "") == "")
+        and (.subjectType // "") == "system_default"
+        and ((.subjectId // "") == "")
+        and ((.value | type) == "number")
+      ) | .value)
+    | if any(. <= 0) then "unlimited"
+      else (map(select(. > $cap)) | if length > 0 then (max | tostring) else empty end)
+      end
+  ' <<< "$entitlements_json" 2>/dev/null || true
+}
+
+_warn_if_system_quota_supersedes() {
+  # Warns when a Hub-wide system_default grant defeats a positive project cap because Scion merges most-generous-wins.
+  local limit_name="$1" cap_value="$2" entitlements_json="$3"
+  [[ "$cap_value" =~ ^[0-9]+$ && "$cap_value" -gt 0 ]] || return 0
+  local eff=""
+  eff="$(_extract_superseding_system_entitlement "$entitlements_json" "$cap_value")"
+  if [[ -n "$eff" ]]; then
+    AQ_OVERRIDDEN_BY_SYSTEM="true"
+    echo "WARNING: ${limit_name} project grant (${cap_value}) is overridden by a more generous system-scoped system_default grant (effective=${eff}). Scion evaluates bindings most-generous-wins (ADR-026)." >&2
+  fi
+}
+
 _extract_limit_id() {
   # Resolves a system-seeded limit definition ID by name across known Hub JSON envelopes (items, limits, array).
   local limits_json="$1" limit_name="$2"
@@ -81,7 +127,7 @@ _post_project_entitlement() {
     return $?
   fi
   if [[ ! "$HUB_HTTP_STATUS" =~ ^2[0-9][0-9]$ ]]; then
-    _tb_handle_error "$fail_closed" "POST /api/v1/admin/limits/${limit_id}/entitlements returned HTTP ${HUB_HTTP_STATUS}: ${HUB_HTTP_BODY:0:200}"
+    _tb_handle_error "$fail_closed" "POST /api/v1/admin/limits/${limit_id}/entitlements returned HTTP ${HUB_HTTP_STATUS}. Check Hub logs and retry."
     return $?
   fi
   local ent_id
@@ -118,7 +164,7 @@ _reconcile_single_project_token_limit() {
     return $?
   fi
   if [[ ! "$HUB_HTTP_STATUS" =~ ^2[0-9][0-9]$ ]]; then
-    _tb_handle_error "$fail_closed" "GET /api/v1/admin/limits/${limit_id}/entitlements returned HTTP ${HUB_HTTP_STATUS}: ${HUB_HTTP_BODY:0:200}"
+    _tb_handle_error "$fail_closed" "GET /api/v1/admin/limits/${limit_id}/entitlements returned HTTP ${HUB_HTTP_STATUS}. Check Hub logs and retry."
     return $?
   fi
 
@@ -212,7 +258,7 @@ _reconcile_single_project_token_limit() {
       _tb_handle_error "$eff_fail_closed" "${stale_prefix}Hub returned HTTP 403 updating entitlement '${ent_id}' (caller requires quota:update scope, INV-18)."
       return $?
     fi
-    _tb_handle_error "$eff_fail_closed" "PUT /api/v1/admin/entitlements/${ent_id} returned HTTP ${HUB_HTTP_STATUS}: ${HUB_HTTP_BODY:0:200}"
+    _tb_handle_error "$eff_fail_closed" "PUT /api/v1/admin/entitlements/${ent_id} returned HTTP ${HUB_HTTP_STATUS}. Check Hub logs and retry."
     return $?
   done
 }
@@ -230,6 +276,9 @@ _fetch_limits_matching_names() {
     fi
     if [[ ! "$HUB_HTTP_STATUS" =~ ^2[0-9][0-9]$ ]]; then
       return 3
+    fi
+    if ! _is_valid_limits_envelope "$HUB_HTTP_BODY"; then
+      return 4
     fi
     local all_present="true" req_name=""
     for req_name in "${required_names[@]+"${required_names[@]}"}"; do
@@ -369,11 +418,19 @@ reconcile_project_token_budgets() {
         return 1
       }
     else
-      _tb_handle_error "$needs_enforcement" "GET /api/v1/admin/limits returned HTTP ${HUB_HTTP_STATUS}: ${HUB_HTTP_BODY:0:200}" || {
+      _tb_handle_error "$needs_enforcement" "GET /api/v1/admin/limits returned HTTP ${HUB_HTTP_STATUS}. Check Hub logs and retry." || {
         echo "TOKEN BUDGETS: FAILED"
         return 1
       }
     fi
+    echo "TOKEN BUDGETS: NOT ENFORCED (override)"
+    return 0
+  fi
+  if [[ "$poll_rc" -eq 4 ]]; then
+    _tb_handle_error "$needs_enforcement" "GET /api/v1/admin/limits returned a malformed JSON envelope (expected array or items/limits array). Project token budgets were not reconciled." || {
+      echo "TOKEN BUDGETS: FAILED"
+      return 1
+    }
     echo "TOKEN BUDGETS: NOT ENFORCED (override)"
     return 0
   fi
@@ -442,7 +499,7 @@ _post_project_agent_quota() {
     return $?
   fi
   if [[ ! "$HUB_HTTP_STATUS" =~ ^2[0-9][0-9]$ ]]; then
-    _aq_handle_error "POST /api/v1/admin/limits/${limit_id}/entitlements returned HTTP ${HUB_HTTP_STATUS}: ${HUB_HTTP_BODY:0:200}"
+    _aq_handle_error "POST /api/v1/admin/limits/${limit_id}/entitlements returned HTTP ${HUB_HTTP_STATUS}. Check Hub logs and retry."
     return $?
   fi
   local ent_id
@@ -467,6 +524,18 @@ _reconcile_single_project_agent_quota() {
     return $?
   fi
 
+  if ! _is_valid_limits_envelope "$limits_json"; then
+    _aq_handle_error "GET /api/v1/admin/limits returned a malformed JSON envelope for '${limit_name}' (expected array or items/limits array)."
+    return $?
+  fi
+  if [[ "$state" == "clear" ]]; then
+    AQ_ANY_CLEAR="true"
+  elif [[ "$cap_value" -gt 0 ]]; then
+    AQ_ANY_POSITIVE="true"
+  else
+    AQ_ANY_ZERO="true"
+  fi
+
   local limit_id=""
   limit_id="$(_extract_limit_id "$limits_json" "$limit_name")"
   if [[ -z "$limit_id" ]]; then
@@ -478,7 +547,7 @@ _reconcile_single_project_agent_quota() {
     return $?
   fi
   if ! _valid_hub_id "$limit_id"; then
-    _aq_handle_error "Hub returned unsafe limit id '${limit_id}' for '${limit_name}'."
+    _aq_handle_error "Hub returned unsafe limit id for '${limit_name}'."
     return $?
   fi
 
@@ -491,21 +560,22 @@ _reconcile_single_project_agent_quota() {
     return $?
   fi
   if [[ ! "$HUB_HTTP_STATUS" =~ ^2[0-9][0-9]$ ]]; then
-    _aq_handle_error "GET /api/v1/admin/limits/${limit_id}/entitlements returned HTTP ${HUB_HTTP_STATUS}: ${HUB_HTTP_BODY:0:200}"
+    _aq_handle_error "GET /api/v1/admin/limits/${limit_id}/entitlements returned HTTP ${HUB_HTTP_STATUS}. Check Hub logs and retry."
     return $?
   fi
-  if ! jq -e . <<< "$HUB_HTTP_BODY" >/dev/null 2>&1; then
-    _aq_handle_error "GET /api/v1/admin/limits/${limit_id}/entitlements returned invalid JSON for '${limit_name}'."
+  if ! _is_valid_entitlements_envelope "$HUB_HTTP_BODY"; then
+    _aq_handle_error "GET /api/v1/admin/limits/${limit_id}/entitlements returned a malformed JSON envelope for '${limit_name}'."
     return $?
   fi
 
+  local latest_ent_json="$HUB_HTTP_BODY"
   local match_count="0" existing_ent=""
-  match_count="$(_count_project_entitlements "$HUB_HTTP_BODY" "$proj_id")"
+  match_count="$(_count_project_entitlements "$latest_ent_json" "$proj_id")"
   if [[ "$match_count" -gt 1 ]]; then
-    _aq_handle_error "Hub returned ${match_count} system_default project entitlements for '${limit_name}' on project ${proj_id}; refusing ambiguous write."
+    _aq_handle_error "Hub returned ${match_count} system_default project entitlements for '${limit_name}' on project ${proj_id}. Refusing ambiguous write."
     return $?
   fi
-  existing_ent="$(_extract_project_entitlement_json "$HUB_HTTP_BODY" "$proj_id")"
+  existing_ent="$(_extract_project_entitlement_json "$latest_ent_json" "$proj_id")"
 
   if [[ "$state" == "clear" ]]; then
     if [[ -z "$existing_ent" ]]; then
@@ -520,15 +590,15 @@ _reconcile_single_project_agent_quota() {
     subj_type="$(jq -r '.subjectType // ""' <<< "$existing_ent")"
     subj_id="$(jq -r '.subjectId // ""' <<< "$existing_ent")"
     if [[ "$scope_type" != "project" || "$scope_id" != "$proj_id" || "$subj_type" != "system_default" || -n "$subj_id" ]]; then
-      _aq_handle_error "Refusing DELETE on entitlement '${ent_id}' for '${limit_name}': ownership does not match system_default project ${proj_id}."
+      _aq_handle_error "Refusing DELETE on entitlement for '${limit_name}': ownership does not match system_default project ${proj_id}."
       return $?
     fi
     if ! _valid_hub_id "$ent_id"; then
-      _aq_handle_error "Hub returned unsafe entitlement id '${ent_id}' for '${limit_name}'."
+      _aq_handle_error "Hub returned unsafe entitlement id for '${limit_name}'."
       return $?
     fi
-    if ! hub_api_request "GET" "/api/v1/admin/limits/${limit_id}/entitlements" || [[ ! "$HUB_HTTP_STATUS" =~ ^2[0-9][0-9]$ ]] || ! jq -e . <<< "$HUB_HTTP_BODY" >/dev/null 2>&1; then
-      _aq_handle_error "Failed pre-delete ownership verification for '${limit_name}' (HTTP ${HUB_HTTP_STATUS:-0})."
+    if ! hub_api_request "GET" "/api/v1/admin/limits/${limit_id}/entitlements" || [[ ! "$HUB_HTTP_STATUS" =~ ^2[0-9][0-9]$ ]] || ! _is_valid_entitlements_envelope "$HUB_HTTP_BODY"; then
+      _aq_handle_error "Failed pre-delete ownership verification for '${limit_name}' (HTTP ${HUB_HTTP_STATUS:-0}, invalid status or JSON envelope)."
       return $?
     fi
     local pre_ent="" pre_id=""
@@ -539,7 +609,7 @@ _reconcile_single_project_agent_quota() {
     fi
     pre_id="$(jq -r '.id // empty' <<< "$pre_ent")"
     if [[ "$pre_id" != "$ent_id" ]]; then
-      _aq_handle_error "Entitlement id changed before DELETE for '${limit_name}' (${ent_id} -> ${pre_id}); retry Stage 03 apply."
+      _aq_handle_error "Entitlement id changed before DELETE for '${limit_name}'. Retry Stage 03 apply."
       return $?
     fi
     if ! hub_api_request "DELETE" "/api/v1/admin/entitlements/${ent_id}"; then
@@ -551,19 +621,18 @@ _reconcile_single_project_agent_quota() {
       return $?
     fi
     if [[ "$HUB_HTTP_STATUS" != "404" && ! "$HUB_HTTP_STATUS" =~ ^2[0-9][0-9]$ ]]; then
-      _aq_handle_error "DELETE /api/v1/admin/entitlements/${ent_id} returned HTTP ${HUB_HTTP_STATUS}: ${HUB_HTTP_BODY:0:200}"
+      _aq_handle_error "DELETE /api/v1/admin/entitlements/${ent_id} returned HTTP ${HUB_HTTP_STATUS}. Check Hub logs and retry."
       return $?
     fi
-    # Verify absence after DELETE because DELETE accepts no If-Match CAS header.
-    if ! hub_api_request "GET" "/api/v1/admin/limits/${limit_id}/entitlements" || [[ ! "$HUB_HTTP_STATUS" =~ ^2[0-9][0-9]$ ]] || ! jq -e . <<< "$HUB_HTTP_BODY" >/dev/null 2>&1; then
-      _aq_handle_error "Failed post-delete verification for '${limit_name}' (HTTP ${HUB_HTTP_STATUS:-0})."
+    # Verify absence after DELETE (including 404) because DELETE accepts no If-Match CAS header.
+    if ! hub_api_request "GET" "/api/v1/admin/limits/${limit_id}/entitlements" || [[ ! "$HUB_HTTP_STATUS" =~ ^2[0-9][0-9]$ ]] || ! _is_valid_entitlements_envelope "$HUB_HTTP_BODY"; then
+      _aq_handle_error "Failed post-delete verification for '${limit_name}' (HTTP ${HUB_HTTP_STATUS:-0}, invalid status or JSON envelope)."
       return $?
     fi
     if [[ -n "$(_extract_project_entitlement_json "$HUB_HTTP_BODY" "$proj_id")" ]]; then
       _aq_handle_error "Entitlement for '${limit_name}' on project ${proj_id} remained present after DELETE."
       return $?
     fi
-    AQ_CLEARED="true"
     echo "DELETED AGENT QUOTA: ${limit_name} (project=${proj_id}, entitlement=${ent_id})"
     return 0
   fi
@@ -573,8 +642,9 @@ _reconcile_single_project_agent_quota() {
     '{subjectType:"system_default",subjectId:"",scopeType:"project",scopeId:$pid,value:$val}')"
 
   if [[ -z "$existing_ent" ]]; then
-    _post_project_agent_quota "$limit_id" "$limit_name" "$proj_id" "$cap_value" "$ent_payload"
-    return $?
+    _post_project_agent_quota "$limit_id" "$limit_name" "$proj_id" "$cap_value" "$ent_payload" || return $?
+    _warn_if_system_quota_supersedes "$limit_name" "$cap_value" "$latest_ent_json"
+    return 0
   fi
 
   local ent_id="" cur_val="" updated_at=""
@@ -583,6 +653,7 @@ _reconcile_single_project_agent_quota() {
   updated_at="$(jq -r '.updatedAt // .updated_at // ""' <<< "$existing_ent")"
   if [[ "$cur_val" == "$cap_value" ]]; then
     echo "SKIP agent quota: ${limit_name}=${cap_value} already reconciled (entitlement=${ent_id})."
+    _warn_if_system_quota_supersedes "$limit_name" "$cap_value" "$latest_ent_json"
     return 0
   fi
 
@@ -590,11 +661,11 @@ _reconcile_single_project_agent_quota() {
   local attempt if_match_hdr=""
   for attempt in 1 2; do
     if ! _valid_hub_id "$ent_id"; then
-      _aq_handle_error "Hub returned unsafe entitlement id '${ent_id}' for '${limit_name}'."
+      _aq_handle_error "Hub returned unsafe entitlement id for '${limit_name}'."
       return $?
     fi
     if ! _valid_rfc3339 "$updated_at"; then
-      _aq_handle_error "Hub omitted valid RFC3339 updatedAt for entitlement '${ent_id}' (${limit_name}); refusing PUT without If-Match."
+      _aq_handle_error "Hub omitted valid RFC3339 updatedAt for entitlement '${ent_id}' (${limit_name}). Refusing PUT without If-Match."
       return $?
     fi
     if_match_hdr="If-Match: \"${updated_at}\""
@@ -604,29 +675,33 @@ _reconcile_single_project_agent_quota() {
     fi
     if [[ "$HUB_HTTP_STATUS" =~ ^2[0-9][0-9]$ ]]; then
       echo "UPDATED AGENT QUOTA: ${limit_name}=${cap_value} (was ${cur_val}; project=${proj_id}, entitlement=${ent_id})"
+      _warn_if_system_quota_supersedes "$limit_name" "$cap_value" "$latest_ent_json"
       return 0
     fi
     if [[ ( "$HUB_HTTP_STATUS" == "412" || "$HUB_HTTP_STATUS" == "428" ) && "$attempt" -eq 1 ]]; then
-      echo "RETRY agent quota: HTTP ${HUB_HTTP_STATUS} precondition mismatch on entitlement ${ent_id}; refreshing updatedAt." >&2
-      if ! hub_api_request "GET" "/api/v1/admin/limits/${limit_id}/entitlements" || [[ ! "$HUB_HTTP_STATUS" =~ ^2[0-9][0-9]$ ]] || ! jq -e . <<< "$HUB_HTTP_BODY" >/dev/null 2>&1; then
-        _aq_handle_error "Failed to refresh entitlements for '${limit_name}' after HTTP ${HUB_HTTP_STATUS:-0}."
+      echo "RETRY agent quota: HTTP ${HUB_HTTP_STATUS} precondition mismatch on entitlement ${ent_id}. Refreshing updatedAt." >&2
+      if ! hub_api_request "GET" "/api/v1/admin/limits/${limit_id}/entitlements" || [[ ! "$HUB_HTTP_STATUS" =~ ^2[0-9][0-9]$ ]] || ! _is_valid_entitlements_envelope "$HUB_HTTP_BODY"; then
+        _aq_handle_error "Failed to refresh entitlements for '${limit_name}' (HTTP ${HUB_HTTP_STATUS:-0}, invalid status or JSON envelope)."
         return $?
       fi
-      match_count="$(_count_project_entitlements "$HUB_HTTP_BODY" "$proj_id")"
+      latest_ent_json="$HUB_HTTP_BODY"
+      match_count="$(_count_project_entitlements "$latest_ent_json" "$proj_id")"
       if [[ "$match_count" -gt 1 ]]; then
-        _aq_handle_error "Hub returned ${match_count} system_default project entitlements for '${limit_name}' on refresh; refusing ambiguous write."
+        _aq_handle_error "Hub returned ${match_count} system_default project entitlements for '${limit_name}' on refresh. Refusing ambiguous write."
         return $?
       fi
-      existing_ent="$(_extract_project_entitlement_json "$HUB_HTTP_BODY" "$proj_id")"
+      existing_ent="$(_extract_project_entitlement_json "$latest_ent_json" "$proj_id")"
       if [[ -z "$existing_ent" ]]; then
-        _post_project_agent_quota "$limit_id" "$limit_name" "$proj_id" "$cap_value" "$ent_payload"
-        return $?
+        _post_project_agent_quota "$limit_id" "$limit_name" "$proj_id" "$cap_value" "$ent_payload" || return $?
+        _warn_if_system_quota_supersedes "$limit_name" "$cap_value" "$latest_ent_json"
+        return 0
       fi
       ent_id="$(jq -r '.id // empty' <<< "$existing_ent")"
       cur_val="$(jq -r 'if .value == null then "" else (.value | tostring) end' <<< "$existing_ent")"
       updated_at="$(jq -r '.updatedAt // .updated_at // ""' <<< "$existing_ent")"
       if [[ "$cur_val" == "$cap_value" ]]; then
         echo "SKIP agent quota: ${limit_name}=${cap_value} converged concurrently (entitlement=${ent_id})."
+        _warn_if_system_quota_supersedes "$limit_name" "$cap_value" "$latest_ent_json"
         return 0
       fi
       continue
@@ -635,7 +710,7 @@ _reconcile_single_project_agent_quota() {
       _aq_handle_error "Hub returned HTTP 403 updating entitlement '${ent_id}' for '${limit_name}' (caller requires quota:update scope, INV-18)."
       return $?
     fi
-    _aq_handle_error "PUT /api/v1/admin/entitlements/${ent_id} returned HTTP ${HUB_HTTP_STATUS}: ${HUB_HTTP_BODY:0:200}"
+    _aq_handle_error "PUT /api/v1/admin/entitlements/${ent_id} returned HTTP ${HUB_HTTP_STATUS}. Check Hub logs and retry."
     return $?
   done
 }
@@ -646,11 +721,31 @@ reconcile_project_agent_quotas() {
   local repo_cfg="$1" proj_id="${2:-}"
   AQ_FAILED="false"
   AQ_OVERRIDDEN="false"
-  AQ_CLEARED="false"
+  AQ_OVERRIDDEN_BY_SYSTEM="false"
+  AQ_ANY_POSITIVE="false"
+  AQ_ANY_ZERO="false"
+  AQ_ANY_CLEAR="false"
 
-  local CFG_AQ_MAX_AGENTS_STATE="omitted" CFG_AQ_MAX_AGENTS_VALUE=""
-  local CFG_AQ_MAX_NEVER_SUSPEND_STATE="omitted" CFG_AQ_MAX_NEVER_SUSPEND_VALUE=""
-  eval "$(load_cfg_env "$repo_cfg" "" "CFG_AQ_MAX_AGENTS_STATE,CFG_AQ_MAX_AGENTS_VALUE,CFG_AQ_MAX_NEVER_SUSPEND_STATE,CFG_AQ_MAX_NEVER_SUSPEND_VALUE")"
+  local cfg_env=""
+  if ! cfg_env="$(load_cfg_env "$repo_cfg" "" "CFG_AQ_MAX_AGENTS_STATE,CFG_AQ_MAX_AGENTS_VALUE,CFG_AQ_MAX_NEVER_SUSPEND_STATE,CFG_AQ_MAX_NEVER_SUSPEND_VALUE")" || [[ -z "$cfg_env" ]]; then
+    _aq_handle_error "Failed to extract project agent quota settings from parsed factory config." || {
+      echo "AGENT QUOTAS: FAILED"
+      return 1
+    }
+    echo "AGENT QUOTAS: NOT ENFORCED (override)"
+    return 0
+  fi
+  local CFG_AQ_MAX_AGENTS_STATE="__unset__" CFG_AQ_MAX_AGENTS_VALUE=""
+  local CFG_AQ_MAX_NEVER_SUSPEND_STATE="__unset__" CFG_AQ_MAX_NEVER_SUSPEND_VALUE=""
+  eval "$cfg_env"
+  if [[ ! "$CFG_AQ_MAX_AGENTS_STATE" =~ ^(omitted|clear|set)$ || ! "$CFG_AQ_MAX_NEVER_SUSPEND_STATE" =~ ^(omitted|clear|set)$ ]]; then
+    _aq_handle_error "Parsed factory config omitted valid agent quota state fields." || {
+      echo "AGENT QUOTAS: FAILED"
+      return 1
+    }
+    echo "AGENT QUOTAS: NOT ENFORCED (override)"
+    return 0
+  fi
 
   if [[ "$CFG_AQ_MAX_AGENTS_STATE" == "omitted" && "$CFG_AQ_MAX_NEVER_SUSPEND_STATE" == "omitted" ]]; then
     echo "SKIP agent quotas: limits.max_agents_per_project and limits.max_never_suspend_agents_per_project omitted (existing entitlements untouched)."
@@ -704,11 +799,19 @@ reconcile_project_agent_quotas() {
         return 1
       }
     else
-      _aq_handle_error "GET /api/v1/admin/limits returned HTTP ${HUB_HTTP_STATUS}: ${HUB_HTTP_BODY:0:200}" || {
+      _aq_handle_error "GET /api/v1/admin/limits returned HTTP ${HUB_HTTP_STATUS}. Check Hub logs and retry." || {
         echo "AGENT QUOTAS: FAILED"
         return 1
       }
     fi
+    echo "AGENT QUOTAS: NOT ENFORCED (override)"
+    return 0
+  fi
+  if [[ "$poll_rc" -eq 4 ]]; then
+    _aq_handle_error "GET /api/v1/admin/limits returned a malformed JSON envelope (expected array or items/limits array). Project agent quotas were not reconciled." || {
+      echo "AGENT QUOTAS: FAILED"
+      return 1
+    }
     echo "AGENT QUOTAS: NOT ENFORCED (override)"
     return 0
   fi
@@ -723,9 +826,13 @@ reconcile_project_agent_quotas() {
   fi
   if [[ "$AQ_OVERRIDDEN" == "true" ]]; then
     echo "AGENT QUOTAS: NOT ENFORCED (override)"
-  elif [[ "$CFG_AQ_MAX_AGENTS_STATE" == "set" || "$CFG_AQ_MAX_NEVER_SUSPEND_STATE" == "set" ]]; then
+  elif [[ "$AQ_OVERRIDDEN_BY_SYSTEM" == "true" ]]; then
+    echo "AGENT QUOTAS: RECONCILED (OVERRIDDEN BY SYSTEM GRANT)"
+  elif [[ "$AQ_ANY_POSITIVE" == "true" ]]; then
     echo "AGENT QUOTAS: ENFORCED"
-  elif [[ "$AQ_CLEARED" == "true" ]]; then
+  elif [[ "$AQ_ANY_ZERO" == "true" ]]; then
+    echo "AGENT QUOTAS: UNLIMITED"
+  elif [[ "$AQ_ANY_CLEAR" == "true" ]]; then
     echo "AGENT QUOTAS: CLEARED"
   else
     echo "AGENT QUOTAS: UNMANAGED"

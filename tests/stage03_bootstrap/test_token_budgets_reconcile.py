@@ -717,3 +717,131 @@ def test_doctor_post_hub_agent_quotas_and_day2_merge(tmp_path: pathlib.Path) -> 
     assert merged["limits"]["max_agents_per_project"] == 10
     assert merged["limits"]["max_never_suspend_agents_per_project"] is None
     assert any("limits.max_agents_per_project" in n for n in notes)
+
+
+@pytest.mark.regression("C1-R1")
+def test_agent_quotas_r1_adversarial_regressions(tmp_path: pathlib.Path) -> None:
+    """Locks PR C1 Round 1 fixes: envelope validation, system-grant override, raw-body redaction, float rejection, and max_wip."""
+    from scripts.lib.doctor import check_hub_token_budgets_readiness
+    from scripts.lib.onboard_factory_v2 import build_unified_factory_yaml
+    from scripts.lib.onboard_questions import build_draft_profile
+    from scripts.lib.onboard_validator import LEGACY_MAX_WIP_ERROR, check_v2_readiness
+
+    schema_path = REPO_ROOT / "schemas" / "factory.schema.json"
+    base_cfg: dict[str, Any] = {
+        "schema_version": "2",
+        "slug": "quota-r1",
+        "pack": "generic",
+        "pack_version": "0.12.0",
+        "confirmed_by": "Ana Silva",
+        "mode": "ci-only",
+        "deploy_target": "none",
+        "diversity_profile": "cross-model",
+        "autonomy": "supervised",
+        "git_flow": {"base_branch": "main", "branch_pattern": "feat/<issue>", "commit_convention": "conventional-commits", "ci_platform": "github-actions"},
+        "commands": {"lint": "true", "test": "pytest -q"},
+    }
+    # G-3 / C-F11: reject whole-number floats (0.0, 1.0) and fractional 1.5, and keep sibling unknown roster keys visible.
+    for bad_val in (0.0, 1.0, 1.5, True, False):
+        cfg = yaml.safe_load(yaml.safe_dump(base_cfg))
+        cfg["limits"] = {"max_agents_per_project": bad_val}
+        assert not check_v2_readiness(cfg, schema_path)["ready"]
+    cfg_mix = yaml.safe_load(yaml.safe_dump(base_cfg))
+    cfg_mix["roster"] = {"preset": "lean", "max_wip": 3, "unexpected_key": 1}
+    res_mix = check_v2_readiness(cfg_mix, schema_path)
+    assert not res_mix["ready"]
+    assert LEGACY_MAX_WIP_ERROR in res_mix["missing_or_weak"]
+    assert any("unexpected_key" in e for e in res_mix["missing_or_weak"])
+
+    # G-2 / C-F6: preset switch preserves legacy max_wip for explicit migration error, and unseeded emit rejects with migration message.
+    scan_facts = {"repo_name": "quota-r1", "languages": ["python"], "has_tests": True}
+    seeded = yaml.safe_load(yaml.safe_dump(base_cfg))
+    seeded["roster"] = {"preset": "lean", "max_wip": 3}
+    switched = build_draft_profile(scan_facts, pack="generic", roster_preset="full", existing_config=seeded)
+    assert "max_wip" in switched["roster"]
+    assert not check_v2_readiness(switched, schema_path)["ready"]
+
+    repo = tmp_path / "repo"
+    (repo / ".factory").mkdir(parents=True)
+    disk_full = yaml.safe_load(yaml.safe_dump(base_cfg))
+    disk_full["roster"] = {"preset": "full", "max_wip": 5}
+    (repo / ".factory" / "factory.yaml").write_text(yaml.safe_dump(disk_full, sort_keys=False), encoding="utf-8")
+    clean_draft = yaml.safe_load(yaml.safe_dump(base_cfg))
+    clean_draft["roster"] = {"preset": "lean"}
+    with pytest.raises(ValueError, match="roster.max_wip was removed"):
+        build_unified_factory_yaml(
+            repo, clean_draft, factory_dir_rel=".factory", conv_dir_rel="skills/q-conv",
+            skill_ver="1.0.0", core_df_rel=None, tester_df_rel=None, factory_schema_path=schema_path,
+        )
+
+    # C-F1 / G-1 / C-F3 / G-6: doctor checks system-scoped grant override, malformed envelopes, missing id, broken YAML, 0 unlimited, and 401/302/500.
+    proj_id = "44444444-aaaa-4bbb-8ccc-777777777777"
+    (repo / ".scion").mkdir(parents=True)
+    (repo / ".scion" / "settings.yaml").write_text(f"hub:\n  project_id: {proj_id}\n", encoding="utf-8")
+    run_ok = lambda _c: (0, '[{"key":"tokenomics.usage_ledger","enabled":true},{"key":"tokenomics.token_budgets","enabled":true}]', "")  # noqa: E731
+    ok_limits = {"items": [{"id": "l1", "name": "llm_tokens_per_project_day"}, {"id": "l2", "name": "llm_tokens_per_project_month"}, {"id": "la", "name": "max_agents_per_project"}]}
+    proj_row = {"id": "e1", "scopeType": "project", "scopeId": proj_id, "subjectType": "system_default", "subjectId": "", "value": 8}
+
+    def _run_doc(prof: dict[str, Any], getter: Any, rpath: pathlib.Path | None = repo) -> dict[str, dict[str, Any]]:
+        return {c["name"]: c for c in check_hub_token_budgets_readiness("scion", "https://hub.example", profile=prof, target_repo=rpath, run_fn=run_ok, http_get_fn=getter, hub_token="tok")}
+
+    c_sys = _run_doc({"limits": {"max_agents_per_project": 8}}, lambda u, _h: (200, ok_limits) if u.endswith("/limits") else (200, {"items": [proj_row, {"id": "e2", "scopeType": "system", "scopeId": "", "subjectType": "system_default", "subjectId": "", "value": 0}]}))
+    assert c_sys["post_hub_agent_quotas"]["status"] == "warn" and "unlimited" in c_sys["post_hub_agent_quotas"]["detail"]
+    c_zero = _run_doc({"limits": {"max_agents_per_project": 0}}, lambda u, _h: (200, ok_limits) if u.endswith("/limits") else (200, {"items": [{**proj_row, "value": 0}]}))
+    assert c_zero["post_hub_agent_quotas"]["status"] == "pass" and "unlimited" in c_zero["post_hub_agent_quotas"]["detail"]
+    c_mal_l = _run_doc({"limits": {"max_agents_per_project": None}}, lambda u, _h: (200, {"error": "bad"}))
+    assert c_mal_l["post_hub_agent_quotas"]["status"] == "fail"
+    c_mal_e = _run_doc({"limits": {"max_agents_per_project": None}}, lambda u, _h: (200, ok_limits) if u.endswith("/limits") else (200, {"error": "bad"}))
+    assert c_mal_e["post_hub_agent_quotas"]["status"] == "fail"
+    c_noid = _run_doc({"limits": {"max_agents_per_project": 8}}, lambda u, _h: (200, {"items": [{"name": "max_agents_per_project"}]}))
+    assert c_noid["post_hub_agent_quotas"]["status"] == "fail"
+    c_mono = _run_doc({"monorepo": {"enabled": True}, "limits": {"max_agents_per_project": 8}}, lambda u, _h: (200, ok_limits))
+    assert c_mono["post_hub_agent_quotas"]["status"] == "warn" and "unresolved" in c_mono["post_hub_agent_quotas"]["detail"]
+    for st, want in ((401, "fail"), (302, "fail"), (500, "warn")):
+        assert _run_doc({"limits": {"max_agents_per_project": 8}}, lambda u, _h, s=st: (s, {}))["post_hub_agent_quotas"]["status"] == want
+    (repo / ".scion" / "settings.yaml").write_text("hub: [\n", encoding="utf-8")
+    assert _run_doc({"limits": {"max_agents_per_project": 8}}, lambda u, _h: (200, ok_limits))["post_hub_agent_quotas"]["status"] == "fail"
+
+    # C-F1 / G-4 / G-5 / C-F8 (Bash): system override warning, repeated null -> CLEARED, 0 -> UNLIMITED, load_cfg_env fail, and no raw HTTP body leak.
+    hub_api = REPO_ROOT / "deploy" / "03-hub-bootstrap" / "lib" / "hub_api.sh"
+    hub_tb = REPO_ROOT / "deploy" / "03-hub-bootstrap" / "lib" / "hub_token_budgets.sh"
+    def _bash(snippet: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(["bash", "-c", f'set -euo pipefail; source "{hub_api}"; source "{hub_tb}"; {snippet}'], capture_output=True, text=True, timeout=15)
+
+    r_sys = _bash(
+        f'has_hub_api_auth() {{ return 0; }}; '
+        f'load_cfg_env() {{ echo "CFG_AQ_MAX_AGENTS_STATE=set CFG_AQ_MAX_AGENTS_VALUE=3 CFG_AQ_MAX_NEVER_SUSPEND_STATE=omitted CFG_AQ_MAX_NEVER_SUSPEND_VALUE="; }}; '
+        f'hub_api_request() {{ HUB_HTTP_STATUS=200; if [[ "$2" == "/api/v1/admin/limits" ]]; then HUB_HTTP_BODY=\'{{"items":[{{"id":"la","name":"max_agents_per_project"}}]}}\'; else HUB_HTTP_BODY=\'{{"items":[{{"id":"e1","scopeType":"project","scopeId":"{proj_id}","subjectType":"system_default","subjectId":"","value":3}},{{"id":"e2","scopeType":"system","scopeId":"","subjectType":"system_default","subjectId":"","value":10}}]}}\'; fi; }}; '
+        f'reconcile_project_agent_quotas "{{}}" "{proj_id}"'
+    )
+    assert r_sys.returncode == 0 and "RECONCILED (OVERRIDDEN BY SYSTEM GRANT)" in r_sys.stdout and "effective=10" in r_sys.stderr
+    r_clr = _bash(
+        f'has_hub_api_auth() {{ return 0; }}; '
+        f'load_cfg_env() {{ echo "CFG_AQ_MAX_AGENTS_STATE=clear CFG_AQ_MAX_AGENTS_VALUE= CFG_AQ_MAX_NEVER_SUSPEND_STATE=omitted CFG_AQ_MAX_NEVER_SUSPEND_VALUE="; }}; '
+        f'hub_api_request() {{ HUB_HTTP_STATUS=200; if [[ "$2" == "/api/v1/admin/limits" ]]; then HUB_HTTP_BODY=\'{{"items":[{{"id":"la","name":"max_agents_per_project"}}]}}\'; else HUB_HTTP_BODY=\'{{"items":[]}}\'; fi; }}; '
+        f'reconcile_project_agent_quotas "{{}}" "{proj_id}"'
+    )
+    assert r_clr.returncode == 0 and "AGENT QUOTAS: CLEARED" in r_clr.stdout
+    r_zero = _bash(
+        f'has_hub_api_auth() {{ return 0; }}; '
+        f'load_cfg_env() {{ echo "CFG_AQ_MAX_AGENTS_STATE=set CFG_AQ_MAX_AGENTS_VALUE=0 CFG_AQ_MAX_NEVER_SUSPEND_STATE=omitted CFG_AQ_MAX_NEVER_SUSPEND_VALUE="; }}; '
+        f'hub_api_request() {{ HUB_HTTP_STATUS=200; if [[ "$2" == "/api/v1/admin/limits" ]]; then HUB_HTTP_BODY=\'{{"items":[{{"id":"la","name":"max_agents_per_project"}}]}}\'; else HUB_HTTP_BODY=\'{{"items":[{{"id":"e1","scopeType":"project","scopeId":"{proj_id}","subjectType":"system_default","subjectId":"","value":0}}]}}\'; fi; }}; '
+        f'reconcile_project_agent_quotas "{{}}" "{proj_id}"'
+    )
+    assert r_zero.returncode == 0 and "AGENT QUOTAS: UNLIMITED" in r_zero.stdout
+    r_cfg = _bash(f'load_cfg_env() {{ return 1; }}; if ! reconcile_project_agent_quotas "{{}}" "{proj_id}"; then exit 42; fi')
+    assert r_cfg.returncode == 42 and "AGENT QUOTAS: FAILED" in r_cfg.stdout
+    r_err = _bash(
+        f'has_hub_api_auth() {{ return 0; }}; '
+        f'load_cfg_env() {{ echo "CFG_AQ_MAX_AGENTS_STATE=set CFG_AQ_MAX_AGENTS_VALUE=3 CFG_AQ_MAX_NEVER_SUSPEND_STATE=omitted CFG_AQ_MAX_NEVER_SUSPEND_VALUE="; }}; '
+        f'hub_api_request() {{ HUB_HTTP_STATUS=400; HUB_HTTP_BODY=\'SYNTHETIC_SECRET_MARKER\'; }}; '
+        f'if ! reconcile_project_agent_quotas "{{}}" "{proj_id}"; then exit 43; fi'
+    )
+    assert r_err.returncode == 43 and "SYNTHETIC_SECRET_MARKER" not in r_err.stdout + r_err.stderr
+    r_mal = _bash(
+        f'has_hub_api_auth() {{ return 0; }}; '
+        f'load_cfg_env() {{ echo "CFG_AQ_MAX_AGENTS_STATE=clear CFG_AQ_MAX_AGENTS_VALUE= CFG_AQ_MAX_NEVER_SUSPEND_STATE=omitted CFG_AQ_MAX_NEVER_SUSPEND_VALUE="; }}; '
+        f'hub_api_request() {{ HUB_HTTP_STATUS=200; HUB_HTTP_BODY=\'{{"error":"bad"}}\'; }}; '
+        f'if ! reconcile_project_agent_quotas "{{}}" "{proj_id}"; then exit 44; fi'
+    )
+    assert r_mal.returncode == 44 and "AGENT QUOTAS: FAILED" in r_mal.stdout

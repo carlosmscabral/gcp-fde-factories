@@ -32,6 +32,8 @@ from scripts.lib.sdd_preset import validate_sdd_preset
 AGENTS_MD_MAX_BYTES = 6144
 FACTORY_BLOCK_MAX_BYTES = 2048
 ADVISORY_OVERLAY_SKILL_LINES = 500
+AGENT_QUOTA_LIMIT_KEYS = ("max_agents_per_project", "max_never_suspend_agents_per_project")
+AGENT_QUOTA_MAX_VALUE = 10_000
 LEGACY_MAX_WIP_ERROR = (
     "roster.max_wip was removed in v0.13.0 and is not converted automatically. "
     "Remove roster.max_wip and set limits.max_agents_per_project for active Hub containers "
@@ -227,6 +229,30 @@ def validate_no_legacy_max_wip(profile: dict[str, Any]) -> list[str]:
     return []
 
 
+def validate_agent_quotas(profile: dict[str, Any], *, source_label: str = "factory.yaml") -> list[str]:
+    """Enforces strict int (rejecting bool and whole-number float such as 1.0) or null on project agent quotas."""
+    limits = profile.get("limits")
+    if not isinstance(limits, dict):
+        return []
+    errors: list[str] = []
+    for quota_key in AGENT_QUOTA_LIMIT_KEYS:
+        if quota_key not in limits:
+            continue
+        raw_q = limits.get(quota_key)
+        if raw_q is None:
+            continue
+        if isinstance(raw_q, bool) or not isinstance(raw_q, int):
+            errors.append(
+                f"Invalid limits.{quota_key} in {source_label}. Use an integer 0..{AGENT_QUOTA_MAX_VALUE}, null, or omit."
+            )
+            continue
+        if raw_q < 0 or raw_q > AGENT_QUOTA_MAX_VALUE:
+            errors.append(
+                f"Invalid limits.{quota_key} range in {source_label}. Allowed range is 0..{AGENT_QUOTA_MAX_VALUE}."
+            )
+    return errors
+
+
 def check_v2_readiness(profile: dict[str, Any], schema_path: pathlib.Path) -> dict[str, Any]:
     """Validates a Wave 2 factory.yaml mapping against factory.schema.json and semantic rules (M7)."""
     # Strip ephemeral in-draft seed provenance before strict additionalProperties=false schema validation (N-1).
@@ -236,10 +262,15 @@ def check_v2_readiness(profile: dict[str, Any], schema_path: pathlib.Path) -> di
     ep_raw = clean_profile.get("evaluation_pyramid") if isinstance(clean_profile.get("evaluation_pyramid"), dict) else None
     if ep_raw is not None and not str(ep_raw.get("l1_offline") or "").strip() and str(cmds_raw.get("test") or "").strip():
         clean_profile["evaluation_pyramid"] = {**ep_raw, "l1_offline": str(cmds_raw["test"]).strip()}
-    # Check removed roster.max_wip before validate_against_schema returns a generic additionalProperties error.
+    # Check removed roster.max_wip and strict integer agent quotas (JSON Schema integer allows 1.0) before schema validation.
+    # Strip max_wip from the schema target only so other unknown roster keys stay reported.
     legacy_max_wip_errs = validate_no_legacy_max_wip(clean_profile)
-    schema_issues = validate_against_schema(clean_profile, schema_path)
-    issues = legacy_max_wip_errs + [e for e in schema_issues if not (legacy_max_wip_errs and "'max_wip'" in e)]
+    quota_errs = validate_agent_quotas(clean_profile)
+    schema_target = dict(clean_profile)
+    if legacy_max_wip_errs and isinstance(schema_target.get("roster"), dict):
+        schema_target["roster"] = {k: v for k, v in schema_target["roster"].items() if k != "max_wip"}
+    schema_issues = validate_against_schema(schema_target, schema_path)
+    issues = legacy_max_wip_errs + quota_errs + schema_issues
     warnings: list[str] = []
     # Return early on structural schema errors so malformed types never trigger AttributeError (M7).
     if issues:

@@ -37,7 +37,7 @@ Hosting multiple repositories or monorepo subprojects on one shared Scion Hub al
 
 ## Amendment (`v0.13.0`): Removal of `roster.max_wip`
 
-Version `0.13.0` removes `roster.max_wip` from `schemas/factory.schema.json`, pack scaffolds, `hub_project_parser.py`, and onboarding emitters without automatic conversion. `roster.max_wip` described issue concurrency and does not equal active Hub containers. `onboard_validator.py` and `hub_project_parser.py` reject legacy files containing `roster.max_wip` and instruct the operator to set `limits.max_agents_per_project` (active containers) and `intake.max_concurrent_issues` (issue concurrency). `propose_roles` and `check_v2_readiness` derive the `reviewer_replicas: 2` sizing recommendation from `intake.max_concurrent_issues >= 4`.
+Version `0.13.0` removes `roster.max_wip` from `schemas/factory.schema.json`, pack scaffolds, `hub_project_parser.py`, and onboarding emitters without automatic conversion. `roster.max_wip` described issue concurrency and does not equal active Hub containers. `onboard_validator.py` and `hub_project_parser.py` reject legacy files containing `roster.max_wip` and instruct the operator to set `limits.max_agents_per_project` (active containers) and `intake.max_concurrent_issues` (issue concurrency). `propose_roles` and `check_v2_readiness` derive the `reviewer_replicas: 2` sizing recommendation from `intake.max_concurrent_issues >= 4` (active once the `v0.13.0` ceiling raises `max_concurrent_issues` above `3`).
 
 ## Consequences
 

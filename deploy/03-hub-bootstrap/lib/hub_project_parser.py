@@ -339,24 +339,19 @@ def parse_hub_project(
             "action": "pause_new",
             "unmeasured_harness_policy": "allow",
         }
+    from scripts.lib.onboard_validator import validate_agent_quotas
+
+    quota_errs = validate_agent_quotas({"limits": raw_limits}, source_label=str(cfg_path))
+    if quota_errs:
+        raise ValueError(quota_errs[0])
     agent_quotas: dict[str, dict[str, Any]] = {}
     for quota_key in AGENT_QUOTA_LIMIT_KEYS:
         if quota_key not in raw_limits:
             agent_quotas[quota_key] = {"state": "omitted", "value": None}
-            continue
-        raw_q = raw_limits.get(quota_key)
-        if raw_q is None:
+        elif raw_limits.get(quota_key) is None:
             agent_quotas[quota_key] = {"state": "clear", "value": None}
-            continue
-        if isinstance(raw_q, bool) or not isinstance(raw_q, int):
-            raise ValueError(
-                f"Invalid limits.{quota_key} in {cfg_path}. Use an integer 0..{AGENT_QUOTA_MAX_VALUE}, null, or omit."
-            )
-        if raw_q < 0 or raw_q > AGENT_QUOTA_MAX_VALUE:
-            raise ValueError(
-                f"Invalid limits.{quota_key} range in {cfg_path}. Allowed range is 0..{AGENT_QUOTA_MAX_VALUE}."
-            )
-        agent_quotas[quota_key] = {"state": "set", "value": raw_q}
+        else:
+            agent_quotas[quota_key] = {"state": "set", "value": raw_limits[quota_key]}
 
     limits = {
         "default_max_duration": str(raw_limits.get("default_max_duration") or "2h"),

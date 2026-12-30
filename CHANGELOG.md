@@ -5,6 +5,9 @@ Releases use semantic versioning paired with alphabetical Brazilian beef-cut cod
 
 ## [Unreleased]
 
+### Breaking & Default-Behavior Changes
+- **Removed `roster.max_wip` (no automatic conversion):** Delete `roster.max_wip` from `.factory/[<prefix>/]factory.yaml` before running Stage 03 with a `v0.13.0` Release Kit. Configure `limits.max_agents_per_project` / `limits.max_never_suspend_agents_per_project` (active Hub containers, where omit keeps grants unchanged, `0` sets unlimited, and `null` deletes the project `system_default` grant via `quota:delete`) and `intake.max_concurrent_issues` (issue concurrency) separately.
+
 ### Scion `v0.5.0` GA Pin, Canary & Experiments
 - **Scion `v0.5.0` GA pin (`compat.yaml`):** Updated `scion.tested` to `v0.5.0` (commit `34e6741a`, tarball SHA-256 `1a74c239…493f`, `downgrade_floor: nightly-20261222`), pinned GHCR `scion-antigravity` and `scion-claude` digests, and refreshed `canaries/scion/scion_v0.5.0_cli_contract.json` (15 embedded platform skills). Removed graduated `hub.artifacts` and `web.artifact_review_editor` enables from Stage 03 while preserving the four idempotent alpha-default-true enables.
 - **Model aliases, pricing & static guards:** Mapped Antigravity `small`/`medium` tier aliases to `gemini-helium` (distinct from `gemini-4-neon`), added public Vertex AI list-price rates to `core-gcp-fde/data/model-pricing.yaml` (`effective_date: 2026-12-30`, leaving `-xhigh` as `null` USD), enforced `downgrade_floor` and `HANDS_ON_WALKTHROUGH.md` SHA parity plus legacy `active_profile`/`profiles`/`runtimes` rejection in `compat_checks.py`, and upgraded `check_live_preflight_settings` to parse `scion server preflight --format json` and fail on `config_not_loaded`. Fixed the documented `upstream_bump.py` exit code (`1 -> 3` on `--check --fail-on-drift`) in `docs/UPGRADE_AND_MAINTENANCE.md §1`.

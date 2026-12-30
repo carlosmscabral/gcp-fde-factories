@@ -598,7 +598,7 @@ def build_blueprint_summary(
         "Stage 03 stamps default_max_duration, default_max_turns, and default_max_model_calls onto project-scoped "
         "worker templates (keeping orchestrator templates with hub_role='full' such as coordinator and eng-manager "
         "exempt at 0s/400/800) and unsets project defaultMax* clamps. Project-scoped limits.token_budgets still "
-        "reconcile fail-closed (requires SCION_HUB_TOKEN with quota:read/create/update or --allow-missing-project-limits). "
+        "reconcile fail-closed (requires SCION_HUB_TOKEN with quota:read/create/update/delete or --allow-missing-project-limits). "
         "auto_suspend_idle and lifecycle.* experiments stay inherited from Phase A platform-init."
         if existing_hub
         else None

@@ -36,7 +36,7 @@ from scripts.lib.iap_sa_auth import (
 from scripts.lib.io_utils import NoRedirectHandler, assert_read_path_inside_repo, load_json, load_yaml, redact_secrets
 from scripts.lib.onboard_factory_v2 import compute_harness_config_prefix, resolve_factory_dir_rel
 from scripts.lib.onboard_tier_a import read_git_origin_url
-from scripts.lib.onboard_validator import discover_factory_configs, validate_factory_repo
+from scripts.lib.onboard_validator import AGENT_QUOTA_MAX_VALUE, discover_factory_configs, validate_factory_repo
 from scripts.lib.prereqs_generator import generate_prereqs_plan, parse_github_slug
 
 SCION_VER_RE = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.]+)?")
@@ -147,8 +147,44 @@ def _iap_cli_auth_source_check(native_doctor: dict[str, Any] | None, clean_hub: 
     )
 
 
+def _extract_envelope_list(body: Any, keys: tuple[str, ...]) -> list[Any] | None:
+    """Returns a validated list from a Hub JSON envelope, or None when no array is present."""
+    if isinstance(body, list):
+        return body
+    if isinstance(body, dict):
+        for key in keys:
+            val = body.get(key)
+            if isinstance(val, list):
+                return val
+    return None
+
+
+def _superseding_system_grant(rows: list[Any], cap_value: int) -> str | None:
+    """Returns 'unlimited' or the highest integer when a system-scoped system_default grant beats cap_value."""
+    if cap_value <= 0:
+        return None
+    highest: int | None = None
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        if (
+            str(row.get("scopeType") or "") == "system"
+            and not str(row.get("scopeId") or "")
+            and str(row.get("subjectType") or "") == "system_default"
+            and not str(row.get("subjectId") or "")
+        ):
+            val = row.get("value")
+            if isinstance(val, bool) or not isinstance(val, (int, float)):
+                continue
+            if val <= 0:
+                return "unlimited"
+            if val > cap_value and (highest is None or val > highest):
+                highest = int(val)
+    return str(highest) if highest is not None else None
+
+
 def _declared_agent_quotas(profile: dict[str, Any] | None) -> dict[str, tuple[str, int | None]]:
-    """Extracts declared three-state agent quotas (set, clear) from profile.limits, omitting absent keys."""
+    """Extracts declared three-state agent quotas (set, clear, invalid) from profile.limits, omitting absent keys."""
     if not isinstance(profile, dict):
         return {}
     limits = profile.get("limits")
@@ -161,28 +197,34 @@ def _declared_agent_quotas(profile: dict[str, Any] | None) -> dict[str, tuple[st
         val = limits.get(key)
         if val is None:
             out[key] = ("clear", None)
-        elif isinstance(val, int) and not isinstance(val, bool) and val >= 0:
+        elif isinstance(val, int) and not isinstance(val, bool) and 0 <= val <= AGENT_QUOTA_MAX_VALUE:
             out[key] = ("set", val)
+        else:
+            out[key] = ("invalid", None)
     return out
 
 
-def _resolve_local_project_uuid(profile: dict[str, Any] | None, target_repo: pathlib.Path | None) -> str:
-    """Reads hub.project_id from target_repo/.scion/settings.yaml for non-monorepo projects when valid."""
+def _resolve_local_project_uuid(profile: dict[str, Any] | None, target_repo: pathlib.Path | None) -> tuple[str, str]:
+    """Reads hub.project_id from target_repo/.scion/settings.yaml for non-monorepo projects, returning (uuid, reason)."""
     if target_repo is None or not target_repo.is_dir():
-        return ""
+        return "", "no_repo"
     mono = (profile or {}).get("monorepo") if isinstance(profile, dict) else None
     if isinstance(mono, dict) and mono.get("enabled"):
-        return ""
+        return "", "monorepo"
     settings_file = target_repo / ".scion" / "settings.yaml"
     if not settings_file.is_file() or settings_file.is_symlink():
-        return ""
+        return "", "unlinked"
     try:
         loaded = load_yaml(settings_file)
-    except (OSError, ValueError):
-        return ""
+    except (OSError, ValueError, yaml.YAMLError):
+        return "", "invalid_yaml"
     hub_sec = loaded.get("hub") if isinstance(loaded, dict) and isinstance(loaded.get("hub"), dict) else {}
     pid = str(hub_sec.get("project_id") or "").strip()
-    return pid if _UUID_RE.fullmatch(pid) else ""
+    if not pid:
+        return "", "unlinked"
+    if not _UUID_RE.fullmatch(pid):
+        return "", "invalid_id"
+    return pid, ""
 
 
 def check_hub_token_budgets_readiness(
@@ -335,7 +377,12 @@ def check_hub_token_budgets_readiness(
         code, body = getter(limits_url, req_headers)
 
     if code == 200:
-        raw_items = body.get("items") or body.get("limits") or []
+        raw_items = _extract_envelope_list(body, ("items", "limits"))
+        if raw_items is None:
+            checks.append(make_check("post_hub_token_budget_limits", "fail" if caps_active else "warn", "GET /api/v1/admin/limits returned a malformed JSON envelope (expected array or items/limits array)."))
+            if declared_quotas:
+                checks.append(make_check("post_hub_agent_quotas", "fail", "GET /api/v1/admin/limits returned a malformed JSON envelope while project agent quotas are declared."))
+            return checks
         names = {str(it.get("name") or "") for it in raw_items if isinstance(it, dict)}
         limit_ids = {
             str(it.get("name") or ""): str(it.get("id") or "")
@@ -357,10 +404,14 @@ def check_hub_token_budgets_readiness(
                 )
             )
         else:
-            proj_uuid = _resolve_local_project_uuid(profile, target_repo)
+            proj_uuid, uuid_reason = _resolve_local_project_uuid(profile, target_repo)
             aq_status = "pass"
             aq_parts: list[str] = []
             for qname, (qstate, qval) in declared_quotas.items():
+                if qstate == "invalid":
+                    aq_status = "fail"
+                    aq_parts.append(f"{qname}: invalid value in factory.yaml (use integer 0..{AGENT_QUOTA_MAX_VALUE} or null)")
+                    continue
                 lid = limit_ids.get(qname, "")
                 desired_txt = "delete (null)" if qstate == "clear" else ("0 (unlimited)" if qval == 0 else str(qval))
                 if not lid and qname not in names:
@@ -368,12 +419,20 @@ def check_hub_token_budgets_readiness(
                         aq_parts.append(f"{qname}: desired={desired_txt} (limit absent)")
                     else:
                         aq_status = "fail"
-                        aq_parts.append(f"{qname}: missing on Hub (desired={desired_txt}; upgrade to Scion v0.5.0+)")
+                        aq_parts.append(f"{qname}: missing on Hub (desired={desired_txt}, upgrade to Scion v0.5.0+)")
+                    continue
+                if not lid or not _HUB_ID_RE.fullmatch(lid):
+                    aq_status = "fail"
+                    aq_parts.append(f"{qname}: Hub returned missing or unsafe limit id")
                     continue
                 if proj_uuid and _HUB_ID_RE.fullmatch(lid):
                     ec, ebody = getter(f"{rest_base}/api/v1/admin/limits/{lid}/entitlements", req_headers)
                     if ec == 200:
-                        rows = ebody.get("items") or ebody.get("entitlements") or []
+                        rows = _extract_envelope_list(ebody, ("items", "entitlements"))
+                        if rows is None:
+                            aq_status = "fail"
+                            aq_parts.append(f"{qname}: malformed JSON envelope reading entitlements")
+                            continue
                         matches = [
                             r for r in rows
                             if isinstance(r, dict)
@@ -395,7 +454,15 @@ def check_hub_token_budgets_readiness(
                         else:
                             cur = matches[0].get("value") if matches else None
                             if matches and isinstance(cur, int) and not isinstance(cur, bool) and cur == qval:
-                                aq_parts.append(f"{qname}: current={cur} (in sync)")
+                                sys_eff = _superseding_system_grant(rows, cur) if cur > 0 else None
+                                if sys_eff is not None:
+                                    if aq_status != "fail":
+                                        aq_status = "warn"
+                                    aq_parts.append(f"{qname}: current={cur}, effective={sys_eff} (overridden by system-scoped grant)")
+                                elif cur == 0:
+                                    aq_parts.append(f"{qname}: current=0 (unlimited, in sync)")
+                                else:
+                                    aq_parts.append(f"{qname}: current={cur} (in sync)")
                             else:
                                 if aq_status != "fail":
                                     aq_status = "warn"
@@ -407,11 +474,22 @@ def check_hub_token_budgets_readiness(
                         if aq_status != "fail":
                             aq_status = "warn"
                         aq_parts.append(f"{qname}: HTTP {ec} reading entitlements")
+                elif uuid_reason in ("invalid_id", "invalid_yaml"):
+                    aq_status = "fail"
+                    aq_parts.append(f"{qname}: seeded, desired={desired_txt} (not verified: .scion/settings.yaml {uuid_reason})")
                 else:
-                    aq_parts.append(f"{qname}: seeded, desired={desired_txt}")
+                    if aq_status != "fail":
+                        aq_status = "warn"
+                    aq_parts.append(f"{qname}: seeded, desired={desired_txt} (not verified: project UUID unresolved, {uuid_reason or 'missing'})")
             checks.append(make_check("post_hub_agent_quotas", aq_status, "Project agent quotas: " + ", ".join(aq_parts) + "."))
     elif 300 <= code < 400:
         checks.append(make_check("post_hub_token_budget_limits", "fail", f"Refused HTTP {code} redirect on /api/v1/admin/limits so auth credentials are never sent cross-host (ADV-L5)."))
+        if declared_quotas:
+            checks.append(make_check("post_hub_agent_quotas", "fail", f"Refused HTTP {code} redirect on /api/v1/admin/limits while project agent quotas are declared (ADV-L5)."))
+    elif code == 401:
+        checks.append(make_check("post_hub_token_budget_limits", "fail" if caps_active else "warn", "Hub returned HTTP 401 on GET /api/v1/admin/limits (invalid or expired credentials)."))
+        if declared_quotas:
+            checks.append(make_check("post_hub_agent_quotas", "fail", "Hub returned HTTP 401 on GET /api/v1/admin/limits while project agent quotas are declared."))
     elif code == 403:
         checks.append(make_check("post_hub_token_budget_limits", "fail" if caps_active else "warn", "Hub returned HTTP 403 on GET /api/v1/admin/limits (caller requires quota:read scope, INV-18)."))
         if declared_quotas:
@@ -422,6 +500,8 @@ def check_hub_token_budgets_readiness(
             checks.append(make_check("post_hub_agent_quotas", "fail", f"Hub returned HTTP {code} on /api/v1/admin/limits while project agent quotas are declared. Upgrade Hub to Scion v0.5.0+."))
     else:
         checks.append(make_check("post_hub_token_budget_limits", "warn", f"Could not probe /api/v1/admin/limits (HTTP {code})."))
+        if declared_quotas:
+            checks.append(make_check("post_hub_agent_quotas", "warn", f"Could not verify declared project agent quotas via GET /api/v1/admin/limits (HTTP {code})."))
     return checks
 
 
@@ -447,7 +527,7 @@ def check_shared_hub_project_limit_clamps(
                 loaded = load_yaml(settings_file)
                 hub_sec = loaded.get("hub") if isinstance(loaded.get("hub"), dict) else {}
                 proj_target = str(hub_sec.get("project_id") or "").strip()
-            except (OSError, ValueError):
+            except (OSError, ValueError, yaml.YAMLError):
                 proj_target = ""
     if not proj_target:
         proj_target = str(profile.get("slug") or "").strip()
