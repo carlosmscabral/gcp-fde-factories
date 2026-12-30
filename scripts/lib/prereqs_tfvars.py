@@ -160,7 +160,7 @@ def render_stage01_delta_tfvars(plan: dict[str, Any]) -> str:
         sec_id = flags["delta_watcher_token_secret_id"]
         lines.append("# Existing watcher on this shared Hub: preserve delta_watcher_token_secret_id unchanged (changing it destroys the singular secret and its versions), and append extra IDs to delta_watcher_token_secret_ids = [\"<NEW_SECRET_ID>\"].")
         lines.append(f'# First watcher on this shared Hub (no existing secret yet): set delta_watcher_token_secret_id = "{sec_id}" in Stage 01.')
-        lines.append("# Stage 02 shared Hub: if another factory already uses the singleton watcher, set enable_delta_watcher = false and add an entry under delta_watchers = { ... } instead of overwriting singleton variables.")
+        lines.append("# Stage 02 shared Hub: if another factory already uses the singleton watcher, disable singleton enable_delta_watcher (see docs/UPGRADE_AND_MAINTENANCE.md section 11) and add an entry under delta_watchers = { ... } instead of overwriting singleton variables.")
     if flags.get("enable_github_wif"):
         if ident.get("wif_pool_preserved_only"):
             lines.append("# Preserve the existing Stage 01 WIF pool and github_repositories list unchanged (do not append this repo).")
