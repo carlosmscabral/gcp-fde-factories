@@ -6,24 +6,24 @@
 - **Capability Freshness:** `6/6 FRESH`
 - **Ledger Campaigns (Schema v2):** `11` (`Q-2026-12-03-01` -> `Q-2026-12-30-11`)
 - **Teardown Integrity:** `$0.00 verified across all runs`
-- **Ledger SHA-256:** `2a7ba4fd07a91da5` (`docs/hillclimbing-runs.jsonl`)
+- **Ledger SHA-256:** `98cde71529cab641` (`docs/hillclimbing-runs.jsonl`)
 
 ## 1. Permanent Capability Freshness Matrix (`S1`–`S6`)
 
 | Suite | Capability Target | Freshness | Last Status | Last Verified Run | Commit | Date (BRT) | Scion Pin | Notes |
 | :--- | :--- | :---: | :---: | :--- | :--- | :--- | :--- | :--- |
-| **`S1`** | Generic / No-Sandbox | **FRESH** | `PASS` | `Q-2026-12-30-11` | `ac02226` | 2026-12-30 | `v0.5.0` | Verified on v0.5.0 (0 round(s) ago). |
+| **`S1`** | Generic / No-Sandbox | **FRESH** | `PASS_WITH_FRICTION` | `Q-2026-12-30-11` | `ac02226` | 2026-12-30 | `v0.5.0` | Verified on v0.5.0 (0 round(s) ago). |
 | **`S2`** | ADK / Agent Engine | **FRESH** | `PASS` | `Q-2026-12-30-11` | `ac02226` | 2026-12-30 | `v0.5.0` | Verified on v0.5.0 (0 round(s) ago). |
-| **`S3`** | GECX / CES | **FRESH** | `PASS` | `Q-2026-12-30-11` | `ac02226` | 2026-12-30 | `v0.5.0` | Verified on v0.5.0 (0 round(s) ago). |
-| **`S4`** | HA GKE / WI | **FRESH** | `PASS` | `Q-2026-12-30-11` | `ac02226` | 2026-12-30 | `v0.5.0` | Verified on v0.5.0 (0 round(s) ago). |
+| **`S3`** | GECX / CES | **FRESH** | `PASS_WITH_FRICTION` | `Q-2026-12-30-11` | `ac02226` | 2026-12-30 | `v0.5.0` | Verified on v0.5.0 (0 round(s) ago). |
+| **`S4`** | HA GKE / WI | **FRESH** | `PASS_WITH_FRICTION` | `Q-2026-12-30-11` | `ac02226` | 2026-12-30 | `v0.5.0` | Verified on v0.5.0 (0 round(s) ago). |
 | **`S5`** | Delta Watcher / Kaizen | **FRESH** | `PASS` | `Q-2026-12-30-11` | `ac02226` | 2026-12-30 | `v0.5.0` | Verified on v0.5.0 (0 round(s) ago). |
-| **`S6`** | Security / 403 / PT | **FRESH** | `PASS` | `Q-2026-12-30-11` | `ac02226` | 2026-12-30 | `v0.5.0` | Verified on v0.5.0 (0 round(s) ago). |
+| **`S6`** | Security / 403 / PT | **FRESH** | `PASS_WITH_FRICTION` | `Q-2026-12-30-11` | `ac02226` | 2026-12-30 | `v0.5.0` | Verified on v0.5.0 (0 round(s) ago). |
 
 ## 2. Qualification Campaigns (Ledger Schema v2)
 
 | Run ID | Date (BRT) | Tier | Scion | Executed Suites | First-Pass | End-of-Round | Friction | Residual |
 | :--- | :--- | :--- | :--- | :--- | ---: | ---: | ---: | ---: |
-| `Q-2026-12-30-11` | 2026-12-30 | `L3_release_matrix` | `v0.5.0` | S1:PASS, S2:PASS, S3:PASS, S4:PASS, S5:PASS, S6:PASS | 100% | 100% | 0 (0S/0M) | `$0.00` |
+| `Q-2026-12-30-11` | 2026-12-30 | `L3_release_matrix` | `v0.5.0` | S1:PASS_WITH_FRICTION, S2:PASS, S3:PASS_WITH_FRICTION, S4:PASS_WITH_FRICTION, S5:PASS, S6:PASS_WITH_FRICTION | 33% | 100% | 6 (0S/6M) | `$0.00` |
 | `Q-2026-12-19-10` | 2026-12-19 | `L2_pr_merge` | `v0.4.0` | S1:PASS_WITH_FRICTION, S2:PASS, S3:PASS_WITH_FRICTION, S5:PASS_WITH_FRICTION, S6:PARTIAL | 20% | 80% | 11 (1S/10M) | `$0.00` |
 | `Q-2026-12-14-09` | 2026-12-14 | `L3_release_matrix` | `v0.4.0` | S1:PASS_WITH_FRICTION, S2:PASS, S3:PASS, S4:PASS, S5:PASS, S6:PASS_WITH_FRICTION | 67% | 100% | 2 (0S/2M) | `$0.00` |
 | `Q-2026-12-10-08` | 2026-12-10 | `L2_pr_merge` | `v0.4.0` | S1:PASS_WITH_FRICTION, S5:PASS, S6:PASS | 67% | 100% | 3 (0S/3M) | `$0.00` |

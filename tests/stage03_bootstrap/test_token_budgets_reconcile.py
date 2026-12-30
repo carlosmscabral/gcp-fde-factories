@@ -399,7 +399,7 @@ def test_reconcile_token_budgets_fail_closed_idempotent_412_and_declarative_clea
 
 @pytest.mark.regression("WK-008")
 def test_post_hub_doctor_warns_on_wk008_antigravity_deny_policy() -> None:
-    """Locks WK-008 doctor warning when Antigravity runs under unmeasured_harness_policy=deny on Scion v0.4.0."""
+    """Locks WK-008 doctor warning strictly to remote Hubs verified below v0.5.0."""
     from scripts.lib.doctor import check_hub_token_budgets_readiness
 
     def _run_ok(_cmd: list[str]) -> tuple[int, str, str]:
@@ -415,19 +415,57 @@ def test_post_hub_doctor_warns_on_wk008_antigravity_deny_policy() -> None:
         "harnesses": {"default": "antigravity-vertex"},
         "limits": {"token_budgets": {"project_daily_tokens": 25_000_000, "unmeasured_harness_policy": "deny"}},
     }
+    legacy_doc = {"hub": {"version": "v0.4.0"}}
+    v050_doc = {"hub": {"version": "v0.5.0"}}
+
     res = check_hub_token_budgets_readiness(
-        "scion", "https://hub.example", profile=deny_profile, run_fn=_run_ok, http_get_fn=_http_ok, hub_token="tok"
+        "scion", "https://hub.example", profile=deny_profile, run_fn=_run_ok, http_get_fn=_http_ok, hub_token="tok", native_doctor=legacy_doc
     )
     by_name = {c["name"]: c for c in res}
     assert by_name["post_hub_wk008_agy_unmeasured_policy"]["status"] == "warn"
     assert "WK-008" in by_name["post_hub_wk008_agy_unmeasured_policy"]["detail"]
+
+    res_v050 = check_hub_token_budgets_readiness(
+        "scion", "https://hub.example", profile=deny_profile, run_fn=_run_ok, http_get_fn=_http_ok, hub_token="tok", native_doctor=v050_doc
+    )
+    assert "post_hub_wk008_agy_unmeasured_policy" not in {c["name"] for c in res_v050}
+
+    res_v050_build = check_hub_token_budgets_readiness(
+        "scion", "https://hub.example", profile=deny_profile, run_fn=_run_ok, http_get_fn=_http_ok, hub_token="tok", native_doctor={"hub": {"version": "v0.5.0+34e6741a"}}
+    )
+    assert "post_hub_wk008_agy_unmeasured_policy" not in {c["name"] for c in res_v050_build}
+
+    res_v050_pre = check_hub_token_budgets_readiness(
+        "scion", "https://hub.example", profile=deny_profile, run_fn=_run_ok, http_get_fn=_http_ok, hub_token="tok", native_doctor={"hub": {"version": "v0.5.0-preview.1"}}
+    )
+    assert "post_hub_wk008_agy_unmeasured_policy" in {c["name"] for c in res_v050_pre}
+
+    res_unknown = check_hub_token_budgets_readiness(
+        "scion", "https://hub.example", profile=deny_profile, run_fn=_run_ok, http_get_fn=_http_ok, hub_token="tok"
+    )
+    assert "post_hub_wk008_agy_unmeasured_policy" not in {c["name"] for c in res_unknown}
+
+    res_no_dup = check_hub_token_budgets_readiness(
+        "scion",
+        "https://hub.example",
+        profile=deny_profile,
+        run_fn=_run_ok,
+        http_get_fn=_http_ok,
+        auth_mode="iap-sa",
+        hub_admin_sa="hub-admin@proj.iam.gserviceaccount.com",
+        sign_fn=lambda *_a, **_kw: "hdr.pay.sig",
+        native_doctor={"hub": {"version": "v0.5.0", "auth": {"source": "transport"}}},
+        check_cli_auth_source=False,
+    )
+    assert "post_hub_iap_cli_auth_source" not in {c["name"] for c in res_no_dup}
+    assert "post_hub_wk008_agy_unmeasured_policy" not in {c["name"] for c in res_no_dup}
 
     allow_profile = {
         "harnesses": {"default": "antigravity-vertex"},
         "limits": {"token_budgets": {"project_daily_tokens": 25_000_000, "unmeasured_harness_policy": "allow"}},
     }
     res_allow = check_hub_token_budgets_readiness(
-        "scion", "https://hub.example", profile=allow_profile, run_fn=_run_ok, http_get_fn=_http_ok, hub_token="tok"
+        "scion", "https://hub.example", profile=allow_profile, run_fn=_run_ok, http_get_fn=_http_ok, hub_token="tok", native_doctor=legacy_doc
     )
     assert "post_hub_wk008_agy_unmeasured_policy" not in {c["name"] for c in res_allow}
 
