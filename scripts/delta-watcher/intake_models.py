@@ -27,13 +27,18 @@ DEFAULT_BOT_LOGINS = (
 )
 DEFAULT_ALLOWED_AUTHOR_ASSOCIATIONS = ("OWNER", "MEMBER", "COLLABORATOR")
 MAX_SEEN_COMMENT_IDS = 2000
+MAX_CONCURRENT_ISSUES_CEILING = 20
+DEFAULT_CONCURRENT_ISSUES = 4
+DEFAULT_VETO_LABELS = ("type:epic", "owner:human", "epic", "type/epic", "kind/epic")
 
-# Strictly allow only these 5 mutable intake knobs from customer .factory/factory.yaml (P-7).
+# Strictly allow only these 6 mutable intake knobs from customer .factory/factory.yaml (P-7).
+# veto_labels is additive-only over the immutable Terraform/env floor (never clears or weakens the floor).
 # Security-critical controls (allowed_associations, github_graphql_url, cadence_cron, time_zone) stay in Terraform.
 MUTABLE_REPO_INTAKE_KEYS = frozenset({
     "release_label",
     "hold_label",
     "scope_label",
+    "veto_labels",
     "max_concurrent_issues",
     "paused",
 })
@@ -67,8 +72,55 @@ def _strip_yaml_comment(raw_val: str) -> str:
     return val
 
 
+def _parse_flow_string_list(raw_val: str) -> list[str]:
+    """Parses a simple YAML flow sequence of strings like '["a", "b"]' using stdlib only."""
+    inner = raw_val.strip()
+    if not (inner.startswith("[") and inner.endswith("]")):
+        return []
+    body = inner[1:-1].strip()
+    if not body:
+        return []
+    items: list[str] = []
+    cur: list[str] = []
+    quote = ""
+    for ch in body:
+        if quote:
+            if ch == quote:
+                quote = ""
+            else:
+                cur.append(ch)
+        elif ch in ("'", '"'):
+            quote = ch
+        elif ch == ",":
+            tok = sanitize_untrusted_text("".join(cur))[:80]
+            if tok:
+                items.append(tok)
+            cur = []
+        else:
+            cur.append(ch)
+    tok = sanitize_untrusted_text("".join(cur))[:80]
+    if tok:
+        items.append(tok)
+    return items
+
+
+def merge_veto_labels_additive(floor: tuple[str, ...], extra: list[str] | tuple[str, ...]) -> tuple[str, ...]:
+    """Merges repository veto_labels additively on top of the immutable Terraform/env floor (case-insensitive dedup)."""
+    out: list[str] = []
+    seen: set[str] = set()
+    for raw in (*floor, *extra):
+        if not isinstance(raw, str):
+            continue
+        clean = sanitize_untrusted_text(raw)[:64]
+        low = clean.lower()
+        if clean and low not in seen:
+            seen.add(low)
+            out.append(clean)
+    return tuple(out)
+
+
 def parse_intake_yaml_block(raw_yaml: str) -> dict[str, Any]:
-    """Parses the 5 mutable intake scalar keys from a factory.yaml text blob using Python stdlib only.
+    """Parses the 6 mutable intake keys from a factory.yaml text blob using Python stdlib only.
 
     Ignores every security-critical or scheduling field (allowed_associations, github_graphql_url,
     cadence_cron, time_zone) so repository edits can never weaken trust boundaries (P-7).
@@ -78,6 +130,7 @@ def parse_intake_yaml_block(raw_yaml: str) -> dict[str, Any]:
     lines = raw_yaml.splitlines()
     in_intake = False
     intake_indent: int | None = None
+    active_list_key: str | None = None
     parsed: dict[str, Any] = {}
 
     for line in lines:
@@ -98,7 +151,19 @@ def parse_intake_yaml_block(raw_yaml: str) -> dict[str, Any]:
             break
         if intake_indent is None:
             intake_indent = indent
-        if indent != intake_indent or ":" not in stripped:
+        if active_list_key is not None and indent >= intake_indent and stripped.startswith("-"):
+            if indent == intake_indent or indent > intake_indent:
+                raw_item = _strip_yaml_comment(stripped[1:])
+                clean_item = sanitize_untrusted_text(raw_item)[:64]
+                if clean_item:
+                    parsed.setdefault(active_list_key, []).append(clean_item)
+                continue
+        if indent != intake_indent:
+            if indent < intake_indent:
+                break
+            continue
+        active_list_key = None
+        if ":" not in stripped:
             continue
         key, raw_val = stripped.split(":", 1)
         key = key.strip()
@@ -110,6 +175,14 @@ def parse_intake_yaml_block(raw_yaml: str) -> dict[str, Any]:
                 parsed[key] = ""
             else:
                 parsed[key] = sanitize_untrusted_text(val)[:80]
+        elif key == "veto_labels":
+            if not val:
+                parsed[key] = []
+                active_list_key = key
+            elif val.startswith("["):
+                parsed[key] = _parse_flow_string_list(val)
+            elif val.lower() in ("null", "~"):
+                parsed[key] = []
         elif key == "paused":
             low = val.lower()
             if low in ("true", "yes", "1"):
@@ -118,7 +191,7 @@ def parse_intake_yaml_block(raw_yaml: str) -> dict[str, Any]:
                 parsed[key] = False
         elif key == "max_concurrent_issues":
             if val.isascii() and val.isdigit():
-                parsed[key] = max(1, min(3, int(val)))
+                parsed[key] = max(1, min(MAX_CONCURRENT_ISSUES_CEILING, int(val)))
     return parsed
 
 
@@ -193,18 +266,21 @@ class IntakePolicy:
 
     enabled: bool = True
     provider: str = "github"
-    max_concurrent_issues: int = 2
+    max_concurrent_issues: int = DEFAULT_CONCURRENT_ISSUES
     scope_label: str = ""
     release_label: str = "factory:ready"
     hold_label: str = "factory:hold"
+    veto_labels: tuple[str, ...] = DEFAULT_VETO_LABELS
     paused: bool = False
     bot_logins: tuple[str, ...] = DEFAULT_BOT_LOGINS
     echo_marker: str = "<!-- scion-factory -->"
     allowed_author_associations: tuple[str, ...] = DEFAULT_ALLOWED_AUTHOR_ASSOCIATIONS
 
     def normalized_capacity(self) -> int:
-        """Clamps portfolio concurrency to the SEP empirical ceiling of 1 to 3 issues."""
-        return max(1, min(3, int(self.max_concurrent_issues)))
+        """Clamps portfolio concurrency to the configured ceiling of 1 to MAX_CONCURRENT_ISSUES_CEILING issues."""
+        if isinstance(self.max_concurrent_issues, bool):
+            raise ValueError("max_concurrent_issues must be an integer, not a boolean.")
+        return max(1, min(MAX_CONCURRENT_ISSUES_CEILING, int(self.max_concurrent_issues)))
 
 
 @dataclass

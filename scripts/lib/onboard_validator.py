@@ -323,10 +323,29 @@ def check_v2_readiness(profile: dict[str, Any], schema_path: pathlib.Path) -> di
     roster = profile.get("roster") or {}
     intake_cfg = profile.get("intake") if isinstance(profile.get("intake"), dict) else {}
     raw_conc = intake_cfg.get("max_concurrent_issues")
-    conc_issues = raw_conc if (isinstance(raw_conc, int) and not isinstance(raw_conc, bool)) else 2
-    if conc_issues >= 4 and int(roster.get("reviewer_replicas") or 1) < 2:
+    conc_issues = raw_conc if (isinstance(raw_conc, int) and not isinstance(raw_conc, bool)) else 4
+    intake_active_or_explicit = bool(intake_cfg.get("enabled")) or ("max_concurrent_issues" in intake_cfg)
+    if intake_active_or_explicit and conc_issues >= 4 and int(roster.get("reviewer_replicas") or 1) < 2:
         warnings.append(
             "intake.max_concurrent_issues >= 4 with reviewer_replicas < 2 may bottleneck PR reviews. Set reviewer_replicas: 2."
+        )
+    if intake_active_or_explicit and conc_issues > 4 and str(profile.get("autonomy") or "") == "supervised":
+        warnings.append(
+            f"intake.max_concurrent_issues={conc_issues} exceeds 4 under autonomy=supervised. "
+            "Four concurrent issues on e2-standard-8 can start roughly 8 to 9 containers and increase human approval load."
+        )
+    limits_cfg = profile.get("limits") if isinstance(profile.get("limits"), dict) else {}
+    raw_max_agents = limits_cfg.get("max_agents_per_project")
+    if (
+        intake_active_or_explicit
+        and isinstance(raw_max_agents, int)
+        and not isinstance(raw_max_agents, bool)
+        and raw_max_agents > 0
+        and conc_issues >= raw_max_agents
+    ):
+        warnings.append(
+            f"intake.max_concurrent_issues ({conc_issues}) is >= limits.max_agents_per_project ({raw_max_agents}). "
+            "Four concurrent issues on e2-standard-8 can start roughly 8 to 9 containers including coordinator, workers, and kaizen-analyst."
         )
 
     # Fail closed when daily Kaizen is active while kaizen-analyst is explicitly disabled (P0-4).

@@ -551,7 +551,7 @@ def test_hub_project_intake_schema_and_parser_backward_compat(tmp_path: pathlib.
     (repo / ".factory/factory.yaml").write_text(yaml.safe_dump(base_cfg), encoding="utf-8")
     parsed_default = mod.parse_hub_project(repo, expected_pack="adk")
     assert parsed_default["intake"]["enabled"] is False
-    assert parsed_default["intake"]["max_concurrent_issues"] == 2
+    assert parsed_default["intake"]["max_concurrent_issues"] == 4
     assert parsed_default["intake"]["release_label"] == "factory:ready"
     assert parsed_default["intake"]["post_issue_updates"] is True
 
@@ -581,11 +581,12 @@ def test_hub_project_intake_schema_and_parser_backward_compat(tmp_path: pathlib.
     assert parsed["intake"]["enabled"] is True and parsed["intake"]["max_concurrent_issues"] == 3
     assert parsed["intake"]["post_issue_updates"] is False
 
-    # 3. Rejects max_concurrent_issues above SEP ceiling (3) and non-boolean post_issue_updates.
-    bad_intake = {**base_cfg, "intake": {"enabled": True, "max_concurrent_issues": 5}}
-    (repo / ".factory/factory.yaml").write_text(yaml.safe_dump(bad_intake), encoding="utf-8")
-    with pytest.raises(ValueError):
-        mod.parse_hub_project(repo, expected_pack="adk")
+    # 3. Rejects max_concurrent_issues above ceiling (20), booleans, floats, and non-boolean post_issue_updates.
+    for bad_cap in (0, 21, True, 2.5, "4"):
+        bad_intake = {**base_cfg, "intake": {"enabled": True, "max_concurrent_issues": bad_cap}}
+        (repo / ".factory/factory.yaml").write_text(yaml.safe_dump(bad_intake), encoding="utf-8")
+        with pytest.raises(ValueError):
+            mod.parse_hub_project(repo, expected_pack="adk")
 
     bad_post_updates = {**base_cfg, "intake": {"post_issue_updates": "yes"}}
     (repo / ".factory/factory.yaml").write_text(yaml.safe_dump(bad_post_updates), encoding="utf-8")

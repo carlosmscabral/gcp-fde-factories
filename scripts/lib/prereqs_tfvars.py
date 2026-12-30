@@ -248,8 +248,16 @@ def render_stage02_tfvars(plan: dict[str, Any]) -> str:
     if flags["enable_delta_watcher"]:
         dw_cfg = plan.get("delta_watcher") if isinstance(plan.get("delta_watcher"), dict) else {}
         coord_agent = sanitize_comment(str(dw_cfg.get("coordinator_agent") or ""))
-        max_issues = int(dw_cfg.get("max_concurrent_issues") or 2)
+        raw_max_issues = dw_cfg.get("max_concurrent_issues")
+        max_issues = raw_max_issues if (isinstance(raw_max_issues, int) and not isinstance(raw_max_issues, bool)) else 4
         scope_label = sanitize_comment(str(dw_cfg.get("scope_label") or ""))
+        veto_raw = dw_cfg.get("veto_labels")
+        veto_labels = (
+            [sanitize_comment(str(v)) for v in veto_raw if str(v).strip()]
+            if isinstance(veto_raw, list)
+            else ["type:epic", "owner:human", "epic", "type/epic", "kind/epic"]
+        )
+        veto_hcl = "[" + ", ".join(f'"{lbl}"' for lbl in veto_labels) + "]"
         lines.extend([
             'delta_watcher_image            = "<DIGEST_PINNED_DELTA_WATCHER_IMAGE>"',
             f'delta_watcher_sa_email         = "{_from_s1("delta_watcher_sa_email")}"',
@@ -258,6 +266,7 @@ def render_stage02_tfvars(plan: dict[str, Any]) -> str:
             f'delta_watcher_token_secret_id  = "{flags["delta_watcher_token_secret_id"]}"',
             *([f'delta_watcher_coordinator_agent = "{coord_agent}"'] if coord_agent else []),
             f"delta_watcher_max_concurrent_issues = {max_issues}",
+            f"delta_watcher_veto_labels      = {veto_hcl}",
             *([f'delta_watcher_scope_label      = "{scope_label}"'] if scope_label else []),
         ])
     lines.append(f'enable_scheduled_janitor = {_hcl_bool(flags["enable_scheduled_janitor"])}')

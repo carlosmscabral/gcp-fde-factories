@@ -25,6 +25,7 @@ module "delta_watcher" {
   delta_watcher_release_label         = var.delta_watcher_release_label
   delta_watcher_hold_label            = var.delta_watcher_hold_label
   delta_watcher_scope_label           = var.delta_watcher_scope_label
+  delta_watcher_veto_labels           = var.delta_watcher_veto_labels
   delta_watcher_max_concurrent_issues = var.delta_watcher_max_concurrent_issues
   delta_watcher_paused                = var.delta_watcher_paused
   delta_watcher_github_graphql_url    = var.delta_watcher_github_graphql_url

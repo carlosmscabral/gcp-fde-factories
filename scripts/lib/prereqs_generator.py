@@ -195,8 +195,15 @@ def generate_prereqs_plan(
         else pack_prefix
     )
     dw_coordinator_agent = str(kaizen_cfg.get("coordinator_agent") or f"{default_coord_prefix}-coordinator").strip()
-    dw_max_issues = int(intake.get("max_concurrent_issues") or 2)
+    raw_dw_max = intake.get("max_concurrent_issues")
+    dw_max_issues = raw_dw_max if (isinstance(raw_dw_max, int) and not isinstance(raw_dw_max, bool)) else 4
     dw_scope_label = str(intake.get("scope_label") or "").strip()
+    raw_dw_veto = intake.get("veto_labels")
+    dw_veto_labels = (
+        [str(v).strip() for v in raw_dw_veto if str(v).strip()]
+        if isinstance(raw_dw_veto, list)
+        else ["type:epic", "owner:human", "epic", "type/epic", "kind/epic"]
+    )
 
     # Runtime, janitor, IAP proxy, and WIF overrides come from explicit CLI/API arguments rather than non-schema profile keys (P2-4).
     using_default_rt_jan = runtime is None and enable_scheduled_janitor is None
@@ -361,6 +368,7 @@ def generate_prereqs_plan(
             "coordinator_agent": dw_coordinator_agent,
             "max_concurrent_issues": dw_max_issues,
             "scope_label": dw_scope_label,
+            "veto_labels": dw_veto_labels,
         },
         "iap_proxy": {
             "enabled": eff_iap_proxy,

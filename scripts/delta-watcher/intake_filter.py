@@ -138,6 +138,7 @@ def evaluate_tick(
     release_lbl = policy.release_label.strip().lower()
     hold_lbl = policy.hold_label.strip().lower()
     scope_lbl = policy.scope_label.strip().lower()
+    veto_lbls = {lbl.strip().lower() for lbl in policy.veto_labels if lbl.strip()}
     candidates: list[WorkItem] = []
 
     for item in open_items:
@@ -152,6 +153,9 @@ def evaluate_tick(
             continue
         if hold_lbl in lowered or "wontfix" in lowered:
             _bump("held_or_wontfix")
+            continue
+        if veto_lbls and (lowered & veto_lbls):
+            _bump("vetoed_boundary_label")
             continue
         if any(dep in open_by_num or dep not in closed_deps for dep in parse_dependencies(item.body)):
             _bump("unmet_dependency")

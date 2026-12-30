@@ -160,9 +160,15 @@ def render_cfg_shell_env(cfg: dict[str, Any], pack_prefix: str = "", keys: list[
         "CFG_KZ_COORD": str(kz.get("coordinator_agent") or default_coord),
         "CFG_INTAKE_ENABLED": _sh_bool(intake.get("enabled"), False),
         "CFG_INTAKE_PROVIDER": str(intake.get("provider") or "github"),
-        "CFG_INTAKE_CAP": str(intake.get("max_concurrent_issues") if intake.get("max_concurrent_issues") is not None else 2),
+        "CFG_INTAKE_CAP": str(intake.get("max_concurrent_issues") if intake.get("max_concurrent_issues") is not None else 4),
         "CFG_INTAKE_REL": str(intake.get("release_label") or "factory:ready"),
         "CFG_INTAKE_HOLD": str(intake.get("hold_label") or "factory:hold"),
+        "CFG_INTAKE_VETO_LABELS_JSON": json.dumps(
+            intake.get("veto_labels")
+            if isinstance(intake.get("veto_labels"), list)
+            else ["type:epic", "owner:human", "epic", "type/epic", "kind/epic"],
+            separators=(",", ":"),
+        ),
         "CFG_INTAKE_SCOPE": str(intake.get("scope_label") or ""),
         "CFG_INTAKE_CRON": str(intake.get("cadence_cron") or "*/5 * * * *"),
         "CFG_INTAKE_TZ": str(intake.get("time_zone") or "America/Sao_Paulo"),

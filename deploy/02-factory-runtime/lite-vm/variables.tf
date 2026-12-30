@@ -263,14 +263,25 @@ variable "delta_watcher_scope_label" {
   default     = ""
 }
 
-variable "delta_watcher_max_concurrent_issues" {
-  description = "SEP portfolio capacity cap for simultaneously dispatched open issues (1 to 3)."
-  type        = number
-  default     = 2
+variable "delta_watcher_veto_labels" {
+  description = "Immutable floor of case-insensitive boundary labels excluded from automatic dispatch (repository veto_labels overrides are additive-only)."
+  type        = list(string)
+  default     = ["type:epic", "owner:human", "epic", "type/epic", "kind/epic"]
 
   validation {
-    condition     = var.delta_watcher_max_concurrent_issues >= 1 && var.delta_watcher_max_concurrent_issues <= 3
-    error_message = "delta_watcher_max_concurrent_issues must stay within the SEP empirical ceiling (1 to 3)."
+    condition     = alltrue([for lbl in var.delta_watcher_veto_labels : length(trimspace(lbl)) > 0 && length(lbl) <= 64])
+    error_message = "Each delta_watcher_veto_labels entry must be a non-empty string of at most 64 characters."
+  }
+}
+
+variable "delta_watcher_max_concurrent_issues" {
+  description = "Portfolio capacity cap for simultaneously dispatched open issues (integer 1 to 20, default 4)."
+  type        = number
+  default     = 4
+
+  validation {
+    condition     = var.delta_watcher_max_concurrent_issues >= 1 && var.delta_watcher_max_concurrent_issues <= 20 && floor(var.delta_watcher_max_concurrent_issues) == var.delta_watcher_max_concurrent_issues
+    error_message = "delta_watcher_max_concurrent_issues must be an integer between 1 and 20."
   }
 }
 

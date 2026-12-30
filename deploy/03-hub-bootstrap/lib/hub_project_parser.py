@@ -469,9 +469,22 @@ def parse_hub_project(
     intake_provider = str(raw_intake.get("provider") or "github")
     if intake_provider not in ("github", "azure_devops", "gitlab", "jira"):
         raise ValueError(f"Invalid intake.provider '{intake_provider}' in {cfg_path}.")
-    intake_cap = int(raw_intake.get("max_concurrent_issues") if raw_intake.get("max_concurrent_issues") is not None else 2)
-    if intake_cap < 1 or intake_cap > 3:
-        raise ValueError(f"Invalid intake.max_concurrent_issues {intake_cap} in {cfg_path}. Expected 1..3.")
+    raw_intake_cap = raw_intake.get("max_concurrent_issues")
+    if raw_intake_cap is None:
+        intake_cap = 4
+    elif isinstance(raw_intake_cap, bool) or not isinstance(raw_intake_cap, int):
+        raise ValueError(f"Invalid intake.max_concurrent_issues {raw_intake_cap!r} in {cfg_path}. Expected integer 1..20.")
+    else:
+        intake_cap = raw_intake_cap
+    if intake_cap < 1 or intake_cap > 20:
+        raise ValueError(f"Invalid intake.max_concurrent_issues {intake_cap} in {cfg_path}. Expected 1..20.")
+    raw_veto = raw_intake.get("veto_labels")
+    if raw_veto is None:
+        veto_labels = ["type:epic", "owner:human", "epic", "type/epic", "kind/epic"]
+    elif isinstance(raw_veto, list) and all(isinstance(v, str) and v.strip() for v in raw_veto):
+        veto_labels = [v.strip() for v in raw_veto]
+    else:
+        raise ValueError(f"Invalid intake.veto_labels in {cfg_path}. Expected list of non-empty strings.")
     from scripts.lib.onboard_factory_v2 import effective_post_issue_updates
 
     intake = {
@@ -481,6 +494,7 @@ def parse_hub_project(
         "scope_label": str(raw_intake.get("scope_label") or ""),
         "release_label": str(raw_intake.get("release_label") or "factory:ready"),
         "hold_label": str(raw_intake.get("hold_label") or "factory:hold"),
+        "veto_labels": veto_labels,
         "cadence_cron": str(raw_intake.get("cadence_cron") or "*/5 * * * *"),
         "time_zone": str(raw_intake.get("time_zone") or "America/Sao_Paulo"),
         "paused": bool(raw_intake.get("paused", False)),

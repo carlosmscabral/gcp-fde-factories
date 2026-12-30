@@ -33,6 +33,12 @@ Exposing an ingress path from untrusted GitHub issue text to an autonomous Coord
 - Hidden HTML prompt injections, bearer token leaks, and echo loops are blocked deterministically before reaching the Coordinator inbox.
 - Human comments that intentionally quote `<!-- scion-factory -->` (or its normalized spacing/HTML-escaped variants) are suppressed by design to keep anti-echo deterministic.
 
+## Amendment (`v0.13.0`): Concurrency Ceiling `20` and Immutable `veto_labels` Floor
+
+- **Concurrency ceiling and default:** `intake.max_concurrent_issues` accepts integers `1` through `20` with default `4` (previously `1` through `3` with default `2`). Schema, Terraform (`floor(x) == x`), Stage 03 parser, and `scripts/delta-watcher/intake_models.py` share `MAX_CONCURRENT_ISSUES_CEILING = 20` and `DEFAULT_CONCURRENT_ISSUES = 4`. Four concurrent issues on `e2-standard-8` can start roughly `8` to `9` containers. `onboard_validator.py` emits non-blocking warnings when `max_concurrent_issues > 4` under `autonomy: supervised` or when `max_concurrent_issues >= limits.max_agents_per_project`.
+- **Immutable `veto_labels` floor (`INV-19`):** `intake.veto_labels` defaults to `["type:epic", "owner:human", "epic", "type/epic", "kind/epic"]` and maps to JSON-encoded `DELTA_WATCHER_VETO_LABELS`. The runtime treats the Terraform or environment list as an immutable floor. Repository overrides from `HEAD:.factory/factory.yaml` only add labels to the floor. An empty list or a read failure never removes floor entries. Matching is case-insensitive and records `skipped_reasons["vetoed_boundary_label"]`.
+- **Image rebuild:** Operators must rebuild and pin the `scripts/delta-watcher/` container image to activate ceiling `20` and `DELTA_WATCHER_VETO_LABELS` in live Cloud Run Jobs.
+
 ## Enforcement
 
 - `deploy/01-landing-zone/delta_watcher.tf`

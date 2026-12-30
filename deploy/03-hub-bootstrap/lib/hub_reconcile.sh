@@ -5,8 +5,8 @@
 print_delta_watcher_alignment() {
   # Prints copy-ready Stage 02 Delta Watcher variables synchronized with .factory/factory.yaml intake and coordinator_agent (UX-C2).
   local repo_cfg="$1" pack_prefix="$2" proj_id="${3:-}"
-  local CFG_INTAKE_ENABLED="false" CFG_INTAKE_PROVIDER="github" CFG_INTAKE_CAP="2" CFG_INTAKE_REL="factory:ready" CFG_INTAKE_HOLD="factory:hold" CFG_INTAKE_SCOPE="" CFG_INTAKE_CRON="*/5 * * * *" CFG_INTAKE_TZ="America/Sao_Paulo" CFG_INTAKE_PAUSED="false" CFG_KZ_COORD="${pack_prefix}-coordinator"
-  eval "$(load_cfg_env "$repo_cfg" "$pack_prefix" "CFG_INTAKE_ENABLED,CFG_INTAKE_PROVIDER,CFG_INTAKE_CAP,CFG_INTAKE_REL,CFG_INTAKE_HOLD,CFG_INTAKE_SCOPE,CFG_INTAKE_CRON,CFG_INTAKE_TZ,CFG_INTAKE_PAUSED,CFG_KZ_COORD")"
+  local CFG_INTAKE_ENABLED="false" CFG_INTAKE_PROVIDER="github" CFG_INTAKE_CAP="4" CFG_INTAKE_REL="factory:ready" CFG_INTAKE_HOLD="factory:hold" CFG_INTAKE_SCOPE="" CFG_INTAKE_VETO_LABELS_JSON='["type:epic","owner:human","epic","type/epic","kind/epic"]' CFG_INTAKE_CRON="*/5 * * * *" CFG_INTAKE_TZ="America/Sao_Paulo" CFG_INTAKE_PAUSED="false" CFG_KZ_COORD="${pack_prefix}-coordinator"
+  eval "$(load_cfg_env "$repo_cfg" "$pack_prefix" "CFG_INTAKE_ENABLED,CFG_INTAKE_PROVIDER,CFG_INTAKE_CAP,CFG_INTAKE_REL,CFG_INTAKE_HOLD,CFG_INTAKE_SCOPE,CFG_INTAKE_VETO_LABELS_JSON,CFG_INTAKE_CRON,CFG_INTAKE_TZ,CFG_INTAKE_PAUSED,CFG_KZ_COORD")"
   [[ "$CFG_INTAKE_ENABLED" == "true" ]] || return 0
   echo "=== NEXT STEP: Stage 02 External Delta Watcher Alignment (provider=${CFG_INTAKE_PROVIDER}) ==="
   if [[ "$CFG_INTAKE_PROVIDER" != "github" ]]; then
@@ -19,6 +19,7 @@ print_delta_watcher_alignment() {
   echo "  delta_watcher_max_concurrent_issues = ${CFG_INTAKE_CAP}"
   echo "  delta_watcher_release_label         = \"${CFG_INTAKE_REL}\""
   echo "  delta_watcher_hold_label            = \"${CFG_INTAKE_HOLD}\""
+  echo "  delta_watcher_veto_labels           = ${CFG_INTAKE_VETO_LABELS_JSON}"
   if [[ -n "$CFG_INTAKE_SCOPE" ]]; then echo "  delta_watcher_scope_label           = \"${CFG_INTAKE_SCOPE}\""; fi
   echo "  delta_watcher_cadence_cron          = \"${CFG_INTAKE_CRON}\""
   echo "  delta_watcher_time_zone             = \"${CFG_INTAKE_TZ}\""
