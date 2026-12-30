@@ -187,7 +187,7 @@ def extract_linked_issues(pr_node: dict[str, Any]) -> tuple[int, ...]:
             num = int(node["number"])
             if 1 <= num <= MAX_GITHUB_ISSUE_NUMBER:
                 refs.add(num)
-    for match in ISSUE_REF_RE.finditer(str(pr_node.get("body") or "")):
+    for match in ISSUE_REF_RE.finditer(_strip_markdown_ignored_spans(str(pr_node.get("body") or ""))):
         num = int(match.group(1))
         if 1 <= num <= MAX_GITHUB_ISSUE_NUMBER:
             refs.add(num)
@@ -198,30 +198,37 @@ def _strip_markdown_ignored_spans(text: str) -> str:
     """Removes closed HTML comments, fenced code blocks, and inline code spans in linear time.
 
     Leaves unclosed delimiters intact so untrusted PR text cannot hide trailing link references.
+    Memoizes failed closing searches so repeated unclosed openers never rescan to EOF.
     """
     out: list[str] = []
     n = len(text)
     i = 0
+    no_html_end = False
+    no_bt_fence = False
+    no_tilde_fence = False
     while i < n:
         ch = text[i]
-        if ch == "<" and text.startswith("<!--", i):
+        if ch == "<" and not no_html_end and text.startswith("<!--", i):
             end = text.find("-->", i + 4)
             if end != -1:
                 out.append(" ")
                 i = end + 3
                 continue
-        elif ch == "`" and text.startswith("```", i):
+            no_html_end = True
+        elif ch == "`" and not no_bt_fence and text.startswith("```", i):
             end = text.find("```", i + 3)
             if end != -1:
                 out.append(" ")
                 i = end + 3
                 continue
-        elif ch == "~" and text.startswith("~~~", i):
+            no_bt_fence = True
+        elif ch == "~" and not no_tilde_fence and text.startswith("~~~", i):
             end = text.find("~~~", i + 3)
             if end != -1:
                 out.append(" ")
                 i = end + 3
                 continue
+            no_tilde_fence = True
         elif ch == "`":
             end = text.find("`", i + 1)
             nl = text.find("\n", i + 1)
@@ -475,8 +482,14 @@ class GitHubTrackerAdapter:
             )
         return repo
 
-    def _complete_labels(self, number: int, labels_conn: Any) -> tuple[tuple[str, ...], bool]:
-        """Paginates remaining issue labels up to max_label_pages, flagging truncation on missing data, overflow, or error (G06)."""
+    def _complete_labels(
+        self,
+        number: int,
+        labels_conn: Any,
+        *,
+        budget: list[int] | None = None,
+    ) -> tuple[tuple[str, ...], bool]:
+        """Paginates remaining issue labels up to max_label_pages, flagging truncation on missing data, budget exhaustion, overflow, or error."""
         initial, has_next, cursor = _extract_label_connection(labels_conn)
         if not has_next:
             return initial, False
@@ -484,11 +497,19 @@ class GitHubTrackerAdapter:
         for _ in range(self._max_label_pages - 1):
             if not cursor:
                 return tuple(collected), True
+            if budget is not None:
+                if budget[0] <= 0:
+                    return tuple(collected), True
+                budget[0] -= 1
             try:
                 data = self._graphql(
                     ISSUE_LABELS_PAGE_QUERY,
                     {"owner": self._owner, "name": self._name, "number": number, "cursor": cursor},
                 )
+            except TimeoutError:
+                if budget is not None:
+                    budget[0] = 0
+                return tuple(collected), True
             except Exception:  # noqa: BLE001
                 return tuple(collected), True
             issue_node = (data.get("repository") or {}).get("issue")
@@ -500,7 +521,13 @@ class GitHubTrackerAdapter:
                 return tuple(collected), False
         return tuple(collected), True
 
-    def _parse_body_ref_alias(self, number: int, node: Any) -> LinkedIssueRef | None:
+    def _parse_body_ref_alias(
+        self,
+        number: int,
+        node: Any,
+        *,
+        budget: list[int] | None = None,
+    ) -> LinkedIssueRef | None:
         """Converts one issueOrPullRequest alias node into LinkedIssueRef, ignoring PRs and missing entries."""
         if node is None:
             return None
@@ -514,7 +541,7 @@ class GitHubTrackerAdapter:
         node_num = node.get("number")
         if isinstance(node_num, bool) or not isinstance(node_num, int) or node_num != number:
             return LinkedIssueRef(number=number, repo_slug=self._repo_lower, unresolved=True)
-        labels, truncated = self._complete_labels(number, node.get("labels"))
+        labels, truncated = self._complete_labels(number, node.get("labels"), budget=budget)
         return LinkedIssueRef(
             number=number,
             repo_slug=self._repo_lower,
@@ -582,7 +609,7 @@ class GitHubTrackerAdapter:
                 else:
                     out[n] = LinkedIssueRef(number=n, repo_slug=self._repo_lower, unresolved=True)
             else:
-                out[n] = self._parse_body_ref_alias(n, repo.get(alias))
+                out[n] = self._parse_body_ref_alias(n, repo.get(alias), budget=budget)
         return out
 
     def _resolve_body_issue_refs(self, numbers: set[int]) -> dict[int, LinkedIssueRef | None]:
@@ -731,12 +758,20 @@ class GitHubTrackerAdapter:
                     continue
                 if relevant_issue_numbers is not None and not (set(linked) & relevant_issue_numbers):
                     continue
+                all_closing_nums = {ref.number for ref in pr.linked_issue_metadata if ref.number > 0}
                 same_repo_closing = {
                     ref.number
                     for ref in pr.linked_issue_metadata
                     if ref.repo_slug and ref.repo_slug.strip().lower() == self._repo_lower
                 }
                 same_nums, has_cross, overflowed = extract_scope_issue_refs(str(node.get("body") or ""), self._repo_lower)
+                if not has_cross and not overflowed:
+                    # Ensure every non-closing delivery-eligible body link is included in the verified scope set (R3-G1).
+                    extra_linked = set(linked) - all_closing_nums
+                    if extra_linked:
+                        same_nums = same_nums | extra_linked
+                        if len(same_nums) > MAX_BODY_SCOPE_REFS_PER_PR:
+                            same_nums, overflowed = set(), True
                 body_scope_refs[pr.number] = (same_nums, has_cross, overflowed)
                 if not has_cross and not overflowed:
                     body_only_nums.update(same_nums - same_repo_closing)

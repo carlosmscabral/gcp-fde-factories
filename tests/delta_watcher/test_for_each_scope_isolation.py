@@ -648,8 +648,8 @@ def test_prereqs_delta_preserves_secret_and_stage03_hcl_hint_and_sibling_check(t
 
 @pytest.mark.regression("C3-R2")
 @pytest.mark.skipif(shutil.which("terraform") is None, reason="terraform CLI not installed on PATH")
-def test_hcl_map_hint_passes_terraform_fmt() -> None:
-    """R2-G10: validates uncommented Stage 03 HCL2 map hint with terraform fmt independently of collision checks."""
+def test_hcl_map_hint_passes_terraform_fmt(tmp_path: pathlib.Path) -> None:
+    """R2-G10 & T1: validates uncommented Stage 03 HCL2 map hint via file argument with closed stdin and timeout."""
     import importlib.util
     import subprocess
 
@@ -671,7 +671,16 @@ def test_hcl_map_hint_passes_terraform_fmt() -> None:
     )
     uncommented = "\n".join(ln.removeprefix("  # ").removeprefix("  #") for ln in hint.splitlines())
     assert '"web-factory" =' in uncommented
-    fmt = subprocess.run(["terraform", "fmt", "-"], input=uncommented, text=True, capture_output=True, check=False)
+    hint_file = tmp_path / "hint.tfvars"
+    hint_file.write_text(uncommented + "\n", encoding="utf-8")
+    fmt = subprocess.run(
+        ["terraform", "fmt", "-no-color", str(hint_file)],
+        stdin=subprocess.DEVNULL,
+        text=True,
+        capture_output=True,
+        timeout=30,
+        check=False,
+    )
     assert fmt.returncode == 0, fmt.stderr
 
 
@@ -797,3 +806,54 @@ def test_doctor_partial_describe_failure_does_not_false_fail_siblings() -> None:
     checks = check_post_hub_delta_watchers(s02, {"hub_project_id": "h", "region": "us-central1"}, run_fn=run_fn)
     assert any(c["name"] == "post_hub_delta_watcher:c" and c["status"] == "warn" for c in checks)
     assert not any(c["status"] == "fail" for c in checks), checks
+
+
+@pytest.mark.regression("C3-R3")
+def test_extract_linked_issues_matches_stripped_scope_and_alias_pages_share_budget() -> None:
+    """R3-G1, R3-G2, T2: delivery links ignore comments/code, alias label pages share budget and stop on timeout."""
+    from github import extract_linked_issues
+
+    for hidden in ("<!-- Refs #1 and Refs #2 -->", "```\nRefs #1 and Refs #2\n```", "`Refs #1`"):
+        assert extract_linked_issues({"body": hidden, "closingIssuesReferences": {"nodes": []}}) == ()
+    # Unclosed repeated HTML comments stay visible without quadratic scanning.
+    assert extract_scope_issue_refs(("<!-- " * 4000) + "Refs #7", "acme/mono") == ({7}, False, False)
+
+    # R3-G2: 12 aliases each requesting a second label page stop at MAX_BODY_REF_BATCHES_PER_TICK total calls.
+    calls = 0
+
+    def post_paged(_u: str, payload: dict[str, Any], _h: dict[str, str], _t: float) -> dict[str, Any]:
+        nonlocal calls
+        calls += 1
+        q = payload["query"]
+        if "issueOrPullRequest" in q:
+            repo: dict[str, Any] = {"nameWithOwner": "acme/mono"}
+            for n in range(1, 13):
+                repo[f"i{n}"] = {"__typename": "Issue", "number": n, "labels": {"pageInfo": {"hasNextPage": True, "endCursor": f"c{n}"}, "nodes": [{"name": "a"}]}}
+            return {"data": {"repository": repo}}
+        return {"data": {"repository": {"nameWithOwner": "acme/mono", "issue": {"labels": {"pageInfo": {"hasNextPage": False}, "nodes": [{"name": "ok"}]}}}}}
+
+    ad = GitHubTrackerAdapter("acme/mono", token="tok", http_post=post_paged, resolve_pr_issue_labels=True)
+    res = ad._resolve_body_issue_refs(set(range(1, 13)))
+    assert calls == MAX_BODY_REF_BATCHES_PER_TICK
+    assert sum(1 for v in res.values() if v is not None and not v.labels_truncated) == MAX_BODY_REF_BATCHES_PER_TICK - 1
+    assert sum(1 for v in res.values() if v is not None and v.labels_truncated) == 12 - (MAX_BODY_REF_BATCHES_PER_TICK - 1)
+
+    # R3-G2: TimeoutError on the first follow-up label page halts remaining alias pages immediately.
+    to_calls = 0
+
+    def post_timeout(_u: str, payload: dict[str, Any], _h: dict[str, str], _t: float) -> dict[str, Any]:
+        nonlocal to_calls
+        to_calls += 1
+        if "issueOrPullRequest" in payload["query"]:
+            return {"data": {"repository": {
+                "nameWithOwner": "acme/mono",
+                "i1": {"__typename": "Issue", "number": 1, "labels": {"pageInfo": {"hasNextPage": True, "endCursor": "c1"}, "nodes": []}},
+                "i2": {"__typename": "Issue", "number": 2, "labels": {"pageInfo": {"hasNextPage": True, "endCursor": "c2"}, "nodes": []}},
+                "i3": {"__typename": "Issue", "number": 3, "labels": {"pageInfo": {"hasNextPage": True, "endCursor": "c3"}, "nodes": []}},
+            }}}
+        raise TimeoutError("simulated timeout")
+
+    ad_to = GitHubTrackerAdapter("acme/mono", token="tok", http_post=post_timeout, resolve_pr_issue_labels=True)
+    res_to = ad_to._resolve_body_issue_refs({1, 2, 3})
+    assert to_calls == 2
+    assert all(v is not None and v.labels_truncated for v in res_to.values())
