@@ -3,7 +3,7 @@
 # bootstrap-hub-project.sh rejects any local scion CLI whose version is not in scion.tested.
 schema_version: '1'
 pack: gecx
-pack_version: 0.12.0
+pack_version: 0.13.0
 scion:
   tested:
   - v0.5.0
@@ -54,7 +54,7 @@ canary:
   notes: Live GCP L3_release_matrix qualification Q-09 (granito v0.12.0, Scion v0.4.0 GA, ADK 2.16.1, agents-cli v1.18.0) verified 6/6 S1-S6 FRESH, WK-007 live removal (git 2.56.1 + git-lfs 3.8.1), hardened Managed DRS v2 + cross-project SA Org Policies, brownfield create_custom_vpc=false plan (0 net resources), cross-vendor BM-ADK-01 Pass@1 (6/6 mutants killed), live ADK 2.16.1 Cloud Run turn + Scheduled Janitor + 9-perm sweep, S3 CES v1beta, S4 Shielded HA GKE 1.36.6 WI 4/4, S5 DW Job + INV-19 + Kaizen v2a, S6 403/PT + INV-18 0 unexpected denials, Q09-F1/F2 fixed in PR #85, and $0 teardown.
 packs:
   gecx:
-    pack_version: 0.12.0
+    pack_version: 0.13.0
     toolchain:
       cxas_scrapi:
         pip_version: 1.12.0
@@ -68,7 +68,7 @@ packs:
       date_brt: '2026-12-14'
       notes: Live GCP L3 qualification Q-09 (granito v0.12.0, Scion v0.4.0 GA) verified S3 CES v1beta runSession + GOLDEN evaluationRuns, Zero-PII 403 boundaries, verify-verdict (PASS + forged SHA reject), Janitor sweep to 0, and $0 teardown.
   adk:
-    pack_version: 0.12.0
+    pack_version: 0.13.0
     toolchain:
       google_adk:
         pip_version: 2.17.1
@@ -87,10 +87,10 @@ packs:
       date_brt: '2026-12-14'
       notes: Live GCP L3 qualification Q-09 (granito v0.12.0, Scion v0.4.0 GA, ADK 2.16.1, agents-cli v1.18.0, mcp 2.3.0) verified WK-007 live removal, autonomous cross-vendor BM-ADK-01 Pass@1 (6/6 mutants killed, 449,640 Claude tokens), ADK 2.16.1 Cloud Run live tool turn under same-project adk-runtime SA, verify-verdict PASS + forged reject, Scheduled Janitor + 9-perm sweep to 0, Kaizen v2a + PR cost comments, and $0 teardown.
   generic:
-    pack_version: 0.12.0
+    pack_version: 0.13.0
     toolchain:
       core_base:
-        pip_version: 0.12.0
+        pip_version: 0.13.0
         repository: scion-frontiers/agent-team
         skill_commit: 421b5ca7fc074b58764607f7ec9fd659a067ac47
         license: Apache-2.0

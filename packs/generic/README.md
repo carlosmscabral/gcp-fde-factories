@@ -1,4 +1,4 @@
-# `packs/generic` (`sw-*`, `v0.12.0` `granito`)
+# `packs/generic` (`sw-*`, `v0.13.0` `hanger`)
 
 Generic software engineering Factory Pack built on `scion-frontiers/agent-team` (SEP) and `core-gcp-fde-base` for arbitrary brownfield or greenfield software repositories (Go, Node/TypeScript, Python, Java, Rust, frontend web apps, APIs, CLIs, libraries, or monorepos).
 

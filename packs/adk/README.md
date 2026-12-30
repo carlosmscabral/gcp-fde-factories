@@ -1,4 +1,4 @@
-# `packs/adk` — ADK 2.17 + Dockerfile-First Factory Pack (`v0.12.0`)
+# `packs/adk` — ADK 2.17 + Dockerfile-First Factory Pack (`v0.13.0`)
 
 Reusable autonomous software factory pack for **Google Cloud Agent Development Kit (`google-adk[eval,a2a]==2.17.1`)** built around an opinionated **container-first root `Dockerfile`** deployment contract (`agents-cli deploy`), **7 vendored upstream `google/agents-cli v1.19.0` skills**, CI-executed `agents-cli eval run` (`ADR-005`, with legacy `adk eval` Day-2 fallback), and **100% optional** deployment to **Vertex AI Agent Engine** or **Gemini Enterprise (`GE App`)**.
 
