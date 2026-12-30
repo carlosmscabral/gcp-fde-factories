@@ -282,9 +282,9 @@ def test_shared_veto_normalization_truncated_labels_and_blank_env(monkeypatch: p
     """Locks C2-R1 F3/G1/G2/G4: NFKC veto matching (exact opt-in), truncated_labels fail-closed, blank env rejection."""
     from github import OPEN_ISSUES_QUERY, build_open_issues_by_numbers_query, parse_issue_node
 
-    assert "labels(first: 100) { pageInfo { hasNextPage } nodes { name } }" in OPEN_ISSUES_QUERY
+    assert "labels(first: 100) { pageInfo { hasNextPage endCursor } nodes { name } }" in OPEN_ISSUES_QUERY
     batch_q = build_open_issues_by_numbers_query([7])
-    assert "labels(first: 100) { pageInfo { hasNextPage } nodes { name } }" in batch_q
+    assert "labels(first: 100) { pageInfo { hasNextPage endCursor } nodes { name } }" in batch_q
 
     tricky_labels = ("phase  two", "ＡＢＣ", "needs human…", "🧑‍💻 owner", "ＥＰＩＣ", "™ epic", "e\u0301pico")
     for lbl in tricky_labels:

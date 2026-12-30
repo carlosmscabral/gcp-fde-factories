@@ -277,6 +277,151 @@ def render_manifest_shell_env(manifest_path: pathlib.Path, keys: list[str] | Non
     }, keys=keys)
 
 
+def render_delta_watcher_hcl_map_hint(
+    cfg: dict[str, Any],
+    *,
+    pack_prefix: str = "",
+    project_id: str = "",
+    name_prefix: str = "<NAME_PREFIX>",
+    repo_slug: str = "",
+) -> str:
+    """Renders valid HCL2 delta_watchers map-mode tfvars snippet with all configured fields escaped."""
+    import re
+
+    from scripts.lib.io_utils import format_hcl_string, format_hcl_string_list
+
+    intake = cfg.get("intake") if isinstance(cfg.get("intake"), dict) else {}
+    kz = cfg.get("kaizen") if isinstance(cfg.get("kaizen"), dict) else {}
+    default_coord = f"{pack_prefix}-coordinator" if pack_prefix else "coordinator"
+    raw_key = str(cfg.get("slug") or pack_prefix or "factory").lower().replace("_", "-")
+    map_key = re.sub(r"[^a-z0-9-]", "", raw_key).lstrip("0123456789-").rstrip("-") or "factory"
+    coord = str(kz.get("coordinator_agent") or default_coord)
+    cfg_rel = str(cfg.get("config_rel_path") or ".factory/factory.yaml").strip().removeprefix("./") or ".factory/factory.yaml"
+    rel_lbl = str(intake.get("release_label") or "factory:ready")
+    hold_lbl = str(intake.get("hold_label") or "factory:hold")
+    scope_lbl = str(intake.get("scope_label") or "")
+    cap = intake.get("max_concurrent_issues") if isinstance(intake.get("max_concurrent_issues"), int) and not isinstance(intake.get("max_concurrent_issues"), bool) else 4
+    cron = str(intake.get("cadence_cron") or "*/5 * * * *")
+    tz = str(intake.get("time_zone") or "America/Sao_Paulo")
+    paused_hcl = "true" if bool(intake.get("paused", False)) else "false"
+    veto_raw = intake.get("veto_labels")
+    veto_items = veto_raw if isinstance(veto_raw, list) else ["type:epic", "owner:human", "epic", "type/epic", "kind/epic"]
+    repo_val = repo_slug.strip() or "<OWNER/REPO>"
+    proj_val = project_id.strip() or "<PROJECT_UUID>"
+    lines: list[str] = []
+    if name_prefix and not name_prefix.startswith("<"):
+        job_name = f"{name_prefix}-{map_key}-delta-watcher"
+        if len(job_name) > 49:
+            lines.append(
+                f"  # WARNING: '{job_name}' is {len(job_name)} chars (defensive cap 49, composite prefix <= 35). Shorten the map key before terraform apply."
+            )
+    elif len(map_key) > 20:
+        lines.append(
+            f"  # WARNING: map key '{map_key}' is {len(map_key)} chars. Keep '<name_prefix>-<key>' <= 35 chars so the Cloud Run Job stays <= 49 chars."
+        )
+    fields = [
+        ("tracker_repo", format_hcl_string(repo_val)),
+        ("project_id", format_hcl_string(proj_val)),
+        ("coordinator_agent", format_hcl_string(coord)),
+        ("config_path", format_hcl_string(cfg_rel)),
+        ("state_object", format_hcl_string(f"delta-watcher/{map_key}/cursor.json")),
+        ("release_label", format_hcl_string(rel_lbl)),
+        ("hold_label", format_hcl_string(hold_lbl)),
+        ("scope_label", format_hcl_string(scope_lbl)),
+        ("veto_labels", format_hcl_string_list(veto_items)),
+        ("max_concurrent_issues", str(cap)),
+        ("cadence_cron", format_hcl_string(cron)),
+        ("time_zone", format_hcl_string(tz)),
+        ("paused", paused_hcl),
+        ("scheduler_paused", "true"),
+    ]
+    lines.append("  # delta_watchers = {")
+    lines.append(f"  #   {format_hcl_string(map_key)} = {{")
+    for k, v in fields:
+        lines.append(f"  #     {k} = {v}")
+    lines.append("  #   }")
+    lines.append("  # }")
+    return "\n".join(lines)
+
+
+def check_stage03_sibling_and_stage02(
+    repo_dir: pathlib.Path,
+    *,
+    stage02_outputs: pathlib.Path | None = None,
+    config_path: pathlib.Path | None = None,
+    expected_pack: str = "",
+    project_id: str = "",
+) -> list[str]:
+    """Runs shared monorepo sibling collision checks and verifies matching Stage 02 delta_watchers entry when present."""
+    from scripts.lib.io_utils import assert_read_path_inside_repo, load_yaml
+    from scripts.lib.onboard_roles import PACK_PREFIXES
+    from scripts.lib.onboard_tier_a import read_git_origin_url
+    from scripts.lib.onboard_validator import check_monorepo_sibling_collisions
+    from scripts.lib.prereqs_tfvars import parse_github_slug
+
+    repo = repo_dir.resolve()
+    errors = list(check_monorepo_sibling_collisions(repo))
+    if config_path is not None:
+        raw_cfg = config_path if config_path.is_absolute() else (repo / config_path)
+        try:
+            safe_cfg = assert_read_path_inside_repo(repo, raw_cfg)
+            pending_data = load_yaml(safe_cfg)
+        except Exception as exc:  # noqa: BLE001
+            return [*errors, f"Failed to read explicit config '{config_path}' for sibling collision check: {exc}"]
+        if not isinstance(pending_data, dict):
+            return [*errors, f"Explicit config '{config_path}' must contain a YAML mapping."]
+        rel_pending = safe_cfg.relative_to(repo).as_posix()
+        # Include explicit --config paths outside .factory/ (and override matching relative paths without duplicating).
+        for msg in check_monorepo_sibling_collisions(repo, pending_config=(rel_pending, pending_data)):
+            if msg not in errors:
+                errors.append(msg)
+    if errors or stage02_outputs is None or not stage02_outputs.is_file():
+        return errors
+    raw_s02 = json.loads(stage02_outputs.read_text(encoding="utf-8"))
+    if not isinstance(raw_s02, dict) or "delta_watchers" not in raw_s02:
+        return errors
+    raw_map = raw_s02["delta_watchers"]
+    dw_map = raw_map.get("value") if isinstance(raw_map, dict) and "value" in raw_map else raw_map
+    # Allow Pass 1 (empty delta_watchers map before Stage 03 creates Hub project UUIDs).
+    if not isinstance(dw_map, dict) or not dw_map:
+        return errors
+    target_slug = parse_github_slug(read_git_origin_url(repo)).strip().lower()
+    if not target_slug:
+        return errors
+    cfg = parse_hub_project(repo, expected_pack=expected_pack, config_path=config_path)
+    if not bool((cfg.get("intake") or {}).get("enabled")):
+        return errors
+    cfg_rel = str(cfg.get("config_rel_path") or ".factory/factory.yaml").strip().removeprefix("./")
+    pack = str(cfg.get("pack") or expected_pack)
+    pack_pfx = PACK_PREFIXES.get(pack, pack)
+    expected_coord = str((cfg.get("kaizen") or {}).get("coordinator_agent") or (f"{pack_pfx}-coordinator" if pack_pfx else "coordinator")).strip()
+    expected_scope = str((cfg.get("intake") or {}).get("scope_label") or "").strip().lower()
+    clean_pid = project_id.strip()
+    for key, entry in sorted(dw_map.items()):
+        if not isinstance(entry, dict):
+            continue
+        e_repo = str(entry.get("tracker_repo") or "").strip().lower()
+        e_cfg = str(entry.get("config_path") or "").strip().removeprefix("./")
+        if e_repo != target_slug or e_cfg != cfg_rel:
+            continue
+        e_pid = str(entry.get("project_id") or "").strip()
+        e_coord = str(entry.get("coordinator_agent") or "").strip()
+        e_scope = str(entry.get("scope_label") or "").strip().lower()
+        if clean_pid and e_pid and e_pid != clean_pid:
+            errors.append(
+                f"Stage 02 delta_watchers['{key}'] targets project_id '{e_pid}', expected '{clean_pid}' for {cfg_rel}."
+            )
+        if expected_coord and e_coord and e_coord != expected_coord:
+            errors.append(
+                f"Stage 02 delta_watchers['{key}'] targets coordinator_agent '{e_coord}', expected '{expected_coord}' for {cfg_rel}."
+            )
+        if expected_scope and e_scope != expected_scope:
+            errors.append(
+                f"Stage 02 delta_watchers['{key}'] declares scope_label '{e_scope}', expected '{expected_scope}' for {cfg_rel}."
+            )
+    return errors
+
+
 def main(argv: list[str] | None = None) -> int:
     """CLI entrypoint parsing factory.yaml, linting Dockerfiles, checking skills, or rendering harnesses."""
     parser = argparse.ArgumentParser(description="Parse .factory/[<prefix>/]factory.yaml (schema_version 2).")
@@ -331,6 +476,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--project-key", default="default")
     parser.add_argument("--skills-section", default="pack_skills")
     parser.add_argument("--read-scion-project-id", type=pathlib.Path)
+    parser.add_argument("--check-sibling-collisions", action="store_true")
+    parser.add_argument("--stage02-outputs", type=pathlib.Path, default=None)
+    parser.add_argument("--project-id", default="")
+    parser.add_argument("--format-hcl-map-hint", action="store_true")
+    parser.add_argument("--name-prefix", default="<NAME_PREFIX>")
+    parser.add_argument("--repo-slug", default="")
     parser.add_argument("--lint-dockerfile", type=pathlib.Path)
     parser.add_argument("--verify-binaries-json", default="[]")
     args = parser.parse_args(argv)
@@ -353,6 +504,35 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.defaults:
             print(json.dumps(build_default_config(), separators=(",", ":")))
+            return 0
+        if args.format_hcl_map_hint:
+            parsed_cfg = json.loads(sys.stdin.read() or "{}")
+            if not isinstance(parsed_cfg, dict):
+                raise ValueError("--format-hcl-map-hint stdin must be a JSON object.")
+            print(
+                render_delta_watcher_hcl_map_hint(
+                    parsed_cfg,
+                    pack_prefix=args.pack_prefix,
+                    project_id=args.project_id,
+                    name_prefix=args.name_prefix,
+                    repo_slug=args.repo_slug,
+                )
+            )
+            return 0
+        if args.check_sibling_collisions:
+            if not args.repo:
+                parser.error("--repo is required with --check-sibling-collisions.")
+            col_errs = check_stage03_sibling_and_stage02(
+                args.repo,
+                stage02_outputs=args.stage02_outputs,
+                config_path=args.config,
+                expected_pack=args.expected_pack,
+                project_id=args.project_id,
+            )
+            if col_errs:
+                for msg in col_errs:
+                    print(f"PREFLIGHT FAILED: {msg}", file=sys.stderr)
+                return 1
             return 0
         if args.lint_dockerfile:
             return _lint_dockerfile_cli(args.lint_dockerfile, args.verify_binaries_json)

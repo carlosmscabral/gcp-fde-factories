@@ -22,6 +22,11 @@ variable "name_prefix" {
   description = "Prefix matching Stage 01 network tags and service accounts."
   type        = string
   default     = "gecx-factory"
+
+  validation {
+    condition     = can(regex("^[a-z]([a-z0-9-]*[a-z0-9])?$", var.name_prefix))
+    error_message = "name_prefix must match ^[a-z]([a-z0-9-]*[a-z0-9])?$ (lowercase letters, digits, and internal hyphens only)."
+  }
 }
 
 variable "subnet_self_link" {
@@ -115,10 +120,15 @@ variable "oidc_allowed_gcp_projects" {
   description = "Optional list of GCP project IDs allowed to authenticate via Google Service Account OIDC identity tokens."
   type        = list(string)
   default     = []
+
+  validation {
+    condition     = alltrue([for p in var.oidc_allowed_gcp_projects : length(trimspace(p)) > 0])
+    error_message = "oidc_allowed_gcp_projects entries must be non-empty GCP project IDs."
+  }
 }
 
 variable "oidc_allowed_sa_emails" {
-  description = "Optional list of exact emails or '*@domain.tld' suffixes rendered into trusted_issuers[0].allowed_emails. Requires oidc_allowed_gcp_projects or enable_delta_watcher = true (intersects with allowed_gcp_projects for SAs on external-bearer auth, and applies to all callers on X-Scion-Federation-Token auth). When empty and enable_delta_watcher is true with no explicit oidc_allowed_gcp_projects, Stage 02 auto-pins delta_watcher_sa_email (Q10-F7)."
+  description = "Optional list of exact emails or '*@domain.tld' suffixes rendered into trusted_issuers[0].allowed_emails. Requires oidc_allowed_gcp_projects, enable_delta_watcher = true, or a non-empty delta_watchers map (intersects with allowed_gcp_projects for SAs on external-bearer auth, and applies to all callers on X-Scion-Federation-Token auth). When empty and any Delta Watcher is enabled with no explicit oidc_allowed_gcp_projects, Stage 02 auto-pins delta_watcher_sa_email (Q10-F7)."
   type        = list(string)
   default     = []
 
@@ -201,6 +211,11 @@ variable "delta_watcher_token_secret_id" {
   description = "Optional Secret Manager secret ID in hub_project_id mounted as GITHUB_TOKEN. For GitHub fine-grained PATs, grant Read-only repository access to Contents, Issues, Pull requests, and Commit statuses (Q10-F5)."
   type        = string
   default     = ""
+
+  validation {
+    condition     = var.delta_watcher_token_secret_id == "" || (var.delta_watcher_token_secret_id == trimspace(var.delta_watcher_token_secret_id) && can(regex("^[A-Za-z0-9_-]{1,255}$", var.delta_watcher_token_secret_id)))
+    error_message = "delta_watcher_token_secret_id must be empty or match ^[A-Za-z0-9_-]{1,255}$ without surrounding whitespace."
+  }
 }
 
 variable "delta_watcher_scion_project_id" {
@@ -219,6 +234,127 @@ variable "delta_watcher_paused" {
   description = "If true, pauses new issue dispatches while still forwarding human replies and PR action signals."
   type        = bool
   default     = false
+}
+
+variable "delta_watcher_state_object" {
+  description = "GCS cursor object key for singleton External Delta Watcher mode (allows pointing to an existing key on reverse cutover)."
+  type        = string
+  default     = "delta-watcher/cursor.json"
+
+  validation {
+    condition     = can(regex("^delta-watcher/([a-z0-9-]+/)?cursor\\.json$", trimspace(var.delta_watcher_state_object)))
+    error_message = "delta_watcher_state_object must match ^delta-watcher/([a-z0-9-]+/)?cursor\\.json$."
+  }
+}
+
+variable "delta_watcher_scheduler_paused" {
+  description = "Optional override for singleton Cloud Scheduler paused state. Null (default) preserves the live paused state set via gcloud."
+  type        = bool
+  default     = null
+}
+
+variable "delta_watchers" {
+  description = "Optional per-project External Delta Watcher instances keyed by static lowercase slug (mutually exclusive with enable_delta_watcher = true). Keep enable_delta_watcher = true in Stage 01 while map entries reuse the shared SA and GCS bucket. Terraform type = number on max_concurrent_issues natively coerces numeric strings such as \"4\" and whole-number floats before validation."
+  type = map(object({
+    tracker_repo          = string
+    project_id            = string
+    coordinator_agent     = string
+    config_path           = optional(string, ".factory/factory.yaml")
+    state_object          = optional(string, "")
+    token_secret_id       = optional(string, "")
+    image                 = optional(string, "")
+    cadence_cron          = optional(string, "*/5 * * * *")
+    time_zone             = optional(string, "America/Sao_Paulo")
+    release_label         = optional(string, "factory:ready")
+    hold_label            = optional(string, "factory:hold")
+    scope_label           = optional(string, "")
+    veto_labels           = optional(list(string), ["type:epic", "owner:human", "epic", "type/epic", "kind/epic"])
+    max_concurrent_issues = optional(number, 4)
+    paused                = optional(bool, false)
+    scheduler_paused      = optional(bool, null)
+    github_graphql_url    = optional(string, "")
+    allowed_associations  = optional(string, "")
+  }))
+  default = {}
+
+  validation {
+    condition     = alltrue([for k, _ in var.delta_watchers : can(regex("^[a-z0-9]([a-z0-9-]*[a-z0-9])?$", k))])
+    error_message = "Every delta_watchers map key must match ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$."
+  }
+
+  validation {
+    condition     = alltrue([for k, _ in var.delta_watchers : can(regex("^[a-z]([a-z0-9-]*[a-z0-9])?$", "${var.name_prefix}-${k}")) && length("${var.name_prefix}-${k}-delta-watcher") <= 49])
+    error_message = "Each delta_watchers composite prefix '${var.name_prefix}-<key>' must match ^[a-z]([a-z0-9-]*[a-z0-9])?$ and keep '${var.name_prefix}-<key>-delta-watcher' at most 49 characters."
+  }
+
+  validation {
+    condition     = alltrue([for _, w in var.delta_watchers : can(regex("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", trimspace(w.tracker_repo))) && !endswith(lower(trimspace(w.tracker_repo)), ".git")])
+    error_message = "Every delta_watchers entry must declare tracker_repo as 'owner/repo' without a '.git' suffix."
+  }
+
+  validation {
+    condition     = alltrue([for _, w in var.delta_watchers : can(regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$", trimspace(w.project_id))) && length(trimspace(w.coordinator_agent)) > 0])
+    error_message = "Every delta_watchers entry requires a valid UUID project_id and a non-empty coordinator_agent."
+  }
+
+  validation {
+    condition     = alltrue([for k, w in var.delta_watchers : can(regex("^delta-watcher/([a-z0-9-]+/)?cursor\\.json$", length(trimspace(w.state_object)) > 0 ? trimspace(w.state_object) : "delta-watcher/${k}/cursor.json"))])
+    error_message = "Every delta_watchers state_object must match ^delta-watcher/([a-z0-9-]+/)?cursor\\.json$."
+  }
+
+  validation {
+    condition = (
+      length(distinct([for k, w in var.delta_watchers : length(trimspace(w.state_object)) > 0 ? trimspace(w.state_object) : "delta-watcher/${k}/cursor.json"])) == length(var.delta_watchers)
+    )
+    error_message = "Every delta_watchers entry must use a unique state_object cursor path."
+  }
+
+  validation {
+    condition     = alltrue([for _, w in var.delta_watchers : w.max_concurrent_issues >= 1 && w.max_concurrent_issues <= 20 && floor(w.max_concurrent_issues) == w.max_concurrent_issues])
+    error_message = "Every delta_watchers max_concurrent_issues must be an integer between 1 and 20."
+  }
+
+  validation {
+    condition     = alltrue([for _, w in var.delta_watchers : can(regex("^[ -~]*$", w.scope_label)) && alltrue([for lbl in w.veto_labels : length(trimspace(lbl)) > 0 && length(lbl) <= 64])])
+    error_message = "Every delta_watchers scope_label must be ASCII and every veto_labels entry must be 1..64 characters."
+  }
+
+  validation {
+    condition = alltrue([
+      for repo in distinct([for _, w in var.delta_watchers : lower(trimspace(w.tracker_repo))]) : (
+        length([for k, w in var.delta_watchers : k if lower(trimspace(w.tracker_repo)) == repo]) < 2 ||
+        (
+          alltrue([for _, w in var.delta_watchers : length(trimspace(w.scope_label)) > 0 if lower(trimspace(w.tracker_repo)) == repo]) &&
+          length(distinct([for _, w in var.delta_watchers : lower(trimspace(w.scope_label)) if lower(trimspace(w.tracker_repo)) == repo])) == length([for k, w in var.delta_watchers : k if lower(trimspace(w.tracker_repo)) == repo])
+        )
+      )
+    ])
+    error_message = "When 2 or more delta_watchers entries share a repository (including paused entries), every entry must declare a distinct non-empty ASCII scope_label (case-insensitive)."
+  }
+
+  validation {
+    condition = alltrue([
+      for _, w in var.delta_watchers :
+      can(regex("^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$", trimprefix(trimspace(w.config_path), "./"))) &&
+      !contains(split("/", trimprefix(trimspace(w.config_path), "./")), "..") &&
+      !contains(split("/", trimprefix(trimspace(w.config_path), "./")), ".")
+    ])
+    error_message = "Every delta_watchers config_path must be a clean relative POSIX path without '..', '.', '//', ':', or backslashes."
+  }
+
+  validation {
+    condition     = alltrue([for _, w in var.delta_watchers : trimspace(w.image) == "" || can(regex("^[a-z0-9-]+-docker\\.pkg\\.dev/.+@sha256:[0-9a-f]{64}$", trimspace(w.image)))])
+    error_message = "Every delta_watchers image override must be empty or a digest-pinned Artifact Registry image (INV-06)."
+  }
+
+  validation {
+    condition = alltrue([
+      for _, w in var.delta_watchers :
+      (w.token_secret_id == "" || (w.token_secret_id == trimspace(w.token_secret_id) && can(regex("^[A-Za-z0-9_-]{1,255}$", w.token_secret_id)))) &&
+      length(trimspace(w.release_label)) > 0
+    ])
+    error_message = "Every delta_watchers token_secret_id must be empty or match ^[A-Za-z0-9_-]{1,255}$ without surrounding whitespace, and release_label must not be blank."
+  }
 }
 
 variable "delta_watcher_github_graphql_url" {

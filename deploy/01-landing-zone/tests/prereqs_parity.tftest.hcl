@@ -268,3 +268,61 @@ run "existing_subnet_rejects_cross_region_self_link" {
   }
   expect_failures = [var.existing_subnet_self_link]
 }
+
+run "delta_watcher_plural_secrets_preserve_singular_count_resource" {
+  command = plan
+  variables {
+    enable_sandbox_project         = false
+    packs                          = []
+    enable_delta_watcher           = true
+    delta_watcher_token_secret_id  = "dw-gh-token"
+    delta_watcher_token_secret_ids = ["dw-repo-b-token", "dw-repo-c-token"]
+  }
+
+  assert {
+    condition     = length(google_secret_manager_secret.delta_watcher_tracker_token) == 1 && google_secret_manager_secret.delta_watcher_tracker_token[0].secret_id == "dw-gh-token"
+    error_message = "Singular count[0] secret must remain intact alongside delta_watcher_token_secret_ids."
+  }
+  assert {
+    condition     = length(google_secret_manager_secret.delta_watcher_tracker_tokens) == 2 && length(google_secret_manager_secret_iam_member.delta_watcher_tracker_tokens) == 2
+    error_message = "Each delta_watcher_token_secret_ids entry must create its own secret and IAM binding."
+  }
+}
+
+run "delta_watcher_disabled_creates_zero_plural_secrets" {
+  command = plan
+  variables {
+    enable_sandbox_project         = false
+    packs                          = []
+    enable_delta_watcher           = false
+    delta_watcher_token_secret_ids = ["dw-repo-b-token"]
+  }
+
+  assert {
+    condition     = length(google_secret_manager_secret.delta_watcher_tracker_token) == 0 && length(google_secret_manager_secret.delta_watcher_tracker_tokens) == 0 && length(google_secret_manager_secret_iam_member.delta_watcher_tracker_tokens) == 0
+    error_message = "enable_delta_watcher=false must create zero Delta Watcher secret containers or IAM bindings."
+  }
+}
+
+run "delta_watcher_plural_secrets_reject_singular_overlap_case_insensitive" {
+  command = plan
+  variables {
+    enable_sandbox_project         = false
+    packs                          = []
+    enable_delta_watcher           = true
+    delta_watcher_token_secret_id  = "dw-gh-token"
+    delta_watcher_token_secret_ids = ["DW-GH-TOKEN"]
+  }
+  expect_failures = [var.delta_watcher_token_secret_ids]
+}
+
+run "delta_watcher_plural_secrets_reject_case_insensitive_duplicates" {
+  command = plan
+  variables {
+    enable_sandbox_project         = false
+    packs                          = []
+    enable_delta_watcher           = true
+    delta_watcher_token_secret_ids = ["dw-extra", "DW-EXTRA"]
+  }
+  expect_failures = [var.delta_watcher_token_secret_ids]
+}

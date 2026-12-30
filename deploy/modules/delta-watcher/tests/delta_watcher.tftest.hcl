@@ -66,3 +66,106 @@ run "normalizes_compute_googleapis_subnet_prefix" {
     error_message = "Q09-M1: Delta Watcher must normalize compute.googleapis.com subnet self_links to relative paths."
   }
 }
+
+run "accepts_prefix_lengths_34_and_35_for_48_and_49_char_job" {
+  command = plan
+  variables {
+    name_prefix                = "a-bcdefgh-ijklmnop-qrstuvwx-yzabcd"
+    delta_watcher_state_object = "delta-watcher/api/cursor.json"
+    scheduler_paused           = true
+  }
+
+  assert {
+    condition     = length(output.job_name) == 48 && output.state_object == "delta-watcher/api/cursor.json" && google_cloud_scheduler_job.delta_watcher_tick.paused == true
+    error_message = "34-char prefix must produce a 48-char job name, custom state_object, and paused scheduler."
+  }
+}
+
+run "accepts_prefix_length_35_for_49_char_job" {
+  command = plan
+  variables {
+    name_prefix = "a-bcdefgh-ijklmnop-qrstuvwx-yzabcde"
+  }
+
+  assert {
+    condition     = length(output.job_name) == 49
+    error_message = "35-char prefix must produce a 49-char job name (defensive ceiling for execution-suffix headroom)."
+  }
+}
+
+run "rejects_prefix_length_36_for_50_char_job" {
+  command = plan
+  variables {
+    name_prefix = "a-bcdefgh-ijklmnop-qrstuvwx-yzabcdef"
+  }
+  expect_failures = [var.name_prefix]
+}
+
+run "rejects_tracker_repo_with_git_suffix" {
+  command = plan
+  variables {
+    delta_watcher_tracker_repo = "acme/payments-service.git"
+  }
+  expect_failures = [var.delta_watcher_tracker_repo]
+}
+
+run "sibling_scope_labels_inject_sorted_env_and_contract_arg" {
+  command = plan
+  variables {
+    delta_watcher_scope_label          = "Scope:B"
+    delta_watcher_sibling_scope_labels = ["Scope:B", "scope:a"]
+    delta_watcher_scion_project_id     = "11111111-1111-4111-8111-111111111111"
+    delta_watcher_coordinator_agent    = "coord-b"
+  }
+
+  assert {
+    condition     = tolist(google_cloud_run_v2_job.delta_watcher.template[0].template[0].containers[0].command) == tolist(["python3", "/app/watcher.py"])
+    error_message = "Sibling mode must set explicit container command so older images fail closed on unknown args."
+  }
+  assert {
+    condition     = tolist(google_cloud_run_v2_job.delta_watcher.template[0].template[0].containers[0].args) == tolist(["--sibling-contract=1"])
+    error_message = "Sibling mode must pass --sibling-contract=1."
+  }
+  assert {
+    condition     = anytrue([for e in google_cloud_run_v2_job.delta_watcher.template[0].template[0].containers[0].env : e.name == "DELTA_WATCHER_SIBLING_SCOPE_LABELS" && e.value == "[\"scope:a\",\"scope:b\"]"])
+    error_message = "Sibling mode must emit sorted lowercase DELTA_WATCHER_SIBLING_SCOPE_LABELS JSON."
+  }
+}
+
+run "rejects_single_element_sibling_scope_list" {
+  command = plan
+  variables {
+    delta_watcher_scope_label          = "scope:a"
+    delta_watcher_sibling_scope_labels = ["scope:a"]
+  }
+  expect_failures = [var.delta_watcher_sibling_scope_labels]
+}
+
+run "rejects_own_scope_missing_from_sibling_list" {
+  command = plan
+  variables {
+    delta_watcher_scope_label          = "scope:c"
+    delta_watcher_sibling_scope_labels = ["scope:a", "scope:b"]
+    delta_watcher_scion_project_id     = "11111111-1111-4111-8111-111111111111"
+    delta_watcher_coordinator_agent    = "coord-c"
+  }
+  expect_failures = [google_cloud_run_v2_job.delta_watcher]
+}
+
+run "rejects_scoped_destination_without_uuid_project_id" {
+  command = plan
+  variables {
+    delta_watcher_require_scoped_destination = true
+    delta_watcher_scion_project_id           = "not-a-uuid"
+  }
+  expect_failures = [google_cloud_run_v2_job.delta_watcher]
+}
+
+run "scheduler_paused_defaults_to_null_preserving_live_state" {
+  command = plan
+
+  assert {
+    condition     = var.scheduler_paused == null
+    error_message = "scheduler_paused must default to null so terraform apply does not resume a scheduler paused via gcloud."
+  }
+}

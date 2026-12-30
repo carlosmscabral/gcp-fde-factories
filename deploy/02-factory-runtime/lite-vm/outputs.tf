@@ -31,6 +31,25 @@ output "delta_watcher_scheduler_job" {
   value       = var.enable_delta_watcher ? module.delta_watcher[0].scheduler_job_name : null
 }
 
+output "delta_watchers" {
+  description = "Map of deployed per-project External Delta Watcher instances and expected non-secret configuration for doctor parity checks."
+  value = {
+    for k, m in module.delta_watchers : k => {
+      job_name                   = m.job_name
+      scheduler_job_name         = m.scheduler_job_name
+      tracker_repo               = m.tracker_repo
+      project_id                 = m.project_id
+      coordinator_agent          = m.coordinator_agent
+      config_path                = m.config_path
+      state_object               = m.state_object
+      scope_label                = m.scope_label
+      sibling_scope_labels       = m.sibling_scope_labels
+      token_secret_id            = m.token_secret_id
+      require_scoped_destination = true
+    }
+  }
+}
+
 output "scheduled_janitor_job_name" {
   description = "Cloud Run v2 Job name running out-of-band hourly Sandbox Janitor sweeps when enabled (ADR-005)."
   value       = local.effective_enable_scheduled_janitor ? google_cloud_run_v2_job.sandbox_janitor[0].name : null

@@ -392,6 +392,7 @@ def test_github_adapter_parses_graphql_issues_prs_comments_and_closed_deps() -> 
             return {
                 "data": {
                     "repository": {
+                        "nameWithOwner": "o/r",
                         "issues": {
                             "pageInfo": {"hasNextPage": False, "endCursor": None},
                             "nodes": [
@@ -404,7 +405,7 @@ def test_github_adapter_parses_graphql_issues_prs_comments_and_closed_deps() -> 
                                     "url": "https://github.com/o/r/issues/7",
                                     "updatedAt": "2026-11-28T00:00:00Z",
                                     "author": {"login": "human-po"},
-                                    "labels": {"nodes": [{"name": "factory:ready"}]},
+                                    "labels": {"pageInfo": {"hasNextPage": False}, "nodes": [{"name": "factory:ready"}]},
                                     "comments": {
                                         "nodes": [
                                             {
@@ -426,6 +427,7 @@ def test_github_adapter_parses_graphql_issues_prs_comments_and_closed_deps() -> 
             return {
                 "data": {
                     "repository": {
+                        "nameWithOwner": "o/r",
                         "pullRequests": {
                             "pageInfo": {"hasNextPage": False, "endCursor": None},
                             "nodes": [
@@ -438,7 +440,10 @@ def test_github_adapter_parses_graphql_issues_prs_comments_and_closed_deps() -> 
                                     "updatedAt": "2026-11-28T00:10:00Z",
                                     "reviewDecision": "CHANGES_REQUESTED",
                                     "author": {"login": "dev-agent"},
-                                    "closingIssuesReferences": {"nodes": [{"number": 7}]},
+                                    "closingIssuesReferences": {
+                                        "pageInfo": {"hasNextPage": False},
+                                        "nodes": [{"number": 7, "repository": {"nameWithOwner": "o/r"}, "labels": {"pageInfo": {"hasNextPage": False}, "nodes": []}}],
+                                    },
                                     "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "FAILURE"}}}]},
                                     "comments": {"nodes": []},
                                 }
@@ -447,7 +452,7 @@ def test_github_adapter_parses_graphql_issues_prs_comments_and_closed_deps() -> 
                     }
                 }
             }
-        return {"data": {"repository": {"i3": {"number": 3, "state": "CLOSED"}}}}
+        return {"data": {"repository": {"nameWithOwner": "o/r", "i3": {"number": 3, "state": "CLOSED"}}}}
 
     adapter = GitHubTrackerAdapter("o/r", token="ghp_test", http_post=fake_post)
     items = adapter.list_open_items()

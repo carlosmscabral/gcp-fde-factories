@@ -55,6 +55,16 @@ def sanitize_untrusted_text(text: str) -> str:
     return " ".join(cleaned.split())
 
 
+def is_ascii_scope_label(text: str) -> bool:
+    """Returns True when text contains only printable ASCII characters (matches Terraform ^[ -~]*$)."""
+    return isinstance(text, str) and all(0x20 <= ord(ch) <= 0x7E for ch in text)
+
+
+def normalize_scope_label(text: str) -> str:
+    """Trims and lowercases a scope label for case-insensitive matching across Terraform and Python."""
+    return (text or "").strip().lower()
+
+
 def redact_secrets(text: str) -> str:
     """Replaces bearer credentials and known token prefixes before writing error logs (Q05-F2)."""
     return _SECRET_RE.sub(lambda m: f"{m.group(1)}[REDACTED]" if m.group(1) else "[REDACTED]", str(text or ""))
@@ -649,6 +659,18 @@ class CommentEvent:
     url: str
     created_at: str
     author_association: str = ""
+    pr_number: int | None = None
+
+
+@dataclass(frozen=True)
+class LinkedIssueRef:
+    """Holds repository and label-completeness metadata for one issue linked to a pull request."""
+
+    number: int
+    repo_slug: str = ""
+    labels: tuple[str, ...] = ()
+    labels_truncated: bool = False
+    unresolved: bool = False
 
 
 @dataclass(frozen=True)
@@ -665,6 +687,8 @@ class PullRequestEvent:
     checks_state: str
     review_decision: str
     author_association: str = ""
+    closing_issues_truncated: bool = False
+    linked_issue_metadata: tuple[LinkedIssueRef, ...] = ()
 
 
 class TrackerAdapter(Protocol):
@@ -701,6 +725,8 @@ class IntakePolicy:
     bot_logins: tuple[str, ...] = DEFAULT_BOT_LOGINS
     echo_marker: str = "<!-- scion-factory -->"
     allowed_author_associations: tuple[str, ...] = DEFAULT_ALLOWED_AUTHOR_ASSOCIATIONS
+    sibling_scope_labels: tuple[str, ...] = ()
+    trusted_env_scope_label: str = ""
 
     def normalized_capacity(self) -> int:
         """Clamps portfolio concurrency to the configured ceiling of 1 to MAX_CONCURRENT_ISSUES_CEILING issues."""
@@ -716,6 +742,10 @@ class WatcherState:
     dispatched_issues: dict[str, dict[str, Any]] = field(default_factory=dict)
     seen_comment_ids: list[str] = field(default_factory=list)
     seen_pr_signals: dict[str, str] = field(default_factory=dict)
+    owner_repo: str = ""
+    owner_project_id: str = ""
+    owner_coordinator: str = ""
+    owner_scope_label: str = ""
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> WatcherState:
@@ -727,15 +757,28 @@ class WatcherState:
             dispatched_issues=dict(dispatched) if isinstance(dispatched, dict) else {},
             seen_comment_ids=[str(c) for c in seen_comments] if isinstance(seen_comments, list) else [],
             seen_pr_signals={str(k): str(v) for k, v in seen_prs.items()} if isinstance(seen_prs, dict) else {},
+            owner_repo=str(raw.get("owner_repo") or "").strip(),
+            owner_project_id=str(raw.get("owner_project_id") or "").strip(),
+            owner_coordinator=str(raw.get("owner_coordinator") or "").strip(),
+            owner_scope_label=str(raw.get("owner_scope_label") or "").strip(),
         )
 
     def to_dict(self) -> dict[str, Any]:
-        """Serializes state with bounded comment history for deterministic storage."""
-        return {
+        """Serializes state with bounded comment history and additive non-empty owner metadata."""
+        payload: dict[str, Any] = {
             "dispatched_issues": dict(self.dispatched_issues),
             "seen_comment_ids": self.seen_comment_ids[-MAX_SEEN_COMMENT_IDS:],
             "seen_pr_signals": dict(self.seen_pr_signals),
         }
+        if self.owner_repo:
+            payload["owner_repo"] = self.owner_repo
+        if self.owner_project_id:
+            payload["owner_project_id"] = self.owner_project_id
+        if self.owner_coordinator:
+            payload["owner_coordinator"] = self.owner_coordinator
+        if self.owner_scope_label:
+            payload["owner_scope_label"] = self.owner_scope_label
+        return payload
 
 
 @dataclass(frozen=True)

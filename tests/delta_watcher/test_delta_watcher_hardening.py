@@ -43,6 +43,7 @@ def test_github_adapter_multipage_pagination_and_graphql_errors() -> None:
             return {
                 "data": {
                     "repository": {
+                        "nameWithOwner": "org/repo",
                         "issues": {
                             "nodes": [
                                 {
@@ -55,7 +56,7 @@ def test_github_adapter_multipage_pagination_and_graphql_errors() -> None:
                                     "url": "https://github.com/org/repo/issues/1",
                                     "author": {"login": "alice"},
                                     "authorAssociation": "MEMBER",
-                                    "labels": {"nodes": [{"name": "factory:ready"}]},
+                                    "labels": {"pageInfo": {"hasNextPage": False}, "nodes": [{"name": "factory:ready"}]},
                                     "comments": {"nodes": []},
                                 }
                             ],
@@ -67,6 +68,7 @@ def test_github_adapter_multipage_pagination_and_graphql_errors() -> None:
         return {
             "data": {
                 "repository": {
+                    "nameWithOwner": "org/repo",
                     "issues": {
                         "nodes": [
                             {
@@ -79,7 +81,7 @@ def test_github_adapter_multipage_pagination_and_graphql_errors() -> None:
                                 "url": "https://github.com/org/repo/issues/2",
                                 "author": {"login": "bob"},
                                 "authorAssociation": "OWNER",
-                                "labels": {"nodes": [{"name": "factory:ready"}]},
+                                "labels": {"pageInfo": {"hasNextPage": False}, "nodes": [{"name": "factory:ready"}]},
                                 "comments": {"nodes": []},
                             }
                         ],
@@ -268,7 +270,7 @@ def test_delta_watcher_trust_gates_unclosed_comments_and_active_label_removal(tm
 
     def fake_post(url: str, payload: dict[str, Any], headers: dict[str, str], timeout: float) -> dict[str, Any]:
         seen_vars.append(payload["variables"])
-        return {"data": {"repository": {"issues": {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": []}}}}
+        return {"data": {"repository": {"nameWithOwner": "org/repo", "issues": {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": []}}}}
 
     adapter = GitHubTrackerAdapter(repo_slug="org/repo", token="tok", http_post=fake_post, filter_labels=("factory:ready",))
     adapter.list_open_items()
@@ -343,7 +345,7 @@ def test_delta_watcher_p0_concurrency_retry_and_fail_closed_association() -> Non
 
     def cfg_post(url: str, payload: dict[str, Any], headers: dict[str, str], timeout: float) -> dict[str, Any]:
         seen_exprs.append(str(payload["variables"].get("expr") or ""))
-        return {"data": {"repository": {"object": {"text": "intake:\n  paused: true\n  max_concurrent_issues: 1\n"}}}}
+        return {"data": {"repository": {"nameWithOwner": "org/repo", "object": {"text": "intake:\n  paused: true\n  max_concurrent_issues: 1\n"}}}}
 
     adapter = GitHubTrackerAdapter("org/repo", token="tok", http_post=cfg_post)
     assert adapter.fetch_factory_intake_config("../etc/passwd") is None
@@ -405,7 +407,7 @@ def test_q05_f2_token_newline_strip_and_secret_log_redaction(monkeypatch) -> Non
 
     def fake_post(url, payload, headers, timeout):
         seen_headers.append(dict(headers))
-        return {"data": {"repository": {"issues": {"nodes": [], "pageInfo": {"hasNextPage": False}}}}}
+        return {"data": {"repository": {"nameWithOwner": "acme/app", "issues": {"nodes": [], "pageInfo": {"hasNextPage": False}}}}}
 
     fake_tok = "gh" + "o_" + "syntheticValue123"
     monkeypatch.setenv("GITHUB_TOKEN", fake_tok + "\n")

@@ -82,7 +82,7 @@ resource "google_secret_manager_secret" "delta_watcher_tracker_token" {
   count = var.enable_delta_watcher && length(trimspace(var.delta_watcher_token_secret_id)) > 0 ? 1 : 0
 
   project   = var.hub_project_id
-  secret_id = var.delta_watcher_token_secret_id
+  secret_id = trimspace(var.delta_watcher_token_secret_id)
 
   replication {
     auto {}
@@ -119,6 +119,29 @@ resource "google_secret_manager_secret_iam_member" "delta_watcher_tracker_token"
 
   project   = var.hub_project_id
   secret_id = google_secret_manager_secret.delta_watcher_tracker_token[0].secret_id
+  role      = "roles/secretmanager.secretAccessor"
+  member    = "serviceAccount:${google_service_account.delta_watcher[0].email}"
+}
+
+# Separate for_each secret containers for multi-project delta_watchers so the singular count[0] secret never recreates.
+resource "google_secret_manager_secret" "delta_watcher_tracker_tokens" {
+  for_each = var.enable_delta_watcher ? toset([for id in var.delta_watcher_token_secret_ids : trimspace(id)]) : toset([])
+
+  project   = var.hub_project_id
+  secret_id = each.value
+
+  replication {
+    auto {}
+  }
+
+  depends_on = [google_project_service.enabled]
+}
+
+resource "google_secret_manager_secret_iam_member" "delta_watcher_tracker_tokens" {
+  for_each = var.enable_delta_watcher ? toset([for id in var.delta_watcher_token_secret_ids : trimspace(id)]) : toset([])
+
+  project   = var.hub_project_id
+  secret_id = google_secret_manager_secret.delta_watcher_tracker_tokens[each.key].secret_id
   role      = "roles/secretmanager.secretAccessor"
   member    = "serviceAccount:${google_service_account.delta_watcher[0].email}"
 }

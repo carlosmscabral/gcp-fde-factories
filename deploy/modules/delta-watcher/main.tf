@@ -26,6 +26,9 @@ resource "google_cloud_run_v2_job" "delta_watcher" {
 
       containers {
         image = var.delta_watcher_image
+        # Fail closed on older watcher images (no --sibling-contract flag) whenever sibling scope isolation is active.
+        command = length(var.delta_watcher_sibling_scope_labels) > 0 ? ["python3", "/app/watcher.py"] : null
+        args    = length(var.delta_watcher_sibling_scope_labels) > 0 ? ["--sibling-contract=1"] : null
 
         env {
           name  = "DELTA_WATCHER_PROVIDER"
@@ -45,7 +48,7 @@ resource "google_cloud_run_v2_job" "delta_watcher" {
         }
         env {
           name  = "DELTA_WATCHER_STATE_OBJECT"
-          value = "delta-watcher/cursor.json"
+          value = trimspace(var.delta_watcher_state_object)
         }
         env {
           name  = "SCION_HUB_URL"
@@ -85,6 +88,20 @@ resource "google_cloud_run_v2_job" "delta_watcher" {
         }
 
         dynamic "env" {
+          for_each = (var.delta_watcher_require_scoped_destination || length(var.delta_watcher_sibling_scope_labels) > 0) ? [1] : []
+          content {
+            name  = "DELTA_WATCHER_REQUIRE_SCOPED_DESTINATION"
+            value = "true"
+          }
+        }
+        dynamic "env" {
+          for_each = length(var.delta_watcher_sibling_scope_labels) > 0 ? [1] : []
+          content {
+            name  = "DELTA_WATCHER_SIBLING_SCOPE_LABELS"
+            value = jsonencode(sort([for s in var.delta_watcher_sibling_scope_labels : lower(trimspace(s))]))
+          }
+        }
+        dynamic "env" {
           for_each = length(trimspace(var.delta_watcher_github_graphql_url)) > 0 ? [1] : []
           content {
             name  = "DELTA_WATCHER_GITHUB_GRAPHQL_URL"
@@ -105,7 +122,7 @@ resource "google_cloud_run_v2_job" "delta_watcher" {
             name = "GITHUB_TOKEN"
             value_source {
               secret_key_ref {
-                secret  = var.delta_watcher_token_secret_id
+                secret  = trimspace(var.delta_watcher_token_secret_id)
                 version = "latest"
               }
             }
@@ -119,6 +136,26 @@ resource "google_cloud_run_v2_job" "delta_watcher" {
     precondition {
       condition     = length(trimspace(var.delta_watcher_image)) > 0 && length(trimspace(var.delta_watcher_sa_email)) > 0 && length(trimspace(var.delta_watcher_state_bucket)) > 0 && length(trimspace(var.delta_watcher_tracker_repo)) > 0
       error_message = "Set delta_watcher_image, delta_watcher_sa_email, delta_watcher_state_bucket, and delta_watcher_tracker_repo."
+    }
+    precondition {
+      condition = (
+        length(var.delta_watcher_sibling_scope_labels) == 0 ||
+        (
+          length(trimspace(var.delta_watcher_scope_label)) > 0 &&
+          contains([for s in var.delta_watcher_sibling_scope_labels : lower(trimspace(s))], lower(trimspace(var.delta_watcher_scope_label)))
+        )
+      )
+      error_message = "When delta_watcher_sibling_scope_labels is non-empty, delta_watcher_scope_label must be non-empty and included in the sibling list (case-insensitive)."
+    }
+    precondition {
+      condition = (
+        !(var.delta_watcher_require_scoped_destination || length(var.delta_watcher_sibling_scope_labels) > 0) ||
+        (
+          can(regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$", trimspace(var.delta_watcher_scion_project_id))) &&
+          length(trimspace(var.delta_watcher_coordinator_agent)) > 0
+        )
+      )
+      error_message = "When delta_watcher_require_scoped_destination is true or sibling scope labels are set, delta_watcher_scion_project_id must be a valid UUID and delta_watcher_coordinator_agent must be non-empty."
     }
   }
 }
@@ -138,6 +175,7 @@ resource "google_cloud_scheduler_job" "delta_watcher_tick" {
   description      = "Triggers deterministic zero-token External Delta Watcher Cloud Run v2 Job executions against the private Scion Hub."
   schedule         = var.delta_watcher_cadence_cron
   time_zone        = var.delta_watcher_time_zone
+  paused           = var.scheduler_paused
   attempt_deadline = "180s"
 
   http_target {

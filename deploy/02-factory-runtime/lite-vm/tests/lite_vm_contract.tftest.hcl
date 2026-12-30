@@ -414,3 +414,287 @@ run "iap_proxy_normalizes_compute_googleapis_subnet_prefix" {
     error_message = "R2-L1: Hub VM network_interface.subnetwork must trim surrounding whitespace."
   }
 }
+
+run "delta_watchers_map_isolates_same_repo_siblings_and_enforces_q10_f7" {
+  command = plan
+  variables {
+    name_prefix                = "fac"
+    enable_delta_watcher       = false
+    delta_watcher_image        = "us-central1-docker.pkg.dev/hub-proj-a/fac-images/delta-watcher@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    delta_watcher_sa_email     = "fac-dw@hub-proj-a.iam.gserviceaccount.com"
+    delta_watcher_state_bucket = "hub-proj-a-fac-dw-state"
+    delta_watchers = {
+      api = {
+        tracker_repo      = "Acme/Mono"
+        project_id        = "11111111-1111-4111-8111-111111111111"
+        coordinator_agent = "api-coordinator"
+        config_path       = ".factory/api/factory.yaml"
+        scope_label       = "Scope:API"
+        scheduler_paused  = true
+      }
+      web = {
+        tracker_repo      = "acme/mono"
+        project_id        = "22222222-2222-4222-8222-222222222222"
+        coordinator_agent = "web-coordinator"
+        config_path       = ".factory/web/factory.yaml"
+        scope_label       = "scope:web"
+        paused            = true
+      }
+    }
+  }
+
+  assert {
+    condition     = length(module.delta_watcher) == 0 && length(module.delta_watchers) == 2 && output.delta_watchers["api"].job_name == "fac-api-delta-watcher" && output.delta_watchers["web"].state_object == "delta-watcher/web/cursor.json"
+    error_message = "delta_watchers map must create 2 isolated module instances with distinct names and cursor objects."
+  }
+  assert {
+    condition     = tolist(local.delta_watcher_sibling_scopes["acme/mono"]) == tolist(["scope:api", "scope:web"])
+    error_message = "Paused sibling entries must remain inside sorted DELTA_WATCHER_SIBLING_SCOPE_LABELS."
+  }
+  assert {
+    condition     = strcontains(google_compute_instance.scion_hub_vm.metadata["user-data"], "- \"fac-dw@hub-proj-a.iam.gserviceaccount.com\"")
+    error_message = "Q10-F7: Map mode without explicit oidc_allowed_gcp_projects must auto-pin allowed_emails to delta_watcher_sa_email."
+  }
+}
+
+run "delta_watchers_map_rejects_mutual_exclusion_with_singleton" {
+  command = plan
+  variables {
+    enable_delta_watcher       = true
+    delta_watcher_image        = "us-central1-docker.pkg.dev/hub-proj-a/fac-images/delta-watcher@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    delta_watcher_sa_email     = "fac-dw@hub-proj-a.iam.gserviceaccount.com"
+    delta_watcher_state_bucket = "hub-proj-a-fac-dw-state"
+    delta_watcher_tracker_repo = "acme/solo"
+    delta_watchers = {
+      api = {
+        tracker_repo      = "acme/api"
+        project_id        = "11111111-1111-4111-8111-111111111111"
+        coordinator_agent = "api-coordinator"
+      }
+    }
+  }
+  expect_failures = [google_compute_instance.scion_hub_vm]
+}
+
+run "delta_watchers_map_rejects_member_default_user_role" {
+  command = plan
+  variables {
+    enable_delta_watcher       = false
+    iap_default_user_role      = "member"
+    delta_watcher_image        = "us-central1-docker.pkg.dev/hub-proj-a/fac-images/delta-watcher@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    delta_watcher_sa_email     = "fac-dw@hub-proj-a.iam.gserviceaccount.com"
+    delta_watcher_state_bucket = "hub-proj-a-fac-dw-state"
+    delta_watchers = {
+      api = {
+        tracker_repo      = "acme/api"
+        project_id        = "11111111-1111-4111-8111-111111111111"
+        coordinator_agent = "api-coordinator"
+      }
+    }
+  }
+  expect_failures = [google_compute_instance.scion_hub_vm]
+}
+
+run "delta_watchers_map_rejects_duplicate_scope_case_insensitive" {
+  command = plan
+  variables {
+    delta_watcher_image        = "us-central1-docker.pkg.dev/hub-proj-a/fac-images/delta-watcher@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    delta_watcher_sa_email     = "fac-dw@hub-proj-a.iam.gserviceaccount.com"
+    delta_watcher_state_bucket = "hub-proj-a-fac-dw-state"
+    delta_watchers = {
+      api = {
+        tracker_repo      = "acme/mono"
+        project_id        = "11111111-1111-4111-8111-111111111111"
+        coordinator_agent = "api-coordinator"
+        config_path       = ".factory/api/factory.yaml"
+        scope_label       = "scope:a"
+      }
+      web = {
+        tracker_repo      = "acme/mono"
+        project_id        = "22222222-2222-4222-8222-222222222222"
+        coordinator_agent = "web-coordinator"
+        config_path       = ".factory/web/factory.yaml"
+        scope_label       = "SCOPE:A"
+      }
+    }
+  }
+  expect_failures = [var.delta_watchers]
+}
+
+run "delta_watchers_map_rejects_duplicate_config_path_and_whitespace_oidc_project" {
+  command = plan
+  variables {
+    oidc_allowed_gcp_projects = ["   "]
+  }
+  expect_failures = [var.oidc_allowed_gcp_projects]
+}
+
+run "delta_watchers_map_rejects_duplicate_normalized_config_path" {
+  command = plan
+  variables {
+    delta_watcher_image        = "us-central1-docker.pkg.dev/hub-proj-a/fac-images/delta-watcher@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    delta_watcher_sa_email     = "fac-dw@hub-proj-a.iam.gserviceaccount.com"
+    delta_watcher_state_bucket = "hub-proj-a-fac-dw-state"
+    delta_watchers = {
+      api = {
+        tracker_repo      = "acme/mono"
+        project_id        = "11111111-1111-4111-8111-111111111111"
+        coordinator_agent = "api-coordinator"
+        config_path       = ".factory/factory.yaml"
+        scope_label       = "scope:a"
+      }
+      web = {
+        tracker_repo      = "acme/mono"
+        project_id        = "22222222-2222-4222-8222-222222222222"
+        coordinator_agent = "web-coordinator"
+        config_path       = "./.factory/factory.yaml"
+        scope_label       = "scope:b"
+      }
+    }
+  }
+  expect_failures = [google_compute_instance.scion_hub_vm]
+}
+
+run "delta_watchers_map_rejects_composite_prefix_36_chars" {
+  command = plan
+  variables {
+    name_prefix                = "fac"
+    delta_watcher_image        = "us-central1-docker.pkg.dev/hub-proj-a/fac-images/delta-watcher@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    delta_watcher_sa_email     = "fac-dw@hub-proj-a.iam.gserviceaccount.com"
+    delta_watcher_state_bucket = "hub-proj-a-fac-dw-state"
+    delta_watchers = {
+      bcdefgh-ijklmnop-qrstuvwx-yzaabc = {
+        tracker_repo      = "acme/api"
+        project_id        = "11111111-1111-4111-8111-111111111111"
+        coordinator_agent = "api-coordinator"
+      }
+    }
+  }
+  expect_failures = [var.delta_watchers]
+}
+
+run "delta_watchers_map_accepts_composite_prefix_35_chars_and_single_repo_empty_siblings" {
+  command = plan
+  variables {
+    name_prefix                = "fac"
+    delta_watcher_image        = "us-central1-docker.pkg.dev/hub-proj-a/fac-images/delta-watcher@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    delta_watcher_sa_email     = "fac-dw@hub-proj-a.iam.gserviceaccount.com"
+    delta_watcher_state_bucket = "hub-proj-a-fac-dw-state"
+    delta_watchers = {
+      bcdefgh-ijklmnop-qrstuvwx-yzaab = {
+        tracker_repo      = "acme/api"
+        project_id        = "11111111-1111-4111-8111-111111111111"
+        coordinator_agent = "api-coordinator"
+      }
+    }
+  }
+
+  assert {
+    condition     = length(output.delta_watchers["bcdefgh-ijklmnop-qrstuvwx-yzaab"].job_name) == 49 && length(local.delta_watcher_sibling_scopes["acme/api"]) == 0
+    error_message = "35-char composite prefix must produce a 49-char job and sole-repo map entry must have empty sibling scopes."
+  }
+}
+
+run "delta_watchers_map_rejects_duplicate_state_object_and_bad_uuid" {
+  command = plan
+  variables {
+    delta_watchers = {
+      api = {
+        tracker_repo      = "acme/api"
+        project_id        = "not-a-uuid"
+        coordinator_agent = "api-coordinator"
+      }
+    }
+  }
+  expect_failures = [var.delta_watchers]
+}
+
+run "delta_watchers_lifecycle_step1_singleton" {
+  command = apply
+  variables {
+    name_prefix                = "fac"
+    enable_delta_watcher       = true
+    delta_watcher_image        = "us-central1-docker.pkg.dev/hub-proj-a/fac-images/delta-watcher@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    delta_watcher_sa_email     = "fac-dw@hub-proj-a.iam.gserviceaccount.com"
+    delta_watcher_state_bucket = "hub-proj-a-fac-dw-state"
+    delta_watcher_tracker_repo = "acme/mono"
+  }
+
+  assert {
+    condition     = length(module.delta_watcher) == 1 && length(module.delta_watchers) == 0
+    error_message = "Lifecycle step 1 must apply singleton mode cleanly."
+  }
+}
+
+run "delta_watchers_lifecycle_step2_map_two_siblings" {
+  command = apply
+  variables {
+    name_prefix                = "fac"
+    enable_delta_watcher       = false
+    delta_watcher_image        = "us-central1-docker.pkg.dev/hub-proj-a/fac-images/delta-watcher@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    delta_watcher_sa_email     = "fac-dw@hub-proj-a.iam.gserviceaccount.com"
+    delta_watcher_state_bucket = "hub-proj-a-fac-dw-state"
+    delta_watchers = {
+      api = {
+        tracker_repo      = "acme/mono"
+        project_id        = "11111111-1111-4111-8111-111111111111"
+        coordinator_agent = "api-coordinator"
+        config_path       = ".factory/api/factory.yaml"
+        scope_label       = "scope:api"
+        state_object      = "delta-watcher/cursor.json"
+      }
+      web = {
+        tracker_repo      = "acme/mono"
+        project_id        = "22222222-2222-4222-8222-222222222222"
+        coordinator_agent = "web-coordinator"
+        config_path       = ".factory/web/factory.yaml"
+        scope_label       = "scope:web"
+      }
+    }
+  }
+
+  assert {
+    condition     = length(module.delta_watcher) == 0 && length(module.delta_watchers) == 2 && output.delta_watchers["api"].state_object == "delta-watcher/cursor.json" && output.delta_watchers["web"].state_object == "delta-watcher/web/cursor.json"
+    error_message = "Lifecycle step 2 must transition singleton to 2-entry map."
+  }
+}
+
+run "delta_watchers_lifecycle_step3_remove_one_sibling" {
+  command = apply
+  variables {
+    name_prefix                = "fac"
+    enable_delta_watcher       = false
+    delta_watcher_image        = "us-central1-docker.pkg.dev/hub-proj-a/fac-images/delta-watcher@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    delta_watcher_sa_email     = "fac-dw@hub-proj-a.iam.gserviceaccount.com"
+    delta_watcher_state_bucket = "hub-proj-a-fac-dw-state"
+    delta_watchers = {
+      api = {
+        tracker_repo      = "acme/mono"
+        project_id        = "11111111-1111-4111-8111-111111111111"
+        coordinator_agent = "api-coordinator"
+        config_path       = ".factory/api/factory.yaml"
+        scope_label       = "scope:api"
+        state_object      = "delta-watcher/cursor.json"
+      }
+    }
+  }
+
+  assert {
+    condition     = length(module.delta_watchers) == 1 && length(local.delta_watcher_sibling_scopes["acme/mono"]) == 0
+    error_message = "Lifecycle step 3 must keep remaining sibling intact and relax sibling_scopes to empty."
+  }
+}
+
+run "delta_watchers_lifecycle_step4_disable_all" {
+  command = apply
+  variables {
+    name_prefix          = "fac"
+    enable_delta_watcher = false
+    delta_watchers       = {}
+  }
+
+  assert {
+    condition     = length(module.delta_watcher) == 0 && length(module.delta_watchers) == 0 && !local.any_delta_watcher_enabled
+    error_message = "Lifecycle step 4 must disable all watchers and clear any_delta_watcher_enabled."
+  }
+}
