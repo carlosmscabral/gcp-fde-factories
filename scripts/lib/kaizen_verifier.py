@@ -19,6 +19,7 @@ from typing import Any
 
 from scripts.lib.ci_gate import HYGIENE_CHECK_NAMES
 from scripts.lib.io_utils import safe_write_text_no_symlink
+from scripts.lib.kaizen_repo_sources import count_pr_review_rounds
 from scripts.lib.schema_validator import validate_against_schema
 
 KAIZEN_REF_RE = re.compile(r"Kaizen-Ref:\s*(KZ-[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{2,})", re.I)
@@ -205,9 +206,7 @@ def _compute_window_metrics(
         merged = _parse_iso(pr.get("mergedAt"))
         if created and merged and merged >= created:
             leads.append((merged - created).total_seconds() / 3600.0)
-        revs = pr.get("reviews") if isinstance(pr.get("reviews"), list) else []
-        changes = sum(1 for r in revs if isinstance(r, dict) and str(r.get("state", "")).upper() == "CHANGES_REQUESTED")
-        rounds.append(changes + (1 if revs else 0))
+        rounds.append(count_pr_review_rounds(pr))
 
         pr_num = pr.get("number")
         if isinstance(pr_num, int) and pr_num in verdicts_by_pr:

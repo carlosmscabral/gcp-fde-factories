@@ -234,7 +234,8 @@ def test_kaizen_collect_cli_degrades_gracefully_offline_hermetic(tmp_path: pathl
     data = json.loads(out_file.read_text(encoding="utf-8"))
     assert data["schema_version"] == "1"
     assert data["sources_status"]["hub_metrics"] == "skipped"
-    assert data["sources_status"]["gcp_observability"] == "skipped"
+    assert "gcp_observability" not in data["sources_status"]
+    assert "gcp_observability" not in data
 
 
 def test_kaizen_verifier_hardening_and_cli_obs_json(tmp_path: pathlib.Path) -> None:
@@ -329,7 +330,7 @@ def test_kaizen_verifier_hardening_and_cli_obs_json(tmp_path: pathlib.Path) -> N
     )
     assert res_obs.returncode == 0, res_obs.stderr
     obs_snap = json.loads(out_snap.read_text(encoding="utf-8"))
-    assert obs_snap["sources_status"]["gcp_observability"] == "skipped"
+    assert "gcp_observability" not in obs_snap["sources_status"]
     assert list(hist_dir.glob("*.json"))
     assert (tmp_path / "proposals.state.json").is_file()
 

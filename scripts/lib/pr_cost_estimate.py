@@ -15,7 +15,7 @@ from typing import Any
 import yaml
 
 from scripts.lib.io_utils import ISSUE_CLOSING_KEYWORDS_PATTERN, ISSUE_REF_KEYWORDS_PATTERN, parse_iso_utc, safe_nonneg_int
-from scripts.lib.kaizen_repo_sources import clean_token_str
+from scripts.lib.kaizen_repo_sources import clean_token_str, count_pr_review_rounds
 
 PRICING_BASIS = "public_list_estimate_not_invoice"
 PR_COST_COMMENT_MARKER = "<!-- scion-factory-cost -->"
@@ -217,13 +217,6 @@ def _extract_summable_tokens(tokens: dict[str, Any] | None) -> tuple[int | None,
     return summable, (summable is None) or (in_tok is None) or (out_tok is None) or has_unknown_map
 
 
-def _pr_review_rounds(pr: dict[str, Any]) -> int:
-    """Computes review rounds for a PR matching kaizen_repo_sources.py semantics."""
-    reviews = pr.get("reviews") if isinstance(pr.get("reviews"), list) else []
-    changes = sum(1 for r in reviews if isinstance(r, dict) and str(r.get("state", "")).upper() == "CHANGES_REQUESTED")
-    return changes + (1 if reviews else 0)
-
-
 def _index_prs(prs: list[dict[str, Any]]) -> tuple[dict[int, list[dict[str, Any]]], dict[int, dict[str, Any]]]:
     """Maps GitHub Issue and PR numbers to PR metadata using closing references and branch names."""
     by_issue: dict[int, list[dict[str, Any]]] = {}
@@ -382,7 +375,7 @@ def _build_work_item_entry(
         if pn in prs_by_num and prs_by_num[pn] not in linked_prs:
             linked_prs.append(prs_by_num[pn])
     # Take max of GitHub reviews and executed review-phase agents so PAT self-PR comments count accurately (Q02-F4).
-    pr_rounds = sum(_pr_review_rounds(p) for p in linked_prs) if linked_prs else None
+    pr_rounds = sum(count_pr_review_rounds(p) for p in linked_prs) if linked_prs else None
     rev_agents = len(acc.review_agents)
     review_rounds = max(pr_rounds or 0, rev_agents) if (pr_rounds is not None or rev_agents > 0) else None
     est_cost, comp = acc.cost_summary()
