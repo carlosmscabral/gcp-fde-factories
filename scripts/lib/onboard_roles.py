@@ -250,7 +250,7 @@ def propose_roles(
     deploy_target: str | None = None,
     mode: str = "sandbox-direct",
     track: str = "complete",
-    max_concurrent_issues: int = 2,
+    max_concurrent_issues: int = 4,
     roster_preset: str = "lean",
     kaizen_enabled: bool = True,
 ) -> dict[str, Any]:

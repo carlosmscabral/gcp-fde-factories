@@ -388,8 +388,8 @@
         "hold_label": { "type": "string", "minLength": 1, "maxLength": 64, "default": "factory:hold" },
         "veto_labels": {
           "type": "array",
-          "description": "Case-insensitive boundary labels excluded from automatic dispatch (skipped_reasons.vetoed_boundary_label). At runtime, repository overrides are additive-only over the Terraform/environment floor.",
-          "items": { "type": "string", "minLength": 1, "maxLength": 64 },
+          "description": "Case-insensitive boundary labels excluded from automatic dispatch (skipped_reasons.vetoed_boundary_label). Both prereqs and Stage 03 emit the union with the 5 default labels, and runtime repository overrides are additive-only over the Terraform/environment floor. To reduce the floor, edit delta_watcher_veto_labels directly in Stage 02 Terraform.",
+          "items": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "\\S" },
           "default": ["type:epic", "owner:human", "epic", "type/epic", "kind/epic"]
         },
         "cadence_cron": { "type": "string", "minLength": 5, "maxLength": 64, "default": "*/5 * * * *" },

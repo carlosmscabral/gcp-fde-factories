@@ -112,6 +112,18 @@ def render_cfg_shell_env(cfg: dict[str, Any], pack_prefix: str = "", keys: list[
     gf = cfg.get("git_flow") if isinstance(cfg.get("git_flow"), dict) else {}
     default_coord = f"{pack_prefix}-coordinator" if pack_prefix else "coordinator"
     default_harness = str(harnesses.get("default") or "antigravity-vertex")
+    # Import HCL formatter lazily so --defaults and unrelated --cfg-env keys stay minimal.
+    veto_hcl = ""
+    if keys is None or "CFG_INTAKE_VETO_LABELS_JSON" in keys:
+        from scripts.lib.io_utils import format_hcl_string_list
+
+        raw_veto = intake.get("veto_labels")
+        veto_items = (
+            raw_veto
+            if isinstance(raw_veto, list)
+            else ["type:epic", "owner:human", "epic", "type/epic", "kind/epic"]
+        )
+        veto_hcl = format_hcl_string_list(veto_items)
     # Resolve compat.yaml lazily only when callers request Claude Model Garden metadata (INV-24).
     claude_review_model = ""
     claude_mg_url = MODEL_GARDEN_BASE
@@ -163,12 +175,8 @@ def render_cfg_shell_env(cfg: dict[str, Any], pack_prefix: str = "", keys: list[
         "CFG_INTAKE_CAP": str(intake.get("max_concurrent_issues") if intake.get("max_concurrent_issues") is not None else 4),
         "CFG_INTAKE_REL": str(intake.get("release_label") or "factory:ready"),
         "CFG_INTAKE_HOLD": str(intake.get("hold_label") or "factory:hold"),
-        "CFG_INTAKE_VETO_LABELS_JSON": json.dumps(
-            intake.get("veto_labels")
-            if isinstance(intake.get("veto_labels"), list)
-            else ["type:epic", "owner:human", "epic", "type/epic", "kind/epic"],
-            separators=(",", ":"),
-        ),
+        # Keep the legacy env var name while emitting HCL2 because hub_reconcile.sh prints it as a Terraform literal.
+        "CFG_INTAKE_VETO_LABELS_JSON": veto_hcl,
         "CFG_INTAKE_SCOPE": str(intake.get("scope_label") or ""),
         "CFG_INTAKE_CRON": str(intake.get("cadence_cron") or "*/5 * * * *"),
         "CFG_INTAKE_TZ": str(intake.get("time_zone") or "America/Sao_Paulo"),

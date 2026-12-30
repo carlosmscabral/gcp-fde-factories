@@ -14,6 +14,11 @@ from scripts.lib.ci_gate import PR_HYGIENE_CHECK_NAME, SDD_GATE_CHECK_NAME, reso
 from scripts.lib.gcp_org_policies import filter_applicable_org_policies
 from scripts.lib.io_utils import load_yaml
 from scripts.lib.onboard_roles import PACK_PREFIXES
+from scripts.lib.onboard_validator import (
+    DEFAULT_CONCURRENT_ISSUES,
+    merge_default_veto_labels,
+    validate_intake_config,
+)
 from scripts.lib.prereqs_tfvars import (
     default_prefix,
     parse_github_slug,
@@ -185,6 +190,10 @@ def generate_prereqs_plan(
     harnesses = profile.get("harnesses") if isinstance(profile.get("harnesses"), dict) else {}
     claude_enabled = bool(harnesses.get("claude_model_garden_enabled", False)) or diversity == "cross-vendor"
     intake = profile.get("intake") if isinstance(profile.get("intake"), dict) else {}
+    if "intake" in profile:
+        intake_errs = validate_intake_config(profile, source_label="factory.yaml")
+        if intake_errs:
+            raise ValueError(intake_errs[0])
     mono_cfg = profile.get("monorepo") if isinstance(profile.get("monorepo"), dict) else {}
     kaizen_cfg = profile.get("kaizen") if isinstance(profile.get("kaizen"), dict) else {}
     git_tier = str(profile.get("git_support_tier") or "native_github")
@@ -195,15 +204,10 @@ def generate_prereqs_plan(
         else pack_prefix
     )
     dw_coordinator_agent = str(kaizen_cfg.get("coordinator_agent") or f"{default_coord_prefix}-coordinator").strip()
-    raw_dw_max = intake.get("max_concurrent_issues")
-    dw_max_issues = raw_dw_max if (isinstance(raw_dw_max, int) and not isinstance(raw_dw_max, bool)) else 4
+    dw_max_issues = intake["max_concurrent_issues"] if "max_concurrent_issues" in intake else DEFAULT_CONCURRENT_ISSUES
     dw_scope_label = str(intake.get("scope_label") or "").strip()
-    raw_dw_veto = intake.get("veto_labels")
-    dw_veto_labels = (
-        [str(v).strip() for v in raw_dw_veto if str(v).strip()]
-        if isinstance(raw_dw_veto, list)
-        else ["type:epic", "owner:human", "epic", "type/epic", "kind/epic"]
-    )
+    # Emit the union with the 5 defaults so repository lists such as [] or ["spike"] never shrink the Terraform floor.
+    dw_veto_labels = merge_default_veto_labels(intake.get("veto_labels"))
 
     # Runtime, janitor, IAP proxy, and WIF overrides come from explicit CLI/API arguments rather than non-schema profile keys (P2-4).
     using_default_rt_jan = runtime is None and enable_scheduled_janitor is None

@@ -6,6 +6,7 @@ doctor, and Stage 03 parser from one single source of truth so all five surfaces
 from __future__ import annotations
 
 import hashlib
+import json
 import pathlib
 import re
 import tomllib
@@ -673,10 +674,11 @@ def render_generic_l1_ci_workflow(
         "permissions": {"contents": "read"},
         "jobs": {"l1-ci": job},
     }
+    safe_branch_comment = json.dumps(base_branch)
     preamble = (
         "# Lightweight Level 1 PR workflow (zero cloud WIF or Sandbox variables required).\n"
         "# Commands execute via step env variables to prevent GitHub Actions expression injection.\n"
-        f"# NOTE: pull_request runs target branches: [{base_branch}] only. If a ruleset requires l1-ci on other base branches, add them here.\n"
+        f"# NOTE: pull_request runs target branches: [{safe_branch_comment}] only. If a ruleset requires l1-ci on other base branches, add them here.\n"
     )
     body = preamble + yaml.safe_dump(workflow_doc, sort_keys=False, width=120)
     return wrap_managed_workflow(pack, "l1-only", body)

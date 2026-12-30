@@ -9,6 +9,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from scripts.lib.io_utils import format_hcl_string_list
+
 _GITHUB_ORIGIN_RE = re.compile(
     r"^(?:https?://(?:[^@/\s]+@)?|ssh://git@|git@)github\.com(?::\d+)?[:/]([A-Za-z0-9._-]+)/([A-Za-z0-9._-]+?)(?:\.git)?/?$",
     re.IGNORECASE,
@@ -253,11 +255,11 @@ def render_stage02_tfvars(plan: dict[str, Any]) -> str:
         scope_label = sanitize_comment(str(dw_cfg.get("scope_label") or ""))
         veto_raw = dw_cfg.get("veto_labels")
         veto_labels = (
-            [sanitize_comment(str(v)) for v in veto_raw if str(v).strip()]
+            [str(v).strip() for v in veto_raw if isinstance(v, str) and v.strip()]
             if isinstance(veto_raw, list)
             else ["type:epic", "owner:human", "epic", "type/epic", "kind/epic"]
         )
-        veto_hcl = "[" + ", ".join(f'"{lbl}"' for lbl in veto_labels) + "]"
+        veto_hcl = format_hcl_string_list(veto_labels)
         lines.extend([
             'delta_watcher_image            = "<DIGEST_PINNED_DELTA_WATCHER_IMAGE>"',
             f'delta_watcher_sa_email         = "{_from_s1("delta_watcher_sa_email")}"',

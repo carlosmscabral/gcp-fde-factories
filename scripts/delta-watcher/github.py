@@ -40,7 +40,7 @@ query($owner: String!, $name: String!, $cursor: String, $labels: [String!]) {
         updatedAt
         authorAssociation
         author { login }
-        labels(first: 25) { nodes { name } }
+        labels(first: 100) { pageInfo { hasNextPage } nodes { name } }
         comments(last: 20) {
           nodes {
             id
@@ -109,7 +109,7 @@ def build_open_issues_by_numbers_query(numbers: list[int]) -> str:
         f"""i{n}: issueOrPullRequest(number: {n}) {{ ... on Issue {{
           id number title body state url updatedAt authorAssociation
           author {{ login }}
-          labels(first: 25) {{ nodes {{ name }} }}
+          labels(first: 100) {{ pageInfo {{ hasNextPage }} nodes {{ name }} }}
           comments(last: 20) {{ nodes {{ id body url createdAt authorAssociation author {{ login }} }} }}
         }} }}"""
         for n in numbers
@@ -168,11 +168,13 @@ def parse_comments(nodes: list[Any], item_number: int, target_kind: str) -> list
 def parse_issue_node(node: dict[str, Any]) -> tuple[WorkItem, list[CommentEvent]]:
     """Normalizes one GraphQL Issue node into a WorkItem and its recent CommentEvent list."""
     num = int(node["number"])
+    labels_conn = node.get("labels") or {}
     labels = tuple(
         str(lbl["name"])
-        for lbl in ((node.get("labels") or {}).get("nodes") or [])
+        for lbl in (labels_conn.get("nodes") or [])
         if isinstance(lbl, dict) and lbl.get("name")
     )
+    labels_truncated = bool((labels_conn.get("pageInfo") or {}).get("hasNextPage", False))
     item = WorkItem(
         id=str(node.get("id") or f"issue-{num}"),
         number=num,
@@ -184,6 +186,7 @@ def parse_issue_node(node: dict[str, Any]) -> tuple[WorkItem, list[CommentEvent]
         url=str(node.get("url") or ""),
         updated_at=str(node.get("updatedAt") or ""),
         author_association=str(node.get("authorAssociation") or "").upper(),
+        labels_truncated=labels_truncated,
     )
     comments = parse_comments((node.get("comments") or {}).get("nodes") or [], num, "issue")
     return item, comments
@@ -301,7 +304,7 @@ class GitHubTrackerAdapter:
         return data.get("data") or {}
 
     def fetch_factory_intake_config(self, config_path: str = ".factory/factory.yaml") -> dict[str, Any] | None:
-        """Reads the 5 mutable intake overrides from HEAD:<config_path> via GraphQL Blob lookup (P-7)."""
+        """Reads the 6 mutable intake overrides from HEAD:<config_path> via GraphQL Blob lookup (P-7)."""
         clean = config_path.strip().lstrip("/")
         pure = pathlib.PurePosixPath(clean)
         if not clean or pure.is_absolute() or ".." in pure.parts or "\\" in clean or ":" in clean:

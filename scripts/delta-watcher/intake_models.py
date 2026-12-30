@@ -5,10 +5,14 @@ policy evaluation and the container runtime stays strictly Python standard libra
 """
 from __future__ import annotations
 
+import json
+import logging
 import re
 import unicodedata
 from dataclasses import dataclass, field
 from typing import Any, Protocol
+
+LOG = logging.getLogger("delta_watcher")
 
 HTML_COMMENT_RE = re.compile(r"<!--(?:.*?-->|.*$)", re.DOTALL)
 INVISIBLE_UNICODE_RE = re.compile(r"[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff\U000e0000-\U000e007f]")
@@ -56,52 +60,241 @@ def redact_secrets(text: str) -> str:
     return _SECRET_RE.sub(lambda m: f"{m.group(1)}[REDACTED]" if m.group(1) else "[REDACTED]", str(text or ""))
 
 
-def _strip_yaml_comment(raw_val: str) -> str:
-    """Strips an unquoted trailing YAML comment while preserving colons and hashes inside quotes."""
+_YAML_NON_STRING_WORDS = frozenset({"true", "false", "yes", "no", "on", "off", "null", "~", ".inf", "+.inf", "-.inf", ".nan"})
+_YAML_NUMBER_RE = re.compile(
+    r"^[+-]?(?:0x[0-9a-fA-F]+|0o[0-7]+|\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$"
+)
+
+
+def normalize_veto_label_key(raw: str) -> str:
+    """Returns the canonical normalized comparison key for one veto label (NFKC, no invisibles, max 64 chars, lowercase)."""
+    return sanitize_untrusted_text(raw)[:64].lower()
+
+
+def _strip_inline_yaml_comment(raw: str) -> str:
+    """Removes an unquoted trailing YAML comment while preserving hashes inside single- or double-quoted strings."""
+    quote = ""
+    escape = False
+    n = len(raw)
+    i = 0
+    while i < n:
+        ch = raw[i]
+        if quote == '"':
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
+                quote = ""
+        elif quote == "'":
+            if ch == "'":
+                if i + 1 < n and raw[i + 1] == "'":
+                    i += 2
+                    continue
+                quote = ""
+        else:
+            if ch in ("'", '"') and (i == 0 or raw[i - 1] in " \t[,:{}"):
+                quote = ch
+            elif ch == "#" and (i == 0 or raw[i - 1] in " \t"):
+                return raw[:i].rstrip()
+        i += 1
+    return raw.rstrip()
+
+
+def _count_unquoted_brackets(text: str) -> int:
+    """Counts net open square brackets outside YAML single- and double-quoted strings."""
+    depth = 0
+    quote = ""
+    escape = False
+    n = len(text)
+    i = 0
+    while i < n:
+        ch = text[i]
+        if quote == '"':
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
+                quote = ""
+        elif quote == "'":
+            if ch == "'":
+                if i + 1 < n and text[i + 1] == "'":
+                    i += 2
+                    continue
+                quote = ""
+        else:
+            if ch in ("'", '"') and (i == 0 or text[i - 1] in " \t[,:{}"):
+                quote = ch
+            elif ch == "[":
+                depth += 1
+            elif ch == "]":
+                depth -= 1
+        i += 1
+    return depth
+
+
+def _parse_yaml_scalar(raw_val: str) -> tuple[str | None, bool]:
+    """Parses one comment-stripped YAML scalar and returns (value_or_none, was_quoted)."""
     val = raw_val.strip()
     if not val:
-        return ""
-    if val[0] in ("'", '"'):
-        quote = val[0]
-        end_idx = val.find(quote, 1)
-        if end_idx != -1:
-            return val[1:end_idx]
-        return val[1:]
-    if " #" in val:
-        val = val.split(" #", 1)[0].rstrip()
-    return val
+        return "", False
+    if val[0] == '"':
+        if len(val) < 2 or not val.endswith('"'):
+            return None, True
+        try:
+            decoded = json.loads(val)
+        except json.JSONDecodeError:
+            return None, True
+        return (decoded, True) if isinstance(decoded, str) else (None, True)
+    if val[0] == "'":
+        if len(val) < 2 or not val.endswith("'"):
+            return None, True
+        inner = val[1:-1]
+        if "'" in inner.replace("''", ""):
+            return None, True
+        return inner.replace("''", "'"), True
+    return val, False
 
 
-def _parse_flow_string_list(raw_val: str) -> list[str]:
-    """Parses a simple YAML flow sequence of strings like '["a", "b"]' using stdlib only."""
+def _strip_yaml_comment(raw_val: str) -> str:
+    """Strips an unquoted trailing YAML comment and unwraps a valid quoted scalar."""
+    cleaned = _strip_inline_yaml_comment(raw_val).strip()
+    parsed, _ = _parse_yaml_scalar(cleaned)
+    return parsed if parsed is not None else cleaned
+
+
+def _is_unquoted_non_string_yaml(val: str) -> bool:
+    """Returns True when an unquoted YAML scalar represents a boolean, null, or numeric literal."""
+    low = val.lower()
+    return low in _YAML_NON_STRING_WORDS or bool(_YAML_NUMBER_RE.fullmatch(val))
+
+
+def _split_yaml_mapping_line(stripped: str) -> tuple[str, str] | None:
+    """Splits a YAML mapping line into (key, raw_value), supporting single- and double-quoted keys."""
+    quote = ""
+    escape = False
+    n = len(stripped)
+    i = 0
+    while i < n:
+        ch = stripped[i]
+        if quote == '"':
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
+                quote = ""
+        elif quote == "'":
+            if ch == "'":
+                if i + 1 < n and stripped[i + 1] == "'":
+                    i += 2
+                    continue
+                quote = ""
+        else:
+            if i == 0 and ch in ("'", '"'):
+                quote = ch
+            elif ch == ":" and (i + 1 == n or stripped[i + 1] in " \t"):
+                key_val, _ = _parse_yaml_scalar(stripped[:i].strip())
+                if not key_val:
+                    return None
+                return key_val, stripped[i + 1 :]
+        i += 1
+    return None
+
+
+def _parse_flow_string_list(raw_val: str) -> tuple[list[str] | None, int]:
+    """Parses a YAML flow sequence of strings with stdlib only, returning (items_or_none, skipped_count)."""
     inner = raw_val.strip()
     if not (inner.startswith("[") and inner.endswith("]")):
-        return []
-    body = inner[1:-1].strip()
-    if not body:
-        return []
-    items: list[str] = []
-    cur: list[str] = []
-    quote = ""
-    for ch in body:
-        if quote:
-            if ch == quote:
-                quote = ""
-            else:
-                cur.append(ch)
-        elif ch in ("'", '"'):
-            quote = ch
-        elif ch == ",":
-            tok = sanitize_untrusted_text("".join(cur))[:80]
+        return None, 0
+    try:
+        decoded = json.loads(inner)
+    except json.JSONDecodeError:
+        decoded = None
+    if isinstance(decoded, list):
+        items: list[str] = []
+        skipped = 0
+        for elem in decoded:
+            if not isinstance(elem, str):
+                skipped += 1
+                continue
+            tok = sanitize_untrusted_text(elem)[:64]
             if tok:
                 items.append(tok)
-            cur = []
-        else:
+            else:
+                skipped += 1
+        return items, skipped
+
+    body = inner[1:-1].strip()
+    if not body:
+        return [], 0
+    parts: list[str] = []
+    cur: list[str] = []
+    quote = ""
+    escape = False
+    depth = 0
+    n = len(body)
+    i = 0
+    while i < n:
+        ch = body[i]
+        if quote == '"':
             cur.append(ch)
-    tok = sanitize_untrusted_text("".join(cur))[:80]
-    if tok:
-        items.append(tok)
-    return items
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
+                quote = ""
+        elif quote == "'":
+            cur.append(ch)
+            if ch == "'":
+                if i + 1 < n and body[i + 1] == "'":
+                    cur.append("'")
+                    i += 2
+                    continue
+                quote = ""
+        else:
+            if ch in ("'", '"') and not "".join(cur).strip():
+                quote = ch
+                cur.append(ch)
+            elif ch in ("[", "{"):
+                depth += 1
+                cur.append(ch)
+            elif ch in ("]", "}"):
+                depth -= 1
+                if depth < 0:
+                    return None, 0
+                cur.append(ch)
+            elif ch == "," and depth == 0:
+                parts.append("".join(cur))
+                cur = []
+            else:
+                cur.append(ch)
+        i += 1
+    if quote or depth != 0:
+        return None, 0
+    parts.append("".join(cur))
+    if parts and not parts[-1].strip():
+        parts.pop()
+
+    items = []
+    skipped = 0
+    for raw_part in parts:
+        tok_raw = raw_part.strip()
+        if not tok_raw:
+            skipped += 1
+            continue
+        val, was_quoted = _parse_yaml_scalar(tok_raw)
+        if val is None or (not was_quoted and (val.startswith(("[", "{")) or _is_unquoted_non_string_yaml(val))):
+            skipped += 1
+            continue
+        tok = sanitize_untrusted_text(val)[:64]
+        if tok:
+            items.append(tok)
+        else:
+            skipped += 1
+    return items, skipped
 
 
 def merge_veto_labels_additive(floor: tuple[str, ...], extra: list[str] | tuple[str, ...]) -> tuple[str, ...]:
@@ -112,11 +305,24 @@ def merge_veto_labels_additive(floor: tuple[str, ...], extra: list[str] | tuple[
         if not isinstance(raw, str):
             continue
         clean = sanitize_untrusted_text(raw)[:64]
-        low = clean.lower()
-        if clean and low not in seen:
+        low = normalize_veto_label_key(raw)
+        if clean and low and low not in seen:
             seen.add(low)
             out.append(clean)
     return tuple(out)
+
+
+def _commit_flow_veto_labels(parsed: dict[str, Any], raw_flow: str) -> None:
+    """Stores parsed flow veto_labels entries and logs a warning when syntax is invalid or items are skipped."""
+    items, skipped = _parse_flow_string_list(raw_flow)
+    if items is None:
+        LOG.warning(json.dumps({"event": "delta_watcher_invalid_intake_field", "field": "veto_labels", "reason": "malformed_flow_list"}))
+        return
+    if skipped > 0:
+        LOG.warning(
+            json.dumps({"event": "delta_watcher_skipped_intake_items", "field": "veto_labels", "skipped_count": skipped})
+        )
+    parsed["veto_labels"] = items
 
 
 def parse_intake_yaml_block(raw_yaml: str) -> dict[str, Any]:
@@ -131,6 +337,9 @@ def parse_intake_yaml_block(raw_yaml: str) -> dict[str, Any]:
     in_intake = False
     intake_indent: int | None = None
     active_list_key: str | None = None
+    pending_flow_key: str | None = None
+    pending_flow_buf: list[str] = []
+    pending_flow_depth = 0
     parsed: dict[str, Any] = {}
 
     for line in lines:
@@ -139,59 +348,111 @@ def parse_intake_yaml_block(raw_yaml: str) -> dict[str, Any]:
             continue
         indent = len(line) - len(line.lstrip(" "))
         if not in_intake:
-            if indent == 0 and stripped.startswith("intake:"):
-                rest = stripped.split(":", 1)[1].strip()
-                if rest and not rest.startswith("#"):
-                    # Inline flow mapping or scalar is skipped cleanly in favor of env defaults.
-                    break
-                in_intake = True
+            if indent == 0:
+                split_top = _split_yaml_mapping_line(stripped)
+                if split_top is not None and split_top[0] == "intake":
+                    rest = _strip_inline_yaml_comment(split_top[1]).strip()
+                    if rest:
+                        # Inline flow mapping or scalar is skipped cleanly in favor of env defaults.
+                        break
+                    in_intake = True
+            continue
+
+        if pending_flow_key is not None:
+            if indent == 0:
+                break
+            part = _strip_inline_yaml_comment(stripped).strip()
+            if part:
+                pending_flow_buf.append(part)
+                pending_flow_depth += _count_unquoted_brackets(part)
+            if pending_flow_depth <= 0:
+                _commit_flow_veto_labels(parsed, " ".join(pending_flow_buf))
+                pending_flow_key = None
+                pending_flow_buf = []
+                pending_flow_depth = 0
             continue
 
         if indent == 0:
             break
         if intake_indent is None:
             intake_indent = indent
-        if active_list_key is not None and indent >= intake_indent and stripped.startswith("-"):
-            if indent == intake_indent or indent > intake_indent:
-                raw_item = _strip_yaml_comment(stripped[1:])
-                clean_item = sanitize_untrusted_text(raw_item)[:64]
-                if clean_item:
-                    parsed.setdefault(active_list_key, []).append(clean_item)
+        if active_list_key is not None and indent >= intake_indent and stripped.startswith("-") and (len(stripped) == 1 or stripped[1] in " \t"):
+            item_no_comment = _strip_inline_yaml_comment(stripped[1:]).strip()
+            item_val, was_quoted = _parse_yaml_scalar(item_no_comment)
+            if item_val is None or (not was_quoted and (item_val.startswith(("[", "{")) or _is_unquoted_non_string_yaml(item_val))):
+                LOG.warning(
+                    json.dumps({"event": "delta_watcher_skipped_intake_items", "field": active_list_key, "skipped_count": 1})
+                )
                 continue
+            clean_item = sanitize_untrusted_text(item_val)[:64]
+            if clean_item:
+                parsed.setdefault(active_list_key, []).append(clean_item)
+            else:
+                LOG.warning(
+                    json.dumps({"event": "delta_watcher_skipped_intake_items", "field": active_list_key, "skipped_count": 1})
+                )
+            continue
         if indent != intake_indent:
             if indent < intake_indent:
                 break
             continue
         active_list_key = None
-        if ":" not in stripped:
+        split_entry = _split_yaml_mapping_line(stripped)
+        if split_entry is None:
             continue
-        key, raw_val = stripped.split(":", 1)
-        key = key.strip()
+        key, raw_val = split_entry
         if key not in MUTABLE_REPO_INTAKE_KEYS:
             continue
-        val = _strip_yaml_comment(raw_val)
+        val_no_comment = _strip_inline_yaml_comment(raw_val).strip()
+        val, was_quoted = _parse_yaml_scalar(val_no_comment)
         if key in ("release_label", "hold_label", "scope_label"):
-            if val.lower() in ("null", "~"):
+            if val is None:
+                continue
+            if not was_quoted and val.lower() in ("null", "~"):
                 parsed[key] = ""
             else:
                 parsed[key] = sanitize_untrusted_text(val)[:80]
         elif key == "veto_labels":
-            if not val:
+            if not val_no_comment:
                 parsed[key] = []
                 active_list_key = key
-            elif val.startswith("["):
-                parsed[key] = _parse_flow_string_list(val)
-            elif val.lower() in ("null", "~"):
+            elif val_no_comment.startswith("["):
+                depth = _count_unquoted_brackets(val_no_comment)
+                if depth == 0:
+                    _commit_flow_veto_labels(parsed, val_no_comment)
+                elif depth > 0:
+                    pending_flow_key = key
+                    pending_flow_buf = [val_no_comment]
+                    pending_flow_depth = depth
+                else:
+                    LOG.warning(
+                        json.dumps({"event": "delta_watcher_invalid_intake_field", "field": "veto_labels", "reason": "unbalanced_brackets"})
+                    )
+            elif val is not None and not was_quoted and val.lower() in ("null", "~"):
                 parsed[key] = []
+            else:
+                LOG.warning(
+                    json.dumps({"event": "delta_watcher_invalid_intake_field", "field": "veto_labels", "reason": "expected_list"})
+                )
         elif key == "paused":
-            low = val.lower()
-            if low in ("true", "yes", "1"):
-                parsed[key] = True
-            elif low in ("false", "no", "0"):
-                parsed[key] = False
+            if val is not None and not was_quoted:
+                low = val.lower()
+                if low in ("true", "yes", "1"):
+                    parsed[key] = True
+                elif low in ("false", "no", "0"):
+                    parsed[key] = False
         elif key == "max_concurrent_issues":
-            if val.isascii() and val.isdigit():
+            # Reject quoted strings such as "20" so runtime matches strict JSON Schema and Stage 03 integer typing.
+            if val is not None and not was_quoted and val.isascii() and val.isdigit():
                 parsed[key] = max(1, min(MAX_CONCURRENT_ISSUES_CEILING, int(val)))
+            else:
+                LOG.warning(
+                    json.dumps({"event": "delta_watcher_invalid_intake_field", "field": "max_concurrent_issues", "reason": "expected_integer"})
+                )
+    if pending_flow_key is not None:
+        LOG.warning(
+            json.dumps({"event": "delta_watcher_invalid_intake_field", "field": pending_flow_key, "reason": "unclosed_flow_list"})
+        )
     return parsed
 
 
@@ -209,6 +470,7 @@ class WorkItem:
     url: str
     updated_at: str
     author_association: str = ""
+    labels_truncated: bool = False
 
 
 @dataclass(frozen=True)

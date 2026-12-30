@@ -264,7 +264,7 @@ variable "delta_watcher_scope_label" {
 }
 
 variable "delta_watcher_veto_labels" {
-  description = "Immutable floor of case-insensitive boundary labels excluded from automatic dispatch (repository veto_labels overrides are additive-only)."
+  description = "Immutable floor of case-insensitive boundary labels excluded from automatic dispatch (prereqs and Stage 03 emit the union with the 5 defaults, and repository veto_labels overrides are additive-only at runtime. Edit this variable directly in Terraform to reduce the floor)."
   type        = list(string)
   default     = ["type:epic", "owner:human", "epic", "type/epic", "kind/epic"]
 
@@ -275,7 +275,7 @@ variable "delta_watcher_veto_labels" {
 }
 
 variable "delta_watcher_max_concurrent_issues" {
-  description = "Portfolio capacity cap for simultaneously dispatched open issues (integer 1 to 20, default 4)."
+  description = "Portfolio capacity cap for simultaneously dispatched open issues (integer 1 to 20, default 4). Terraform type = number natively coerces numeric strings such as \"4\" and whole-number floats before validation."
   type        = number
   default     = 4
 

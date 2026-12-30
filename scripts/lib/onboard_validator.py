@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import pathlib
 import re
+import unicodedata
 from typing import Any
 
 import yaml
@@ -34,6 +35,12 @@ FACTORY_BLOCK_MAX_BYTES = 2048
 ADVISORY_OVERLAY_SKILL_LINES = 500
 AGENT_QUOTA_LIMIT_KEYS = ("max_agents_per_project", "max_never_suspend_agents_per_project")
 AGENT_QUOTA_MAX_VALUE = 10_000
+DEFAULT_CONCURRENT_ISSUES = 4
+MAX_CONCURRENT_ISSUES_CEILING = 20
+VETO_LABEL_MAX_LENGTH = 64
+DEFAULT_VETO_LABELS: tuple[str, ...] = ("type:epic", "owner:human", "epic", "type/epic", "kind/epic")
+_VETO_HTML_COMMENT_RE = re.compile(r"<!--(?:.*?-->|.*$)", re.DOTALL)
+_VETO_INVISIBLE_RE = re.compile(r"[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff\U000e0000-\U000e007f]")
 LEGACY_MAX_WIP_ERROR = (
     "roster.max_wip was removed in v0.13.0 and is not converted automatically. "
     "Remove roster.max_wip and set limits.max_agents_per_project for active Hub containers "
@@ -253,6 +260,63 @@ def validate_agent_quotas(profile: dict[str, Any], *, source_label: str = "facto
     return errors
 
 
+def _normalize_veto_key(raw: str) -> str:
+    """Normalizes a veto label identically to scripts/delta-watcher/intake_models.py for floor deduplication."""
+    normalized = unicodedata.normalize("NFKC", raw or "")
+    cleaned = _VETO_HTML_COMMENT_RE.sub(" ", _VETO_INVISIBLE_RE.sub("", normalized))
+    return " ".join(cleaned.split())[:VETO_LABEL_MAX_LENGTH].lower()
+
+
+def merge_default_veto_labels(raw_labels: list[str] | tuple[str, ...] | None) -> list[str]:
+    """Returns the union of DEFAULT_VETO_LABELS and repository labels so prereqs and Stage 03 never shrink the floor."""
+    merged: list[str] = []
+    seen: set[str] = set()
+    extras = raw_labels if isinstance(raw_labels, (list, tuple)) else ()
+    for raw in (*DEFAULT_VETO_LABELS, *extras):
+        if not isinstance(raw, str):
+            continue
+        trimmed = raw.strip()
+        key = _normalize_veto_key(trimmed)
+        if trimmed and key and key not in seen:
+            seen.add(key)
+            merged.append(trimmed)
+    return merged
+
+
+def validate_intake_config(profile: dict[str, Any], *, source_label: str = "factory.yaml") -> list[str]:
+    """Enforces strict integer max_concurrent_issues (rejecting bool and floats) and non-blank veto_labels entries."""
+    intake = profile.get("intake")
+    if intake is None:
+        return []
+    if not isinstance(intake, dict):
+        return [f"Invalid intake section in {source_label}. Expected a YAML mapping."]
+    errors: list[str] = []
+    if "max_concurrent_issues" in intake:
+        raw_cap = intake.get("max_concurrent_issues")
+        if isinstance(raw_cap, bool) or not isinstance(raw_cap, int):
+            errors.append(
+                f"Invalid intake.max_concurrent_issues in {source_label}. "
+                f"Use an integer 1..{MAX_CONCURRENT_ISSUES_CEILING}."
+            )
+        elif raw_cap < 1 or raw_cap > MAX_CONCURRENT_ISSUES_CEILING:
+            errors.append(
+                f"Invalid intake.max_concurrent_issues range in {source_label}. "
+                f"Allowed range is 1..{MAX_CONCURRENT_ISSUES_CEILING}."
+            )
+    if "veto_labels" in intake:
+        raw_veto = intake.get("veto_labels")
+        if not isinstance(raw_veto, list):
+            errors.append(f"Invalid intake.veto_labels in {source_label}. Expected a list of non-empty strings.")
+        else:
+            for idx, item in enumerate(raw_veto):
+                if not isinstance(item, str) or len(item) > VETO_LABEL_MAX_LENGTH or not item.strip() or not _normalize_veto_key(item):
+                    errors.append(
+                        f"Invalid intake.veto_labels[{idx}] in {source_label}. "
+                        f"Use a non-empty, non-blank string of at most {VETO_LABEL_MAX_LENGTH} characters."
+                    )
+    return errors
+
+
 def check_v2_readiness(profile: dict[str, Any], schema_path: pathlib.Path) -> dict[str, Any]:
     """Validates a Wave 2 factory.yaml mapping against factory.schema.json and semantic rules (M7)."""
     # Strip ephemeral in-draft seed provenance before strict additionalProperties=false schema validation (N-1).
@@ -262,15 +326,16 @@ def check_v2_readiness(profile: dict[str, Any], schema_path: pathlib.Path) -> di
     ep_raw = clean_profile.get("evaluation_pyramid") if isinstance(clean_profile.get("evaluation_pyramid"), dict) else None
     if ep_raw is not None and not str(ep_raw.get("l1_offline") or "").strip() and str(cmds_raw.get("test") or "").strip():
         clean_profile["evaluation_pyramid"] = {**ep_raw, "l1_offline": str(cmds_raw["test"]).strip()}
-    # Check removed roster.max_wip and strict integer agent quotas (JSON Schema integer allows 1.0) before schema validation.
+    # Check removed roster.max_wip, strict integer quotas, and intake types (JSON Schema integer allows 1.0) before schema validation.
     # Strip max_wip from the schema target only so other unknown roster keys stay reported.
     legacy_max_wip_errs = validate_no_legacy_max_wip(clean_profile)
     quota_errs = validate_agent_quotas(clean_profile)
+    intake_errs = validate_intake_config(clean_profile)
     schema_target = dict(clean_profile)
     if legacy_max_wip_errs and isinstance(schema_target.get("roster"), dict):
         schema_target["roster"] = {k: v for k, v in schema_target["roster"].items() if k != "max_wip"}
     schema_issues = validate_against_schema(schema_target, schema_path)
-    issues = legacy_max_wip_errs + quota_errs + schema_issues
+    issues = legacy_max_wip_errs + quota_errs + intake_errs + schema_issues
     warnings: list[str] = []
     # Return early on structural schema errors so malformed types never trigger AttributeError (M7).
     if issues:

@@ -2,7 +2,7 @@
 """External Delta Watcher Cloud Run v2 Job entrypoint and tick orchestrator (ADR-018, P-7).
 
 Executes one deterministic poll-filter-persist-wake cycle per scheduled Job run with zero HTTP
-server footprint. Reads the 5 mutable intake knobs dynamically from HEAD:.factory/factory.yaml
+server footprint. Reads the 6 mutable intake knobs dynamically from HEAD:.factory/factory.yaml
 when available (falling back to Terraform env defaults) while keeping security trust lists strictly
 in Terraform environment variables. Also preserves legacy offline --cursor/--items-json diffing.
 """
@@ -31,6 +31,7 @@ from intake_models import (
     WatcherState,
     merge_veto_labels_additive,
     redact_secrets,
+    sanitize_untrusted_text,
 )
 from runtime_io import (
     DEFAULT_OIDC_AUDIENCE,
@@ -90,7 +91,7 @@ def apply_repo_intake_overrides(policy: IntakePolicy, overrides: dict[str, Any] 
 
 
 def _parse_veto_labels_env() -> tuple[str, ...]:
-    """Parses DELTA_WATCHER_VETO_LABELS as a JSON array of strings, failing closed on malformed input."""
+    """Parses DELTA_WATCHER_VETO_LABELS as a JSON array of non-empty strings, failing closed on malformed input."""
     raw = os.environ.get("DELTA_WATCHER_VETO_LABELS")
     if raw is None or not raw.strip():
         return DEFAULT_VETO_LABELS
@@ -100,6 +101,8 @@ def _parse_veto_labels_env() -> tuple[str, ...]:
         raise ValueError(f"DELTA_WATCHER_VETO_LABELS must be a valid JSON array: {exc}") from exc
     if not isinstance(parsed, list) or not all(isinstance(item, str) for item in parsed):
         raise ValueError("DELTA_WATCHER_VETO_LABELS must be a JSON array of strings.")
+    if any(not item.strip() or not sanitize_untrusted_text(item) for item in parsed):
+        raise ValueError("DELTA_WATCHER_VETO_LABELS must not contain empty, whitespace-only, or invisible-only entries.")
     return merge_veto_labels_additive((), parsed)
 
 
