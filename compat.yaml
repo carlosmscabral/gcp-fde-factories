@@ -49,9 +49,9 @@ models:
       large: claude-opus-5-5
       extra-large: claude-fable-5-1
 canary:
-  run_id: Q-2026-12-14-09
-  date_brt: '2026-12-14'
-  notes: Live GCP L3_release_matrix qualification Q-09 (granito v0.12.0, Scion v0.4.0 GA, ADK 2.16.1, agents-cli v1.18.0) verified 6/6 S1-S6 FRESH, WK-007 live removal (git 2.56.1 + git-lfs 3.8.1), hardened Managed DRS v2 + cross-project SA Org Policies, brownfield create_custom_vpc=false plan (0 net resources), cross-vendor BM-ADK-01 Pass@1 (6/6 mutants killed), live ADK 2.16.1 Cloud Run turn + Scheduled Janitor + 9-perm sweep, S3 CES v1beta, S4 Shielded HA GKE 1.36.6 WI 4/4, S5 DW Job + INV-19 + Kaizen v2a, S6 403/PT + INV-18 0 unexpected denials, Q09-F1/F2 fixed in PR #85, and $0 teardown.
+  run_id: Q-2026-12-30-11
+  date_brt: '2026-12-30'
+  notes: Live GCP L3_release_matrix qualification Q-11 (hanger v0.13.0, Scion v0.5.0 GA, agy 1.6.4, ADK 2.17.1, agents-cli v1.19.0, mcp 2.4.1, git 2.98.0, git-lfs 3.8.1) verified 6/6 S1-S6 PASS/FRESH, WK-009 retired (SCION_TRANSPORT_TOKEN_CMD headless IAP, minop hubAdminJwtSigner-only, artifact round-trip, scion start), WK-008 retired (native OTLP measured telemetry, null_token_events=0), cross-vendor BM-GENERIC-01 Pass@1 (11.0 min, 6/6 pytest, offline-verified) and BM-ADK-01 Pass@1 (11.8 min, 12/12 pytest, live-gcp-verified), live ADK 2.17.1 Cloud Run turn + Janitor sweep, S3 CES v1beta (locations/us), S4 Shielded HA GKE 1.36.6 WI 4/4 + Secret Manager CEL 200/403, S5 delta_watchers for_each (#106 cap 4, #108 veto, --migrate-owner) + #92 max_agents_per_project (5->2->0->null) + Kaizen PR C4 (6/6 ok in-container, rc=3 idle, proposal_state_changes=0), S6 INV-18 0/0/0/0 + /opt/* immutability + baseline 403 + #92 HTTP 429 block + M2.6 backup/rollback/sqlite3/snapshot + Q10-F7 OIDC 403 + single-tx PATCH viewer revocation + 11/11 REST 403 + 6/7 PT NOT_GRANTED (7th opaque shared-project group binding, 0 IAM bindings + REST 403), 0 real code escapes, and $0 teardown.
 packs:
   gecx:
     pack_version: 0.13.0
@@ -64,9 +64,9 @@ packs:
     images:
       gecx-runtime: us-central1-docker.pkg.dev/REPLACE_HUB_PROJECT/factory-images/gecx-runtime@sha256:730282ce9892339455780aaefb68c7d53cc9daa7bb2e9ea0d146e1626510ec1b
     canary:
-      run_id: Q-2026-12-14-09
-      date_brt: '2026-12-14'
-      notes: Live GCP L3 qualification Q-09 (granito v0.12.0, Scion v0.4.0 GA) verified S3 CES v1beta runSession + GOLDEN evaluationRuns, Zero-PII 403 boundaries, verify-verdict (PASS + forged SHA reject), Janitor sweep to 0, and $0 teardown.
+      run_id: Q-2026-12-30-11
+      date_brt: '2026-12-30'
+      notes: Live GCP L3 qualification Q-11 (hanger v0.13.0, Scion v0.5.0 GA, cxas-scrapi 1.12.0) verified S3 CES v1beta (locations/us) runSession + GOLDEN evaluationRuns (1/1 passed), Zero-PII 403 boundaries, verify-verdict (PASS + forged SHA reject), Janitor sweep to 0, and $0 teardown.
   adk:
     pack_version: 0.13.0
     toolchain:
@@ -83,9 +83,9 @@ packs:
     images:
       adk-runtime: us-central1-docker.pkg.dev/REPLACE_HUB_PROJECT/factory-images/adk-runtime@sha256:0000000000000000000000000000000000000000000000000000000000000000
     canary:
-      run_id: Q-2026-12-14-09
-      date_brt: '2026-12-14'
-      notes: Live GCP L3 qualification Q-09 (granito v0.12.0, Scion v0.4.0 GA, ADK 2.16.1, agents-cli v1.18.0, mcp 2.3.0) verified WK-007 live removal, autonomous cross-vendor BM-ADK-01 Pass@1 (6/6 mutants killed, 449,640 Claude tokens), ADK 2.16.1 Cloud Run live tool turn under same-project adk-runtime SA, verify-verdict PASS + forged reject, Scheduled Janitor + 9-perm sweep to 0, Kaizen v2a + PR cost comments, and $0 teardown.
+      run_id: Q-2026-12-30-11
+      date_brt: '2026-12-30'
+      notes: Live GCP L3 qualification Q-11 (hanger v0.13.0, Scion v0.5.0 GA, ADK 2.17.1, agents-cli v1.19.0, mcp 2.4.1) verified autonomous cross-vendor BM-ADK-01 Pass@1 (11.8 min, 12/12 pytest, 1 review round, 2,371,906 measured tokens, estimated $1.56 public list price), ADK 2.17.1 Cloud Run live lookup_shipment_eta tool turn under same-project adk-runtime SA, verify-verdict PASS + forged SHA reject, Janitor sweep to 0, and $0 teardown.
   generic:
     pack_version: 0.13.0
     toolchain:
@@ -97,9 +97,9 @@ packs:
     images:
       generic-runtime: us-central1-docker.pkg.dev/REPLACE_HUB_PROJECT/factory-images/generic-runtime@sha256:0000000000000000000000000000000000000000000000000000000000000000
     canary:
-      run_id: Q-2026-12-08-07
-      date_brt: '2026-12-08'
-      notes: Live GCP qualification Q-07 (Scion v0.4.0 GA) verified headless --auth-mode iap-sa, cross-vendor BM-GENERIC-01 Pass@1 (7/7 mutants killed), token budgets metering, WK-008 empirical check, S5 Delta Watcher/Kaizen, and $0 teardown.
+      run_id: Q-2026-12-30-11
+      date_brt: '2026-12-30'
+      notes: Live GCP L3 qualification Q-11 (hanger v0.13.0, Scion v0.5.0 GA) verified WK-008 and WK-009 retirement (native OTLP measured telemetry and stateless SCION_TRANSPORT_TOKEN_CMD headless IAP auth), autonomous cross-vendor BM-GENERIC-01 Pass@1 (11.0 min, 6/6 pytest, 1 review round plus blind security APPROVE, 2,202,315 measured tokens, estimated $1.76 public list price, offline-verified), #92 max_agents_per_project (5->2->0->null + HTTP 429 block at cap 1), S5 delta_watchers for_each + Kaizen PR C4, S6 INV-18 0/0/0/0 + M2.6 + 403/PT, and $0 teardown.
   example-pack:
     pack_version: 0.1.0
     toolchain: {}

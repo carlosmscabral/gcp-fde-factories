@@ -2,6 +2,8 @@
 # `./build.sh --check` fails CI if any entry exceeds max_age_days without review.
 # WK-005 (v0.4.0-preview.3 first-time OIDC super-admin RoleBinding) was retired in v0.8.0 after dropping preview.3.
 # WK-007 (git 2.47.3 /tmp wrapper) was retired after base.Dockerfile switched git-lfs to a pinned binary preserving Scion's Chainguard git >= 2.48.0.
+# WK-008 (Antigravity Track 1 calls_only) was retired in v0.13.0 (hanger) after Q-11 confirmed native OTLP measured telemetry on Scion v0.5.0 (agy 1.6.4, null_token_events=0).
+# WK-009 (stateless SCION_TRANSPORT_TOKEN_CMD headless IAP auth) was retired in v0.13.0 (hanger) after Q-11 S1 verified scripts/lib/iap_sa_auth.py mint on Scion v0.5.0 behind Cloud Run Direct IAP (with and without --gcloud-config, minop hubAdminJwtSigner-only caller, artifact transfers, and scion start).
 schema_version: "1"
 max_age_days: 90
 
@@ -47,29 +49,12 @@ workarounds:
   - id: "WK-006"
     component: "scion==v0.5.0"
     added_date: "2026-11-24"
-    expires_date: "2027-02-22"
+    last_verified_date: "2026-12-30"
+    expires_date: "2027-03-30"
     summary: "Federated non-admin OIDC users must be added to the hub-members group to resolve global Hub Skill Bank skills."
-    reason: "HC-02 (HC02-F6) proved federated OIDC user provisioning creates member users without adding them to the hub-members group (which carries global skill.read), causing skill_resolution_failed on agent start."
+    reason: "HC-02 (HC02-F6) proved federated OIDC user provisioning creates member users without adding them to the hub-members group (which carries global skill.read), causing skill_resolution_failed on agent start. Re-checked in Q-11 on Scion v0.5.0: PATCH role=member auto-adds hub-members and role=viewer removes it via syncHubRoleGrants, and viewer callers read global skills via GET /api/v1/skills (HTTP 200). Kept open pending a live default_user_role=member OIDC scion start proof."
     mitigation: "Add newly provisioned non-admin OIDC operators to the hub-members group via POST /api/v1/groups/<hub-members-id>/members (role=member) during onboarding."
-    removal_test: "Sign in as a new non-admin OIDC user on v0.4.0+ and verify scion start resolves global skills without manual hub-members group insertion."
-
-  - id: "WK-008"
-    component: "scion==v0.5.0"
-    added_date: "2026-12-08"
-    expires_date: "2027-03-08"
-    summary: "Antigravity Track 1 token telemetry degrades to calls_only until upstream agydecode.VerifiedVersions accepts floating agy 1.5.20+ builds."
-    reason: "Upstream GoogleCloudPlatform/scion#6828 (PR #6829 merged 2026-12-08, and GoogleCloudPlatform/scion#7382 switches Antigravity telemetry to native OTLP in v0.5.0-preview.2) pinned agydecode.VerifiedVersions to 1.5.18 while scion-antigravity:v0.4.0 installs agy >= 1.5.20 from the floating installer, tripping schema_drift_detected in AntigravitySQLiteTailer."
-    mitigation: "Keep unmeasured_harness_policy default set to allow in factory.yaml, rely on max_duration/max_turns/max_model_calls for Antigravity run caps, preserve honest null USD on calls_only rows (ADR-026), and rely on measured tokens for claude-vertex."
-    removal_test: "Run one live Antigravity agent turn on the next Scion release and verify scion usage --by agent,model --json reports measured non-null input/output tokens (not calls_only)."
-
-  - id: "WK-009"
-    component: "scion==v0.5.0"
-    added_date: "2026-12-08"
-    expires_date: "2027-03-08"
-    summary: "Use stateless SCION_TRANSPORT_TOKEN_CMD helper (scripts/lib/iap_sa_auth.py) for headless Stage 03 and doctor calls behind Cloud Run IAP while pending Q-11 live proof (upstream GoogleCloudPlatform/scion#7076)."
-    reason: "IAPLoopbackProxy, the proxy subcommand, and the Bash scion() wrapper are retired. Stage 03 and doctor still use scripts/lib/iap_sa_auth.py (mint) via SCION_TRANSPORT_TOKEN_CMD because Scion IAMSignJWTSource (SCION_TRANSPORT_SA) requires ADC whereas operators authenticate with gcloud auth login, and Stage 03 sends ~25 REST calls without CLI equivalents. Kept open pending Q-11 live verification against Scion v0.5.0 behind Cloud Run Direct IAP."
-    mitigation: "scripts/lib/iap_sa_auth.py (stdlib-only) obtains an access token from gcloud auth print-access-token and calls IAM Credentials :signJwt in memory (600s TTL, 120s refresh margin, <=12s timeout, zero disk files, x-goog-user-project sent only when billing/quota_project is configured). Stage 03 pipes Proxy-Authorization via curl -q -K - without -L and rejects 3xx."
-    removal_test: "Complete Q-11 S1 live verification of SCION_TRANSPORT_TOKEN_CMD (with and without --gcloud-config, including an operator holding only hubAdminJwtSigner) on Scion v0.5.0 behind Cloud Run Direct IAP (settings, templates, skills, schedule, start, and artifact transfers), then retire this entry in PR D1."
+    removal_test: "Sign in as a new non-admin OIDC user on v0.5.0+ with default_user_role=member and verify scion start resolves global skills without manual hub-members group insertion."
 
   - id: "WK-010"
     component: "google-agents-cli==1.19.0"

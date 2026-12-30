@@ -257,7 +257,7 @@ def check_hub_token_budgets_readiness(
             make_check(
                 "post_hub_wk008_agy_unmeasured_policy",
                 "warn",
-                "WK-008: Antigravity on Scion v0.4.0 degrades Track 1 usage to calls_only until upstream agydecode accepts agy 1.5.20+. Set unmeasured_harness_policy to allow to avoid blocking Antigravity runs.",
+                "WK-008 (retired on Scion v0.5.0): Antigravity on Scion v0.4.x degrades Track 1 usage to calls_only until upgraded to Scion v0.5.0 native OTLP telemetry. Set unmeasured_harness_policy to allow on pre-v0.5.0 Hubs to avoid blocking Antigravity runs.",
             )
         )
 
@@ -578,7 +578,7 @@ def check_shared_hub_project_limit_clamps(
                 "post_hub_shared_hub_project_limit_clamps",
                 "fail",
                 f"Project '{proj_target}' has project-level defaultMax* clamp(s) ({', '.join(clamps)}) "
-                "which override coordinator and eng-manager template limits in Scion v0.4.0 (ADR-019). "
+                "which override coordinator and eng-manager template limits in Scion v0.4.0+ (ADR-019). "
                 "Re-run Stage 03 apply or run `scion project settings unset`, then migrate pre-existing agents with `scion reincarnate`.",
             )
         ]
@@ -588,7 +588,7 @@ def check_shared_hub_project_limit_clamps(
                 "post_hub_shared_hub_project_limit_clamps",
                 "warn",
                 f"Project '{proj_target}' sets project-level Unlimited override(s) ({', '.join(unlimited_overrides)}) "
-                "which override per-template worker caps in Scion v0.4.0 (R3-L1). "
+                "which override per-template worker caps in Scion v0.4.0+ (R3-L1). "
                 "Run `scion project settings unset` so worker limits are enforced by project templates.",
             )
         ]
