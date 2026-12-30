@@ -57,6 +57,10 @@ COMPONENT_REPOS: dict[str, str] = {
     "addyosmani": "addyosmani/agent-skills",
     "cxas-scrapi": "GoogleCloudPlatform/cxas-scrapi",
 }
+# Track published GA release tags for these components so vendored skills stay aligned with released packages.
+TAG_RELEASE_COMPONENTS: frozenset[str] = frozenset({"agents-cli", "addyosmani", "cxas-scrapi"})
+# Accept only strict GA version tags (optional PEP 440 .postN and SemVer +build) so PEP 440 or SemVer prereleases fail closed.
+_GA_RELEASE_TAG_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:\.post(\d+))?(?:\+[0-9A-Za-z.-]+)?$")
 _PRE_RANK = {"alpha": 1, "beta": 2, "preview": 3, "rc": 4}
 BRT_TZ = dt.timezone(dt.timedelta(hours=-3))
 SCION_URL_TAG_RE = re.compile(r"/releases/download/([^/]+)/")
@@ -291,7 +295,11 @@ def extract_pinned_subtree_archive(
 
 
 def fetch_latest_scion_release(*, include_nightly: bool = False) -> dict[str, str]:
-    """Paginates Scion releases and selects the highest semver tag rather than newest date (H6)."""
+    """Selects the highest GA Scion semver release, optionally including nightly-YYYYMMDD tags (H6).
+
+    Rejects draft releases and semver prereleases by checking both the GitHub prerelease flag
+    and the parsed tag suffix so fixtures without the boolean field remain strict GA.
+    """
     candidates: list[tuple[tuple[int, int, int, int, int, int], dict[str, Any]]] = []
     for page in range(1, 4):
         releases = fetch_json(f"https://api.github.com/repos/GoogleCloudPlatform/scion/releases?per_page=100&page={page}")
@@ -301,11 +309,15 @@ def fetch_latest_scion_release(*, include_nightly: bool = False) -> dict[str, st
             if rel.get("draft"):
                 continue
             tag = str(rel.get("tag_name") or "").strip()
-            if not include_nightly and tag.startswith("nightly-"):
-                continue
             key = parse_scion_version(tag)
-            if key is not None:
-                candidates.append((key, rel))
+            if key is None:
+                continue
+            if key[0] == 0:
+                if not include_nightly:
+                    continue
+            elif rel.get("prerelease") is True or key[4] < 99:
+                continue
+            candidates.append((key, rel))
         if len(releases) < 100:
             break
     if not candidates:
@@ -344,13 +356,44 @@ def fetch_default_branch_head(repo_slug: str) -> dict[str, str]:
     return {"repository": repo_slug, "branch": branch, "commit": sha, "license": spdx}
 
 
+def _ga_release_tag(rel: Any) -> tuple[str, tuple[int, int, int, int]] | None:
+    """Returns `(tag, sort_key)` when a GitHub release object represents a published GA tag, else None."""
+    if not isinstance(rel, dict) or rel.get("draft") is True or rel.get("prerelease") is True:
+        return None
+    tag = str(rel.get("tag_name") or "").strip()
+    m = _GA_RELEASE_TAG_RE.match(tag)
+    if not m:
+        return None
+    return tag, (int(m.group(1)), int(m.group(2)), int(m.group(3)), int(m.group(4) or 0))
+
+
+def _resolve_latest_ga_release_tag(repo_slug: str) -> str | None:
+    """Returns the latest published GA release tag, falling back to a bounded releases scan if latest is non-GA."""
+    latest = fetch_json(f"https://api.github.com/repos/{repo_slug}/releases/latest")
+    parsed = _ga_release_tag(latest)
+    if parsed is not None:
+        return parsed[0]
+    best: tuple[tuple[int, int, int, int], str] | None = None
+    for page in range(1, 4):
+        releases = fetch_json(f"https://api.github.com/repos/{repo_slug}/releases?per_page=100&page={page}")
+        if not isinstance(releases, list) or not releases:
+            break
+        for rel in releases:
+            cand = _ga_release_tag(rel)
+            if cand is not None and (best is None or cand[1] > best[0]):
+                best = (cand[1], cand[0])
+        if len(releases) < 100:
+            break
+    return best[1] if best is not None else None
+
+
 def fetch_latest_tag_release(repo_slug: str) -> dict[str, str]:
-    """Resolves the latest non-draft GitHub release tag and its exact commit SHA."""
+    """Resolves the latest published GA GitHub release tag and its exact commit SHA."""
     meta = fetch_json(f"https://api.github.com/repos/{repo_slug}")
     spdx = str((meta.get("license") or {}).get("spdx_id") or "")
-    tag = str(fetch_json(f"https://api.github.com/repos/{repo_slug}/releases/latest").get("tag_name") or "").strip()
+    tag = _resolve_latest_ga_release_tag(repo_slug)
     if not tag:
-        raise ValueError(f"Missing release tag for {repo_slug}.")
+        raise ValueError(f"No qualifying published GA GitHub release found for {repo_slug}.")
     sha = str(fetch_json(f"https://api.github.com/repos/{repo_slug}/commits/{urllib.parse.quote(tag, safe='')}").get("sha") or "").lower()
     if not SHA40_RE.match(sha):
         raise ValueError(f"Invalid tag commit SHA returned for {repo_slug}@{tag}: '{sha}'")
@@ -392,7 +435,7 @@ def fetch_live_snapshot(repo_root: pathlib.Path, components: list[str], *, inclu
             elif comp in ("agents-cli", "agent-team", "addyosmani"):
                 info = (
                     fetch_latest_tag_release(COMPONENT_REPOS[comp])
-                    if comp == "agents-cli"
+                    if comp in TAG_RELEASE_COMPONENTS
                     else fetch_default_branch_head(COMPONENT_REPOS[comp])
                 )
                 repo_slug, commit = info["repository"], info["commit"]
@@ -411,7 +454,7 @@ def fetch_live_snapshot(repo_root: pathlib.Path, components: list[str], *, inclu
                     info["template_files"] = extracted["template_files"]
                 snapshot[comp] = info
             elif comp == "cxas-scrapi":
-                info = fetch_default_branch_head(COMPONENT_REPOS[comp])
+                info = fetch_latest_tag_release(COMPONENT_REPOS[comp])
                 info["skill_files"] = fetch_pinned_files(info["repository"], info["commit"], paths_by_repo.get(info["repository"], []))
                 info["tarball_sha256"] = _sha256_url(f"https://github.com/GoogleCloudPlatform/cxas-scrapi/archive/{info['commit']}.tar.gz")
                 snapshot[comp] = info
@@ -1077,6 +1120,61 @@ def apply_upstream_bump(
     }
 
 
+def fetch_advisory_pip_notices(
+    repo_root: pathlib.Path,
+    snapshot: dict[str, Any],
+    *,
+    components: list[str] | None = None,
+    fetch_remote: bool = False,
+) -> list[str]:
+    """Collects non-mutating advisory notices for pinned cxas-scrapi and google-adk pip versions.
+
+    Reads compat.yaml and compares already-fetched cxas-scrapi release tags without modifying
+    packages or failing the check. Queries google/adk-python on GitHub only when fetch_remote
+    is True and agents-cli is part of the checked scope.
+    """
+    compat_path = repo_root / "compat.yaml"
+    if not compat_path.is_file():
+        return []
+    compat = load_yaml(compat_path) or {}
+    packs = compat.get("packs") or {}
+    notices: list[str] = []
+
+    cx_target = snapshot.get("cxas-scrapi") if isinstance(snapshot, dict) else None
+    cx_tag = str(cx_target.get("tag") or "").strip() if isinstance(cx_target, dict) else ""
+    if cx_tag:
+        cx_blocks = [
+            ((packs.get("gecx") or {}).get("toolchain") or {}).get("cxas_scrapi") or {},
+            (compat.get("toolchain") or {}).get("cxas_scrapi") or {},
+        ]
+        cx_pips = sorted({str(cfg.get("pip_version") or "").strip() for cfg in cx_blocks if str(cfg.get("pip_version") or "").strip()})
+        cx_rel_ver = cx_tag.removeprefix("v")
+        mismatched = [ver for ver in cx_pips if ver != cx_rel_ver]
+        if cx_rel_ver and mismatched:
+            notices.append(
+                f"cxas-scrapi: pinned pip_version {', '.join(mismatched)} differs from release tag {cx_tag} "
+                "(verify PyPI and update both compat.yaml blocks, packs/gecx/Dockerfile, "
+                "packs/gecx/toolchain-manifest.json, and NOTICE manually)."
+            )
+
+    scope = set(components or snapshot.keys())
+    if fetch_remote and "agents-cli" in scope:
+        adk_cfg = ((packs.get("adk") or {}).get("toolchain") or {}).get("google_adk") or {}
+        adk_pip = str(adk_cfg.get("pip_version") or "").strip()
+        if adk_pip:
+            try:
+                tag = _resolve_latest_ga_release_tag("google/adk-python")
+                if tag and tag.removeprefix("v") != adk_pip:
+                    notices.append(
+                        f"google-adk: pinned pip_version {adk_pip} differs from release tag {tag} "
+                        "(verify PyPI and update compat.yaml, packs/adk/Dockerfile, and packs/adk/toolchain-manifest.json manually)."
+                    )
+            except Exception as exc:  # noqa: BLE001
+                # Keep advisory lookup best-effort so transient GitHub errors never mask real drift.
+                notices.append(f"google-adk: release lookup failed ({type(exc).__name__}).")
+    return notices
+
+
 def render_drift_issue_markdown(report: dict[str, Any]) -> str:
     """Renders a concise Markdown alert body for weekly upstream drift issues."""
     changed_items = [item for item in report.get("components", []) if item.get("changed")]
@@ -1090,6 +1188,10 @@ def render_drift_issue_markdown(report: dict[str, Any]) -> str:
         lines.extend(["", "### Impacted Workarounds (`WORKAROUNDS.yaml`)"])
         for wk in report["impacted_workarounds"]:
             lines.append(f"- **{wk['id']}** (`{wk['component']}`): {wk['removal_test']}")
+    if report.get("pip_notices"):
+        lines.extend(["", "### Advisory Pip Notices (Manual Verification)"])
+        for notice in report["pip_notices"]:
+            lines.append(f"- {notice}")
     if report.get("fetch_errors"):
         lines.extend(["", "### Fetch Warnings"])
         for comp, err in sorted(report["fetch_errors"].items()):
@@ -1171,6 +1273,18 @@ def cli_main(argv: list[str] | None = None, *, default_repo_root: pathlib.Path |
             print(f"ERROR: {exc}", file=sys.stderr)
         return 2
 
+    if args.check:
+        try:
+            report["pip_notices"] = fetch_advisory_pip_notices(
+                repo_root,
+                snapshot,
+                components=components,
+                fetch_remote=args.snapshot is None,
+            )
+        except Exception as exc:  # noqa: BLE001
+            # Isolate advisory read errors so an already computed drift report still renders and keeps its exit code.
+            report["pip_notices"] = [f"advisory pip notice check failed ({type(exc).__name__})."]
+
     if args.issue_body_out is not None:
         args.issue_body_out.parent.mkdir(parents=True, exist_ok=True)
         args.issue_body_out.write_text(render_drift_issue_markdown(report), encoding="utf-8")
@@ -1186,6 +1300,8 @@ def cli_main(argv: list[str] | None = None, *, default_repo_root: pathlib.Path |
             print(f"Updated files ({len(report['updated_files'])}): {', '.join(report['updated_files'])}")
         if report.get("deleted_files"):
             print(f"Deleted stale files ({len(report['deleted_files'])}): {', '.join(report['deleted_files'])}")
+        for notice in report.get("pip_notices") or []:
+            print(f"  [INFO] {notice}")
         for err in report.get("validation_errors") or []:
             print(f"  [FAIL] {err}")
 

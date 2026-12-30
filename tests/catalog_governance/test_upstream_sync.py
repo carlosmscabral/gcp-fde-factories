@@ -260,23 +260,205 @@ def test_slim_weekly_drift_workflow_security_cli_and_release_kit_exclusion(tmp_p
 
 @pytest.mark.regression("ISSUE-1")
 def test_upstream_fetch_semver_selection_ignores_backport_dates(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Verifies fetch_latest_scion_release picks highest semver even if an older backport was published later (H6)."""
+    """Verifies fetch_latest_scion_release picks the highest GA semver and excludes prereleases (H6)."""
     import scripts.lib.upstream_bump as uf
 
-    sha_p6 = "d" * 64
+    sha_v050 = "e" * 64
+    sha_v040 = "d" * 64
 
     def fake_fetch_json(url: str, *, timeout: int = 30):  # noqa: ARG001
         if "GoogleCloudPlatform/scion/releases" in url:
             return [
-                {"tag_name": "v0.3.9", "draft": False, "assets": [{"name": "scion-linux-amd64.tar.gz", "digest": f"sha256:{'1' * 64}"}]},
-                {"tag_name": "nightly-20261203", "draft": False, "assets": []},
-                {"tag_name": "v0.4.0-preview.6", "draft": False, "assets": [{"name": "scion-linux-amd64.tar.gz", "digest": f"sha256:{sha_p6}"}]},
+                {"tag_name": "v0.4.0", "draft": False, "prerelease": False, "assets": [{"name": "scion-linux-amd64.tar.gz", "digest": f"sha256:{sha_v040}"}]},
+                {"tag_name": "v0.6.0-preview.1", "draft": False, "prerelease": True, "assets": [{"name": "scion-linux-amd64.tar.gz", "digest": f"sha256:{'2' * 64}"}]},
+                {"tag_name": "v0.6.0-rc.1", "draft": False, "assets": [{"name": "scion-linux-amd64.tar.gz", "digest": f"sha256:{'3' * 64}"}]},
+                {"tag_name": "v0.5.0", "draft": False, "assets": [{"name": "scion-linux-amd64.tar.gz", "digest": f"sha256:{sha_v050}"}]},
+                {"tag_name": "v0.5.1", "draft": False, "prerelease": True, "assets": [{"name": "scion-linux-amd64.tar.gz", "digest": f"sha256:{'4' * 64}"}]},
+                {"tag_name": "nightly-20261230", "draft": False, "prerelease": True, "assets": []},
             ]
         raise AssertionError(f"Unexpected URL: {url}")
 
     monkeypatch.setattr(uf, "fetch_json", fake_fetch_json)
     scion = uf.fetch_latest_scion_release(include_nightly=False)
-    assert scion["tag"] == "v0.4.0-preview.6" and scion["binary_sha256"] == sha_p6
+    assert scion["tag"] == "v0.5.0" and scion["binary_sha256"] == sha_v050
+
+    sha_nightly = "f" * 64
+
+    def fake_nightly_only(url: str, *, timeout: int = 30):  # noqa: ARG001
+        return [
+            {"tag_name": "v0.6.0-preview.1", "draft": False, "prerelease": True, "assets": []},
+            {"tag_name": "nightly-20261230", "draft": False, "prerelease": True, "assets": [{"name": "scion-linux-amd64.tar.gz", "digest": f"sha256:{sha_nightly}"}]},
+        ]
+
+    monkeypatch.setattr(uf, "fetch_json", fake_nightly_only)
+    with pytest.raises(ValueError, match="No qualifying"):
+        uf.fetch_latest_scion_release(include_nightly=False)
+    nightly = uf.fetch_latest_scion_release(include_nightly=True)
+    assert nightly["tag"] == "nightly-20261230" and nightly["binary_sha256"] == sha_nightly
+
+    monkeypatch.setattr(uf, "fetch_json", fake_fetch_json)
+    assert uf.fetch_latest_scion_release(include_nightly=True)["tag"] == "v0.5.0"
+
+
+@pytest.mark.regression("PR-A1-TAG-TRACKING")
+def test_fetch_latest_tag_release_rejects_draft_and_prerelease(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verifies fetch_latest_tag_release rejects non-GA tags, falls back to GA list, and accepts +build metadata."""
+    import scripts.lib.upstream_bump as uf
+
+    for bad_rel in (
+        {"tag_name": "v1.2.0", "draft": True, "prerelease": False},
+        {"tag_name": "v1.2.0", "draft": False, "prerelease": True},
+        {"tag_name": "v1.2.0-rc.1", "draft": False, "prerelease": False},
+        {"tag_name": "0.6.23-preview.2", "draft": False, "prerelease": False},
+        {"tag_name": "v2.0.0a2", "draft": False, "prerelease": False},
+        {"tag_name": "v2.0.0b1", "draft": False, "prerelease": False},
+        {"tag_name": "v1.13.0rc1", "draft": False, "prerelease": False},
+        {"tag_name": "v1.13.0.dev1", "draft": False, "prerelease": False},
+        {"tag_name": "v1.12.0-next.1", "draft": False, "prerelease": False},
+        {"tag_name": "v1.12.0-rc.1.hotfix", "draft": False, "prerelease": False},
+    ):
+        def fake_no_ga(url: str, _rel: dict = bad_rel, **_kw):
+            if url.endswith("/releases/latest"):
+                return _rel
+            if "/releases?per_page=" in url:
+                return [_rel]
+            return {"license": {"spdx_id": "MIT"}}
+
+        monkeypatch.setattr(uf, "fetch_json", fake_no_ga)
+        with pytest.raises(ValueError, match="No qualifying published GA"):
+            uf.fetch_latest_tag_release("addyosmani/agent-skills")
+
+    # Mislabeled prerelease at /releases/latest falls back to the highest GA tag in the releases list.
+    def fake_fallback(url: str, **_kw):
+        if url.endswith("/releases/latest"):
+            return {"tag_name": "v1.12.0-rc.1", "draft": False, "prerelease": False}
+        if "/releases?per_page=" in url:
+            return [
+                {"tag_name": "v1.12.0-rc.1", "draft": False, "prerelease": False},
+                {"tag_name": "v1.11.0", "draft": False, "prerelease": False},
+                {"tag_name": "v1.10.9", "draft": False, "prerelease": False},
+            ]
+        if "/commits/" in url:
+            return {"sha": "a" * 40}
+        return {"license": {"spdx_id": "Apache-2.0"}}
+
+    monkeypatch.setattr(uf, "fetch_json", fake_fallback)
+    assert uf.fetch_latest_tag_release("GoogleCloudPlatform/cxas-scrapi")["tag"] == "v1.11.0"
+
+    # Strict GA tag with SemVer build metadata containing -rc1 is accepted.
+    def fake_build_meta(url: str, **_kw):
+        if url.endswith("/releases/latest"):
+            return {"tag_name": "v1.12.0+build-rc1", "draft": False, "prerelease": False}
+        if "/commits/" in url:
+            return {"sha": "b" * 40}
+        return {"license": {"spdx_id": "Apache-2.0"}}
+
+    monkeypatch.setattr(uf, "fetch_json", fake_build_meta)
+    assert uf.fetch_latest_tag_release("GoogleCloudPlatform/cxas-scrapi")["tag"] == "v1.12.0+build-rc1"
+
+
+@pytest.mark.regression("PR-A1-TAG-TRACKING")
+def test_tag_release_tracking_for_cxas_and_addyosmani_and_pip_notices(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verifies cxas-scrapi and addyosmani use GitHub release tags, agent-team uses HEAD, and pip notices stay advisory."""
+    import scripts.lib.upstream_bump as uf
+
+    tag_calls: list[str] = []
+    head_calls: list[str] = []
+
+    def fake_tag(repo_slug: str) -> dict[str, str]:
+        tag_calls.append(repo_slug)
+        tags = {
+            "google/agents-cli": ("v1.19.0", "1" * 40),
+            "addyosmani/agent-skills": ("0.6.22", "2" * 40),
+            "GoogleCloudPlatform/cxas-scrapi": ("v1.12.0", "3" * 40),
+        }
+        tag, sha = tags[repo_slug]
+        return {"repository": repo_slug, "tag": tag, "commit": sha, "license": "Apache-2.0"}
+
+    def fake_head(repo_slug: str) -> dict[str, str]:
+        head_calls.append(repo_slug)
+        return {"repository": repo_slug, "branch": "main", "commit": "4" * 40, "license": "Apache-2.0"}
+
+    monkeypatch.setattr(uf, "fetch_latest_tag_release", fake_tag)
+    monkeypatch.setattr(uf, "fetch_default_branch_head", fake_head)
+    monkeypatch.setattr(uf, "fetch_bytes", lambda _url, **_kw: b"")
+    monkeypatch.setattr(
+        uf,
+        "extract_pinned_subtree_archive",
+        lambda *_a, **_kw: {"skill_files": {}, "template_files": {}, "upstream_skills": [], "license_text": "", "subtree_complete": True},
+    )
+    monkeypatch.setattr(uf, "fetch_pinned_files", lambda *_a, **_kw: {})
+    monkeypatch.setattr(uf, "_sha256_url", lambda _url: "a" * 64)
+
+    snap, errs = uf.fetch_live_snapshot(REPO_ROOT, ["agents-cli", "addyosmani", "cxas-scrapi", "agent-team"])
+    assert errs == {}
+    assert set(tag_calls) == {"google/agents-cli", "addyosmani/agent-skills", "GoogleCloudPlatform/cxas-scrapi"}
+    assert head_calls == ["scion-frontiers/agent-team"]
+    assert snap["addyosmani"]["tag"] == "0.6.22"
+    assert snap["cxas-scrapi"]["tag"] == "v1.12.0"
+
+    repo = _copy_sync_fixture(tmp_path)
+    monkeypatch.setattr(
+        uf,
+        "fetch_json",
+        lambda url, **_kw: {"tag_name": "v9.9.9", "draft": False, "prerelease": False}
+        if "google/adk-python/releases/latest" in url
+        else (_ for _ in ()).throw(AssertionError(url)),
+    )
+    notices = uf.fetch_advisory_pip_notices(repo, snap, components=["agents-cli", "cxas-scrapi"], fetch_remote=True)
+    assert any("cxas-scrapi:" in n and "v1.12.0" in n and "toolchain-manifest.json" in n for n in notices)
+    assert any("google-adk:" in n and "v9.9.9" in n for n in notices)
+
+    # Confirm offline mode (fetch_remote=False) skips ADK network lookup and transient ADK failure stays advisory.
+    monkeypatch.setattr(uf, "fetch_json", lambda url, **_kw: (_ for _ in ()).throw(RuntimeError(f"boom:{url}")))
+    offline_notices = uf.fetch_advisory_pip_notices(repo, snap, components=["agents-cli"], fetch_remote=False)
+    assert not any("google-adk:" in n for n in offline_notices)
+    err_notices = uf.fetch_advisory_pip_notices(repo, snap, components=["agents-cli"], fetch_remote=True)
+    assert any("google-adk: release lookup failed (RuntimeError)" in n for n in err_notices)
+
+    # Confirm root toolchain.cxas_scrapi mismatch is detected even when packs.gecx matches the release tag.
+    compat_path = repo / "compat.yaml"
+    compat_txt = compat_path.read_text(encoding="utf-8")
+    compat_path.write_text(compat_txt.replace("      cxas_scrapi:\n        pip_version: 1.11.0", "      cxas_scrapi:\n        pip_version: 1.12.0"), encoding="utf-8")
+    root_only_notices = uf.fetch_advisory_pip_notices(repo, {"cxas-scrapi": {"tag": "v1.12.0"}})
+    assert any("cxas-scrapi:" in n and "1.11.0" in n for n in root_only_notices)
+    compat_path.write_text(compat_txt, encoding="utf-8")
+
+    # Confirm advisory pip notices render in Markdown without flipping --fail-on-drift when pins match.
+    cur_pins = uf.read_current_pins(repo)
+    snap_path = tmp_path / "snap_noop.json"
+    snap_path.write_text(
+        json.dumps({"cxas-scrapi": {"repository": "GoogleCloudPlatform/cxas-scrapi", "tag": "v9.9.9", "commit": cur_pins["cxas-scrapi"]["commit"], "license": "Apache-2.0"}}),
+        encoding="utf-8",
+    )
+    body_path = tmp_path / "issue.md"
+    rc = uf.cli_main(["--repo-root", str(repo), "--check", "--fail-on-drift", "--component", "cxas-scrapi", "--snapshot", str(snap_path), "--issue-body-out", str(body_path)])
+    assert rc == 0
+    assert "### Advisory Pip Notices (Manual Verification)" in body_path.read_text(encoding="utf-8")
+
+    # Confirm a transient read error inside advisory pip lookup preserves drift exit code 3 instead of exit 2.
+    snap_drift = tmp_path / "snap_drift.json"
+    snap_drift.write_text(
+        json.dumps({"cxas-scrapi": {"repository": "GoogleCloudPlatform/cxas-scrapi", "tag": "v9.9.9", "commit": "9" * 40, "license": "Apache-2.0"}}),
+        encoding="utf-8",
+    )
+    real_load_yaml = uf.load_yaml
+    calls = {"n": 0}
+
+    def flaky_load_yaml(path: pathlib.Path):
+        if path.name == "compat.yaml":
+            calls["n"] += 1
+            if calls["n"] >= 2:
+                raise OSError("transient read error")
+        return real_load_yaml(path)
+
+    monkeypatch.setattr(uf, "load_yaml", flaky_load_yaml)
+    body_drift = tmp_path / "issue_drift.md"
+    rc_drift = uf.cli_main(["--repo-root", str(repo), "--check", "--fail-on-drift", "--component", "cxas-scrapi", "--snapshot", str(snap_drift), "--issue-body-out", str(body_drift)])
+    assert rc_drift == 3
+    assert "advisory pip notice check failed (OSError)" in body_drift.read_text(encoding="utf-8")
 
 
 @pytest.mark.regression("Q07-F2")
