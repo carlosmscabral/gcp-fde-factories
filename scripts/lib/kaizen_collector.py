@@ -594,6 +594,35 @@ def _dedup_extend_errors(target: list[str], additions: Iterable[str]) -> None:
             target.append(trimmed)
 
 
+def _expire_unlisted_unread_ids(
+    unread_ids: list[str],
+    cursors: dict[str, str],
+    req_set: set[str],
+    window_end_dt: dt.datetime | None,
+    *,
+    list_ok: bool,
+    warnings_out: list[str],
+) -> list[str]:
+    """Drops unlisted unread anchors strictly past the 8-day eviction bound once list fetch succeeds (R4-1)."""
+    if not unread_ids or window_end_dt is None or not list_ok:
+        return list(unread_ids)
+    kept: list[str] = []
+    cutoff = dt.timedelta(days=TERMINAL_EVICTION_AGE_DAYS)
+    for cid in unread_ids:
+        if cid in req_set:
+            kept.append(cid)
+            continue
+        ts = cursors.get(cid)
+        c_dt = _parse_iso(ts) if isinstance(ts, str) else None
+        if c_dt is not None and (window_end_dt - c_dt) > cutoff:
+            msg = f"operator_feedback: 7d floor dropped unread anchor for {cid[:24]}"
+            if msg not in warnings_out:
+                warnings_out.append(msg)
+            continue
+        kept.append(cid)
+    return kept
+
+
 def _unlink_acked_snapshot(snap_path_str: str | None, run_id: str, scratchpad_dir: pathlib.Path | None) -> None:
     """Deletes the acked per-run snapshot strictly inside scratchpad_dir without traversing symlinks (G7, C4-9)."""
     if not snap_path_str or not run_id or scratchpad_dir is None:
@@ -671,7 +700,7 @@ def ack_pending_feedback(
         unread_cand_ack = _active_unread_ids(merged_conv_cursors, remaining_unread_pre, cand_fb)
         next_conv_cursors = _prune_conversation_cursors(
             merged_conv_cursors,
-            protected_ids=[*required_anchors, *unread_cand_ack],
+            protected_ids=[*required_anchors, *remaining_unread_pre],
             global_cursor_utc=prior_fb,
             lagging_only_ids=remaining_unread_pre,
         )
@@ -689,13 +718,8 @@ def ack_pending_feedback(
             next_fb_cursor = prior_fb
         else:
             next_fb_cursor = cand_fb
-        # Retain only unread IDs that remain in next_conv_cursors and are still required or strictly behind next_fb_cursor (R3-1).
-        next_unread_ack = [
-            cid
-            for cid in remaining_unread_pre
-            if cid in next_conv_cursors
-            and (cid in req_anchor_set or not next_fb_cursor or cid in _active_unread_ids(next_conv_cursors, [cid], next_fb_cursor))
-        ]
+        # Keep every unread ID still retained in next_conv_cursors until a completed scan promotes it (G-R4.1).
+        next_unread_ack = [cid for cid in remaining_unread_pre if cid in next_conv_cursors]
 
         # Move strictly pending_delivered_ids into acked_directive_ids (legacy state without the key is normalized on load).
         if state["pending_delivered_ids"] is None:
@@ -1159,7 +1183,7 @@ def compute_activity_delta(
                 proj_lag_cand = _active_unread_ids(proj_conv, rem_unread_proj, plan_fb)
                 proj_conv = _prune_conversation_cursors(
                     proj_conv,
-                    protected_ids=[*req_convs, *proj_lag_cand],
+                    protected_ids=[*req_convs, *rem_unread_proj],
                     global_cursor_utc=prior_fb_proj,
                     lagging_only_ids=rem_unread_proj,
                 )
@@ -1702,20 +1726,23 @@ def write_validated_snapshot(
                             committed_conv[cid] = ats
                     prior_fb_a = existing["feedback_cursor_utc"] or committed_fb
                     req_set_a = set(req_convs)
-                    next_unread_a_pre = list(dict.fromkeys([*(existing.get("unread_conversation_ids") or ()), *req_convs]))
+                    next_unread_a_pre = _expire_unlisted_unread_ids(
+                        list(dict.fromkeys([*(existing.get("unread_conversation_ids") or ()), *req_convs])),
+                        committed_conv,
+                        req_set_a,
+                        window_end_dt,
+                        list_ok=bool(plan.get("conversations_list_ok")),
+                        warnings_out=eviction_log,
+                    )
                     committed_conv = _prune_conversation_cursors(
                         committed_conv,
-                        protected_ids=[*req_convs, *_active_unread_ids(committed_conv, next_unread_a_pre, committed_fb)],
+                        protected_ids=next_unread_a_pre,
                         global_cursor_utc=prior_fb_a,
                         lagging_only_ids=next_unread_a_pre,
                         warnings_out=eviction_log,
                     )
-                    committed_unread = [
-                        cid
-                        for cid in next_unread_a_pre
-                        if cid in committed_conv
-                        and (cid in req_set_a or not committed_fb or cid in _active_unread_ids(committed_conv, [cid], committed_fb))
-                    ]
+                    # Do not strip unread IDs merely because cursor == committed_fb before a completed scan (G-R4.1).
+                    committed_unread = [cid for cid in next_unread_a_pre if cid in committed_conv]
                     committed_dec = existing["decisions_cursor_utc"]
                     if committed_dec is None:
                         anchor_dec = plan.get("anchor_decisions_cursor_utc")
@@ -1820,7 +1847,7 @@ def write_validated_snapshot(
                         lagging_cand_b = _active_unread_ids(promoted_conv, rem_unread_b, cand_fb)
                         promoted_conv = _prune_conversation_cursors(
                             promoted_conv,
-                            protected_ids=[*req_convs, *lagging_cand_b],
+                            protected_ids=[*req_convs, *rem_unread_b],
                             global_cursor_utc=committed_fb,
                             lagging_only_ids=rem_unread_b,
                             warnings_out=eviction_log,
@@ -1848,12 +1875,7 @@ def write_validated_snapshot(
                         committed_fb = promoted_fb
                         committed_conv = promoted_conv
                         committed_dec = promoted_dec
-                        committed_unread = [
-                            cid
-                            for cid in rem_unread_b
-                            if cid in committed_conv
-                            and (cid in req_set_a or not committed_fb or cid in _active_unread_ids(committed_conv, [cid], committed_fb))
-                        ]
+                        committed_unread = [cid for cid in rem_unread_b if cid in committed_conv]
                         if run_is_orphan:
                             orphan_cleared_id = next_pending_run_id
                         next_pending_run_id = None
@@ -1937,21 +1959,22 @@ def write_validated_snapshot(
                             if cid not in committed_conv_cursors and isinstance(ats, str) and _parse_iso(ats) is not None:
                                 committed_conv_cursors[cid] = ats
                         prior_fb_act_a = existing["feedback_cursor_utc"] or committed_fb_cursor
-                        req_set_act = set(req_convs)
-                        unread_act_pre = list(dict.fromkeys([*committed_unread_act, *req_convs]))
+                        unread_act_pre = _expire_unlisted_unread_ids(
+                            list(dict.fromkeys([*committed_unread_act, *req_convs])),
+                            committed_conv_cursors,
+                            set(req_convs),
+                            window_end_dt,
+                            list_ok=bool(plan.get("conversations_list_ok")),
+                            warnings_out=eviction_log,
+                        )
                         committed_conv_cursors = _prune_conversation_cursors(
                             committed_conv_cursors,
-                            protected_ids=[*req_convs, *_active_unread_ids(committed_conv_cursors, unread_act_pre, committed_fb_cursor)],
+                            protected_ids=unread_act_pre,
                             global_cursor_utc=prior_fb_act_a,
                             lagging_only_ids=unread_act_pre,
                             warnings_out=eviction_log,
                         )
-                        committed_unread_act = [
-                            cid
-                            for cid in unread_act_pre
-                            if cid in committed_conv_cursors
-                            and (cid in req_set_act or not committed_fb_cursor or cid in _active_unread_ids(committed_conv_cursors, [cid], committed_fb_cursor))
-                        ]
+                        committed_unread_act = [cid for cid in unread_act_pre if cid in committed_conv_cursors]
                 elif committed_fb_cursor is None and isinstance(fb, dict) and isinstance(fb.get("window_start_utc"), str):
                     ws_dt = _parse_iso(fb["window_start_utc"])
                     if ws_dt is not None:
@@ -2037,7 +2060,7 @@ def write_validated_snapshot(
                     lagging_cand_act_p = _active_unread_ids(proj_conv, rem_unread_p, pending_fb_cursor)
                     proj_conv = _prune_conversation_cursors(
                         proj_conv,
-                        protected_ids=[*req_convs, *lagging_cand_act_p],
+                        protected_ids=[*req_convs, *rem_unread_p],
                         global_cursor_utc=committed_fb_cursor,
                         lagging_only_ids=rem_unread_p,
                     )

@@ -1025,6 +1025,7 @@ def collect_operator_feedback(
     if conv_status == "skipped" and dec_status == "skipped" and not active_deferred:
         return "skipped", None, errors
     if not conv_list_ok and dec_status != "ok" and not active_deferred:
+        err_protected = list(dict.fromkeys([*required_anchored_convs, *(prior_unread_conversation_ids or ())]))
         if cursor_plan_out is not None:
             cursor_plan_out.update({
                 "window_end_utc": window_end_z,
@@ -1032,7 +1033,7 @@ def collect_operator_feedback(
                 "anchor_decisions_cursor_utc": anchor_dec_cursor,
                 "anchor_conversation_cursors": _prune_conversation_cursors(
                     anchor_conv_cursors,
-                    protected_ids=required_anchored_convs,
+                    protected_ids=err_protected,
                     global_cursor_utc=prior_cursor_utc or anchor_fb_cursor,
                     lagging_only_ids=prior_unread_conversation_ids,
                     warnings_out=errors,
@@ -1081,9 +1082,11 @@ def collect_operator_feedback(
     if cursor_plan_out is not None:
         anchor_global_ref = prior_cursor_utc or anchor_fb_cursor
         anchor_dropped: list[str] = []
+        # Protect persisted unread IDs even when their cursor equals the prior global watermark (G-R4.1).
+        anchor_protected = list(dict.fromkeys([*required_anchored_convs, *(prior_unread_conversation_ids or ())]))
         pruned_anchors = _prune_conversation_cursors(
             anchor_conv_cursors,
-            protected_ids=required_anchored_convs,
+            protected_ids=anchor_protected,
             global_cursor_utc=anchor_global_ref,
             lagging_only_ids=prior_unread_conversation_ids,
             warnings_out=errors,
@@ -1109,6 +1112,7 @@ def collect_operator_feedback(
             "floored_streams": floored_streams,
             "decisions_status": dec_status,
             "conversations_status": conv_status,
+            "conversations_list_ok": bool(conv_list_ok),
             "decisions_needs_anchor": bool(dec_status != "ok" or t_dec or budget_exceeded),
             "required_anchored_conversations": effective_required,
             "quarantined_conversations": quarantined_list,

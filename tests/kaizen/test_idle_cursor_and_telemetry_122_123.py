@@ -721,3 +721,46 @@ def test_c4_r3_stale_read_cursors_do_not_starve_quarantined_anchor(tmp_path: pat
         encoding="utf-8",
     )
     assert load_kaizen_state(legacy_path, strict=True)["unread_conversation_ids"] == ["old"]
+
+
+@pytest.mark.regression("C4-R4")
+def test_c4_r4_unlisted_unread_equal_to_global_survives_simultaneous_new(tmp_path: pathlib.Path) -> None:
+    """Locks G-R4.1: an unread anchor equal to prior global stays protected when unlisted alongside a new conversation."""
+    from scripts.lib.kaizen_collector import ack_pending_feedback, write_validated_snapshot
+    from scripts.lib.kaizen_verifier import write_proposal_state
+
+    for active in (False, True):
+        st_path = tmp_path / f"st_{active}.json"
+        scr = tmp_path / f"scr_{active}"
+        scr.mkdir()
+        cursors = {f"read-{i:02d}": "2026-12-19T12:00:00Z" for i in range(99)}
+        cursors["error"] = "2026-12-19T12:00:00Z"
+        write_proposal_state(
+            st_path, [], feedback_cursor_utc="2026-12-19T12:00:00Z", decisions_cursor_utc="2026-12-19T12:00:00Z",
+            conversation_cursors=cursors, unread_conversation_ids=["error"],
+        )
+        # T+1d: 'error' is unlisted while 'new' enters simultaneously; 'error' must keep its unread mark and anchor.
+        snap = _base_snapshot("2026-12-21T12:00:00Z", fb=_empty_fb("2026-12-19T12:00:01Z", "2026-12-21T12:00:00Z"))
+        plan = {
+            "window_end_utc": "2026-12-21T12:00:00Z",
+            "anchor_conversation_cursors": {"new": "2026-12-19T12:00:00Z"},
+            "pending_feedback_cursor_utc": "2026-12-21T12:00:00Z",
+            "pending_conversation_cursors": {"new": "2026-12-21T12:00:00Z"},
+            "pending_decisions_cursor_utc": "2026-12-21T12:00:00Z",
+            "required_anchored_conversations": [],
+            "stream_outcomes": {"conversations_list": "scanned", "decisions": "ok"},
+        }
+        res: dict[str, Any] = {}
+        errs = write_validated_snapshot(
+            snap, scr / "out.json", SCHEMA_PATH, proposal_state_path=st_path, idle=not active,
+            cursor_plan=plan, scratchpad_dir=scr,
+            now_utc=dt.datetime(2026, 12, 21, 12, 0, tzinfo=dt.timezone.utc), write_result_out=res,
+        )
+        assert errs == []
+        if active and res.get("pending_run_id"):
+            ack_pending_feedback(st_path, run_id=res["pending_run_id"], scratchpad_dir=scr)
+        after = load_kaizen_state(st_path, strict=True)
+        assert len(after["conversation_cursors"]) == 100
+        assert after["conversation_cursors"].get("error") == "2026-12-19T12:00:00Z"
+        assert "error" in after["unread_conversation_ids"]
+        assert after["feedback_cursor_utc"] != "2026-12-19T12:00:00Z"
