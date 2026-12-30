@@ -141,7 +141,8 @@ runcmd:
     set -eu
     if [ ! -f /home/scion/.scion/hub.env ]; then
       SECRET="$(head -c 32 /dev/urandom | base64 | tr -d '\n')"
-      # Scion v0.4.0 rejects non-HTTPS SCION_SERVER_BASE_URL when listening on 0.0.0.0 with --enable-web (HC16-F2).
+      # Scion v0.5.0 rejects non-HTTPS SCION_SERVER_BASE_URL when listening on 0.0.0.0 with --enable-web (HC16-F2).
+      # SCION_SERVER_BASE_URL overrides server.hub.public_url at startup.
       # SCION_GCP_PROJECT_ID enables only log queries. SCION_CLOUD_LOGGING=true makes the Hub write the entries.
       BASE_URL="${hub_public_url != "" ? hub_public_url : "https://${name_prefix}-hub-vm.internal:8080"}"
       printf "SCION_SERVER_SESSION_SECRET=%s\nSCION_GCP_PROJECT_ID=%s\nGOOGLE_CLOUD_PROJECT=%s\nSCION_CLOUD_LOGGING=true\nSCION_SERVER_BASE_URL=%s\n" \
@@ -179,6 +180,11 @@ runcmd:
 %{ endif ~}
       broker:
         container_hub_endpoint: "http://scion-hub.internal:8080"
+        instances:
+          - key: "local-docker"
+            name: "Local Docker"
+            runtime_target:
+              type: "docker"
       auth:
         default_user_role: "${iap_default_user_role}"
 %{ if enable_iap_proxy ~}

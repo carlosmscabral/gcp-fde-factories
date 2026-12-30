@@ -214,6 +214,7 @@ def render_stage02_shell_env(s02_path: pathlib.Path, keys: list[str] | None = No
     s02_keys = (
         "hub_admin_sa_email",
         "iap_proxy_service_uri",
+        "hub_public_url",
         "hub_url",
         "hub_endpoint",
         "gcp_iam_deny_unknown_policy",

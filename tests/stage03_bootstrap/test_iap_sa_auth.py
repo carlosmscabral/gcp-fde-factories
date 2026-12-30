@@ -519,6 +519,7 @@ apply_hub_global_governance "2h" "60" "150" "true"
     assert f"--hub {SAMPLE_HUB}" in r_link.stdout
     # ADV-M2 Day-2 upgrade: hub_admin_sa_email added to server.hub.admin_emails.
     assert json.loads(scion_state.read_text(encoding="utf-8")) == ["ops@example.com", SAMPLE_SA]
+    assert f'scion admin promote --email "{SAMPLE_SA}"' in r_link.stdout
 
     # ADV-M2 Day-2 true -> false downgrade: clearing hub_admin_sa_email in Stage 02 removes SA from server.hub.admin_emails.
     stage02_json.write_text(json.dumps({"hub_admin_sa_email": {"value": ""}, "gcp_iam_deny_unknown_policy": {"value": "fail-open"}}), encoding="utf-8")
@@ -536,6 +537,8 @@ apply_hub_global_governance "2h" "60" "150" "true"
     r_down = subprocess.run(["bash", "-c", snippet_down], env=env, capture_output=True, text=True, timeout=20)
     assert r_down.returncode == 0, r_down.stderr
     assert json.loads(scion_state.read_text(encoding="utf-8")) == ["ops@example.com"]
+    assert "DELETE /api/v1/admin/role-bindings/{id}" in r_down.stderr
+    assert "PATCH /api/v1/users/{id}" in r_down.stderr
 
     # ADV-R1: Failed GET or unrecognized JSON shape MUST skip writing admin_emails fail-closed (never wipe human admins!).
     stage02_json.write_text(json.dumps({"hub_admin_sa_email": {"value": SAMPLE_SA}, "gcp_iam_deny_unknown_policy": {"value": "fail-open"}}), encoding="utf-8")
@@ -629,6 +632,32 @@ def test_doctor_iap_sa_admin_role_no_redirect_skip_msg_and_terraform_invariants(
     non_admin_by = {c["name"]: c for c in checks_non_admin}
     assert non_admin_by["post_hub_iap_admin_role"]["status"] == "fail"
     assert "admin_emails" in non_admin_by["post_hub_iap_admin_role"]["detail"]
+    assert f'scion admin promote --email "{SAMPLE_SA}"' in non_admin_by["post_hub_iap_admin_role"]["detail"]
+
+    # PR-B1B: hubPublicUrl matches (ignoring trailing slash and default :443) or fails with remediation command.
+    checks_pub_ok = check_hub_token_budgets_readiness(
+        str(fake_scion),
+        f"{SAMPLE_HUB}/",
+        run_fn=_run_ok,
+        http_get_fn=lambda u, _h: (200, {"role": "admin", "hubPublicUrl": f"{SAMPLE_HUB.replace('https://', 'HTTPS://')}:443/"}) if u.endswith("/auth/me") else (200, {"items": []}),
+        auth_mode="iap-sa",
+        hub_admin_sa=SAMPLE_SA,
+        sign_fn=lambda *_a: SYNTH_JWT_1,
+    )
+    assert {c["name"]: c for c in checks_pub_ok}["post_hub_public_url"]["status"] == "pass"
+
+    checks_pub_bad = check_hub_token_budgets_readiness(
+        str(fake_scion),
+        SAMPLE_HUB,
+        run_fn=_run_ok,
+        http_get_fn=lambda u, _h: (200, {"role": "admin", "hubPublicUrl": "https://other-hub.run.app"}) if u.endswith("/auth/me") else (200, {"items": []}),
+        auth_mode="iap-sa",
+        hub_admin_sa=SAMPLE_SA,
+        sign_fn=lambda *_a: SYNTH_JWT_1,
+    )
+    pub_bad = {c["name"]: c for c in checks_pub_bad}["post_hub_public_url"]
+    assert pub_bad["status"] == "fail"
+    assert "SCION_SERVER_BASE_URL" in pub_bad["detail"] and "server.hub.public_url" in pub_bad["detail"]
 
     # ADV-R2 / Q07-F3: /api/v1/auth/me returning 404, 500, 0, or 200 without role emits an explicit warn check (INV-18).
     for probe_status, probe_body in ((404, {}), (500, {}), (0, {"error": "down"}), (200, {})):

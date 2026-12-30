@@ -61,13 +61,13 @@ variable "scion_binary_sha256" {
 }
 
 variable "hub_public_url" {
-  description = "Optional HTTPS public URL when behind an IAP Cloud Run proxy. Leave empty to use an internal HTTPS base URL with bridge-mode container_hub_endpoint."
+  description = "Optional HTTPS public URL when behind an IAP Cloud Run proxy. When empty and enable_iap_proxy is true, Stage 02 derives the deterministic https://<name_prefix>-iap-proxy-<project_number>.<region>.run.app URL at plan time. When enable_iap_proxy is false, leave empty to use an internal HTTPS base URL with bridge-mode container_hub_endpoint."
   type        = string
   default     = ""
 
   validation {
-    condition     = var.hub_public_url == "" || startswith(var.hub_public_url, "https://")
-    error_message = "hub_public_url must be empty or start with https://."
+    condition     = !strcontains(var.hub_public_url, "\n") && !strcontains(var.hub_public_url, "\r") && !strcontains(var.hub_public_url, "\"") && (trimspace(var.hub_public_url) == "" || startswith(trimspace(var.hub_public_url), "https://"))
+    error_message = "hub_public_url must be empty or start with https:// with no quotes or newlines."
   }
 }
 
@@ -377,7 +377,7 @@ variable "enable_iap_proxy" {
 }
 
 variable "iap_proxy_image" {
-  description = "Digest-pinned Artifact Registry image built from upstream GoogleCloudPlatform/scion extras/cloudrun-iap-proxy (INV-06)."
+  description = "Digest-pinned Artifact Registry image built from upstream GoogleCloudPlatform/scion extras/cloudrun-iap-proxy (rebuild from Scion v0.5.0 so PRESERVE_HOST=true is honored, INV-06)."
   type        = string
   default     = ""
 

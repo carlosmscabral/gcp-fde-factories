@@ -676,6 +676,11 @@ PYEOF
         elif [[ -n "$desired_admins_json" ]]; then
           if scion hub settings set server.hub.admin_emails "$desired_admins_json" --hub "$HUB_URL" >/dev/null 2>&1; then
             echo "RECONCILED HUB SETTING: server.hub.admin_emails=${desired_admins_json}"
+            if [[ -n "$s02_hub_admin" ]]; then
+              echo "NOTE: In Scion v0.5.0, server.hub.admin_emails admits ${s02_hub_admin} under domain_restricted as viewer without granting admin. After the SA first calls GET /api/v1/auth/me (and after backing up an existing Hub), run on the Hub VM: sudo -u scion -H /opt/scion/current/scion admin promote --email \"${s02_hub_admin}\" --config /home/scion/.scion/settings.yaml"
+            elif [[ -n "$lz_hub_admin" ]]; then
+              echo "WARNING: Removing ${lz_hub_admin} from server.hub.admin_emails does NOT revoke its admin-api role-binding in Scion v0.5.0 (scion admin has no demote subcommand). Delete the binding via DELETE /api/v1/admin/role-bindings/{id} and downgrade the user via PATCH /api/v1/users/{id} with '{\"role\":\"viewer\"}'." >&2
+            fi
           else
             echo "WARNING: Could not update server.hub.admin_emails via API on ${CANONICAL_HUB_URL:-$HUB_URL} (recreate VM or update /home/scion/.scion/settings.yaml for Day-2 IAP changes, ADV-M2)." >&2
           fi

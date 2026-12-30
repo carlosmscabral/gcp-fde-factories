@@ -14,6 +14,7 @@ import re
 import shutil
 import subprocess
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any
 
@@ -85,6 +86,22 @@ def _uses_antigravity_with_deny(profile: dict[str, Any] | None) -> bool:
     return any(isinstance(v, dict) and v.get("harness") == "antigravity-vertex" for v in routing.values())
 
 
+def _normalize_hub_url_for_compare(url: str) -> str:
+    """Normalizes a Hub URL for equality checks by lowercasing scheme/host and dropping default ports and trailing slashes."""
+    parsed = urllib.parse.urlsplit(url.strip())
+    scheme = parsed.scheme.lower()
+    host = (parsed.hostname or "").lower()
+    try:
+        port = parsed.port
+    except ValueError:
+        return url.strip().rstrip("/").lower()
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    netloc = host if (port is None or (scheme == "https" and port == 443) or (scheme == "http" and port == 80)) else f"{host}:{port}"
+    path = parsed.path.rstrip("/")
+    return f"{scheme}://{netloc}{path}" if scheme and host else url.strip().rstrip("/").lower()
+
+
 def check_hub_token_budgets_readiness(
     scion_bin: str,
     hub_url: str,
@@ -118,6 +135,7 @@ def check_hub_token_budgets_readiness(
 
     caps_active = _has_active_caps(profile)
     iap_jwt = ""
+    effective_sa_email = hub_admin_sa.strip()
     effective_cli_hub = cli_hub_url or hub_url
     use_loopback_rest = bool(
         auth_mode == "iap-sa"
@@ -130,6 +148,7 @@ def check_hub_token_budgets_readiness(
         try:
             clean_hub = validate_https_hub_url(hub_url)
             clean_sa = validate_service_account_email(hub_admin_sa)
+            effective_sa_email = clean_sa
             iap_jwt, _ = mint_iap_sa_jwt(clean_hub, clean_sa, gcloud_config=gcloud_config, sign_fn=sign_fn)
         except (ValueError, RuntimeError) as exc:
             checks.append(make_check("post_hub_iap_sa_auth", "fail", redact_auth_secrets(str(exc))))
@@ -175,9 +194,18 @@ def check_hub_token_budgets_readiness(
                 if role == "admin":
                     checks.append(make_check("post_hub_iap_admin_role", "pass", "Headless IAP SA authenticated with Hub role='admin' via /api/v1/auth/me."))
                 elif role:
-                    checks.append(make_check("post_hub_iap_admin_role", "fail", f"Headless IAP SA authenticated as role='{role}', expected 'admin'. If enable_iap_proxy changed Day-2, back up the Hub and let Stage 02 terraform apply replace the VM (B-11), then re-run Stage 03 apply; if only admin_emails drifted, run platform-init --stage02-outputs (ADV-M2)."))
+                    sa_hint = effective_sa_email or "<HUB_ADMIN_SA>"
+                    checks.append(make_check("post_hub_iap_admin_role", "fail", f"Headless IAP SA authenticated as role='{role}', expected 'admin'. In Scion v0.5.0, server.hub.admin_emails admits the SA under domain_restricted as viewer without granting admin. On the Hub VM (after backing up an existing Hub), run: sudo -u scion -H /opt/scion/current/scion admin promote --email \"{sa_hint}\" --config /home/scion/.scion/settings.yaml (if only admin_emails drifted, run platform-init --stage02-outputs, ADV-M2)."))
                 else:
                     checks.append(make_check("post_hub_iap_admin_role", "warn", "GET /api/v1/auth/me returned HTTP 200 without a role field (ADV-R2)."))
+                hub_pub_raw = me_body.get("hubPublicUrl") if isinstance(me_body, dict) else None
+                if isinstance(hub_pub_raw, str) and hub_pub_raw.strip():
+                    hub_pub = hub_pub_raw.strip()
+                    if _normalize_hub_url_for_compare(hub_pub) == _normalize_hub_url_for_compare(hub_url):
+                        checks.append(make_check("post_hub_public_url", "pass", f"Hub hubPublicUrl matches --hub ({hub_pub})."))
+                    else:
+                        target_clean = hub_url.strip().rstrip("/")
+                        checks.append(make_check("post_hub_public_url", "fail", f"Hub hubPublicUrl '{hub_pub}' does not match --hub '{target_clean}'. Update SCION_SERVER_BASE_URL in /home/scion/.scion/hub.env, run 'scion hub settings set server.hub.public_url {target_clean}', and restart scion-hub.service (or pass --hub {hub_pub})."))
             elif me_code in (401, 403):
                 checks.append(make_check("post_hub_iap_admin_role", "fail", f"Hub rejected headless IAP SA on GET /api/v1/auth/me (HTTP {me_code}). Verify roles/iap.httpsResourceAccessor and server.hub.admin_emails."))
             elif 300 <= me_code < 400:
@@ -737,8 +765,9 @@ def run_doctor(
             checks.append(make_check("target_repo_factory_config", "pass" if rep["ok"] else "fail", f"Validated {target_repo} factory config." if rep["ok"] else "; ".join(rep.get("errors", [])[:3])))
 
     s02_iap_uri = lz_val(stage02_outputs, "iap_proxy_service_uri") if stage02_outputs is not None else ""
+    s02_hub_public_url = lz_val(stage02_outputs, "hub_public_url") if stage02_outputs is not None else ""
     s02_hub_admin = lz_val(stage02_outputs, "hub_admin_sa_email") if stage02_outputs is not None else ""
-    eff_hub_url = hub_url or (s02_iap_uri if auth_mode == "iap-sa" else "")
+    eff_hub_url = hub_url or ((s02_hub_public_url or s02_iap_uri) if (auth_mode == "iap-sa" and s02_iap_uri) else "")
     eff_hub_admin_sa = hub_admin_sa or s02_hub_admin or (lz_val(landing_zone, "hub_admin_sa_email") if landing_zone is not None else "")
 
     cli_hub_url = eff_hub_url

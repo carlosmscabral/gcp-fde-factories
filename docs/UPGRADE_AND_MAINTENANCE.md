@@ -157,3 +157,44 @@ Pre-existing Lite-VM Hubs without `SCION_CLOUD_LOGGING=true` stay in query-only 
   ```
 - **Legacy `settings.yaml` keys:** `scion server preflight --settings-only --hosted` requires the literal filename `settings.yaml` (other names fall back to the legacy parser) and does not reject `active_profile`, `profiles`, or `runtimes`. Remove those keys before upgrading.
 
+### 10.1 Day-2 Matrix for `hub.env`, `settings.yaml`, and IAP Proxy
+
+`cloud-init.tftpl` writes `/home/scion/.scion/hub.env` and `/home/scion/.scion/settings.yaml` only on first boot (`if [ ! -f ... ]`). On an existing VM, a second `terraform apply` or an isolated YAML edit does not change the effective public URL without restarting `scion-hub.service`. `SCION_SERVER_BASE_URL` overrides `server.hub.public_url`.
+
+| Key / setting | Fresh install (`v0.13.0`) | In-place upgrade (`v0.12.0 -> v0.13.0`) | VM replacement |
+| :--- | :--- | :--- | :--- |
+| `PRESERVE_HOST=true` (`iap_proxy.tf`) | Applied by Terraform | Applied by Terraform on Cloud Run (rebuild `iap_proxy_image` from `v0.5.0`) | Applied by Terraform |
+| `SCION_SERVER_BASE_URL` (`/home/scion/.scion/hub.env`) | Derived at plan time (or `hub_public_url`) on first boot | Edit `hub.env` when still internal **and** restart `scion-hub.service` before running headless `iap-sa` without loopback proxy | Derived at plan time (or `hub_public_url`) |
+| `server.hub.public_url` (`settings.yaml` / DB) | Derived at plan time (or `hub_public_url`) on first boot | Run `scion hub settings set server.hub.public_url <url>` **and** restart `scion-hub.service` | Derived at plan time (or `hub_public_url`) |
+| `server.broker.instances` | Written by `cloud-init.tftpl` (`local-docker`) | Edit `/home/scion/.scion/settings.yaml` before `preflight` and restart | Written by `cloud-init.tftpl` |
+| `server.hub.admin_emails` (SA admission) | Written by `vm.tf` | Reconciled by `hub_reconcile.sh` | Written by `vm.tf` |
+
+### 10.2 Preflight, `hub_admin` SA Admission vs. Promotion, and Opt-Out
+
+1. **Run `scion server preflight` as user `scion` (after updating `settings.yaml` and `hub.env`):**
+   ```bash
+   sudo -u scion -H bash -lc 'set -a && source /home/scion/.scion/hub.env && set +a && /opt/scion/releases/v0.5.0/scion server preflight --config /home/scion/.scion/settings.yaml --hosted'
+   ```
+   Manual `preflight` checks settings and confirms the database opens read-only, without running the legacy co-located profile check. To run the legacy co-located profile check, pass `SCION_PREFLIGHT_DB=<dsn>` in the `scion` user environment together with `--colocated-broker-id "<broker-id>"` (an empty ID or flat broker returns not applicable).
+2. **Admit and promote `hub_admin_sa_email` (fresh install):** Under `domain_restricted`, Scion `v0.5.0` checks domain membership before user lookup. Stage 02 keeps `hub_admin_sa_email` in `server.hub.admin_emails` strictly as an admission exception (never add `iam.gserviceaccount.com` to `authorized_domains`). If customer policy forbids that exception, block headless mode and use a human admin.
+   - Trigger the first `GET /api/v1/auth/me` as the SA so the Hub creates the user record with role `viewer`.
+   - Back up an existing Hub first, then promote the SA on the Hub VM as user `scion`:
+     ```bash
+     sudo -u scion -H /opt/scion/current/scion admin promote --email "${HUB_ADMIN_SA}" --config /home/scion/.scion/settings.yaml
+     ```
+   - Verify with `fde-factory doctor --mode post-hub --hub <HUB_URL> --auth-mode iap-sa` that both `post_hub_iap_admin_role` and `post_hub_public_url` (`hubPublicUrl` vs. `--hub`) pass.
+3. **Revoke on opt-out (`enable_iap_proxy: true -> false`):** Removing `hub_admin_sa_email` from `server.hub.admin_emails` does not revoke its `admin-api` role-binding, and `scion admin` has no `demote` subcommand. Delete the binding via `DELETE /api/v1/admin/role-bindings/{id}` and downgrade the user via `PATCH /api/v1/users/{id}` with `{"role":"viewer"}`.
+
+### 10.3 Pre-Destroy `purpose=SERVERLESS` Subnet Sweep (Disposable Projects Only)
+
+Cloud Run Direct VPC Egress can leave `RESERVED` `purpose=SERVERLESS` regional addresses attached to the subnet after service teardown, blocking Stage 01 subnet deletion. On **disposable ephemeral projects only** (never on shared or production subnets), list and delete only addresses matching both the target subnet URI and owner project:
+
+```bash
+SUBNET_URI="https://www.googleapis.com/compute/v1/projects/${NETWORK_PROJECT_ID}/regions/${REGION}/subnetworks/${SUBNET_NAME}"
+gcloud compute addresses list \
+  --project="${NETWORK_PROJECT_ID}" \
+  --regions="${REGION}" \
+  --filter="purpose=SERVERLESS AND status=RESERVED AND subnetwork=\"${SUBNET_URI}\"" \
+  --format='value(name)'
+```
+

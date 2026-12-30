@@ -48,16 +48,17 @@ resource "google_compute_instance" "scion_hub_vm" {
       region                      = var.region
       name_prefix                 = var.name_prefix
       artifact_registry_url       = var.artifact_registry_url
-      hub_public_url              = var.hub_public_url
+      hub_public_url              = local.effective_hub_public_url
       gcp_iam_deny_unknown_policy = var.gcp_iam_deny_unknown_policy
-      admin_emails                = distinct(concat(var.admin_emails, var.enable_iap_proxy && length(trimspace(var.hub_admin_sa_email)) > 0 ? [trimspace(var.hub_admin_sa_email)] : []))
-      oidc_allowed_domains        = var.oidc_allowed_domains
-      oidc_allowed_gcp_projects   = distinct(concat(var.oidc_allowed_gcp_projects, var.enable_delta_watcher ? [var.hub_project_id] : []))
-      oidc_allowed_sa_emails      = length(var.oidc_allowed_sa_emails) > 0 ? distinct(concat([for e in var.oidc_allowed_sa_emails : trimspace(e)], var.enable_delta_watcher && length(trimspace(var.delta_watcher_sa_email)) > 0 ? [trimspace(var.delta_watcher_sa_email)] : [])) : (var.enable_delta_watcher && length(trimspace(var.delta_watcher_sa_email)) > 0 && length(var.oidc_allowed_gcp_projects) == 0 ? [trimspace(var.delta_watcher_sa_email)] : [])
-      enable_iap_proxy            = var.enable_iap_proxy
-      iap_proxy_audience          = var.enable_iap_proxy ? "/projects/${data.google_project.hub[0].number}/locations/${var.region}/services/${var.name_prefix}-iap-proxy" : ""
-      iap_authorized_domains      = var.iap_authorized_domains
-      iap_default_user_role       = var.iap_default_user_role
+      # Keep hub_admin_sa_email in admin_emails: in Scion v0.5.0 domain_restricted checks admission before user lookup (promote separately via scion admin promote).
+      admin_emails              = distinct(concat(var.admin_emails, var.enable_iap_proxy && length(trimspace(var.hub_admin_sa_email)) > 0 ? [trimspace(var.hub_admin_sa_email)] : []))
+      oidc_allowed_domains      = var.oidc_allowed_domains
+      oidc_allowed_gcp_projects = distinct(concat(var.oidc_allowed_gcp_projects, var.enable_delta_watcher ? [var.hub_project_id] : []))
+      oidc_allowed_sa_emails    = length(var.oidc_allowed_sa_emails) > 0 ? distinct(concat([for e in var.oidc_allowed_sa_emails : trimspace(e)], var.enable_delta_watcher && length(trimspace(var.delta_watcher_sa_email)) > 0 ? [trimspace(var.delta_watcher_sa_email)] : [])) : (var.enable_delta_watcher && length(trimspace(var.delta_watcher_sa_email)) > 0 && length(var.oidc_allowed_gcp_projects) == 0 ? [trimspace(var.delta_watcher_sa_email)] : [])
+      enable_iap_proxy          = var.enable_iap_proxy
+      iap_proxy_audience        = var.enable_iap_proxy ? "/projects/${data.google_project.hub[0].number}/locations/${var.region}/services/${var.name_prefix}-iap-proxy" : ""
+      iap_authorized_domains    = var.iap_authorized_domains
+      iap_default_user_role     = var.iap_default_user_role
     })
   }
 

@@ -161,11 +161,15 @@ fi
 if [[ -n "$STAGE02_OUTPUTS_JSON" && -f "$STAGE02_OUTPUTS_JSON" ]]; then
   STAGE02_OUTPUTS_JSON="$(cd "$(dirname "$STAGE02_OUTPUTS_JSON")" && pwd)/$(basename "$STAGE02_OUTPUTS_JSON")"
   if [[ -z "$HUB_URL" ]]; then
-    eval "$(load_s02_env "$STAGE02_OUTPUTS_JSON" "S02_IAP_PROXY_SERVICE_URI,S02_HUB_URL,S02_HUB_ENDPOINT")"
+    eval "$(load_s02_env "$STAGE02_OUTPUTS_JSON" "S02_IAP_PROXY_SERVICE_URI,S02_HUB_PUBLIC_URL,S02_HUB_URL,S02_HUB_ENDPOINT")"
     if [[ "$AUTH_MODE" == "iap-sa" ]]; then
-      HUB_URL="${S02_IAP_PROXY_SERVICE_URI:-}"
+      if [[ -n "${S02_IAP_PROXY_SERVICE_URI:-}" ]]; then
+        HUB_URL="${S02_HUB_PUBLIC_URL:-${S02_IAP_PROXY_SERVICE_URI}}"
+      else
+        HUB_URL=""
+      fi
     else
-      HUB_URL="${S02_HUB_URL:-${S02_HUB_ENDPOINT:-${S02_IAP_PROXY_SERVICE_URI:-}}}"
+      HUB_URL="${S02_HUB_PUBLIC_URL:-${S02_HUB_URL:-${S02_HUB_ENDPOINT:-${S02_IAP_PROXY_SERVICE_URI:-}}}}"
     fi
   fi
 fi
