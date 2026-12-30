@@ -312,10 +312,27 @@ def check_workarounds_ttl(
         if not str(item.get("removal_test") or "").strip():
             errors.append(f"Workaround {wid} is missing a non-empty 'removal_test'.")
         added = dt.date.fromisoformat(str(item["added_date"]))
+        raw_verified = item.get("last_verified_date")
+        if raw_verified is not None:
+            # Keep added_date immutable for auditability and anchor renewed 90-day windows to last_verified_date.
+            verified = dt.date.fromisoformat(str(raw_verified))
+            if verified < added:
+                errors.append(f"Workaround {wid} has last_verified_date ({verified}) earlier than added_date ({added}).")
+            baseline = verified
+            baseline_label = "last_verified_date"
+        else:
+            baseline = added
+            baseline_label = "added_date"
         expires = dt.date.fromisoformat(str(item["expires_date"]))
-        if expires < added:
-            errors.append(f"Workaround {wid} has expires_date ({expires}) earlier than added_date ({added}).")
-        age_days = (ref_day - added).days
+        if expires < baseline:
+            errors.append(f"Workaround {wid} has expires_date ({expires}) earlier than {baseline_label} ({baseline}).")
+        window_days = (expires - baseline).days
+        if window_days > max_age:
+            # Reject declared expiry past the 90-day ceiling so Kaizen warnings match the hard gate.
+            errors.append(
+                f"Workaround {wid} has expires_date ({expires}) {window_days}d after {baseline_label} ({baseline}), exceeding max_age_days={max_age}."
+            )
+        age_days = (ref_day - baseline).days
         if age_days > max_age or ref_day > expires:
             errors.append(
                 f"Workaround {wid} ({item.get('component')}) expired (age={age_days}d, expires={expires}). Run removal_test and compact."

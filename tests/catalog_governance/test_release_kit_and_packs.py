@@ -458,7 +458,7 @@ def test_repo_scaffold_agents_claude_gemini_parity(scaffold: pathlib.Path) -> No
     assert (scaffold / "GEMINI.md").read_text(encoding="utf-8").strip() == "@AGENTS.md"
 
 
-def test_cli_contract_snapshot_covers_all_required_cxas_1_11_flags() -> None:
+def test_cli_contract_snapshot_covers_all_required_cxas_1_12_flags() -> None:
     """Confirms the Spike-captured cxas 1.12.0 contract snapshot contains all required flags."""
     assert check_contract_snapshot(REPO_ROOT / "canaries/gecx/cxas_1.12.0_cli_contract.json") == []
 
