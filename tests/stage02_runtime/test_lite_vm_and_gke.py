@@ -156,8 +156,8 @@ def test_workflows_dockerfiles_cloud_init_and_oss_disclaimer_hardening() -> None
 
 def test_compat_scion_v040_pins_and_stage02_defaults() -> None:
     """Confirms single root compat.yaml pins Scion v0.4.0 with matching Stage 02 defaults."""
-    expected_tag = "v0.4.0"
-    expected_sha = "1ab0b3aa9de8d70ad3c4e145344b1b4b8f1ad41cea49e30450a7f540a3901c31"
+    expected_tag = "v0.5.0"
+    expected_sha = "1a74c2393c176c50aaf8442bb90de440208c67d011a69a30afc83ae09fc3493f"
     root_compat = REPO_ROOT / "compat.yaml"
     data = yaml.safe_load(root_compat.read_text(encoding="utf-8"))
     scion_cfg = data["scion"]

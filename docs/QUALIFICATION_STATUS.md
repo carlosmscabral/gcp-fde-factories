@@ -2,8 +2,8 @@
 
 <!-- Generated deterministically by scripts/render-hillclimbing-report.py from docs/hillclimbing-runs.jsonl. Do not edit by hand. -->
 
-- **Pinned Scion Version:** `v0.4.0`
-- **Capability Freshness:** `5/6 FRESH`
+- **Pinned Scion Version:** `v0.5.0`
+- **Capability Freshness:** `0/6 FRESH`
 - **Ledger Campaigns (Schema v2):** `10` (`Q-2026-12-03-01` -> `Q-2026-12-19-10`)
 - **Teardown Integrity:** `$0.00 verified across all runs`
 - **Ledger SHA-256:** `36701b4b4fc3425e` (`docs/hillclimbing-runs.jsonl`)
@@ -12,11 +12,11 @@
 
 | Suite | Capability Target | Freshness | Last Status | Last Verified Run | Commit | Date (BRT) | Scion Pin | Notes |
 | :--- | :--- | :---: | :---: | :--- | :--- | :--- | :--- | :--- |
-| **`S1`** | Generic / No-Sandbox | **FRESH** | `PASS_WITH_FRICTION` | `Q-2026-12-19-10` | `2d0a37b` | 2026-12-19 | `v0.4.0` | Verified on v0.4.0 (0 round(s) ago). |
-| **`S2`** | ADK / Agent Engine | **FRESH** | `PASS` | `Q-2026-12-19-10` | `2d0a37b` | 2026-12-19 | `v0.4.0` | Verified on v0.4.0 (0 round(s) ago). |
-| **`S3`** | GECX / CES | **FRESH** | `PASS_WITH_FRICTION` | `Q-2026-12-19-10` | `2d0a37b` | 2026-12-19 | `v0.4.0` | Verified on v0.4.0 (0 round(s) ago). |
-| **`S4`** | HA GKE / WI | **FRESH** | `PASS` | `Q-2026-12-14-09` | `—` | 2026-12-14 | `v0.4.0` | Verified on v0.4.0 (1 round(s) ago). |
-| **`S5`** | Delta Watcher / Kaizen | **FRESH** | `PASS_WITH_FRICTION` | `Q-2026-12-19-10` | `2d0a37b` | 2026-12-19 | `v0.4.0` | Verified on v0.4.0 (0 round(s) ago). |
+| **`S1`** | Generic / No-Sandbox | **STALE** | `PASS_WITH_FRICTION` | `Q-2026-12-19-10` | `2d0a37b` | 2026-12-19 | `v0.4.0` | Last passed on v0.4.0, behind current pin v0.5.0. |
+| **`S2`** | ADK / Agent Engine | **STALE** | `PASS` | `Q-2026-12-19-10` | `2d0a37b` | 2026-12-19 | `v0.4.0` | Last passed on v0.4.0, behind current pin v0.5.0. |
+| **`S3`** | GECX / CES | **STALE** | `PASS_WITH_FRICTION` | `Q-2026-12-19-10` | `2d0a37b` | 2026-12-19 | `v0.4.0` | Last passed on v0.4.0, behind current pin v0.5.0. |
+| **`S4`** | HA GKE / WI | **STALE** | `PASS` | `Q-2026-12-14-09` | `—` | 2026-12-14 | `v0.4.0` | Last passed on v0.4.0, behind current pin v0.5.0. |
+| **`S5`** | Delta Watcher / Kaizen | **STALE** | `PASS_WITH_FRICTION` | `Q-2026-12-19-10` | `2d0a37b` | 2026-12-19 | `v0.4.0` | Last passed on v0.4.0, behind current pin v0.5.0. |
 | **`S6`** | Security / 403 / PT | **REGRESSED** | `PARTIAL` | `Q-2026-12-19-10` | `2d0a37b` | 2026-12-19 | `v0.4.0` | Latest run Q-2026-12-19-10 reported PARTIAL on v0.4.0. |
 
 ## 2. Qualification Campaigns (Ledger Schema v2)

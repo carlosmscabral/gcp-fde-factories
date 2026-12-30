@@ -1,28 +1,28 @@
 {
   "schema_version": "1",
   "tool": "scion",
-  "version": "v0.4.0",
-  "commit": "8333e761",
-  "captured_from": "live scion v0.4.0 binary (--help; init --machine harness-config model_aliases)",
+  "version": "v0.5.0",
+  "commit": "34e6741a",
+  "captured_from": "live scion v0.5.0 binary (--help; init --machine harness-config model_aliases)",
   "subcommands": {
     "root": [
       "--agent-log-level",
-      "--broker",
       "--debug",
       "--format",
       "--global",
       "--help",
       "--hub",
       "--hub-profile",
+      "--json",
       "--non-interactive",
-      "--profile",
       "--project",
       "--tz",
       "--utc",
+      "--version",
       "--yes",
       "-g",
       "-h",
-      "-p",
+      "-v",
       "-y"
     ],
     "start": [
@@ -40,6 +40,7 @@
       "--help",
       "--image",
       "--label",
+      "--managed-agent",
       "--message-mode",
       "--model",
       "--never-suspend",
@@ -53,6 +54,8 @@
       "--secrets-file",
       "--send-env",
       "--service-account",
+      "--skill",
+      "--source-tag",
       "--task-file",
       "--template-scope",
       "--thinking-level",
@@ -77,8 +80,10 @@
       "--count",
       "--deleted",
       "--descendants",
+      "--format",
       "--harness",
       "--help",
+      "--json",
       "--label",
       "--lineage",
       "--owner",
@@ -89,6 +94,7 @@
       "--sort",
       "--template",
       "--time",
+      "--wide",
       "-a",
       "-h",
       "-r",
@@ -102,6 +108,7 @@
       "--help",
       "--limit",
       "--mine",
+      "--owner",
       "--project-id",
       "--query",
       "--requested",
@@ -155,6 +162,7 @@
       "-q"
     ],
     "schedule list": [
+      "--agent",
       "--all",
       "--help",
       "--limit",
@@ -204,6 +212,7 @@
     "message": [
       "--approver",
       "--artifact",
+      "--as",
       "--attach",
       "--body-file",
       "--command",
@@ -215,6 +224,16 @@
       "--format",
       "--help",
       "--interrupt",
+      "--message",
+      "--proactive-decision-id",
+      "--proactive-idempotency-key",
+      "--proactive-kind",
+      "--proactive-prev-revision",
+      "--proactive-state",
+      "--proactive-summary",
+      "--proactive-topic",
+      "--reply-to",
+      "--run",
       "--secret-description",
       "--secret-request",
       "--secret-request-file",
@@ -227,6 +246,7 @@
       "--workdir",
       "-h",
       "-i",
+      "-m",
       "-w"
     ],
     "usage": [
@@ -256,8 +276,8 @@
   },
   "model_aliases": {
     "antigravity": {
-      "small": "gemini-4-hydrogen",
-      "medium": "gemini-4-hydrogen",
+      "small": "gemini-helium",
+      "medium": "gemini-helium",
       "large": "gemini-4-neon",
       "extra-large": "gemini-4-neon"
     },
@@ -266,11 +286,56 @@
       "medium": "claude-sonnet-5-5",
       "large": "claude-opus-5-5",
       "extra-large": "claude-fable-5-1"
+    },
+    "codex": {
+      "small": "gpt-6-luna",
+      "medium": "gpt-6.1-terra",
+      "large": "gpt-6.2-sol",
+      "extra-large": "gpt-6.3-astra"
+    },
+    "copilot": {
+      "auto": "auto",
+      "small": "claude-haiku-5.5",
+      "medium": "claude-sonnet-5.5",
+      "large": "claude-opus-5.5",
+      "extra-large": "claude-opus-5.5"
+    },
+    "gemini-cli": {
+      "auto": "auto",
+      "small": "gemini-3.5-flash-lite",
+      "medium": "gemini-3.6-flash",
+      "large": "gemini-3.1-pro-preview",
+      "extra-large": "gemini-3.1-pro-preview"
+    },
+    "grok-build": {
+      "small": "grok-3-mini",
+      "medium": "grok-4.5",
+      "large": "grok-4.6",
+      "extra-large": "grok-4.6"
+    },
+    "hermes": {
+      "small": "google/gemini-3.5-flash",
+      "medium": "anthropic/claude-sonnet-4",
+      "large": "anthropic/claude-opus-4",
+      "extra-large": "anthropic/claude-opus-4"
+    },
+    "muse-code": {
+      "small": "muse-spark-1.2",
+      "medium": "muse-spark-1.2",
+      "large": "muse-spark-1.2",
+      "extra-large": "muse-spark-1.2"
+    },
+    "opencode": {
+      "small": "anthropic/claude-haiku-5-5",
+      "medium": "anthropic/claude-sonnet-5-5",
+      "large": "anthropic/claude-opus-5-5",
+      "extra-large": "anthropic/claude-fable-5-1"
+    },
+    "pi": {
+      "small": "anthropic/haiku",
+      "medium": "anthropic/sonnet",
+      "large": "anthropic/opus",
+      "extra-large": "anthropic/opus"
     }
-  },
-  "service_account_accepts": [
-    "id",
-    "email",
-    "display_name"
-  ]
+  }
 }

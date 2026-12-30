@@ -1799,7 +1799,7 @@ def test_p2_stage03_plan_never_suspend_dedicated_default_hc_and_venv_fallback(tm
             "pack_prefix": "sw",
             "pack_version": "0.10.0",
             "core_version": "0.10.0",
-            "scion_tested": ["v0.4.0"],
+            "scion_tested": ["v0.5.0"],
             "skills": [],
             "images": {"generic-antigravity-runtime": pinned_ag},
         }),
@@ -1859,7 +1859,7 @@ def test_p2_stage03_plan_never_suspend_dedicated_default_hc_and_venv_fallback(tm
         f"""#!/usr/bin/env bash
 echo "$*" >> "{scion_log}"
 case "${{1:-}}" in
-  version) echo "scion v0.4.0" ;;
+  version) echo "scion v0.5.0" ;;
   --format) echo "[]" ;;
   help)
     if [[ "${{2:-}}" == "start" ]]; then

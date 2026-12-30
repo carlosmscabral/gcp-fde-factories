@@ -1,6 +1,6 @@
 # Guia Didático Hands-On — Fábricas Autônomas do Zero ao Teardown (`packs/gecx`, `packs/adk` e `packs/generic`)
 
-**Scion Pinado:** [`compat.yaml`](../compat.yaml) (`v0.4.0`) · **Status de Qualificação:** [`docs/QUALIFICATION_STATUS.md`](QUALIFICATION_STATUS.md)
+**Scion Pinado:** [`compat.yaml`](../compat.yaml) (`v0.5.0`) · **Status de Qualificação:** [`docs/QUALIFICATION_STATUS.md`](QUALIFICATION_STATUS.md)
 **Audiência:** FDEs e engenheiros Google Cloud executando o fluxo completo de `packs/gecx`, `packs/adk` ou `packs/generic` (`sw-*`) do zero até o teardown a `$0`, sem passos ocultos. Este guia é o **runbook único canônico de comandos** do repositório.
 
 ---
@@ -45,16 +45,17 @@ Para inspecionar uma Hub VM já implantada via IAP SSH (**Step 6**):
 
 ### Etapa 0 — Pré-Requisitos Locais & Binário `scion` Pinado
 
-Garanta os binários locais antes de começar: `gcloud`, `terraform` (`>= 1.9.0`), `jq`, `uv`, `python3` com `PyYAML` e `jsonschema` instalados (usados pelo Stage 03), `crane` (apenas se usar `--mode mirror`) e o **CLI `scion` exato listado em `compat.yaml`** (`v0.4.0` — o `preflight` do Stage 03 aborta se a versão divergir):
+Garanta os binários locais antes de começar: `gcloud`, `terraform` (`>= 1.9.0`), `jq`, `uv`, `python3` com `PyYAML` e `jsonschema` instalados (usados pelo Stage 03), `crane` (apenas se usar `--mode mirror`) e o **CLI `scion` exato listado em `compat.yaml`** (`v0.5.0` — o `preflight` do Stage 03 aborta se a versão divergir):
 
 ```bash
-# Instale o scion v0.4.0 verificando o SHA-256 exato de compat.yaml
-SCION_VER="v0.4.0"
-SCION_SHA="1ab0b3aa9de8d70ad3c4e145344b1b4b8f1ad41cea49e30450a7f540a3901c31"
-curl -fsSLO "https://github.com/GoogleCloudPlatform/scion/releases/download/${SCION_VER}/scion-linux-amd64.tar.gz"
-echo "${SCION_SHA}  scion-linux-amd64.tar.gz" | sha256sum -c -
-tar -xzf scion-linux-amd64.tar.gz -C ~/.local/bin scion && rm -f scion-linux-amd64.tar.gz
-scion version
+# Instale o scion v0.5.0 verificando o SHA-256 exato de compat.yaml
+SCION_VER="v0.5.0"
+SCION_SHA="1a74c2393c176c50aaf8442bb90de440208c67d011a69a30afc83ae09fc3493f"
+curl -fsSLO "https://github.com/GoogleCloudPlatform/scion/releases/download/${SCION_VER}/scion-linux-amd64.tar.gz" \
+  && echo "${SCION_SHA}  scion-linux-amd64.tar.gz" | sha256sum -c - \
+  && tar -xzf scion-linux-amd64.tar.gz -C ~/.local/bin scion \
+  && rm -f scion-linux-amd64.tar.gz \
+  && scion version
 ```
 
 ### Etapa A — Validar o Catálogo e Gerar o Release Kit Offline
@@ -137,7 +138,7 @@ terraform -chdir=deploy/02-factory-runtime/lite-vm output -json > /tmp/stage02-o
 
 ### Etapa D — Construir Imagens por Digest (`stage-release-kit.sh`)
 
-Constrói **a imagem lean de CI (`<pack>-runtime`)** e **a imagem de agente Scion com `sciontool` (`<pack>-antigravity-runtime`)** dentro do `hub_project_id` do cliente e carimba os `@sha256:` reais no `manifest.json` e nos `harness-configs/*/config.yaml`. O script lê automaticamente os digests `@sha256:` pinados em `compat.yaml` (`scion.harness_base_images`, nunca usando a tag inexistente `:v0.4.0` no GHCR):
+Constrói **a imagem lean de CI (`<pack>-runtime`)** e **a imagem de agente Scion com `sciontool` (`<pack>-antigravity-runtime`)** dentro do `hub_project_id` do cliente e carimba os `@sha256:` reais no `manifest.json` e nos `harness-configs/*/config.yaml`. O script lê automaticamente os digests `@sha256:` pinados em `compat.yaml` (`scion.harness_base_images`, sempre por digest imutável em vez da tag mutável `:v0.5.0` no GHCR):
 
 ```bash
 "/tmp/${PACK}-kit/bootstrap/stage-release-kit.sh" \
@@ -206,7 +207,7 @@ set -o history
 
 ### Etapa F — Reconciliar o Scion Hub no Stage 03 (`bootstrap-hub-project.sh`)
 
-O Stage 03 segue a separação **1 Hub → N Factories** ([PLATFORM_HUB_SETUP.md](PLATFORM_HUB_SETUP.md)): rode **`platform-init` uma única vez por Hub** (Phase A — trava governança global, `server.hub.soft_delete_retention=168h` para preservar labels de Unit Economics após `scion delete`, `web.decisions`, `hub.artifacts`, `lifecycle.never_suspend`, `tokenomics.usage_ledger` e telemetria) e depois **`apply` uma vez por fábrica** (Phase B — valida `compat.yaml`, publica skills, sincroniza harness-configs com `GOOGLE_CLOUD_QUOTA_PROJECT`, filtra templates por `roster.preset` / `roster.disabled_roles`, registra as SAs aplicáveis, agenda `daily-kaizen` às `00:00 BRT` e **inicia o `<prefix>-coordinator` em standby PO-gated**; passe `--no-start-coordinator` em CI headless):
+O Stage 03 segue a separação **1 Hub → N Factories** ([PLATFORM_HUB_SETUP.md](PLATFORM_HUB_SETUP.md)): rode **`platform-init` uma única vez por Hub** (Phase A — trava governança global, `server.hub.soft_delete_retention=168h` para preservar labels de Unit Economics após `scion delete`, `web.decisions`, `lifecycle.never_suspend`, `tokenomics.usage_ledger` e telemetria) e depois **`apply` uma vez por fábrica** (Phase B — valida `compat.yaml`, publica skills, sincroniza harness-configs com `GOOGLE_CLOUD_QUOTA_PROJECT`, filtra templates por `roster.preset` / `roster.disabled_roles`, registra as SAs aplicáveis, agenda `daily-kaizen` às `00:00 BRT` e **inicia o `<prefix>-coordinator` em standby PO-gated**; passe `--no-start-coordinator` em CI headless):
 
 ```bash
 # Se quiser fail-closed (apenas com roles/iam.denyReviewer na org), exporte tambem:

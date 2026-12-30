@@ -90,11 +90,11 @@ Summary order:
 
 ### Production HA GKE (Upstream Scion)
 
-For high-availability multi-replica GKE Hubs, deploy the official upstream `GoogleCloudPlatform/scion` stacks directly (pinned to `v0.4.0` from `compat.yaml`):
+For high-availability multi-replica GKE Hubs, deploy the official upstream `GoogleCloudPlatform/scion` stacks directly (pinned to `v0.5.0` from `compat.yaml`):
 
-- **Helm chart:** `https://github.com/GoogleCloudPlatform/scion/tree/v0.4.0/deploy/helm/scion-hub`
-- **Terraform hub-gke:** `git::https://github.com/GoogleCloudPlatform/scion.git//deploy/terraform/configurations/hub-gke?ref=v0.4.0`
-- **Non-root GKE Hub image spec:** `https://github.com/GoogleCloudPlatform/scion/blob/v0.4.0/image-build/cloudbuild-hub-gke.yaml`
+- **Helm chart:** `https://github.com/GoogleCloudPlatform/scion/tree/v0.5.0/deploy/helm/scion-hub`
+- **Terraform hub-gke:** `git::https://github.com/GoogleCloudPlatform/scion.git//deploy/terraform/configurations/hub-gke?ref=v0.5.0`
+- **Non-root GKE Hub image spec:** `https://github.com/GoogleCloudPlatform/scion/blob/v0.5.0/image-build/cloudbuild-hub-gke.yaml`
 
 Apply the same security and observability posture as `lite-vm`: `gcp_iam_check_mode=enforce`, `default_gcp_identity_mode=block`, `default_agent_role=baseline`, `SCION_CLOUD_LOGGING=true` (so the Hub writes `scion-server`, `scion-messages`, `scion-artifacts`, `scion_request_log`, and `scion-analytics` to Cloud Logging for the Web UI Logs tab), in-cluster TLS, ReadWriteMany StorageClass (`scion-filestore-rwx`), dedicated Workload Identity KSAs (`factory-coordinator`, `factory-worker`, `pack-deployer`, `pack-evaluator`; keep `sandbox-janitor` excluded from agent pods), and remember that Workload Identity bindings propagate in 1-5 min (retry for up to 5 min after binding).
 

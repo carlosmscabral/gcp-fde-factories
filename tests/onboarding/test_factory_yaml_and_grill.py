@@ -155,7 +155,6 @@ def test_blueprint_summary_supports_iterative_po_adjustments_and_shared_hub_warn
     assert "Scion Platform Defaults (Read-Only Transparency" in md
     assert "inherited from Phase A platform-init" in md
     assert "`web.decisions`" in md
-    assert "`hub.artifacts`" in md
     assert "`lifecycle.never_suspend`" in md
     assert "core.hooksPath=/dev/null" in md
     assert "Adjust Anything Before Emit" in md
@@ -169,7 +168,6 @@ def test_blueprint_summary_supports_iterative_po_adjustments_and_shared_hub_warn
     assert "gcp-kaizen-light" not in parsed["skills"]["project_skills"]
     assert parsed["skills"]["excluded_skills"] == ["gcp-kaizen-light"]
     assert "web.decisions" in parsed["scion_platform_defaults"]["hub_experiments"]
-    assert "hub.artifacts" in parsed["scion_platform_defaults"]["hub_experiments"]
     assert "lifecycle.idle_suspend" in parsed["scion_platform_defaults"]["hub_experiments"]
     assert render_blueprint_markdown(parsed) == md
 
@@ -1132,7 +1130,7 @@ def test_p1_3_doctor_delta_mode_skips_missing_factory_yaml_pre_emit_and_validate
         profile_path=draft_path,
         landing_zone_path=lz_path,
         existing_hub=True,
-        run_fn=lambda cmd: (0, "scion version v0.4.0", ""),
+        run_fn=lambda cmd: (0, "scion version v0.5.0", ""),
     )
     by_name = {c["name"]: c for c in rep_pre["checks"]}
     assert by_name["target_repo_factory_config"]["status"] == "skip", by_name["target_repo_factory_config"]
@@ -1147,7 +1145,7 @@ def test_p1_3_doctor_delta_mode_skips_missing_factory_yaml_pre_emit_and_validate
         profile_path=draft_path,
         landing_zone_path=lz_path,
         existing_hub=True,
-        run_fn=lambda cmd: (0, "scion version v0.4.0", ""),
+        run_fn=lambda cmd: (0, "scion version v0.5.0", ""),
     )
     by_name2 = {c["name"]: c for c in rep_day2["checks"]}
     assert by_name2["target_repo_factory_config"]["status"] == "pass", by_name2["target_repo_factory_config"]
@@ -1166,7 +1164,7 @@ def test_p1_3_doctor_delta_mode_skips_missing_factory_yaml_pre_emit_and_validate
         profile_path=evil_draft,
         landing_zone_path=lz_path,
         existing_hub=True,
-        run_fn=lambda cmd: (0, "scion version v0.4.0", ""),
+        run_fn=lambda cmd: (0, "scion version v0.5.0", ""),
     )
     evil_by_name = {c["name"]: c for c in rep_evil["checks"]}
     assert evil_by_name["target_repo_factory_config"]["status"] == "fail"

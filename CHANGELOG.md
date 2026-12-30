@@ -5,6 +5,10 @@ Releases use semantic versioning paired with alphabetical Brazilian beef-cut cod
 
 ## [Unreleased]
 
+### Scion `v0.5.0` GA Pin, Canary & Experiments
+- **Scion `v0.5.0` GA pin (`compat.yaml`):** Updated `scion.tested` to `v0.5.0` (commit `34e6741a`, tarball SHA-256 `1a74c239…493f`, `downgrade_floor: nightly-20261222`), pinned GHCR `scion-antigravity` and `scion-claude` digests, and refreshed `canaries/scion/scion_v0.5.0_cli_contract.json` (15 embedded platform skills). Removed graduated `hub.artifacts` and `web.artifact_review_editor` enables from Stage 03 while preserving the four idempotent alpha-default-true enables.
+- **Model aliases, pricing & static guards:** Mapped Antigravity `small`/`medium` tier aliases to `gemini-helium` (distinct from `gemini-4-neon`), added public Vertex AI list-price rates to `core-gcp-fde/data/model-pricing.yaml` (`effective_date: 2026-12-30`, leaving `-xhigh` as `null` USD), enforced `downgrade_floor` and `HANDS_ON_WALKTHROUGH.md` SHA parity plus legacy `active_profile`/`profiles`/`runtimes` rejection in `compat_checks.py`, and upgraded `check_live_preflight_settings` to parse `scion server preflight --format json` and fail on `config_not_loaded`. Fixed the documented `upstream_bump.py` exit code (`1 -> 3` on `--check --fail-on-drift`) in `docs/UPGRADE_AND_MAINTENANCE.md §1`.
+
 ### Upstream Non-Scion Pin Refresh
 - **Vendored & runtime toolchain bumps:** Updated `scion-frontiers/agent-team` to `421b5ca7` (vendoring and mounting the new `docs-update` skill on `doc-writer` across `packs/{gecx,adk,generic}`; `docs-update` is now reserved against customer overlay collisions), `addyosmani/agent-skills` to GA release `0.6.22`, `google/agents-cli` to `v1.19.0`, `google-adk` to `2.17.1`, and `GoogleCloudPlatform/cxas-scrapi` to `v1.12.0` (replacing the `cxas_1.11.0` CLI contract snapshot with `cxas_1.12.0`). Re-verified `WK-001`, `WK-002`, and `WK-010` on `2026-12-30` and unset all four CI markers (`CI`, `BUILD_ID`, `GITHUB_ACTIONS`, `GITLAB_CI`) in the `scripts/ci-l1-smoke.sh` negative-control `npx` probe.
 

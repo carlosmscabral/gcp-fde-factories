@@ -447,7 +447,7 @@ def test_anchored_patches_standalone_roles_exclude_role_skills_and_low_cleanups(
     assert any(u.startswith("skill://scion/global/test-driven-development@") for u in restored_uris)
 
     # 6. F-19, F-20, F-21 cleanups.
-    assert "commit 8333e761" in (REPO_ROOT / "NOTICE").read_text(encoding="utf-8")
+    assert "commit 34e6741a" in (REPO_ROOT / "NOTICE").read_text(encoding="utf-8")
     assert "ff5fe2d0" not in (REPO_ROOT / "NOTICE").read_text(encoding="utf-8")
     guard_md = (REPO_ROOT / "core-gcp-fde" / "skills" / "gcp-fde-guardrails" / "SKILL.md").read_text(encoding="utf-8")
     assert "<prefix>-coordinator" in guard_md

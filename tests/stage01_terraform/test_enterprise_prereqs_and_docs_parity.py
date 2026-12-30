@@ -164,13 +164,13 @@ def test_contrasting_prereqs_and_existing_hub_protection(tmp_path: pathlib.Path)
 @pytest.mark.regression("ISSUE-6")
 def test_doctor_modes_a_b_c_read_only_h3_h6_m5_m9(tmp_path: pathlib.Path) -> None:
     """Verifies Mode A/B/C read-only command safety, REST IAM, value-aware Org Policies, H3, and H6."""
-    fake_scion = create_fake_scion(tmp_path / "bin", version="v0.4.0")
+    fake_scion = create_fake_scion(tmp_path / "bin", version="v0.5.0")
     recorded_cmds: list[list[str]] = []
 
     def fake_mode_a(cmd: list[str]) -> tuple[int, str, str]:
         recorded_cmds.append(cmd)
         if cmd[-1] == "version":
-            return 0, "scion v0.4.0", ""
+            return 0, "scion v0.5.0", ""
         if "doctor" in cmd:
             return 0, json.dumps({"formatVersion": 2, "status": "pass"}), ""
         if "auth" in cmd and "list" in cmd:
@@ -234,7 +234,7 @@ def test_doctor_modes_a_b_c_read_only_h3_h6_m5_m9(tmp_path: pathlib.Path) -> Non
     def fake_mode_b(cmd: list[str]) -> tuple[int, str, str]:
         recorded_cmds.append(cmd)
         if cmd[-1] == "version":
-            return 0, "scion v0.4.0", ""
+            return 0, "scion v0.5.0", ""
         if "doctor" in cmd:
             return 0, json.dumps({"formatVersion": 2, "status": "pass"}), ""
         if "auth" in cmd and "list" in cmd:
@@ -299,7 +299,7 @@ def test_doctor_modes_a_b_c_read_only_h3_h6_m5_m9(tmp_path: pathlib.Path) -> Non
 @pytest.mark.regression("ISSUE-6")
 def test_error_paths_cli_h1_m1_m8_m10_m11_m12_l2_l4_l6(tmp_path: pathlib.Path) -> None:
     """Locks H1, M1, M8, M10, M11, M12, and L1-L7 adversarial edge cases including CLI subprocess checks."""
-    fake_scion = create_fake_scion(tmp_path / "bin", version="v0.4.0")
+    fake_scion = create_fake_scion(tmp_path / "bin", version="v0.5.0")
 
     # H1 & M1: missing inputs in explicit modes must fail, never pass silently.
     assert run_doctor(REPO_ROOT, mode="post-hub", landing_zone_path=tmp_path / "missing.json", scion_bin=str(fake_scion))["ok"] is False
@@ -371,7 +371,7 @@ def test_error_paths_cli_h1_m1_m8_m10_m11_m12_l2_l4_l6(tmp_path: pathlib.Path) -
     s2_txt = (out_lz / "stage02.suggested.tfvars").read_text(encoding="utf-8")
     assert "<FROM_STAGE01:" not in s2_txt
     assert 'hub_sa_email          = "acme-fac-hub@hub-proj-01.iam.gserviceaccount.com"' in s2_txt
-    assert 'scion_version         = "v0.4.0"' in s2_txt
+    assert 'scion_version         = "v0.5.0"' in s2_txt
     assert 'scion_binary_sha256   = "' in s2_txt
 
     # M11, L1, L2, L3, L7, M3: zone mapping, short prefix padding, spoofed GitHub URL rejection, ignored_flags, GENERIC_SANDBOX_REGION.
@@ -413,12 +413,12 @@ def test_error_paths_cli_h1_m1_m8_m10_m11_m12_l2_l4_l6(tmp_path: pathlib.Path) -
 @pytest.mark.regression("Q01-F2")
 def test_doctor_cloud_mode_skips_localhost_and_downgrades_remote_docker_only_fail(tmp_path: pathlib.Path) -> None:
     """Locks Q01-F1 (skip localhost scion doctor in cloud modes without --hub) and Q01-F2 (thin workstation without local docker)."""
-    fake_scion = create_fake_scion(tmp_path / "bin", version="v0.4.0")
+    fake_scion = create_fake_scion(tmp_path / "bin", version="v0.5.0")
     called_doctor: list[list[str]] = []
 
     def run_no_hub(cmd: list[str]) -> tuple[int, str, str]:
         if cmd[-1] == "version":
-            return 0, "scion v0.4.0", ""
+            return 0, "scion v0.5.0", ""
         if "doctor" in cmd:
             called_doctor.append(cmd)
             return 1, json.dumps({"status": "fail"}), ""
@@ -454,7 +454,7 @@ def test_doctor_cloud_mode_skips_localhost_and_downgrades_remote_docker_only_fai
 
     def run_remote_hub(cmd: list[str]) -> tuple[int, str, str]:
         if cmd[-1] == "version":
-            return 0, "scion v0.4.0", ""
+            return 0, "scion v0.5.0", ""
         if "doctor" in cmd:
             return 1, json.dumps(remote_docker_only), ""
         return 0, "", ""
@@ -471,7 +471,7 @@ def test_doctor_cloud_mode_skips_localhost_and_downgrades_remote_docker_only_fai
         mode="catalog",
         hub_url="http://127.0.0.1:18080",
         scion_bin=str(fake_scion),
-        run_fn=lambda cmd: (0, "scion v0.4.0", "") if cmd[-1] == "version" else (1, json.dumps(broken_hub), ""),
+        run_fn=lambda cmd: (0, "scion v0.5.0", "") if cmd[-1] == "version" else (1, json.dumps(broken_hub), ""),
     )
     by_broken = {c["name"]: c for c in rep_broken["checks"]}
     assert by_broken["scion_native_doctor"]["status"] == "fail"
@@ -502,7 +502,7 @@ def test_q10_f11_doctor_surfaces_platform_health_warnings_on_docker_downgrade(tm
         mode="catalog",
         hub_url="http://127.0.0.1:18080",
         scion_bin=str(fake_scion),
-        run_fn=lambda cmd: (0, "scion v0.4.0", "") if cmd[-1] == "version" else (1, json.dumps(payload), ""),
+        run_fn=lambda cmd: (0, "scion v0.5.0", "") if cmd[-1] == "version" else (1, json.dumps(payload), ""),
     )
     by_name = {c["name"]: c for c in rep["checks"]}
     assert by_name["scion_native_doctor"]["status"] == "warn"
@@ -698,7 +698,7 @@ def test_dogfood_prereqs_prefix_delta_watcher_iap_proxy_and_l0_doctor_parity(tmp
 
     def fake_run(cmd: list[str]) -> tuple[int, str, str]:
         if pathlib.Path(cmd[0]).name == "scion":
-            return 0, "scion v0.4.0\n", ""
+            return 0, "scion v0.5.0\n", ""
         if "auth" in cmd and "list" in cmd:
             return 0, "ops@example.com\n", ""
         if "services" in cmd and "list" in cmd:
@@ -750,7 +750,7 @@ def test_dogfood_prereqs_prefix_delta_watcher_iap_proxy_and_l0_doctor_parity(tmp
     s02_hydrated = render_stage02_tfvars(plan_hydrated)
     assert f'iap_proxy_sa_email       = "{prefix}-iap@ephem-hub-01.iam.gserviceaccount.com"' in s02_hydrated
     assert f'hub_admin_sa_email       = "{prefix}-hub-admin@ephem-hub-01.iam.gserviceaccount.com"' in s02_hydrated
-    assert 'scion_version         = "v0.4.0"' in s02_hydrated
+    assert 'scion_version         = "v0.5.0"' in s02_hydrated
     assert 'scion_binary_sha256   = "' in s02_hydrated
 
     lz_missing = dict(lz_payload)
@@ -884,7 +884,7 @@ def test_q08_doctor_pre_hub_uses_landing_zone_and_post_hub_wif_opt_out_warns(tmp
 
     def fake_run(cmd: list[str], **_kw: Any) -> tuple[int, str, str]:
         if cmd and cmd[0].endswith("scion") and "version" in cmd:
-            return 0, "scion v0.4.0\n", ""
+            return 0, "scion v0.5.0\n", ""
         if "auth" in cmd and "list" in cmd:
             return 0, "op@example.com\n", ""
         if "print-access-token" in cmd:
@@ -1048,14 +1048,14 @@ def test_existing_subnet_and_ha_gke_network_prereqs_doctor_and_skill_parity(tmp_
 
     # 4. doctor --mode pre-hub with create_custom_vpc=False omits compute.networks.create and compute.firewalls.create,
     # emits Shared VPC warn checklist, and probes trustedImageProjects against GKE node image projects on ha-gke.
-    fake_scion = create_fake_scion(tmp_path / "bin", version="v0.4.0")
+    fake_scion = create_fake_scion(tmp_path / "bin", version="v0.5.0")
     probed_perms: list[list[str]] = []
     recorded_cmds: list[list[str]] = []
 
     def fake_run(cmd: list[str]) -> tuple[int, str, str]:
         recorded_cmds.append(cmd)
         if cmd[-1] == "version":
-            return 0, "scion v0.4.0", ""
+            return 0, "scion v0.5.0", ""
         if "auth" in cmd and "list" in cmd:
             return 0, "ops@example.com\n", ""
         if "print-access-token" in cmd:

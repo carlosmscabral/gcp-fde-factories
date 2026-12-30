@@ -2,13 +2,13 @@
 # Figures reflect public Global endpoint list prices per 1,000,000 tokens (standard context tier <=200K input).
 # Every USD figure derived from this table MUST carry pricing_basis: "public_list_estimate_not_invoice".
 # Unlisted, preview, long-context (>200K), or unmapped effort variants (-xhigh, -max, -minimal) return null or partial USD.
-# Cache read discounts follow public Vertex AI tiers (Gemini 4: 95% off = 5%. Haiku 5.5: 10%. Sonnet/Opus 5.5: 5%. Fable 5.1: 2.5%).
+# Cache read discounts follow public Vertex AI tiers (Gemini 4 / Gemini Helium: 95% off = 5%. Haiku 5.5: 10%. Sonnet/Opus 5.5: 5%. Fable 5.1: 2.5%).
 # Operators can override or extend this table via --pricing-file without modifying the catalog.
 schema_version: "1"
 pricing_basis: "public_list_estimate_not_invoice"
 currency: "USD"
 unit: "per_1m_tokens"
-effective_date: "2026-12-04"
+effective_date: "2026-12-30"
 source_url: "https://cloud.google.com/vertex-ai/generative-ai/pricing"
 disclaimer: >-
   Estimated from public Google Cloud Vertex AI Global list prices only (standard <=200K context tier).
@@ -19,6 +19,14 @@ disclaimer: >-
 aliases: {}
 
 models:
+  gemini-helium:
+    # Effort suffixes (-low, -medium, -high) resolve to this base SKU. Gemini context caching bills storage per hour.
+    input: 1.50
+    output: 7.50
+    cache_read: 0.075
+    as_of: "2026-12-30"
+    source: "https://cloud.google.com/vertex-ai/generative-ai/pricing"
+    long_context_note: "Standard <=200K tier. Prompts >200K and regional endpoints bill at higher public list rates."
   gemini-4-hydrogen:
     # Effort suffixes (-low, -medium) resolve to this base SKU. Gemini context caching bills storage per hour.
     input: 1.50

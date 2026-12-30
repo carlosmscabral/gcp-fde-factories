@@ -47,6 +47,10 @@ def _copy_sync_fixture(tmp_path: pathlib.Path) -> pathlib.Path:
     tf_rel = pathlib.Path("deploy/02-factory-runtime/lite-vm/variables.tf")
     (root / tf_rel).parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(REPO_ROOT / tf_rel, root / tf_rel)
+    for doc_rel in ("docs/HANDS_ON_WALKTHROUGH.md", "docs/UPGRADE_AND_MAINTENANCE.md"):
+        dst = root / doc_rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(REPO_ROOT / doc_rel, dst)
     return root
 
 
@@ -93,8 +97,8 @@ def test_transactional_bump_syncs_single_compat_and_all_pin_sites(tmp_path: path
 
     snapshot = {
         "scion": {
-            "tag": "v0.4.1",
-            "binary_url": "https://github.com/GoogleCloudPlatform/scion/releases/download/v0.4.1/scion-linux-amd64.tar.gz",
+            "tag": "v9.9.1",
+            "binary_url": "https://github.com/GoogleCloudPlatform/scion/releases/download/v9.9.1/scion-linux-amd64.tar.gz",
             "binary_sha256": new_scion_sha,
         },
         "agent-team": {
@@ -134,12 +138,12 @@ def test_transactional_bump_syncs_single_compat_and_all_pin_sites(tmp_path: path
     assert f"ARG FOUNDRY_COMMIT={new_cxas_sha}" in gecx_df
     assert f"ARG FOUNDRY_TARBALL_SHA256={new_tar_sha}" in gecx_df
     notice = (repo / "NOTICE").read_text(encoding="utf-8")
-    assert "v0.4.1" in notice and new_team_sha in notice and new_cli_sha in notice and new_cxas_sha in notice
+    assert "v9.9.1" in notice and new_team_sha in notice and new_cli_sha in notice and new_cxas_sha in notice
 
     after_comments = [ln for ln in (repo / "packs/gecx/pack.yaml").read_text(encoding="utf-8").splitlines() if ln.strip().startswith("#")]
     assert after_comments == orig_pack_comments
     root_compat = yaml.safe_load((repo / "compat.yaml").read_text(encoding="utf-8"))
-    assert root_compat["scion"]["tested"] == ["v0.4.1", "v0.4.0"]
+    assert root_compat["scion"]["tested"] == ["v9.9.1", "v0.5.0"]
     assert root_compat["packs"]["adk"]["toolchain"]["google_agents_cli"]["pip_version"] == "1.18.0"
     assert root_compat["packs"]["adk"]["toolchain"]["google_agents_cli"]["skill_commit"] == new_cli_sha
     assert root_compat["packs"]["gecx"]["toolchain"]["cxas_scrapi"]["skill_commit"] == new_cxas_sha
@@ -248,13 +252,13 @@ def test_slim_weekly_drift_workflow_security_cli_and_release_kit_exclusion(tmp_p
     snap_in = tmp_path / "snap_in.json"
     snap_out = tmp_path / "snap_out.json"
     issue_md = tmp_path / "drift.md"
-    snap_in.write_text(json.dumps({"scion": {"tag": "v0.4.1", "binary_url": "https://github.com/GoogleCloudPlatform/scion/releases/download/v0.4.1/scion-linux-amd64.tar.gz", "binary_sha256": "c" * 64}}), encoding="utf-8")
+    snap_in.write_text(json.dumps({"scion": {"tag": "v9.9.1", "binary_url": "https://github.com/GoogleCloudPlatform/scion/releases/download/v9.9.1/scion-linux-amd64.tar.gz", "binary_sha256": "c" * 64}}), encoding="utf-8")
     proc = subprocess.run(
         [sys.executable, "-m", "scripts.lib.cli", "bump", "--repo-root", str(repo), "--check", "--component", "scion", "--snapshot", str(snap_in), "--snapshot-out", str(snap_out), "--issue-body-out", str(issue_md), "--fail-on-drift", "--json"],
         cwd=str(REPO_ROOT), capture_output=True, text=True, check=False,
     )
     assert proc.returncode == 3, proc.stderr
-    assert json.loads(snap_out.read_text(encoding="utf-8"))["scion"]["tag"] == "v0.4.1"
+    assert json.loads(snap_out.read_text(encoding="utf-8"))["scion"]["tag"] == "v9.9.1"
     assert "fde-factory bump --apply" in issue_md.read_text(encoding="utf-8")
 
 
@@ -734,6 +738,50 @@ def test_pr2_prefix_digest_parity_template_fixed_point_legacy_snapshot_and_fetch
     )
     rc = ub.cli_main(["--check", "--repo-root", str(repo), "--component", "scion,addyosmani", "--fail-on-drift", "--json"])
     assert rc == 4
+
+
+@pytest.mark.regression("PR-B1A-R2-1")
+def test_scion_bump_updates_walkthrough_idempotent_and_rolls_back(tmp_path: pathlib.Path) -> None:
+    """Locks transactional SCION_VER/SCION_SHA sync in HANDS_ON_WALKTHROUGH.md, idempotency, and rollback."""
+    from scripts.lib.compat_checks import check_upstream_pin_consistency
+
+    repo = _copy_sync_fixture(tmp_path)
+    wt_path = repo / "docs/HANDS_ON_WALKTHROUGH.md"
+    orig_wt = wt_path.read_text(encoding="utf-8")
+    new_sha = "c" * 64
+    snap = {
+        "scion": {
+            "tag": "v0.5.1",
+            "binary_sha256": new_sha,
+            "binary_url": "https://github.com/GoogleCloudPlatform/scion/releases/download/v0.5.1/scion-linux-amd64.tar.gz",
+        }
+    }
+    res = apply_upstream_bump(repo, snap, today_brt="2026-12-30")
+    assert res["applied"] is True, res["validation_errors"]
+    assert "docs/HANDS_ON_WALKTHROUGH.md" in res["updated_files"]
+    updated_wt = wt_path.read_text(encoding="utf-8")
+    assert 'SCION_VER="v0.5.1"' in updated_wt
+    assert f'SCION_SHA="{new_sha}"' in updated_wt
+    assert check_upstream_pin_consistency(repo) == []
+
+    # Second run with the same snapshot is a clean no-op.
+    res_idem = apply_upstream_bump(repo, snap, today_brt="2026-12-30")
+    assert res_idem["updated_files"] == []
+    assert res_idem["validation_errors"] == []
+
+    # Rollback restores HANDS_ON_WALKTHROUGH.md when post-write pin validation fails.
+    (repo / "docs/UPGRADE_AND_MAINTENANCE.md").write_text("missing floor\n", encoding="utf-8")
+    snap2 = {
+        "scion": {
+            "tag": "v0.5.2",
+            "binary_sha256": "d" * 64,
+            "binary_url": "https://github.com/GoogleCloudPlatform/scion/releases/download/v0.5.2/scion-linux-amd64.tar.gz",
+        }
+    }
+    res_fail = apply_upstream_bump(repo, snap2, today_brt="2026-12-30")
+    assert res_fail["applied"] is False
+    assert wt_path.read_text(encoding="utf-8") == updated_wt
+    assert updated_wt != orig_wt
 
 
 

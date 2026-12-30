@@ -56,7 +56,7 @@ def test_container_and_harness_cve_lockdown_and_preview4_compat(tmp_path: pathli
     assert rendered["env"]["ANTHROPIC_VERTEX_PROJECT_ID"] == "demo-inf"
 
     cfg = yaml.safe_load((REPO_ROOT / "compat.yaml").read_text(encoding="utf-8"))
-    assert cfg["scion"]["downgrade_floor"] == "nightly-20261129"
+    assert cfg["scion"]["downgrade_floor"] == "nightly-20261222"
     for pack_rel in ("packs/adk", "packs/gecx", "packs/generic", "packs/_template-pack"):
         assert not (REPO_ROOT / pack_rel / "compat.yaml").exists(), f"Duplicate {pack_rel}/compat.yaml must not exist"
 
@@ -269,3 +269,85 @@ def test_q04_b_f2_base_dockerfile_preserves_scion_git_and_retires_wk007() -> Non
         assert "WK-007" not in delta, pack
     wk = yaml.safe_load((REPO_ROOT / "WORKAROUNDS.yaml").read_text(encoding="utf-8"))
     assert all(item["id"] != "WK-007" for item in wk["workarounds"])
+
+
+@pytest.mark.regression("PR-B1A-V050")
+def test_scion_v050_downgrade_floor_legacy_keys_helium_and_experiments(tmp_path: pathlib.Path) -> None:
+    """Locks downgrade_floor doc parity, legacy settings.yaml guard, gemini-helium family/pricing, and v0.5.0 experiments."""
+    from scripts.lib.compat_checks import check_cloud_init_no_legacy_settings_keys, check_upstream_pin_consistency
+    from scripts.lib.model_family import model_family
+    from scripts.lib.pr_cost_estimate import estimate_row_cost_usd, load_pricing_card
+
+    assert check_cloud_init_no_legacy_settings_keys(REPO_ROOT) == []
+    assert check_upstream_pin_consistency(REPO_ROOT) == []
+
+    # Confirm static guard catches active_profile, profiles, and runtimes injected into the REAL template (with %{...} directives),
+    # while ignoring nested keys indented deeper than the 4-space YAML root.
+    real_tpl = (REPO_ROOT / "deploy/02-factory-runtime/lite-vm/cloud-init.tftpl").read_text(encoding="utf-8")
+    fake_repo = tmp_path / "repo"
+    tpl = fake_repo / "deploy/02-factory-runtime/lite-vm/cloud-init.tftpl"
+    tpl.parent.mkdir(parents=True)
+    for bad_key in ("active_profile", "profiles", "runtimes"):
+        mutated = real_tpl.replace('    schema_version: "1"\n', f'    schema_version: "1"\n    {bad_key}: {{}}\n', 1)
+        assert mutated != real_tpl
+        tpl.write_text(mutated, encoding="utf-8")
+        errs = check_cloud_init_no_legacy_settings_keys(fake_repo)
+        assert any(bad_key in e for e in errs), bad_key
+    nested_ok = real_tpl.replace('    schema_version: "1"\n', '    schema_version: "1"\n    server:\n      profiles: {}\n', 1)
+    tpl.write_text(nested_ok, encoding="utf-8")
+    assert check_cloud_init_no_legacy_settings_keys(fake_repo) == []
+
+    # Confirm downgrade_floor mismatch (including prefix-extended nightly-209901010) and walkthrough SHA drift are flagged.
+    (fake_repo / "compat.yaml").write_text(
+        "scion:\n  downgrade_floor: nightly-20990101\n  binary_sha256: " + ("a" * 64) + "\n",
+        encoding="utf-8",
+    )
+    doc = fake_repo / "docs/UPGRADE_AND_MAINTENANCE.md"
+    doc.parent.mkdir(parents=True)
+    tpl.write_text(real_tpl, encoding="utf-8")
+    assert any("missing" in e for e in check_upstream_pin_consistency(fake_repo))
+    doc.write_text("downgrade_floor: nightly-209901010\n", encoding="utf-8")
+    assert any("downgrade_floor: nightly-20990101" in e for e in check_upstream_pin_consistency(fake_repo))
+    doc.write_text("downgrade_floor: nightly-20990101\n", encoding="utf-8")
+    wt_doc = fake_repo / "docs/HANDS_ON_WALKTHROUGH.md"
+    wt_doc.write_text('SCION_SHA="deadbeef"\n', encoding="utf-8")
+    assert any("HANDS_ON_WALKTHROUGH.md" in e for e in check_upstream_pin_consistency(fake_repo))
+
+    # Confirm check_live_preflight_settings fails when preflight exits 0 with config_not_loaded or invalid JSON.
+    import importlib.util
+    import stat
+
+    canary_spec = importlib.util.spec_from_file_location("check_cli_contract_b1a", REPO_ROOT / "canaries/scion/check_cli_contract.py")
+    assert canary_spec and canary_spec.loader
+    canary_mod = importlib.util.module_from_spec(canary_spec)
+    canary_spec.loader.exec_module(canary_mod)
+    stub = tmp_path / "fake-scion"
+    stub.write_text(
+        '#!/usr/bin/env bash\n'
+        'printf \'{"version":1,"checks":["settings.transport_proxy"],"findings":[{"code":"settings.transport_proxy.config_not_loaded","severity":"warn","message":"bad"}],"blocking":0,"warnings":1}\\n\'\n',
+        encoding="utf-8",
+    )
+    stub.chmod(stub.stat().st_mode | stat.S_IXUSR)
+    pf_errs = canary_mod.check_live_preflight_settings(str(stub), fake_repo)
+    assert any("config_not_loaded" in e for e in pf_errs), pf_errs
+
+    # Confirm gemini-helium stays a distinct family from gemini-4-neon and resolves public Vertex AI list pricing.
+    assert model_family("gemini-helium-medium") == "gemini-helium"
+    assert model_family("gemini-helium") != model_family("gemini-4-neon")
+    card = load_pricing_card(REPO_ROOT / "core-gcp-fde/data/model-pricing.yaml")
+    cost, priced, partial, _ = estimate_row_cost_usd(
+        "gemini-helium-medium",
+        {"input": 1_000_000, "output": 1_000_000, "cache_read": 1_000_000},
+        card,
+    )
+    assert priced is True and partial is False and cost == pytest.approx(9.075, abs=1e-6)
+
+    # Confirm graduated experiments are removed while alpha default-true enables stay present.
+    reconcile = (REPO_ROOT / "deploy/03-hub-bootstrap/lib/hub_reconcile.sh").read_text(encoding="utf-8")
+    assert "hub.artifacts" not in reconcile or "graduated" in reconcile
+    assert "enable web.decisions" in reconcile
+    assert "enable hub.artifact_archive" in reconcile
+    assert "enable lifecycle.never_suspend" in reconcile
+    assert "enable lifecycle.idle_suspend" in reconcile
+    assert "enable hub.artifacts" not in reconcile
+    assert "enable web.artifact_review_editor" not in reconcile
