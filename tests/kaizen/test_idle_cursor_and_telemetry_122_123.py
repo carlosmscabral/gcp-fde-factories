@@ -339,11 +339,13 @@ def test_github_ci_additive_cycle_metrics_and_null_handling(tmp_path: pathlib.Pa
         if cmd[:3] == ["gh", "repo", "view"]:
             return 0, "acme/repo\n", ""
         if cmd[:3] == ["gh", "api", "graphql"]:
-            return 0, json.dumps({"data": {"repository": {"p10": {"timelineItems": {"totalCount": 2}}, "p11": {"timelineItems": {"totalCount": 1}}}}}), ""
+            return 0, json.dumps({"data": {"repository": {"p10": {"timelineItems": {"totalCount": 20, "filteredCount": 2}}, "p11": {"timelineItems": {"totalCount": 15, "filteredCount": 1}}}}}), ""
         if cmd[:2] == ["gh", "api"] and "/actions/runs/501/jobs" in cmd[2]:
             return 0, json.dumps({"jobs": [
-                {"created_at": "2026-12-30T00:00:00Z", "started_at": "2026-12-30T00:02:00Z", "completed_at": "2026-12-30T00:12:00Z"},
-                {"created_at": "2026-12-30T00:00:00Z", "started_at": None, "completed_at": None},
+                {"name": "unit", "status": "completed", "conclusion": "success", "created_at": "2026-12-30T00:00:00Z", "started_at": "2026-12-30T00:02:00Z", "completed_at": "2026-12-30T00:12:00Z"},
+                {"name": "deploy", "status": "completed", "conclusion": "skipped", "created_at": "2026-12-30T00:00:00Z", "started_at": "2026-12-30T00:00:00Z", "completed_at": "2026-12-30T00:00:00Z"},
+                {"name": "pr-hygiene", "status": "completed", "conclusion": "success", "created_at": "2026-12-30T00:00:00Z", "started_at": "2026-12-30T00:00:00Z", "completed_at": "2026-12-30T00:00:30Z"},
+                {"name": "queued", "status": "queued", "conclusion": None, "created_at": "2026-12-30T00:00:00Z", "started_at": None, "completed_at": None},
             ]}), ""
         return 1, "", "err"
 
@@ -403,3 +405,180 @@ def test_work_item_pattern_parity_and_mixed_bucket_overhead_split() -> None:
     ue_worker_up = build_unit_economics(usage_worker_up, agents)
     d_wake = compute_activity_delta(_base_snapshot(ue=ue_worker_up), _base_snapshot(ue=ue_coord_up))
     assert d_wake["new_model_calls"] == 3 and "new_model_calls" in d_wake["reasons"]
+
+
+@pytest.mark.regression("C4-R1")
+def test_c4_r1_work_item_schema_and_template_non_contamination() -> None:
+    """Locks C4-3 (no template contamination) and G9 (no LF/CR or truncation bypass across regex and schema)."""
+    from scripts.lib.kaizen_collector import _is_kaizen_self_agent
+    from scripts.lib.pr_cost_estimate import validate_unit_economics_payload
+    from scripts.lib.schema_validator import validate_against_schema
+
+    # G9: LF/CR and >64-char labels are rejected before normalization/truncation in all validators.
+    long_deploy = "v" + "1" * 52 + "-rc2-deploy-junk"
+    assert len(long_deploy) > 64
+    for bad in ("v1-rc2-deploy\n", "v1-rc2-deploy\r", long_deploy, "v\u0661-rc2-deploy"):
+        assert not WORK_ITEM_RE.fullmatch(bad), repr(bad)
+        ue = build_unit_economics({"rows": [{"agent_id": "a", "calls": 2, "model": "other", "tokens": None}]}, [{"id": "a", "slug": "w", "labels": {"work_item": bad}}])
+        assert ue is not None and ue["by_work_item"] == []
+        # Inject raw invalid value directly to confirm Draft 2020-12 schema also rejects it.
+        valid_ue = build_unit_economics({"rows": [{"agent_id": "a", "calls": 2, "model": "other", "tokens": None}]}, [{"id": "a", "slug": "w", "labels": {"work_item": "v1-rc2-deploy"}}])
+        assert valid_ue is not None
+        valid_ue["by_work_item"][0]["work_item"] = bad
+        assert validate_against_schema(_base_snapshot(ue=valid_ue), SCHEMA_PATH), repr(bad)
+        assert validate_unit_economics_payload(valid_ue, SCHEMA_PATH), repr(bad)
+
+    # C4-3: a developer named kaizen-fix-docs does not mark sibling sw-developer workers as standing.
+    agents = [
+        {"id": "c1", "slug": "sw-coordinator", "template": "sw-coordinator", "labels": {}},
+        {"id": "k1", "slug": "kaizen-fix-docs", "template": "sw-developer", "labels": {}},
+        {"id": "d1", "slug": "dev-1", "template": "sw-developer", "labels": {}},
+    ]
+    base_standing = {"sw-coordinator"}
+    standing_ids: set[str] = set()
+    standing_slugs = set(base_standing)
+    for ag in agents:
+        tmpl = str(ag.get("template") or "").strip()
+        id_vals = [str(ag.get(k) or "").strip() for k in ("slug", "name") if str(ag.get(k) or "").strip()]
+        if (tmpl and _is_kaizen_self_agent(tmpl, base_standing)) or any(_is_kaizen_self_agent(v, base_standing) for v in id_vals):
+            standing_ids.add(str(ag["id"]).lower())
+            standing_slugs.update(v.lower() for v in id_vals)
+    assert "sw-developer" not in standing_slugs
+    ue = build_unit_economics(
+        {"rows": [
+            {"agent_id": "c1", "calls": 9, "model": "m", "tokens": None},
+            {"agent_id": "k1", "calls": 1, "model": "m", "tokens": None},
+            {"agent_id": "d1", "calls": 505, "model": "m", "tokens": None},
+        ]},
+        agents,
+        standing_agent_ids=standing_ids,
+        standing_agent_slugs=standing_slugs,
+    )
+    assert ue is not None
+    assert ue["standing_coordinator_overhead"]["model_calls"] == 10
+    assert ue["unattributed_worker_overhead"]["model_calls"] == 505
+
+
+@pytest.mark.regression("C4-R1")
+def test_c4_r1_lagging_cap_rotation_legacy_aging_and_ops_error(tmp_path: pathlib.Path) -> None:
+    """Locks C4-2/G1, G2, G3, G4, G5, G6, G7/C4-9, C4-5/G10, C4-7, and C4-8."""
+    from scripts.lib.kaizen_collector import (
+        _load_configured_operator_senders,
+        _unlink_acked_snapshot,
+        infer_trusted_private_root,
+        validate_private_kaizen_path,
+    )
+    from scripts.lib.kaizen_feedback import _select_active_conversations
+
+    # C4-2/G1: lagging cursor (< global) survives 100-entry prune even when not in protected_ids.
+    cursors = {f"c-{i:03d}": "2026-12-29T12:00:00Z" for i in range(100)}
+    cursors["old-lagging"] = "2026-12-25T12:00:00Z"
+    pruned = _prune_conversation_cursors(cursors, cap=100, global_cursor_utc="2026-12-29T12:00:00Z")
+    assert len(pruned) == 100 and "old-lagging" in pruned
+
+    # G2: 20 recently scanned DMs do not starve an older-scanned group conversation.
+    t_old = dt.datetime(2026, 12, 20, 0, 0, tzinfo=dt.timezone.utc)
+    raw_convs = [{"id": f"dm-{i}", "kind": "direct", "lastActivityAt": "2026-12-30T00:00:00Z"} for i in range(20)]
+    raw_convs.append({"id": "grp-z", "kind": "group", "lastActivityAt": "2026-12-30T00:00:00Z"})
+    cur_map = {f"dm-{i}": "2026-12-29T00:00:00Z" for i in range(20)}
+    cur_map["grp-z"] = "2026-12-21T00:00:00Z"
+    selected, _, _ = _select_active_conversations(raw_convs, "", cur_map, t_old, {}, [])
+    assert selected[0][0] == "grp-z"
+
+    # G3 + C4-8: real dir inside symlinked ancestor under /tmp rejected; most specific root wins.
+    real_dir = tmp_path / "real" / "sub"
+    real_dir.mkdir(parents=True)
+    link_dir = tmp_path / "link"
+    link_dir.symlink_to(tmp_path / "real")
+    with pytest.raises(ValueError, match="symlink"):
+        validate_private_kaizen_path(link_dir / "sub" / "proposals.state.json")
+    home_like = pathlib.Path.home()
+    repo_like = home_like / "nested-repo-check"
+    assert infer_trusted_private_root(repo_like / ".factory" / "kaizen" / "s.json", repo_dir=repo_like) == repo_like
+
+    # G4 aging: active run with undelivered pending_directive_ids wakes at >5d; run_id=None after partial ack stays quiet.
+    snap = _base_snapshot("2026-12-30T12:00:00Z")
+    d_age = compute_activity_delta(
+        snap, snap,
+        pending_run_id="abc",
+        pending_created_at_utc="2026-12-24T00:00:00Z",
+        pending_directive_ids=["dec:old"],
+        pending_delivered_ids=[],
+        window_end_utc="2026-12-30T12:00:00Z",
+    )
+    assert "aging_operator_feedback" in d_age["reasons"]
+    d_no_run = compute_activity_delta(
+        snap, snap,
+        pending_run_id=None,
+        pending_created_at_utc="2026-12-24T00:00:00Z",
+        pending_directive_ids=["dec:old"],
+        pending_delivered_ids=[],
+        window_end_utc="2026-12-30T12:00:00Z",
+    )
+    assert "aging_operator_feedback" not in d_no_run["reasons"]
+
+    # G5: non-list operator_senders fails closed with error.
+    bad_repo = tmp_path / "bad_ops"
+    (bad_repo / ".factory").mkdir(parents=True)
+    (bad_repo / ".factory" / "factory.yaml").write_text("kaizen:\n  operator_senders: alice\n", encoding="utf-8")
+    ops, enforce, errs = _load_configured_operator_senders(bad_repo)
+    assert ops == [] and enforce is True and errs
+
+    # G6: legacy state without pending_delivered_ids normalizes to pending_directive_ids on load.
+    st_file = tmp_path / "legacy.json"
+    st_file.write_text(json.dumps({"pending_run_id": "abc", "pending_directive_ids": ["msg:legacy"]}), encoding="utf-8")
+    loaded = load_kaizen_state(st_file, strict=True)
+    assert loaded["pending_delivered_ids"] == ["msg:legacy"]
+
+    # G7/C4-9: _unlink_acked_snapshot refuses paths outside scratchpad_dir or through symlinked parents.
+    sp = tmp_path / "sp"
+    outside = tmp_path / "outside"
+    sp.mkdir()
+    outside.mkdir()
+    victim = outside / "kaizen-snapshot.0123456789abcdef.json"
+    victim.write_text("keep", encoding="utf-8")
+    _unlink_acked_snapshot(str(victim), "0123456789abcdef", sp)
+    assert victim.exists()
+    (sp / "sub").symlink_to(outside)
+    _unlink_acked_snapshot(str(sp / "sub" / victim.name), "0123456789abcdef", sp)
+    assert victim.exists()
+
+    # C4-5/G10: skipped github_ci reports rework_reason=None (not zeros).
+    st_skip, data_skip, _, _ = collect_github_ci(None, lambda _c, _d: (0, "", ""))
+    assert st_skip == "skipped" and data_skip["rework_reason"] is None
+
+    # G5 active ops_err: downgraded passive feedback is not acked and cursors do not advance.
+    from scripts.lib.kaizen_collector import ack_pending_feedback, write_validated_snapshot
+
+    ops_state = tmp_path / "ops_state.json"
+    ops_hist = tmp_path / "ops_hist"
+    ops_scr = tmp_path / "ops_scr"
+    ops_scr.mkdir()
+    ops_out = ops_scr / "snap.json"
+    ops_fb = _empty_fb("2026-12-23T12:00:00Z", "2026-12-30T12:00:00Z")
+    ops_fb["human_chat_signals"] = [
+        {
+            "id": "msg:sig",
+            "channel": "hub_conversation",
+            "ts_utc": "2026-12-30T11:00:00Z",
+            "author_ref": "user:1234abcd",
+            "conversation_ref": "c1",
+            "excerpt": "kaizen: add rollback table",
+            "already_proposed": False,
+        }
+    ]
+    ops_snap = _base_snapshot("2026-12-30T12:00:00Z", fb=ops_fb)
+    ops_res: dict[str, Any] = {}
+    errs_ops = write_validated_snapshot(
+        ops_snap, ops_out, SCHEMA_PATH, history_dir=ops_hist, proposal_state_path=ops_state,
+        cursor_plan={"window_end_utc": "2026-12-30T11:58:00Z", "pending_feedback_cursor_utc": "2026-12-30T11:58:00Z", "pending_conversation_cursors": {"c1": "2026-12-30T11:58:00Z"}},
+        has_operator_senders_error=True, scratchpad_dir=ops_scr,
+        now_utc=dt.datetime(2026, 12, 30, 12, 0, tzinfo=dt.timezone.utc), write_result_out=ops_res,
+    )
+    assert errs_ops == []
+    assert ops_res.get("pending_run_id") is None
+    if ops_res.get("pending_run_id"):
+        ack_pending_feedback(ops_state, run_id=ops_res["pending_run_id"])
+    loaded_ops = load_kaizen_state(ops_state, strict=True) if ops_state.exists() else {}
+    assert loaded_ops.get("feedback_cursor_utc") is None
+    assert "msg:sig" not in (loaded_ops.get("acked_directive_ids") or [])

@@ -120,13 +120,15 @@ def main(argv: list[str] | None = None) -> int:
     else:
         state_path = args.repo / ".factory" / "kaizen" / "proposals.state.json"
 
-    if state_path is not None:
+    for private_target in (resolved_history, state_path):
+        if private_target is None:
+            continue
         try:
             validate_private_kaizen_path(
-                state_path,
+                private_target,
                 scratchpad_dir=scratchpad,
                 out_path=args.out,
-                trusted_root=infer_trusted_private_root(state_path, repo_dir=args.repo),
+                trusted_root=infer_trusted_private_root(private_target, repo_dir=args.repo),
             )
         except ValueError as exc:
             print(f"ERROR: {exc}", file=sys.stderr)
@@ -171,6 +173,7 @@ def main(argv: list[str] | None = None) -> int:
             repo_dir=args.repo, scratchpad_dir=scratchpad, verdicts_dir=None,
             workarounds_path=_default_workarounds(args.repo), proposals_path=proposals_path,
             proposal_state_path=state_path, standing_ref=args.standing_ref, history_dir=resolved_history, use_history=not args.no_history,
+            out_path=args.out,
             toolchain_manifest=_default_toolchain_manifest(),
             include_drift=not args.skip_drift, time_zone=time_zone,
             coordinator_slug=coord_slug,

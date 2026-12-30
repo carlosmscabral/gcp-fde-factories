@@ -277,6 +277,7 @@
               "work_item": {
                 "type": "string",
                 "pattern": "^(?:issue|pr)-[1-9]\\d{0,9}$|^wave-\\d{1,4}-[a-z0-9]{1,16}$|^(?:daily-)?kaizen-(?:[0-9]{8}|[0-9]{4}-[0-9]{2}-[0-9]{2})$|^v\\d+-rc\\d+-deploy$",
+                "not": { "pattern": "[^a-z0-9-]" },
                 "maxLength": 64
               },
               "issue_number": { "type": ["integer", "null"], "minimum": 1 },

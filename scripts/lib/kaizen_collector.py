@@ -169,39 +169,64 @@ def _load_configured_operator_senders(
     except ImportError:
         return [], False, []
     target_slug = (coordinator_slug or "").strip().lower()
-    entries: list[tuple[str, list[str]]] = []
+    entries: list[tuple[str, list[str], str | None]] = []
+    parse_errors: list[str] = []
     for path in valid_paths:
         try:
             data = yaml.safe_load(path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, yaml.YAMLError):
+        except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
+            parse_errors.append(f"operator_feedback: failed to read {path.name} for operator_senders: {exc}")
             continue
-        if not isinstance(data, dict) or not isinstance(data.get("kaizen"), dict):
+        if not isinstance(data, dict):
+            parse_errors.append(f"operator_feedback: invalid {path.name} root (expected mapping)")
+            continue
+        if not isinstance(data.get("kaizen"), dict):
+            if "kaizen" in data and data.get("kaizen") is not None:
+                parse_errors.append(f"operator_feedback: invalid kaizen section in {path.name} (expected mapping)")
             continue
         kz = data["kaizen"]
         # Match schemas/factory.schema.json default `coordinator` when coordinator_agent is omitted.
         coord = str(kz.get("coordinator_agent") or "").strip().lower() or "coordinator"
-        raw_ops = kz.get("operator_senders")
-        ops = [str(s).strip() for s in raw_ops if isinstance(s, str) and s.strip()] if isinstance(raw_ops, list) else []
-        entries.append((coord, ops))
+        ops: list[str] = []
+        entry_err: str | None = None
+        if "operator_senders" in kz and kz.get("operator_senders") is not None:
+            raw_ops = kz.get("operator_senders")
+            if not isinstance(raw_ops, list) or any(not isinstance(s, str) or not s.strip() for s in raw_ops):
+                entry_err = f"operator_feedback: invalid kaizen.operator_senders in {path.name} (expected list of non-empty strings)"
+            else:
+                ops = [s.strip() for s in raw_ops]
+        entries.append((coord, ops, entry_err))
+    if parse_errors:
+        return [], True, parse_errors
     if not entries:
         return [], False, []
-    any_ops = any(bool(ops) for _, ops in entries)
+    any_ops = any(bool(ops) or bool(err) for _, ops, err in entries)
     if target_slug:
-        matches = [ops for coord, ops in entries if coord == target_slug]
+        matches = [(ops, err) for coord, ops, err in entries if coord == target_slug]
         if len(matches) == 1:
-            return matches[0], bool(matches[0]), []
+            ops, err = matches[0]
+            if err:
+                return [], True, [err]
+            return ops, bool(ops), []
         if len(matches) > 1:
+            match_errs = [err for _, err in matches if err]
             if any_ops:
                 return [], True, [
-                    f"operator_feedback: ambiguous coordinator_agent '{target_slug}' in monorepo, failing closed on operator_senders"
+                    *match_errs,
+                    f"operator_feedback: ambiguous coordinator_agent '{target_slug}' in monorepo, failing closed on operator_senders",
                 ]
             return [], False, []
     if len(entries) == 1:
-        return entries[0][1], bool(entries[0][1]), []
+        _, ops, err = entries[0]
+        if err:
+            return [], True, [err]
+        return ops, bool(ops), []
     if any_ops:
+        all_errs = [err for _, _, err in entries if err]
         label = target_slug or "<unset>"
         return [], True, [
-            f"operator_feedback: unresolved monorepo coordinator_agent '{label}' with kaizen.operator_senders configured, failing closed"
+            *all_errs,
+            f"operator_feedback: unresolved monorepo coordinator_agent '{label}' with kaizen.operator_senders configured, failing closed",
         ]
     return [], False, []
 
@@ -217,6 +242,9 @@ def _is_path_inside(candidate: pathlib.Path | None, root: pathlib.Path | None) -
         return False
 
 
+_OS_TOP_LEVEL_SYMLINK_DIRS = frozenset({"/tmp", "/var", "/var/tmp", "/etc"})
+
+
 def validate_private_kaizen_path(
     path: pathlib.Path,
     *,
@@ -224,7 +252,7 @@ def validate_private_kaizen_path(
     out_path: pathlib.Path | None = None,
     trusted_root: pathlib.Path | None = None,
 ) -> None:
-    """Validates a Coordinator-private Kaizen path against symlinks below trusted_root and scratchpad overlap."""
+    """Validates a Coordinator-private Kaizen path against symlinks below trusted_root and scratchpad/out overlap."""
     abs_path = pathlib.Path(os.path.abspath(str(path)))
     if path.is_symlink() or abs_path.is_symlink():
         raise ValueError(f"Refusing to read or write through symlink: {path}")
@@ -244,36 +272,43 @@ def validate_private_kaizen_path(
             if abs_path.parent.is_symlink():
                 raise ValueError(f"Refusing to traverse symlink parent: {abs_path.parent}")
     else:
-        for anc in path.parents:
+        # Check every ancestor (not just the first existing one) so a real directory inside a symlinked ancestor is caught (G3).
+        for anc in abs_path.parents:
+            if anc == anc.parent:
+                break
+            if str(anc) in _OS_TOP_LEVEL_SYMLINK_DIRS:
+                continue
             if anc.is_symlink():
                 raise ValueError(f"Refusing to read or write through symlink: {anc}")
-            if anc == anc.parent or anc.exists():
-                break
 
     if scratchpad_dir is not None and _is_path_inside(path, scratchpad_dir):
         raise ValueError(f"Refusing Coordinator-private Kaizen path inside shared scratchpad: {path}")
     if out_path is not None:
         try:
-            if path.resolve(strict=False) == out_path.resolve(strict=False):
-                raise ValueError(f"Refusing Coordinator-private Kaizen path equal to shared --out: {path}")
+            res_p = path.resolve(strict=False)
+            res_out = out_path.resolve(strict=False)
+            if res_p == res_out or _is_path_inside(res_out, res_p) or _is_path_inside(res_p, res_out):
+                raise ValueError(f"Refusing Coordinator-private Kaizen path overlapping shared --out: {path}")
         except OSError as exc:
             raise ValueError(f"Could not resolve Kaizen path {path}: {exc}") from exc
 
 
 def infer_trusted_private_root(path: pathlib.Path, *, repo_dir: pathlib.Path | None = None) -> pathlib.Path | None:
-    """Infers the lexical trusted private root (HOME or repo_dir) so OS symlinks above HOME do not break Kaizen."""
+    """Infers the most specific lexical trusted private root (HOME or repo_dir) containing path (C4-8)."""
     abs_path = pathlib.Path(os.path.abspath(str(path)))
     candidates = [pathlib.Path.home()]
     if repo_dir is not None:
         candidates.append(repo_dir)
+    best: pathlib.Path | None = None
     for root in candidates:
         abs_root = pathlib.Path(os.path.abspath(str(root)))
         try:
             abs_path.relative_to(abs_root)
-            return abs_root
         except ValueError:
             continue
-    return None
+        if best is None or len(abs_root.parts) > len(best.parts):
+            best = abs_root
+    return best
 
 
 @contextlib.contextmanager
@@ -488,21 +523,51 @@ def _prune_stale_per_run_snapshots(out_path: pathlib.Path, now_utc: dt.datetime,
             continue
 
 
+def _lagging_cursor_ids(cursors: dict[str, str], global_cursor_utc: str | None) -> list[str]:
+    """Returns conversation IDs whose cursor is strictly older than global_cursor_utc (C4-2, G1)."""
+    if not global_cursor_utc or not cursors:
+        return []
+    g_dt = _parse_iso(global_cursor_utc)
+    if g_dt is None:
+        return []
+    lagging: list[str] = []
+    for cid, ts in cursors.items():
+        c_dt = _parse_iso(ts)
+        if c_dt is None or c_dt < g_dt:
+            lagging.append(cid)
+    return lagging
+
+
 def _unlink_acked_snapshot(snap_path_str: str | None, run_id: str, scratchpad_dir: pathlib.Path | None) -> None:
-    """Deletes the acked per-run snapshot file safely without following symlinks or escaping its directory."""
-    if not snap_path_str or not run_id:
+    """Deletes the acked per-run snapshot strictly inside scratchpad_dir without traversing symlinks (G7, C4-9)."""
+    if not snap_path_str or not run_id or scratchpad_dir is None:
+        return
+    if any(tok in run_id for tok in ("/", "\\", "..", "\n", "\r")):
         return
     snap_path = pathlib.Path(snap_path_str)
-    if run_id not in snap_path.name:
+    if not snap_path.is_absolute():
         return
-    if scratchpad_dir is not None and not _is_path_inside(snap_path.parent, scratchpad_dir):
-        # Allow deletion only inside scratchpad_dir when scratchpad_dir is supplied and snap_path matches `.run_id.`.
-        if f".{run_id}." not in snap_path.name and not snap_path.name.endswith(f".{run_id}"):
-            return
+    if f".{run_id}." not in snap_path.name and not snap_path.name.endswith(f".{run_id}"):
+        return
+    abs_root = pathlib.Path(os.path.abspath(str(scratchpad_dir)))
+    abs_snap = pathlib.Path(os.path.abspath(str(snap_path)))
     try:
-        if snap_path.is_symlink() or not snap_path.is_file():
+        rel = abs_snap.relative_to(abs_root)
+    except ValueError:
+        return
+    if not rel.parts or abs_root.is_symlink():
+        return
+    cur = abs_root
+    for part in rel.parts:
+        cur = cur / part
+        if cur.is_symlink():
             return
-        snap_path.unlink(missing_ok=True)
+    if not _is_path_inside(abs_snap, abs_root):
+        return
+    try:
+        if not abs_snap.is_file():
+            return
+        abs_snap.unlink(missing_ok=True)
     except OSError:
         return
 
@@ -540,9 +605,14 @@ def ack_pending_feedback(
             advanced = _advance_iso(merged_conv_cursors.get(cid), pending_ts)
             if advanced:
                 merged_conv_cursors[cid] = advanced
-        next_conv_cursors = _prune_conversation_cursors(merged_conv_cursors, protected_ids=required_anchors)
-
         cand_fb = _advance_iso(state["feedback_cursor_utc"], state["pending_feedback_cursor_utc"])
+        eff_global_ack = _max_utc_iso(state["feedback_cursor_utc"], cand_fb)
+        lagging_ack = _lagging_cursor_ids(merged_conv_cursors, eff_global_ack)
+        next_conv_cursors = _prune_conversation_cursors(
+            merged_conv_cursors,
+            protected_ids=[*required_anchors, *lagging_ack],
+            global_cursor_utc=eff_global_ack,
+        )
         if (
             cand_fb
             and cand_fb != state["feedback_cursor_utc"]
@@ -551,14 +621,14 @@ def ack_pending_feedback(
                 final_conv_cursors=next_conv_cursors,
                 final_dec_cursor=next_dec_cursor,
                 decisions_needs_anchor=decisions_needs_anchor and state["pending_decisions_cursor_utc"] is None,
-                required_convs=required_anchors,
+                required_convs=[*required_anchors, *_lagging_cursor_ids(merged_conv_cursors, cand_fb)],
             )
         ):
             next_fb_cursor = state["feedback_cursor_utc"]
         else:
             next_fb_cursor = cand_fb
 
-        # Move strictly pending_delivered_ids into acked_directive_ids (legacy state without the key falls back to pending_directive_ids).
+        # Move strictly pending_delivered_ids into acked_directive_ids (legacy state without the key is normalized on load).
         if state["pending_delivered_ids"] is None:
             delivered_ids = list(state["pending_directive_ids"])
         else:
@@ -570,21 +640,32 @@ def ack_pending_feedback(
             for pid, ts in (state.get("pending_directive_first_seen") or {}).items()
             if pid in remaining_pending_ids
         }
-        next_created_at = (
-            (_min_utc_iso(remaining_first_seen.values()) or state.get("pending_created_at_utc"))
-            if remaining_pending_ids
-            else None
-        )
         next_acked = merge_seen_directive_ids(state["acked_directive_ids"], delivered_ids)
 
-        # Retain unproposed explicit directives strictly in Coordinator-private state for tier (2b) carry-over.
+        # Promote only delivered explicit directives to deferred_directives; retain undelivered overflow in pending (G4).
         deferred_by_id: dict[str, dict[str, Any]] = {}
-        for item in (*state["deferred_directives"], *state["pending_explicit_directives"]):
+        for item in state["deferred_directives"]:
             if not isinstance(item, dict) or item.get("already_proposed") is True:
                 continue
             iid = str(item.get("id") or "").strip()
             if iid:
                 deferred_by_id[iid] = {**item, "already_proposed": False}
+        remaining_pending_explicit: list[dict[str, Any]] = []
+        for item in state["pending_explicit_directives"]:
+            if not isinstance(item, dict) or item.get("already_proposed") is True:
+                continue
+            iid = str(item.get("id") or "").strip()
+            if not iid:
+                continue
+            if iid in delivered_set:
+                deferred_by_id[iid] = {**item, "already_proposed": False}
+            else:
+                remaining_pending_explicit.append({**item, "already_proposed": False})
+        next_created_at = (
+            (_min_utc_iso(remaining_first_seen.values()) or state.get("pending_created_at_utc"))
+            if (remaining_pending_ids or remaining_pending_explicit)
+            else None
+        )
         # Retain up to 2x cap across ack so the next collector run evicts resolved items before logging true cap overflows.
         next_deferred = sorted(
             deferred_by_id.values(),
@@ -611,7 +692,7 @@ def ack_pending_feedback(
             pending_directive_ids=remaining_pending_ids or None,
             pending_delivered_ids=None,
             pending_directive_first_seen=remaining_first_seen or None,
-            pending_explicit_directives=None,
+            pending_explicit_directives=remaining_pending_explicit or None,
             pending_snapshot_path=None,
             pending_required_anchors=None,
             pending_decisions_needs_anchor=False,
@@ -771,8 +852,10 @@ def compute_activity_delta(
     exclude_agents: set[str] | None = None,
     floored_streams: Iterable[str] | None = None,
     cursor_plan: dict[str, Any] | None = None,
+    pending_run_id: str | None = None,
     pending_created_at_utc: str | None = None,
     pending_explicit_directives: Iterable[dict[str, Any]] | None = None,
+    pending_directive_ids: Iterable[str] | None = None,
     pending_delivered_ids: Iterable[str] | None = None,
     prior_conversation_cursors: dict[str, str] | None = None,
     prior_decisions_cursor_utc: str | None = None,
@@ -950,7 +1033,7 @@ def compute_activity_delta(
         for item in pending_explicit_directives or ():
             if isinstance(item, dict) and isinstance(item.get("ts_utc"), str):
                 aging_timestamps.append(item["ts_utc"])
-        if pending_created_at_utc and list(pending_delivered_ids or ()):
+        if pending_run_id and pending_created_at_utc and (list(pending_directive_ids or ()) or list(pending_delivered_ids or ())):
             aging_timestamps.append(pending_created_at_utc)
         if any(
             (ts_dt := _parse_iso(ts)) is not None and (ref_end_dt - ts_dt) > dt.timedelta(days=AGING_FEEDBACK_DAYS)
@@ -981,7 +1064,14 @@ def compute_activity_delta(
                     adv = _advance_iso(proj_conv.get(cid), pts)
                     if adv:
                         proj_conv[cid] = adv
-                proj_conv = _prune_conversation_cursors(proj_conv, protected_ids=req_convs)
+                eff_global_proj = _max_utc_iso(
+                    (current_snapshot.get("operator_feedback") or {}).get("window_start_utc") if isinstance(current_snapshot.get("operator_feedback"), dict) else None,
+                    plan_fb,
+                )
+                proj_lag = _lagging_cursor_ids(proj_conv, plan_fb)
+                proj_conv = _prune_conversation_cursors(
+                    proj_conv, protected_ids=[*req_convs, *proj_lag], global_cursor_utc=eff_global_proj
+                )
                 proj_dec = _advance_iso(
                     prior_decisions_cursor_utc or cursor_plan.get("anchor_decisions_cursor_utc"),
                     plan_dec,
@@ -991,7 +1081,7 @@ def compute_activity_delta(
                     final_conv_cursors=proj_conv,
                     final_dec_cursor=proj_dec,
                     decisions_needs_anchor=dec_needs_anchor,
-                    required_convs=req_convs,
+                    required_convs=[*req_convs, *proj_lag],
                     conv_list_outcome=list_outcome,
                 ):
                     all_healable = False
@@ -1068,6 +1158,7 @@ def build_kaizen_snapshot(
     standing_ref: str | None = None,
     history_dir: pathlib.Path | None = None,
     use_history: bool = True,
+    out_path: pathlib.Path | None = None,
     toolchain_manifest: pathlib.Path | None = None,
     include_drift: bool = True,
     today: dt.date | None = None,
@@ -1114,16 +1205,19 @@ def build_kaizen_snapshot(
         all_errors.extend(del_errs)
         attr_prs = collect_github_prs_for_attribution(repo_dir, merged_prs=merged_prs, run_cmd=run_cmd)
         configured_coords = _load_configured_coordinator_slugs(repo_dir)
+        base_standing: set[str] = set(configured_coords)
         standing_ids: set[str] = set()
         standing_slugs: set[str] = set(configured_coords)
         for ag in deleted_agents:
             if not isinstance(ag, dict):
                 continue
-            vals = [str(ag.get(k) or "").strip() for k in ("template", "slug", "name") if str(ag.get(k) or "").strip()]
-            if any(_is_kaizen_self_agent(v, standing_slugs) for v in vals):
+            tmpl = str(ag.get("template") or "").strip()
+            id_vals = [str(ag.get(k) or "").strip() for k in ("slug", "name") if str(ag.get(k) or "").strip()]
+            # Match against immutable base_standing and propagate only id/slug/name (never template) (C4-3).
+            if (tmpl and _is_kaizen_self_agent(tmpl, base_standing)) or any(_is_kaizen_self_agent(v, base_standing) for v in id_vals):
                 if aid := str(ag.get("id") or "").strip():
                     standing_ids.add(aid.lower())
-                standing_slugs.update(v.lower() for v in vals)
+                standing_slugs.update(v.lower() for v in id_vals)
         try:
             unit_economics = build_unit_economics(
                 ue_usage,
@@ -1162,20 +1256,29 @@ def build_kaizen_snapshot(
         if use_history
         else None
     )
+    if resolved_history is not None:
+        validate_private_kaizen_path(
+            resolved_history,
+            scratchpad_dir=scratchpad_dir,
+            out_path=out_path,
+            trusted_root=infer_trusted_private_root(resolved_history, repo_dir=repo_dir),
+        )
     prior_snap = load_latest_prior_snapshot(resolved_history, ref_date_str)
     prop_file = _resolve_proposals_path(proposals_path, repo_dir, scratchpad_dir)
     proposals, prop_errs = load_proposals(prop_file)
     all_errors.extend(prop_errs)
 
     # Read durable proposal state strictly from trusted Coordinator-private or repo-local paths,
-    # never falling back to the shared writable scratchpad volume (N1).
+    # disabling repo fallback when use_history=False and no explicit proposal_state_path is passed (N1, G8).
     if proposal_state_path is not None:
         state_candidates: list[pathlib.Path | None] = [proposal_state_path]
-    else:
+    elif use_history:
         state_candidates = [
             (resolved_history.parent / "proposals.state.json") if resolved_history else None,
             (repo_dir / ".factory" / "kaizen" / "proposals.state.json") if repo_dir else None,
         ]
+    else:
+        state_candidates = []
     prior_state: dict[str, dict[str, Any]] = {}
     prior_cursor_utc: str | None = None
     prior_conv_cursors: dict[str, str] = {}
@@ -1183,8 +1286,10 @@ def build_kaizen_snapshot(
     prior_conv_failures: dict[str, dict[str, Any]] = {}
     acked_ids: list[str] = []
     deferred_directives: list[dict[str, Any]] = []
+    prior_pending_run_id: str | None = None
     prior_pending_created_at: str | None = None
     prior_pending_explicit: list[dict[str, Any]] = []
+    prior_pending_ids: list[str] = []
     prior_pending_delivered: list[str] = []
     base_state_hash: str | None = None
     if isinstance(prior_snap, dict):
@@ -1198,6 +1303,7 @@ def build_kaizen_snapshot(
             validate_private_kaizen_path(
                 cand,
                 scratchpad_dir=scratchpad_dir,
+                out_path=out_path,
                 trusted_root=infer_trusted_private_root(cand, repo_dir=repo_dir),
             )
             loaded_full = load_kaizen_state(cand, strict=True)
@@ -1206,6 +1312,7 @@ def build_kaizen_snapshot(
             validate_private_kaizen_path(
                 cand,
                 scratchpad_dir=scratchpad_dir,
+                out_path=out_path,
                 trusted_root=infer_trusted_private_root(cand, repo_dir=repo_dir),
             )
             loaded_full = load_kaizen_state(cand, strict=True)
@@ -1220,8 +1327,10 @@ def build_kaizen_snapshot(
         prior_conv_failures = loaded_full["conversation_failures"]
         acked_ids = loaded_full["acked_directive_ids"]
         deferred_directives = loaded_full["deferred_directives"]
+        prior_pending_run_id = loaded_full.get("pending_run_id")
         prior_pending_created_at = loaded_full.get("pending_created_at_utc")
         prior_pending_explicit = list(loaded_full.get("pending_explicit_directives") or ())
+        prior_pending_ids = list(loaded_full.get("pending_directive_ids") or ())
         prior_pending_delivered = list(loaded_full.get("pending_delivered_ids") or ())
         if (
             cand == proposal_state_path
@@ -1338,18 +1447,20 @@ def build_kaizen_snapshot(
         "proposal_verifications": verifications,
         "source_errors": [e[:240] for e in all_errors],
     }
-    self_agents = _load_configured_coordinator_slugs(repo_dir)
-    # Exclude any agent whose template identifies it as a Kaizen analyst or Coordinator regardless of custom slug.
+    base_self_agents = _load_configured_coordinator_slugs(repo_dir)
+    self_agents = set(base_self_agents)
+    # Exclude any agent whose template identifies it as a Kaizen analyst or Coordinator without propagating worker templates (C4-3).
     for agent in deleted_agents:
         if not isinstance(agent, dict):
             continue
-        fields = [
+        tmpl = str(agent.get("template") or "").strip()
+        id_fields = [
             str(agent.get(k) or "").strip()
-            for k in ("template", "slug", "name", "id")
+            for k in ("slug", "name", "id")
             if str(agent.get(k) or "").strip()
         ]
-        if any(_is_kaizen_self_agent(val, self_agents) for val in fields):
-            self_agents.update(val.lower() for val in fields)
+        if (tmpl and _is_kaizen_self_agent(tmpl, base_self_agents)) or any(_is_kaizen_self_agent(val, base_self_agents) for val in id_fields):
+            self_agents.update(val.lower() for val in id_fields)
     snapshot["activity_delta"] = compute_activity_delta(
         snapshot,
         prior_snap,
@@ -1357,8 +1468,10 @@ def build_kaizen_snapshot(
         exclude_agents=self_agents,
         floored_streams=local_cursor_plan.get("floored_streams"),
         cursor_plan=local_cursor_plan or None,
+        pending_run_id=prior_pending_run_id,
         pending_created_at_utc=prior_pending_created_at,
         pending_explicit_directives=prior_pending_explicit,
+        pending_directive_ids=prior_pending_ids,
         pending_delivered_ids=prior_pending_delivered,
         prior_conversation_cursors=prior_conv_cursors,
         prior_decisions_cursor_utc=prior_dec_cursor_utc,
@@ -1432,7 +1545,7 @@ def write_validated_snapshot(
     eff_root = trusted_root
     if eff_root is None and proposal_state_path is not None:
         eff_root = infer_trusted_private_root(proposal_state_path)
-    if history_dir is not None and not idle:
+    if history_dir is not None:
         h_root = trusted_root if trusted_root is not None else infer_trusted_private_root(history_dir)
         validate_private_kaizen_path(history_dir, scratchpad_dir=scratchpad_dir, out_path=out_path, trusted_root=h_root)
     if proposal_state_path is not None:
@@ -1490,7 +1603,13 @@ def write_validated_snapshot(
                     for cid, ats in (plan.get("anchor_conversation_cursors") or {}).items():
                         if cid not in committed_conv and isinstance(ats, str) and _parse_iso(ats) is not None:
                             committed_conv[cid] = ats
-                    committed_conv = _prune_conversation_cursors(committed_conv, protected_ids=req_convs)
+                    eff_global_a = _max_utc_iso(existing["feedback_cursor_utc"], committed_fb)
+                    committed_conv = _prune_conversation_cursors(
+                        committed_conv,
+                        protected_ids=[*req_convs, *_lagging_cursor_ids(committed_conv, eff_global_a)],
+                        global_cursor_utc=eff_global_a,
+                        warnings_out=eviction_log,
+                    )
                     committed_dec = existing["decisions_cursor_utc"]
                     if committed_dec is None:
                         anchor_dec = plan.get("anchor_decisions_cursor_utc")
@@ -1533,6 +1652,9 @@ def write_validated_snapshot(
                         next_pending_created = _min_utc_iso(next_first_seen.values()) or next_pending_created
                     elif not next_pending_run_id:
                         next_pending_created = None
+                    elif existing["pending_directive_ids"]:
+                        # Reset orphan timer when eviction just emptied an active run so carry-over age does not expire a fresh run (C4-7).
+                        next_pending_created = now_z
 
                     # Phase B: guarded per-stream cursor promotion.
                     floored = list(plan.get("floored_streams") or ())
@@ -1574,10 +1696,16 @@ def write_validated_snapshot(
                             adv = _promote_stream(committed_conv.get(cid), next_pending_conv.get(cid), plan_conv.get(cid))
                             if adv:
                                 promoted_conv[cid] = adv
-                        promoted_conv = _prune_conversation_cursors(promoted_conv, protected_ids=req_convs)
-
                         promoted_dec = _promote_stream(committed_dec, next_pending_dec, plan.get("pending_decisions_cursor_utc"))
                         cand_fb = _promote_stream(committed_fb, next_pending_fb, plan.get("pending_feedback_cursor_utc"))
+                        eff_global_b = _max_utc_iso(committed_fb, cand_fb)
+                        lagging_b = _lagging_cursor_ids(promoted_conv, eff_global_b)
+                        promoted_conv = _prune_conversation_cursors(
+                            promoted_conv,
+                            protected_ids=[*req_convs, *lagging_b],
+                            global_cursor_utc=eff_global_b,
+                            warnings_out=eviction_log,
+                        )
                         if (
                             cand_fb
                             and cand_fb != committed_fb
@@ -1586,7 +1714,7 @@ def write_validated_snapshot(
                                 final_conv_cursors=promoted_conv,
                                 final_dec_cursor=promoted_dec,
                                 decisions_needs_anchor=dec_needs_anchor,
-                                required_convs=req_convs,
+                                required_convs=[*req_convs, *_lagging_cursor_ids(promoted_conv, cand_fb), *lagging_b],
                                 conv_list_outcome=list_outcome,
                             )
                         ):
@@ -1681,11 +1809,56 @@ def write_validated_snapshot(
                         for cid, ats in raw_anchors.items():
                             if cid not in committed_conv_cursors and isinstance(ats, str) and _parse_iso(ats) is not None:
                                 committed_conv_cursors[cid] = ats
-                        committed_conv_cursors = _prune_conversation_cursors(committed_conv_cursors, protected_ids=req_convs)
+                        eff_global_act_a = _max_utc_iso(existing["feedback_cursor_utc"], committed_fb_cursor)
+                        committed_conv_cursors = _prune_conversation_cursors(
+                            committed_conv_cursors,
+                            protected_ids=[*req_convs, *_lagging_cursor_ids(committed_conv_cursors, eff_global_act_a)],
+                            global_cursor_utc=eff_global_act_a,
+                            warnings_out=eviction_log,
+                        )
                 elif committed_fb_cursor is None and isinstance(fb, dict) and isinstance(fb.get("window_start_utc"), str):
                     ws_dt = _parse_iso(fb["window_start_utc"])
                     if ws_dt is not None:
                         committed_fb_cursor = (ws_dt - dt.timedelta(seconds=1)).replace(microsecond=0).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+                # Carry valid unacked private pending_explicit_directives into the active snapshot before validation and hashing (G4).
+                acked_set = set(existing["acked_directive_ids"])
+                trusted_refs_set = {str(r).strip() for r in trusted_proposal_refs if str(r).strip()}
+                overflow_carried_explicit: list[dict[str, Any]] = []
+                if isinstance(fb, dict):
+                    fresh_explicit = [dict(item) for item in (fb.get("explicit_directives") or []) if isinstance(item, dict)]
+                    seen_exp_ids = {str(it.get("id") or "").strip() for it in fresh_explicit if str(it.get("id") or "").strip()}
+                    merged_explicit = list(fresh_explicit)
+                    carried_added_ids: list[str] = []
+                    for item in existing.get("pending_explicit_directives") or ():
+                        if not isinstance(item, dict) or item.get("already_proposed") is True:
+                            continue
+                        iid = str(item.get("id") or "").strip()
+                        if not iid or iid in seen_exp_ids or iid in acked_set or iid in trusted_refs_set:
+                            continue
+                        seen_exp_ids.add(iid)
+                        carried_item = {**item, "already_proposed": False}
+                        if len(merged_explicit) < MAX_DEFERRED_DIRECTIVES:
+                            merged_explicit.append(carried_item)
+                            carried_added_ids.append(iid)
+                        else:
+                            overflow_carried_explicit.append(carried_item)
+                    if carried_added_ids:
+                        fb["explicit_directives"] = merged_explicit
+                        re_errors = validate_against_schema(snapshot, schema_path)
+                        if re_errors:
+                            return re_errors
+                        rendered = json.dumps(snapshot, indent=2) + "\n"
+                        rendered_bytes = rendered.encode("utf-8")
+                        digest = sha256_bytes(rendered_bytes)
+                else:
+                    carried_added_ids = []
+                    for item in existing.get("pending_explicit_directives") or ():
+                        if not isinstance(item, dict) or item.get("already_proposed") is True:
+                            continue
+                        iid = str(item.get("id") or "").strip()
+                        if iid and iid not in acked_set and iid not in trusted_refs_set:
+                            overflow_carried_explicit.append({**item, "already_proposed": False})
 
                 pending_fb_cursor: str | None = None
                 pending_conv_cursors: dict[str, str] = {}
@@ -1699,12 +1872,18 @@ def write_validated_snapshot(
                         for item in (fb.get("explicit_directives") or [])
                         if isinstance(item, dict) and item.get("already_proposed") is False
                     ]
-                    if plan:
-                        pending_fb_cursor = plan.get("pending_feedback_cursor_utc")
-                        pending_conv_cursors = dict(plan.get("pending_conversation_cursors") or {})
-                        pending_dec_cursor = plan.get("pending_decisions_cursor_utc")
-                    elif fb.get("window_complete") is True and isinstance(fb.get("window_end_utc"), str):
-                        pending_fb_cursor = fb["window_end_utc"]
+                    # Do not stage cursor advancement or ack newly downgraded items when operator_senders is invalid/ambiguous (G5).
+                    if ops_err:
+                        carried_set = set(carried_added_ids)
+                        collected_ids_list = [cid for cid in collected_ids_list if cid in carried_set]
+                        pending_explicit = [it for it in pending_explicit if str(it.get("id") or "").strip() in carried_set]
+                    else:
+                        if plan:
+                            pending_fb_cursor = plan.get("pending_feedback_cursor_utc")
+                            pending_conv_cursors = dict(plan.get("pending_conversation_cursors") or {})
+                            pending_dec_cursor = plan.get("pending_decisions_cursor_utc")
+                        elif fb.get("window_complete") is True and isinstance(fb.get("window_end_utc"), str):
+                            pending_fb_cursor = fb["window_end_utc"]
 
                 if pending_fb_cursor and plan:
                     proj_conv = dict(committed_conv_cursors)
@@ -1712,14 +1891,20 @@ def write_validated_snapshot(
                         adv = _advance_iso(proj_conv.get(cid), pts)
                         if adv:
                             proj_conv[cid] = adv
-                    proj_conv = _prune_conversation_cursors(proj_conv, protected_ids=req_convs)
+                    eff_global_act_p = _max_utc_iso(committed_fb_cursor, pending_fb_cursor)
+                    lagging_act_p = _lagging_cursor_ids(proj_conv, pending_fb_cursor)
+                    proj_conv = _prune_conversation_cursors(
+                        proj_conv,
+                        protected_ids=[*req_convs, *lagging_act_p],
+                        global_cursor_utc=eff_global_act_p,
+                    )
                     proj_dec = _advance_iso(committed_dec_cursor, pending_dec_cursor)
                     if not _can_advance_global_feedback_cursor(
                         pending_fb_cursor,
                         final_conv_cursors=proj_conv,
                         final_dec_cursor=proj_dec,
                         decisions_needs_anchor=dec_needs_anchor,
-                        required_convs=req_convs,
+                        required_convs=[*req_convs, *lagging_act_p],
                         conv_list_outcome=list_outcome,
                     ):
                         pending_fb_cursor = None
@@ -1753,8 +1938,9 @@ def write_validated_snapshot(
                 for pid in next_pending_ids:
                     next_first_seen.setdefault(pid, now_z)
 
+                all_pending_explicit = [*pending_explicit, *overflow_carried_explicit]
                 has_pending = bool(
-                    pending_fb_cursor or pending_conv_cursors or pending_dec_cursor or delivered_ids or pending_explicit
+                    pending_fb_cursor or pending_conv_cursors or pending_dec_cursor or delivered_ids or all_pending_explicit
                 )
                 pending_run_id = uuid.uuid4().hex[:16] if has_pending else None
                 file_id = pending_run_id or uuid.uuid4().hex[:16]
@@ -1804,8 +1990,8 @@ def write_validated_snapshot(
                         pending_directive_ids=next_pending_ids or None,
                         pending_delivered_ids=delivered_ids if has_pending else None,
                         pending_directive_first_seen=next_first_seen or None,
-                        pending_explicit_directives=pending_explicit or None,
-                        pending_snapshot_path=str(per_run_path) if has_pending else None,
+                        pending_explicit_directives=all_pending_explicit or None,
+                        pending_snapshot_path=str(per_run_path.resolve(strict=False)) if has_pending else None,
                         pending_required_anchors=req_convs if has_pending else None,
                         pending_decisions_needs_anchor=dec_needs_anchor if has_pending else False,
                     )

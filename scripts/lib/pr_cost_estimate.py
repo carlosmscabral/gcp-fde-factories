@@ -37,7 +37,7 @@ WORK_ITEM_PATTERN = (
     r"|^(?:daily-)?kaizen-(?:[0-9]{8}|[0-9]{4}-[0-9]{2}-[0-9]{2})$"
     r"|^v\d+-rc\d+-deploy$"
 )
-WORK_ITEM_RE = re.compile(WORK_ITEM_PATTERN)
+WORK_ITEM_RE = re.compile(WORK_ITEM_PATTERN, re.ASCII)
 _ASCII_POS_INT_RE = re.compile(r"^[1-9]\d{0,9}$")
 _ISSUE_ANCHOR_RE = re.compile(r"^issue-([1-9]\d{0,9})$")
 _PR_ANCHOR_RE = re.compile(r"^pr-([1-9]\d{0,9})$")
@@ -410,7 +410,16 @@ def _is_standing_agent_identity(
             val = str(ag.get(key) or "").strip().lower()
             if val and val in standing_ids:
                 return True
-        for key in ("template", "slug", "name"):
+        # Match template strictly against fixed standing patterns so one agent cannot contaminate a worker template (C4-3).
+        tmpl = str(ag.get("template") or "").strip().lower()
+        if tmpl and (
+            tmpl == "coordinator"
+            or tmpl.endswith("-coordinator")
+            or tmpl.startswith("kaizen-")
+            or "kaizen-analyst" in tmpl
+        ):
+            return True
+        for key in ("slug", "name"):
             val = str(ag.get(key) or "").strip().lower()
             if not val:
                 continue
@@ -508,12 +517,17 @@ def build_unit_economics(
 
         labels = ag.get("labels", {}) if isinstance(ag, dict) and isinstance(ag.get("labels"), dict) else {}
         slug = clean_token_str((ag or {}).get("slug") or (ag or {}).get("name") or aid, 80)
-        wi_raw = clean_token_str(labels.get("work_item") or "", 64).lower()
+        # Validate work_item length and absence of CR/LF before normalizing or truncating (G9).
+        wi_orig = labels.get("work_item")
+        wi_str = wi_orig if isinstance(wi_orig, str) else ""
+        wi_raw = wi_str.strip().lower()
+        wi_has_crlf = ("\n" in wi_str) or ("\r" in wi_str)
+        wi_valid = bool(wi_raw) and not wi_has_crlf and len(wi_raw) <= 64 and bool(WORK_ITEM_RE.fullmatch(wi_raw))
         phase = str(labels.get("work_phase") or "").strip().lower()
         pr_raw = str(labels.get("pr_number") or "").strip()
         pr_lbl = int(pr_raw) if _ASCII_POS_INT_RE.fullmatch(pr_raw) else None
 
-        if wi_raw and WORK_ITEM_RE.fullmatch(wi_raw):
+        if wi_valid:
             attr_agents.add(slug or aid)
             items.setdefault(wi_raw, WorkItemAccumulator()).add(
                 PHASE_TO_BUCKET.get(phase, "other"), slug, model_raw, calls, err_calls, null_ev,

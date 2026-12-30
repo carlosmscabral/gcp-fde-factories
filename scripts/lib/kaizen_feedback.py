@@ -269,7 +269,7 @@ def _select_active_conversations(
     quarantine_errors: list[str],
     quarantined_cids_out: list[str] | None = None,
 ) -> tuple[list[tuple[str, str | None]], list[str], list[str]]:
-    """Filters, quarantines failing streams, and orders DMs first then oldest-scanned first."""
+    """Filters, quarantines failing streams, and orders oldest-scanned first with DMs as tie-breaker."""
     epoch = dt.datetime(1970, 1, 1, tzinfo=dt.timezone.utc)
     eligible: list[tuple[int, dt.datetime, float, str, str | None]] = []
     idle_known_cids: list[str] = []
@@ -315,7 +315,8 @@ def _select_active_conversations(
         act_ts = -(last_dt or parse_iso_utc(conv.get("createdAt")) or epoch).timestamp()
         eligible.append((dm_rank, scan_key, act_ts, cid, last_z))
 
-    eligible.sort(key=lambda row: (row[0], row[1], row[2], row[3]))
+    # Order oldest-scanned first with dm_rank as tie-breaker so 20 active DMs cannot starve groups (G2).
+    eligible.sort(key=lambda row: (row[1], row[0], row[2], row[3]))
     selected = [(row[3], row[4]) for row in eligible[:MAX_CONVERSATIONS]]
     overflow_cids = [row[3] for row in eligible[MAX_CONVERSATIONS:]]
     return selected, overflow_cids, idle_known_cids
@@ -326,8 +327,10 @@ def _prune_conversation_cursors(
     *,
     cap: int = MAX_CONVERSATION_CURSORS,
     protected_ids: Iterable[str] = (),
+    global_cursor_utc: str | None = None,
+    warnings_out: list[str] | None = None,
 ) -> dict[str, str]:
-    """Retains up to `cap` per-conversation cursors, preferring protected anchors before newest timestamps."""
+    """Retains up to `cap` per-conversation cursors, preserving protected and lagging (< global) anchors."""
     if len(cursors) <= cap:
         return dict(cursors)
 
@@ -335,13 +338,30 @@ def _prune_conversation_cursors(
         parsed = parse_iso_utc(kv[1])
         return (parsed if parsed is not None else dt.datetime(1970, 1, 1, tzinfo=dt.timezone.utc), kv[0])
 
-    protected = {str(cid).strip() for cid in protected_ids if isinstance(cid, str) and cid.strip() and cid.strip() in cursors}
+    global_dt = parse_iso_utc(global_cursor_utc) if global_cursor_utc else None
+    lagging: set[str] = set()
+    if global_dt is not None:
+        for cid, ts in cursors.items():
+            c_dt = parse_iso_utc(ts)
+            if c_dt is None or c_dt < global_dt:
+                lagging.add(cid)
+
+    protected = {
+        str(cid).strip()
+        for cid in protected_ids
+        if isinstance(cid, str) and cid.strip() and cid.strip() in cursors
+    } | lagging
     kept: dict[str, str] = {}
     if protected:
-        # Keep the oldest protected anchors first when more than cap anchors exist (safest lower bound).
+        # Keep all protected and lagging anchors (up to 5x cap) so cursors older than the global watermark are not dropped (C4-2, G1).
         prot_ordered = sorted(((cid, cursors[cid]) for cid in protected), key=_sort_key)
-        for cid, ts in prot_ordered[:cap]:
+        hard_limit = max(cap, cap * 5) if global_dt is not None else cap
+        for cid, ts in prot_ordered[:hard_limit]:
             kept[cid] = ts
+        if len(protected) > cap and warnings_out is not None:
+            dropped = max(0, len(protected) - len(kept))
+            detail = f" ({dropped} dropped at hard ceiling {hard_limit})" if dropped else " (retained above cap)"
+            warnings_out.append(f"operator_feedback: {len(protected)} protected conversation anchors exceed cap {cap}{detail}")
     remaining_cap = max(0, cap - len(kept))
     if remaining_cap > 0:
         others = sorted(((cid, ts) for cid, ts in cursors.items() if cid not in kept), key=_sort_key, reverse=True)
@@ -995,7 +1015,10 @@ def collect_operator_feedback(
                 "anchor_feedback_cursor_utc": anchor_fb_cursor,
                 "anchor_decisions_cursor_utc": anchor_dec_cursor,
                 "anchor_conversation_cursors": _prune_conversation_cursors(
-                    anchor_conv_cursors, protected_ids=required_anchored_convs
+                    anchor_conv_cursors,
+                    protected_ids=required_anchored_convs,
+                    global_cursor_utc=prior_cursor_utc or anchor_fb_cursor,
+                    warnings_out=errors,
                 ),
                 "conversation_failures": next_failures,
                 "floored_streams": floored_streams,
@@ -1044,10 +1067,16 @@ def collect_operator_feedback(
             "anchor_feedback_cursor_utc": anchor_fb_cursor,
             "anchor_decisions_cursor_utc": anchor_dec_cursor,
             "anchor_conversation_cursors": _prune_conversation_cursors(
-                anchor_conv_cursors, protected_ids=required_anchored_convs
+                anchor_conv_cursors,
+                protected_ids=required_anchored_convs,
+                global_cursor_utc=fb_cursor_next or prior_cursor_utc or anchor_fb_cursor,
+                warnings_out=errors,
             ),
             "pending_feedback_cursor_utc": fb_cursor_next,
-            "pending_conversation_cursors": _prune_conversation_cursors(completed_cursors),
+            "pending_conversation_cursors": _prune_conversation_cursors(
+                completed_cursors,
+                global_cursor_utc=fb_cursor_next or prior_cursor_utc or anchor_fb_cursor,
+            ),
             "pending_decisions_cursor_utc": dec_cursor_next,
             "conversation_failures": dict(list(next_failures.items())[-200:]),
             "floored_streams": floored_streams,

@@ -89,7 +89,7 @@ def _collect_pr_force_pushes(
     if not bounded:
         return None
     aliases = "\n".join(
-        f"p{n}: pullRequest(number: {n}) {{ timelineItems(first: 100, itemTypes: [HEAD_REF_FORCE_PUSHED_EVENT]) {{ totalCount }} }}"
+        f"p{n}: pullRequest(number: {n}) {{ timelineItems(first: 1, itemTypes: [HEAD_REF_FORCE_PUSHED_EVENT]) {{ filteredCount }} }}"
         for n in bounded
     )
     query = f"query($owner: String!, $name: String!) {{ repository(owner: $owner, name: $name) {{ {aliases} }} }}"
@@ -111,7 +111,8 @@ def _collect_pr_force_pushes(
         pr_node = repo_node.get(f"p{n}")
         if not isinstance(pr_node, dict):
             continue
-        total = (pr_node.get("timelineItems") or {}).get("totalCount")
+        # Read filteredCount because GitHub timelineItems.totalCount ignores itemTypes (C4-1).
+        total = (pr_node.get("timelineItems") or {}).get("filteredCount")
         if isinstance(total, int) and not isinstance(total, bool) and total >= 0:
             counts[n] = total
     return counts or None
@@ -144,12 +145,20 @@ def _collect_ci_job_durations(
         for job in jobs:
             if not isinstance(job, dict):
                 continue
+            job_name = str(job.get("name") or "").strip().lower()
+            if job_name in HYGIENE_CHECK_NAMES:
+                continue
+            concl = str(job.get("conclusion") or "").strip().upper()
+            # Exclude skipped/neutral jobs because GitHub reports created_at == started_at == completed_at (C4-4).
+            if concl in _CI_IGNORED_CONCLUSIONS:
+                continue
+            job_status = str(job.get("status") or "").strip().lower()
             created = _parse_iso(job.get("created_at"))
             started = _parse_iso(job.get("started_at"))
             completed = _parse_iso(job.get("completed_at"))
             if created and started and started >= created:
                 queue_waits.append((started - created).total_seconds() / 60.0)
-            if started and completed and completed >= started:
+            if job_status == "completed" and started and completed and completed >= started:
                 exec_mins.append((completed - started).total_seconds() / 60.0)
     return _summarize_durations(queue_waits), _summarize_durations(exec_mins)
 
@@ -253,7 +262,7 @@ def collect_github_ci(
         "force_push_count_per_pr": None,
         "ci_queue_wait_minutes": None,
         "ci_exec_minutes": None,
-        "rework_reason": {"rebase": 0, "defect": 0},
+        "rework_reason": None,
         "pr_rework_reasons": [],
     }
     if not (repo_dir and repo_dir.exists()):
@@ -359,6 +368,7 @@ def collect_github_ci(
                 ci_queue_wait, ci_exec = _collect_ci_job_durations(owner, name, run_ids, repo_dir, run_cmd)
 
     rework_counts = {"rebase": 0, "defect": 0}
+    rework_observable = (len(merged_pr_numbers) == 0) or (force_push_counts is not None)
     pr_rework_reasons: list[dict[str, Any]] = []
     for pr in valid_prs:
         pnum = pr.get("number")
@@ -366,16 +376,19 @@ def collect_github_ci(
             continue
         reviews = pr.get("reviews") if isinstance(pr.get("reviews"), list) else []
         has_changes_req = any(isinstance(r, dict) and str(r.get("state") or "").upper() == "CHANGES_REQUESTED" for r in reviews)
-        fp = (force_push_counts or {}).get(pnum, 0)
+        fp = (force_push_counts or {}).get(pnum)
         reason: str | None = None
         if has_changes_req:
             reason = "defect"
             rework_counts["defect"] += 1
-        elif fp > 0:
+        elif fp is not None and fp > 0:
             reason = "rebase"
             rework_counts["rebase"] += 1
+        elif fp is None:
+            rework_observable = False
         pr_rework_reasons.append({"pr_number": pnum, "rework_reason": reason})
     pr_rework_reasons = sorted(pr_rework_reasons, key=lambda r: r["pr_number"], reverse=True)[:25]
+    rework_summary: dict[str, int] | None = rework_counts if rework_observable else None
 
     force_push_avg = (
         round(sum(force_push_counts.values()) / len(force_push_counts), 2)
@@ -397,7 +410,7 @@ def collect_github_ci(
         "force_push_count_per_pr": force_push_avg,
         "ci_queue_wait_minutes": ci_queue_wait,
         "ci_exec_minutes": ci_exec,
-        "rework_reason": rework_counts,
+        "rework_reason": rework_summary,
         "pr_rework_reasons": pr_rework_reasons,
     }, valid_prs, []
 

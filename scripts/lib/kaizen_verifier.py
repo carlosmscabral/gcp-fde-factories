@@ -274,12 +274,22 @@ def load_latest_prior_snapshot(
     """Loads and schema-validates the most recent dated snapshot prior to current_date."""
     if not (history_dir and history_dir.is_dir()):
         return None
+    if history_dir.is_symlink():
+        raise ValueError(f"Refusing to read Kaizen history directory through symlink: {history_dir}")
     candidates = sorted(p for p in history_dir.glob("*.json") if p.stem < current_date)
     if not candidates:
         return None
+    latest = candidates[-1]
+    if latest.is_symlink() or not latest.is_file():
+        raise ValueError(f"Refusing to read non-regular or symlinked Kaizen prior snapshot: {latest}")
+    try:
+        if latest.resolve(strict=True).parent != history_dir.resolve(strict=True):
+            raise ValueError(f"Refusing Kaizen prior snapshot resolving outside history directory: {latest}")
+    except OSError as exc:
+        raise ValueError(f"Could not resolve Kaizen prior snapshot {latest}: {exc}") from exc
     resolved_schema = schema_path or _default_snapshot_schema()
     try:
-        data = json.loads(candidates[-1].read_text(encoding="utf-8"))
+        data = json.loads(latest.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return None
     if not isinstance(data, dict):
@@ -418,8 +428,15 @@ def load_kaizen_state(state_path: pathlib.Path | None, *, strict: bool = True) -
         if isinstance(raw_snap_path, str) and raw_snap_path.strip() and "\n" not in raw_snap_path and "\r" not in raw_snap_path
         else None
     )
-    has_delivered_key = "pending_delivered_ids" in raw
-    pending_delivered = _clean_str_list(raw.get("pending_delivered_ids")) if has_delivered_key else None
+    pending_directive_ids = _clean_str_list(raw.get("pending_directive_ids"))
+    has_delivered_key = "pending_delivered_ids" in raw and raw.get("pending_delivered_ids") is not None
+    if has_delivered_key:
+        pending_delivered: list[str] | None = _clean_str_list(raw.get("pending_delivered_ids"))
+    elif pending_run_id is not None:
+        # Normalize legacy state without pending_delivered_ids once on load so idle, active, and ack agree (G6).
+        pending_delivered = list(pending_directive_ids)
+    else:
+        pending_delivered = None
     return {
         "proposals": by_id,
         "feedback_cursor_utc": _valid_utc_iso(raw.get("feedback_cursor_utc")),
@@ -433,7 +450,7 @@ def load_kaizen_state(state_path: pathlib.Path | None, *, strict: bool = True) -
         "pending_feedback_cursor_utc": _valid_utc_iso(raw.get("pending_feedback_cursor_utc")),
         "pending_conversation_cursors": _clean_cursor_map(raw.get("pending_conversation_cursors")),
         "pending_decisions_cursor_utc": _valid_utc_iso(raw.get("pending_decisions_cursor_utc")),
-        "pending_directive_ids": _clean_str_list(raw.get("pending_directive_ids")),
+        "pending_directive_ids": pending_directive_ids,
         "pending_delivered_ids": pending_delivered,
         "pending_directive_first_seen": _clean_cursor_map(raw.get("pending_directive_first_seen")),
         "pending_explicit_directives": _clean_feedback_items(raw.get("pending_explicit_directives")),
