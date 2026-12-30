@@ -676,3 +676,48 @@ def test_c4_r2_eviction_payload_ops_err_loop_yaml_redaction_schema_and_cap(tmp_p
     )
     assert len(pruned) == 100 and "new-at-global" not in pruned and dropped == ["new-at-global"]
     assert len(warns) == 1 and "1 dropped" in warns[0]
+
+
+@pytest.mark.regression("C4-R3")
+def test_c4_r3_stale_read_cursors_do_not_starve_quarantined_anchor(tmp_path: pathlib.Path) -> None:
+    """Locks R3-1: 100 fully read unlisted cursors evict so a failing/quarantined anchor does not stall global cursor."""
+    from scripts.lib.kaizen_collector import write_validated_snapshot
+    from scripts.lib.kaizen_verifier import write_proposal_state
+
+    st_path = tmp_path / "state.json"
+    scr = tmp_path / "scr"
+    scr.mkdir()
+    stale = {f"read-{i:03d}": "2026-01-10T00:00:00Z" for i in range(100)}
+    # Explicit empty unread_conversation_ids marks all 100 stale entries as fully read.
+    write_proposal_state(
+        st_path, [], feedback_cursor_utc="2026-05-01T00:00:00Z", decisions_cursor_utc="2026-05-01T00:00:00Z",
+        conversation_cursors=stale, unread_conversation_ids=[],
+    )
+    snap = _base_snapshot("2026-05-02T03:00:00Z", fb=_empty_fb("2026-05-01T00:00:01Z", "2026-05-02T03:00:00Z"))
+    plan = {
+        "window_end_utc": "2026-05-02T03:00:00Z",
+        "anchor_conversation_cursors": {"dead": "2026-05-01T00:00:00Z"},
+        "pending_feedback_cursor_utc": "2026-05-02T03:00:00Z",
+        "pending_decisions_cursor_utc": "2026-05-02T03:00:00Z",
+        "required_anchored_conversations": ["dead"],
+        "quarantined_conversations": ["dead"],
+        "stream_outcomes": {"conversations_list": "scanned", "decisions": "ok"},
+    }
+    errs = write_validated_snapshot(
+        snap, scr / "out.json", SCHEMA_PATH, proposal_state_path=st_path, idle=True,
+        cursor_plan=plan, scratchpad_dir=scr, now_utc=dt.datetime(2026, 5, 2, 3, 0, tzinfo=dt.timezone.utc),
+    )
+    assert errs == []
+    after = load_kaizen_state(st_path, strict=True)
+    assert len(after["conversation_cursors"]) == 100
+    assert after["conversation_cursors"]["dead"] == "2026-05-01T00:00:00Z"
+    assert after["unread_conversation_ids"] == ["dead"]
+    assert after["feedback_cursor_utc"] == "2026-05-02T02:58:00Z"
+
+    # Legacy file without unread_conversation_ids key fails safe by normalizing lagging cursors as unread.
+    legacy_path = tmp_path / "legacy_lag.json"
+    legacy_path.write_text(
+        json.dumps({"schema_version": "1", "proposals": [], "feedback_cursor_utc": "2026-05-01T00:00:00Z", "conversation_cursors": {"old": "2026-04-20T00:00:00Z", "fresh": "2026-05-01T00:00:00Z"}}),
+        encoding="utf-8",
+    )
+    assert load_kaizen_state(legacy_path, strict=True)["unread_conversation_ids"] == ["old"]

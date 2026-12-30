@@ -565,19 +565,33 @@ def _prune_stale_per_run_snapshots(out_path: pathlib.Path, now_utc: dt.datetime,
             continue
 
 
-def _lagging_cursor_ids(cursors: dict[str, str], global_cursor_utc: str | None) -> list[str]:
-    """Returns conversation IDs whose cursor is strictly older than global_cursor_utc (C4-2, G1)."""
+def _active_unread_ids(
+    cursors: dict[str, str],
+    unread_ids: Iterable[str],
+    global_cursor_utc: str | None,
+) -> list[str]:
+    """Returns unread conversation IDs whose cursor is strictly older than global_cursor_utc (R3-1)."""
     if not global_cursor_utc or not cursors:
         return []
     g_dt = _parse_iso(global_cursor_utc)
     if g_dt is None:
         return []
-    lagging: list[str] = []
-    for cid, ts in cursors.items():
-        c_dt = _parse_iso(ts)
+    out: list[str] = []
+    for cid in dict.fromkeys(str(c).strip() for c in unread_ids if isinstance(c, str) and str(c).strip()):
+        if cid not in cursors:
+            continue
+        c_dt = _parse_iso(cursors[cid])
         if c_dt is None or c_dt < g_dt:
-            lagging.append(cid)
-    return lagging
+            out.append(cid)
+    return out
+
+
+def _dedup_extend_errors(target: list[str], additions: Iterable[str]) -> None:
+    """Appends truncated diagnostic lines without duplicating identical entries."""
+    for msg in additions:
+        trimmed = msg[:240]
+        if trimmed not in target:
+            target.append(trimmed)
 
 
 def _unlink_acked_snapshot(snap_path_str: str | None, run_id: str, scratchpad_dir: pathlib.Path | None) -> None:
@@ -649,12 +663,17 @@ def ack_pending_feedback(
                 merged_conv_cursors[cid] = advanced
         prior_fb = state["feedback_cursor_utc"]
         cand_fb = _advance_iso(prior_fb, state["pending_feedback_cursor_utc"])
-        lagging_prior_ack = _lagging_cursor_ids(merged_conv_cursors, prior_fb)
-        lagging_cand_ack = _lagging_cursor_ids(merged_conv_cursors, cand_fb)
+        prior_unread = list(state.get("unread_conversation_ids") or ())
+        req_anchor_set = set(required_anchors)
+        completed_on_ack = set(state["pending_conversation_cursors"].keys()) - req_anchor_set
+        remaining_unread_pre = [cid for cid in dict.fromkeys([*prior_unread, *required_anchors]) if cid not in completed_on_ack]
+        unread_prior_ack = _active_unread_ids(merged_conv_cursors, remaining_unread_pre, prior_fb)
+        unread_cand_ack = _active_unread_ids(merged_conv_cursors, remaining_unread_pre, cand_fb)
         next_conv_cursors = _prune_conversation_cursors(
             merged_conv_cursors,
-            protected_ids=[*required_anchors, *lagging_cand_ack],
+            protected_ids=[*required_anchors, *unread_cand_ack],
             global_cursor_utc=prior_fb,
+            lagging_only_ids=remaining_unread_pre,
         )
         if (
             cand_fb
@@ -664,12 +683,19 @@ def ack_pending_feedback(
                 final_conv_cursors=next_conv_cursors,
                 final_dec_cursor=next_dec_cursor,
                 decisions_needs_anchor=decisions_needs_anchor and state["pending_decisions_cursor_utc"] is None,
-                required_convs=[*required_anchors, *lagging_prior_ack, *lagging_cand_ack],
+                required_convs=[*required_anchors, *unread_prior_ack, *unread_cand_ack],
             )
         ):
             next_fb_cursor = prior_fb
         else:
             next_fb_cursor = cand_fb
+        # Retain only unread IDs that remain in next_conv_cursors and are still required or strictly behind next_fb_cursor (R3-1).
+        next_unread_ack = [
+            cid
+            for cid in remaining_unread_pre
+            if cid in next_conv_cursors
+            and (cid in req_anchor_set or not next_fb_cursor or cid in _active_unread_ids(next_conv_cursors, [cid], next_fb_cursor))
+        ]
 
         # Move strictly pending_delivered_ids into acked_directive_ids (legacy state without the key is normalized on load).
         if state["pending_delivered_ids"] is None:
@@ -724,6 +750,7 @@ def ack_pending_feedback(
             proposals_list,
             feedback_cursor_utc=next_fb_cursor,
             conversation_cursors=next_conv_cursors or None,
+            unread_conversation_ids=next_unread_ack,
             conversation_failures=state["conversation_failures"] or None,
             decisions_cursor_utc=next_dec_cursor,
             acked_directive_ids=next_acked or None,
@@ -903,6 +930,7 @@ def compute_activity_delta(
     pending_delivered_ids: Iterable[str] | None = None,
     prior_feedback_cursor_utc: str | None = None,
     prior_conversation_cursors: dict[str, str] | None = None,
+    prior_unread_conversation_ids: Iterable[str] | None = None,
     prior_decisions_cursor_utc: str | None = None,
     has_operator_senders_error: bool = False,
     window_end_utc: str | None = None,
@@ -1117,10 +1145,23 @@ def compute_activity_delta(
                     if adv:
                         proj_conv[cid] = adv
                 prior_fb_proj = prior_feedback_cursor_utc or cursor_plan.get("anchor_feedback_cursor_utc")
-                proj_lag_prior = _lagging_cursor_ids(proj_conv, prior_fb_proj)
-                proj_lag_cand = _lagging_cursor_ids(proj_conv, plan_fb)
+                req_set_proj = set(req_convs)
+                base_unread_proj = (
+                    list(prior_unread_conversation_ids)
+                    if prior_unread_conversation_ids is not None
+                    else list(proj_conv.keys())
+                )
+                rem_unread_proj = [
+                    cid for cid in dict.fromkeys([*base_unread_proj, *req_convs])
+                    if cid in req_set_proj or cid not in plan_conv
+                ]
+                proj_lag_prior = _active_unread_ids(proj_conv, rem_unread_proj, prior_fb_proj)
+                proj_lag_cand = _active_unread_ids(proj_conv, rem_unread_proj, plan_fb)
                 proj_conv = _prune_conversation_cursors(
-                    proj_conv, protected_ids=[*req_convs, *proj_lag_cand], global_cursor_utc=prior_fb_proj
+                    proj_conv,
+                    protected_ids=[*req_convs, *proj_lag_cand],
+                    global_cursor_utc=prior_fb_proj,
+                    lagging_only_ids=rem_unread_proj,
                 )
                 proj_dec = _advance_iso(
                     prior_decisions_cursor_utc or cursor_plan.get("anchor_decisions_cursor_utc"),
@@ -1332,6 +1373,7 @@ def build_kaizen_snapshot(
     prior_state: dict[str, dict[str, Any]] = {}
     prior_cursor_utc: str | None = None
     prior_conv_cursors: dict[str, str] = {}
+    prior_unread_conv_ids: list[str] = []
     prior_dec_cursor_utc: str | None = None
     prior_conv_failures: dict[str, dict[str, Any]] = {}
     acked_ids: list[str] = []
@@ -1373,6 +1415,7 @@ def build_kaizen_snapshot(
             prior_state.update(loaded_full["proposals"])
         prior_cursor_utc = loaded_full["feedback_cursor_utc"]
         prior_conv_cursors = loaded_full["conversation_cursors"]
+        prior_unread_conv_ids = list(loaded_full.get("unread_conversation_ids") or ())
         prior_dec_cursor_utc = loaded_full["decisions_cursor_utc"]
         prior_conv_failures = loaded_full["conversation_failures"]
         acked_ids = loaded_full["acked_directive_ids"]
@@ -1432,6 +1475,7 @@ def build_kaizen_snapshot(
         prior_snapshot=prior_snap,
         prior_cursor_utc=prior_cursor_utc,
         prior_conversation_cursors=prior_conv_cursors,
+        prior_unread_conversation_ids=prior_unread_conv_ids,
         prior_decisions_cursor_utc=prior_dec_cursor_utc,
         prior_conversation_failures=prior_conv_failures,
         deferred_directives=deferred_directives,
@@ -1525,6 +1569,7 @@ def build_kaizen_snapshot(
         pending_delivered_ids=prior_pending_delivered,
         prior_feedback_cursor_utc=prior_cursor_utc,
         prior_conversation_cursors=prior_conv_cursors,
+        prior_unread_conversation_ids=prior_unread_conv_ids,
         prior_decisions_cursor_utc=prior_dec_cursor_utc,
         has_operator_senders_error=bool(ops_errs),
         window_end_utc=feedback_window_end.isoformat().replace("+00:00", "Z"),
@@ -1656,12 +1701,21 @@ def write_validated_snapshot(
                         if cid not in committed_conv and isinstance(ats, str) and _parse_iso(ats) is not None:
                             committed_conv[cid] = ats
                     prior_fb_a = existing["feedback_cursor_utc"] or committed_fb
+                    req_set_a = set(req_convs)
+                    next_unread_a_pre = list(dict.fromkeys([*(existing.get("unread_conversation_ids") or ()), *req_convs]))
                     committed_conv = _prune_conversation_cursors(
                         committed_conv,
-                        protected_ids=[*req_convs, *_lagging_cursor_ids(committed_conv, committed_fb)],
+                        protected_ids=[*req_convs, *_active_unread_ids(committed_conv, next_unread_a_pre, committed_fb)],
                         global_cursor_utc=prior_fb_a,
+                        lagging_only_ids=next_unread_a_pre,
                         warnings_out=eviction_log,
                     )
+                    committed_unread = [
+                        cid
+                        for cid in next_unread_a_pre
+                        if cid in committed_conv
+                        and (cid in req_set_a or not committed_fb or cid in _active_unread_ids(committed_conv, [cid], committed_fb))
+                    ]
                     committed_dec = existing["decisions_cursor_utc"]
                     if committed_dec is None:
                         anchor_dec = plan.get("anchor_decisions_cursor_utc")
@@ -1757,12 +1811,18 @@ def write_validated_snapshot(
                                 promoted_conv[cid] = adv
                         promoted_dec = _promote_stream(committed_dec, next_pending_dec, plan.get("pending_decisions_cursor_utc"))
                         cand_fb = _promote_stream(committed_fb, next_pending_fb, plan.get("pending_feedback_cursor_utc"))
-                        lagging_prior_b = _lagging_cursor_ids(promoted_conv, committed_fb)
-                        lagging_cand_b = _lagging_cursor_ids(promoted_conv, cand_fb)
+                        rem_unread_b = [
+                            cid
+                            for cid in dict.fromkeys([*committed_unread, *req_convs])
+                            if cid in req_set_a or cid not in plan_conv
+                        ]
+                        lagging_prior_b = _active_unread_ids(promoted_conv, rem_unread_b, committed_fb)
+                        lagging_cand_b = _active_unread_ids(promoted_conv, rem_unread_b, cand_fb)
                         promoted_conv = _prune_conversation_cursors(
                             promoted_conv,
                             protected_ids=[*req_convs, *lagging_cand_b],
                             global_cursor_utc=committed_fb,
+                            lagging_only_ids=rem_unread_b,
                             warnings_out=eviction_log,
                         )
                         if (
@@ -1788,6 +1848,12 @@ def write_validated_snapshot(
                         committed_fb = promoted_fb
                         committed_conv = promoted_conv
                         committed_dec = promoted_dec
+                        committed_unread = [
+                            cid
+                            for cid in rem_unread_b
+                            if cid in committed_conv
+                            and (cid in req_set_a or not committed_fb or cid in _active_unread_ids(committed_conv, [cid], committed_fb))
+                        ]
                         if run_is_orphan:
                             orphan_cleared_id = next_pending_run_id
                         next_pending_run_id = None
@@ -1805,6 +1871,7 @@ def write_validated_snapshot(
                         list(existing["proposals"].values()),
                         feedback_cursor_utc=committed_fb,
                         conversation_cursors=committed_conv or None,
+                        unread_conversation_ids=committed_unread,
                         conversation_failures=next_failures or None,
                         decisions_cursor_utc=committed_dec,
                         acked_directive_ids=existing["acked_directive_ids"] or None,
@@ -1827,7 +1894,7 @@ def write_validated_snapshot(
                         safe_write_text_no_symlink(proposal_state_path, new_serialized)
                     if eviction_log:
                         src_errs = list(snapshot.get("source_errors") or ())
-                        src_errs.extend(msg[:240] for msg in eviction_log)
+                        _dedup_extend_errors(src_errs, eviction_log)
                         snapshot["source_errors"] = src_errs
                         rendered = json.dumps(snapshot, indent=2) + "\n"
                         rendered_bytes = rendered.encode("utf-8")
@@ -1855,6 +1922,7 @@ def write_validated_snapshot(
 
                 committed_fb_cursor = existing["feedback_cursor_utc"]
                 committed_conv_cursors = dict(existing["conversation_cursors"])
+                committed_unread_act = list(existing.get("unread_conversation_ids") or ())
                 committed_dec_cursor = existing["decisions_cursor_utc"]
                 if plan:
                     anchor_fb = plan.get("anchor_feedback_cursor_utc")
@@ -1869,12 +1937,21 @@ def write_validated_snapshot(
                             if cid not in committed_conv_cursors and isinstance(ats, str) and _parse_iso(ats) is not None:
                                 committed_conv_cursors[cid] = ats
                         prior_fb_act_a = existing["feedback_cursor_utc"] or committed_fb_cursor
+                        req_set_act = set(req_convs)
+                        unread_act_pre = list(dict.fromkeys([*committed_unread_act, *req_convs]))
                         committed_conv_cursors = _prune_conversation_cursors(
                             committed_conv_cursors,
-                            protected_ids=[*req_convs, *_lagging_cursor_ids(committed_conv_cursors, committed_fb_cursor)],
+                            protected_ids=[*req_convs, *_active_unread_ids(committed_conv_cursors, unread_act_pre, committed_fb_cursor)],
                             global_cursor_utc=prior_fb_act_a,
+                            lagging_only_ids=unread_act_pre,
                             warnings_out=eviction_log,
                         )
+                        committed_unread_act = [
+                            cid
+                            for cid in unread_act_pre
+                            if cid in committed_conv_cursors
+                            and (cid in req_set_act or not committed_fb_cursor or cid in _active_unread_ids(committed_conv_cursors, [cid], committed_fb_cursor))
+                        ]
                 elif committed_fb_cursor is None and isinstance(fb, dict) and isinstance(fb.get("window_start_utc"), str):
                     ws_dt = _parse_iso(fb["window_start_utc"])
                     if ws_dt is not None:
@@ -1950,12 +2027,19 @@ def write_validated_snapshot(
                         adv = _advance_iso(proj_conv.get(cid), pts)
                         if adv:
                             proj_conv[cid] = adv
-                    lagging_prior_act_p = _lagging_cursor_ids(proj_conv, committed_fb_cursor)
-                    lagging_cand_act_p = _lagging_cursor_ids(proj_conv, pending_fb_cursor)
+                    req_set_p = set(req_convs)
+                    rem_unread_p = [
+                        cid
+                        for cid in dict.fromkeys([*committed_unread_act, *req_convs])
+                        if cid in req_set_p or cid not in pending_conv_cursors
+                    ]
+                    lagging_prior_act_p = _active_unread_ids(proj_conv, rem_unread_p, committed_fb_cursor)
+                    lagging_cand_act_p = _active_unread_ids(proj_conv, rem_unread_p, pending_fb_cursor)
                     proj_conv = _prune_conversation_cursors(
                         proj_conv,
                         protected_ids=[*req_convs, *lagging_cand_act_p],
                         global_cursor_utc=committed_fb_cursor,
+                        lagging_only_ids=rem_unread_p,
                     )
                     proj_dec = _advance_iso(committed_dec_cursor, pending_dec_cursor)
                     if not _can_advance_global_feedback_cursor(
@@ -2030,6 +2114,8 @@ def write_validated_snapshot(
                     or committed_fb_cursor
                     or existing["conversation_cursors"]
                     or committed_conv_cursors
+                    or existing.get("unread_conversation_ids")
+                    or committed_unread_act
                     or existing["decisions_cursor_utc"]
                     or committed_dec_cursor
                     or existing["conversation_failures"]
@@ -2050,6 +2136,7 @@ def write_validated_snapshot(
                         verifs_list,
                         feedback_cursor_utc=committed_fb_cursor,
                         conversation_cursors=committed_conv_cursors or None,
+                        unread_conversation_ids=committed_unread_act,
                         conversation_failures=next_failures or None,
                         decisions_cursor_utc=committed_dec_cursor,
                         acked_directive_ids=existing["acked_directive_ids"] or None,
@@ -2069,10 +2156,7 @@ def write_validated_snapshot(
                     )
                 if eviction_log:
                     src_errs = list(snapshot.get("source_errors") or ())
-                    for msg in eviction_log:
-                        trimmed = msg[:240]
-                        if trimmed not in src_errs:
-                            src_errs.append(trimmed)
+                    _dedup_extend_errors(src_errs, eviction_log)
                     snapshot["source_errors"] = src_errs
                     rendered = json.dumps(snapshot, indent=2) + "\n"
                     rendered_bytes = rendered.encode("utf-8")

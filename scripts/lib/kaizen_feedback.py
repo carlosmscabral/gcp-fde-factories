@@ -328,10 +328,11 @@ def _prune_conversation_cursors(
     cap: int = MAX_CONVERSATION_CURSORS,
     protected_ids: Iterable[str] = (),
     global_cursor_utc: str | None = None,
+    lagging_only_ids: Iterable[str] | None = None,
     warnings_out: list[str] | None = None,
     dropped_out: list[str] | None = None,
 ) -> dict[str, str]:
-    """Retains at most `cap` cursors, preferring lagging (< global), then protected, then newest."""
+    """Retains at most `cap` cursors, preferring unread lagging (< global), then protected, then newest."""
     if len(cursors) <= cap:
         return dict(cursors)
 
@@ -340,9 +341,16 @@ def _prune_conversation_cursors(
         return (parsed if parsed is not None else dt.datetime(1970, 1, 1, tzinfo=dt.timezone.utc), kv[0])
 
     global_dt = parse_iso_utc(global_cursor_utc) if global_cursor_utc else None
+    allowed_lagging = (
+        {str(cid).strip() for cid in lagging_only_ids if isinstance(cid, str) and cid.strip()}
+        if lagging_only_ids is not None
+        else None
+    )
     lagging: set[str] = set()
     if global_dt is not None:
         for cid, ts in cursors.items():
+            if allowed_lagging is not None and cid not in allowed_lagging:
+                continue
             c_dt = parse_iso_utc(ts)
             if c_dt is None or c_dt < global_dt:
                 lagging.add(cid)
@@ -896,6 +904,7 @@ def collect_operator_feedback(
     prior_snapshot: dict[str, Any] | None = None,
     prior_cursor_utc: str | None = None,
     prior_conversation_cursors: dict[str, str] | None = None,
+    prior_unread_conversation_ids: Iterable[str] | None = None,
     prior_decisions_cursor_utc: str | None = None,
     prior_conversation_failures: dict[str, dict[str, Any]] | None = None,
     deferred_directives: Iterable[dict[str, Any]] = (),
@@ -1025,6 +1034,7 @@ def collect_operator_feedback(
                     anchor_conv_cursors,
                     protected_ids=required_anchored_convs,
                     global_cursor_utc=prior_cursor_utc or anchor_fb_cursor,
+                    lagging_only_ids=prior_unread_conversation_ids,
                     warnings_out=errors,
                 ),
                 "conversation_failures": next_failures,
@@ -1075,6 +1085,7 @@ def collect_operator_feedback(
             anchor_conv_cursors,
             protected_ids=required_anchored_convs,
             global_cursor_utc=anchor_global_ref,
+            lagging_only_ids=prior_unread_conversation_ids,
             warnings_out=errors,
             dropped_out=anchor_dropped,
         )
@@ -1091,6 +1102,7 @@ def collect_operator_feedback(
             "pending_conversation_cursors": _prune_conversation_cursors(
                 completed_cursors,
                 global_cursor_utc=anchor_global_ref,
+                lagging_only_ids=prior_unread_conversation_ids,
             ),
             "pending_decisions_cursor_utc": dec_cursor_next,
             "conversation_failures": dict(list(next_failures.items())[-200:]),

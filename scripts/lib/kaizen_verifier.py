@@ -372,6 +372,7 @@ def load_kaizen_state(state_path: pathlib.Path | None, *, strict: bool = True) -
         "proposals": {},
         "feedback_cursor_utc": None,
         "conversation_cursors": {},
+        "unread_conversation_ids": [],
         "conversation_failures": {},
         "decisions_cursor_utc": None,
         "acked_directive_ids": [],
@@ -437,10 +438,25 @@ def load_kaizen_state(state_path: pathlib.Path | None, *, strict: bool = True) -
         pending_delivered = list(pending_directive_ids)
     else:
         pending_delivered = None
+    fb_cursor_loaded = _valid_utc_iso(raw.get("feedback_cursor_utc"))
+    conv_cursors_loaded = _clean_cursor_map(raw.get("conversation_cursors"))
+    if "unread_conversation_ids" in raw and raw.get("unread_conversation_ids") is not None:
+        unread_conv_ids = _clean_str_list(raw.get("unread_conversation_ids"))
+    elif fb_cursor_loaded and conv_cursors_loaded:
+        # Fail-safe legacy normalization: treat pre-existing lagging cursors as unread until scanned cleanly (R3-1).
+        fb_dt_loaded = _parse_iso(fb_cursor_loaded)
+        unread_conv_ids = sorted(
+            cid
+            for cid, ts in conv_cursors_loaded.items()
+            if fb_dt_loaded is not None and ((c_dt := _parse_iso(ts)) is None or c_dt < fb_dt_loaded)
+        )
+    else:
+        unread_conv_ids = []
     return {
         "proposals": by_id,
-        "feedback_cursor_utc": _valid_utc_iso(raw.get("feedback_cursor_utc")),
-        "conversation_cursors": _clean_cursor_map(raw.get("conversation_cursors")),
+        "feedback_cursor_utc": fb_cursor_loaded,
+        "conversation_cursors": conv_cursors_loaded,
+        "unread_conversation_ids": unread_conv_ids,
         "conversation_failures": _clean_failure_map(raw.get("conversation_failures")),
         "decisions_cursor_utc": _valid_utc_iso(raw.get("decisions_cursor_utc")),
         "acked_directive_ids": acked,
@@ -465,6 +481,7 @@ def compute_kaizen_state_hash(state: dict[str, Any]) -> str:
     subset = {
         "feedback_cursor_utc": state.get("feedback_cursor_utc"),
         "conversation_cursors": dict(sorted((state.get("conversation_cursors") or {}).items())),
+        "unread_conversation_ids": sorted(state.get("unread_conversation_ids") or []),
         "conversation_failures": dict(sorted((state.get("conversation_failures") or {}).items())),
         "decisions_cursor_utc": state.get("decisions_cursor_utc"),
         "acked_directive_ids": list(state.get("acked_directive_ids") or []),
@@ -496,6 +513,7 @@ def serialize_proposal_state(
     *,
     feedback_cursor_utc: str | None = None,
     conversation_cursors: dict[str, str] | None = None,
+    unread_conversation_ids: list[str] | None = None,
     conversation_failures: dict[str, dict[str, Any]] | None = None,
     decisions_cursor_utc: str | None = None,
     acked_directive_ids: list[str] | None = None,
@@ -520,6 +538,9 @@ def serialize_proposal_state(
         body["feedback_cursor_utc"] = feedback_cursor_utc
     if conversation_cursors:
         body["conversation_cursors"] = dict(conversation_cursors)
+    # Persist explicit empty lists alongside conversation_cursors so fully read states do not trigger legacy normalization (R3-1).
+    if unread_conversation_ids is not None and (conversation_cursors or unread_conversation_ids):
+        body["unread_conversation_ids"] = sorted(dict.fromkeys(unread_conversation_ids))
     if conversation_failures:
         body["conversation_failures"] = dict(conversation_failures)
     if decisions_cursor_utc:
@@ -563,6 +584,7 @@ def write_proposal_state(
     *,
     feedback_cursor_utc: str | None = None,
     conversation_cursors: dict[str, str] | None = None,
+    unread_conversation_ids: list[str] | None = None,
     conversation_failures: dict[str, dict[str, Any]] | None = None,
     decisions_cursor_utc: str | None = None,
     acked_directive_ids: list[str] | None = None,
@@ -586,6 +608,7 @@ def write_proposal_state(
         verifications,
         feedback_cursor_utc=feedback_cursor_utc,
         conversation_cursors=conversation_cursors,
+        unread_conversation_ids=unread_conversation_ids,
         conversation_failures=conversation_failures,
         decisions_cursor_utc=decisions_cursor_utc,
         acked_directive_ids=acked_directive_ids,
