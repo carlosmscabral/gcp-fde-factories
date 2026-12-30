@@ -1,4 +1,4 @@
-# Executable Pack Contract (Contract 1) for packs/adk (v0.12.0).
+# Executable Pack Contract (Contract 1) for packs/adk (v0.13.0).
 # Composes the 13-role scion-frontiers/agent-team (SEP) hierarchy + 3 specialists (16 offline adk-* templates)
 # and 22 Hub Skill Bank skills (5 project-attached + 7 SEP/Kaizen + 3 vendored addyosmani + 7 vendored google/agents-cli v1.19.0).
 schema_version: "1"
@@ -6,7 +6,7 @@ schema_version: "1"
 pack:
   name: adk
   prefix: adk
-  version: "0.12.0"
+  version: "0.13.0"
   status: active
   description: "Google ADK (2.16+) Dockerfile-first factory pack with upstream google/agents-cli skills, CI-executed agents-cli eval, and optional Agent Engine or Gemini Enterprise export."
 
