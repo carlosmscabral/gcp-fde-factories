@@ -237,11 +237,11 @@ reconcile_project_skills_section() {
 do_plan() {
   do_preflight
   local KIT_PACK="" KIT_PACK_PREFIX="" KIT_FULL_ROLE_TEMPLATES_JSON="[]" repo_cfg coord_tpl hc_prefix
-  local CFG_DISABLED_ROLES_JSON="[]" CFG_MODE="" CFG_DEPLOY_TARGET="" CFG_EXISTING_HUB="false" CFG_MAX_DURATION="2h" CFG_MAX_TURNS="60" CFG_MAX_MODEL_CALLS="150" CFG_CI_GATE="auto" CFG_RESOLVED_CI_GATE="verdict-gate" CFG_KZ_COORD="" CFG_CLAUDE_MG_ENABLED="false" CFG_DF_REL="" CFG_TESTER_DF_REL="" CFG_KZ_ENABLED="true" CFG_KZ_CRON="0 0 * * *" CFG_KZ_TZ="America/Sao_Paulo" CFG_TB_CONFIGURED="false" CFG_TB_DAILY="0" CFG_TB_MONTHLY="0" CFG_TB_ACTION="pause_new" CFG_TB_UNMEASURED="allow"
+  local CFG_DISABLED_ROLES_JSON="[]" CFG_MODE="" CFG_DEPLOY_TARGET="" CFG_EXISTING_HUB="false" CFG_MAX_DURATION="2h" CFG_MAX_TURNS="60" CFG_MAX_MODEL_CALLS="150" CFG_CI_GATE="auto" CFG_RESOLVED_CI_GATE="verdict-gate" CFG_KZ_COORD="" CFG_CLAUDE_MG_ENABLED="false" CFG_DF_REL="" CFG_TESTER_DF_REL="" CFG_KZ_ENABLED="true" CFG_KZ_CRON="0 0 * * *" CFG_KZ_TZ="America/Sao_Paulo" CFG_TB_CONFIGURED="false" CFG_TB_DAILY="0" CFG_TB_MONTHLY="0" CFG_TB_ACTION="pause_new" CFG_TB_UNMEASURED="allow" CFG_AQ_MAX_AGENTS_STATE="omitted" CFG_AQ_MAX_AGENTS_VALUE="" CFG_AQ_MAX_NEVER_SUSPEND_STATE="omitted" CFG_AQ_MAX_NEVER_SUSPEND_VALUE=""
   eval "$(load_manifest_env "$KIT_DIR/manifest.json" "KIT_PACK,KIT_PACK_PREFIX,KIT_FULL_ROLE_TEMPLATES_JSON")"
   local pack_name="$KIT_PACK" pack_prefix="$KIT_PACK_PREFIX"
   repo_cfg="$(parse_repo_cfg "$pack_name")"
-  eval "$(load_cfg_env "$repo_cfg" "$pack_prefix" "CFG_DISABLED_ROLES_JSON,CFG_MODE,CFG_DEPLOY_TARGET,CFG_EXISTING_HUB,CFG_MAX_DURATION,CFG_MAX_TURNS,CFG_MAX_MODEL_CALLS,CFG_CI_GATE,CFG_RESOLVED_CI_GATE,CFG_KZ_COORD,CFG_CLAUDE_MG_ENABLED,CFG_DF_REL,CFG_TESTER_DF_REL,CFG_KZ_ENABLED,CFG_KZ_CRON,CFG_KZ_TZ,CFG_TB_CONFIGURED,CFG_TB_DAILY,CFG_TB_MONTHLY,CFG_TB_ACTION,CFG_TB_UNMEASURED")"
+  eval "$(load_cfg_env "$repo_cfg" "$pack_prefix" "CFG_DISABLED_ROLES_JSON,CFG_MODE,CFG_DEPLOY_TARGET,CFG_EXISTING_HUB,CFG_MAX_DURATION,CFG_MAX_TURNS,CFG_MAX_MODEL_CALLS,CFG_CI_GATE,CFG_RESOLVED_CI_GATE,CFG_KZ_COORD,CFG_CLAUDE_MG_ENABLED,CFG_DF_REL,CFG_TESTER_DF_REL,CFG_KZ_ENABLED,CFG_KZ_CRON,CFG_KZ_TZ,CFG_TB_CONFIGURED,CFG_TB_DAILY,CFG_TB_MONTHLY,CFG_TB_ACTION,CFG_TB_UNMEASURED,CFG_AQ_MAX_AGENTS_STATE,CFG_AQ_MAX_AGENTS_VALUE,CFG_AQ_MAX_NEVER_SUSPEND_STATE,CFG_AQ_MAX_NEVER_SUSPEND_VALUE")"
   local disabled_roles_json="$CFG_DISABLED_ROLES_JSON" mode="$CFG_MODE" deploy_target="$CFG_DEPLOY_TARGET"
   coord_tpl="${pack_prefix}-coordinator"
   local coord_name="$CFG_KZ_COORD"
@@ -330,6 +330,8 @@ do_plan() {
   else
     echo "token_budgets=not configured (unlimited)"
   fi
+  echo "=== PLAN: Project-Scoped Scion Native Agent Quotas (ADR-026) ==="
+  echo "agent_quotas=max_agents_per_project:${CFG_AQ_MAX_AGENTS_STATE}${CFG_AQ_MAX_AGENTS_VALUE:+:${CFG_AQ_MAX_AGENTS_VALUE}} max_never_suspend_agents_per_project:${CFG_AQ_MAX_NEVER_SUSPEND_STATE}${CFG_AQ_MAX_NEVER_SUSPEND_VALUE:+:${CFG_AQ_MAX_NEVER_SUSPEND_VALUE}}"
   echo "=== PLAN: Current Hub Template Status ==="
   scion templates status --hub "$HUB_URL" || true
 }
@@ -687,6 +689,11 @@ do_apply() {
   fi
   if ! reconcile_project_token_budgets "$repo_cfg" "$tb_proj_id"; then
     echo "APPLY FAILED: limits.token_budgets declared or stale caps could not be reconciled (export SCION_HUB_TOKEN with quota:read/create/update scopes or pass --allow-missing-project-limits)." >&2
+    exit 1
+  fi
+  # Reconcile project-scoped Scion native agent quotas without tokenAction (omitted stays untouched, null deletes, 0 sets unlimited).
+  if ! reconcile_project_agent_quotas "$repo_cfg" "$tb_proj_id"; then
+    echo "APPLY FAILED: limits.max_agents_per_project or limits.max_never_suspend_agents_per_project could not be reconciled (export SCION_HUB_TOKEN with quota:read/create/update/delete scopes or pass --allow-missing-project-limits)." >&2
     exit 1
   fi
 

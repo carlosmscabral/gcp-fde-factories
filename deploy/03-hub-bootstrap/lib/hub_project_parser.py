@@ -34,6 +34,8 @@ ADVISORY_OVERLAY_SKILL_LINES = 500
 UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 
 LEAN_CORE_ROLES = frozenset({"coordinator", "developer", "code-reviewer", "security-auditor", "test-engineer"})
+AGENT_QUOTA_LIMIT_KEYS = ("max_agents_per_project", "max_never_suspend_agents_per_project")
+AGENT_QUOTA_MAX_VALUE = 10_000
 
 
 def resolve_claude_model_garden() -> tuple[str, str]:
@@ -113,12 +115,12 @@ def build_default_config() -> dict[str, Any]:
         "action": str(tb_props["action"]["default"]),
         "unmeasured_harness_policy": str(tb_props["unmeasured_harness_policy"]["default"]),
     }
-    limits = {**sdef["limits"], "token_budgets": tb_defaults}
+    agent_quotas_defaults = {k: {"state": "omitted", "value": None} for k in AGENT_QUOTA_LIMIT_KEYS}
+    limits = {**sdef["limits"], "token_budgets": tb_defaults, "agent_quotas": agent_quotas_defaults}
     roster = {
         "preset": sdef["roster"]["preset"],
         "enabled_roles": [],
         "disabled_roles": [],
-        "max_wip": sdef["roster"]["max_wip"],
         "reviewer_replicas": sdef["roster"]["reviewer_replicas"],
     }
     monorepo = {**sdef["monorepo"], "agent_prefix": ""}
@@ -267,11 +269,14 @@ def parse_hub_project(
             f"{cfg_path} declares unsupported schema_version '{schema_ver or 'missing'}'. "
             "Only schema_version '2' (.factory/factory.yaml) is supported."
         )
-    _validate_schema(raw, "factory.schema.json", require_validator=True)
     for base in (SCRIPT_DIR.parent, REPO_ROOT, pathlib.Path("/opt/gcp-fde")):
         if (base / "scripts" / "lib" / "onboard_validator.py").is_file() and str(base) not in sys.path:
             sys.path.insert(0, str(base))
-    from scripts.lib.onboard_validator import validate_confirmed_by
+    from scripts.lib.onboard_validator import validate_confirmed_by, validate_no_legacy_max_wip
+    mw_errs = validate_no_legacy_max_wip(raw)
+    if mw_errs:
+        raise ValueError(f"{cfg_path}: " + " | ".join(mw_errs))
+    _validate_schema(raw, "factory.schema.json", require_validator=True)
     cb_errs = validate_confirmed_by(raw)
     if cb_errs:
         raise ValueError(f"{cfg_path}: " + " | ".join(cb_errs))
@@ -334,12 +339,32 @@ def parse_hub_project(
             "action": "pause_new",
             "unmeasured_harness_policy": "allow",
         }
+    agent_quotas: dict[str, dict[str, Any]] = {}
+    for quota_key in AGENT_QUOTA_LIMIT_KEYS:
+        if quota_key not in raw_limits:
+            agent_quotas[quota_key] = {"state": "omitted", "value": None}
+            continue
+        raw_q = raw_limits.get(quota_key)
+        if raw_q is None:
+            agent_quotas[quota_key] = {"state": "clear", "value": None}
+            continue
+        if isinstance(raw_q, bool) or not isinstance(raw_q, int):
+            raise ValueError(
+                f"Invalid limits.{quota_key} in {cfg_path}. Use an integer 0..{AGENT_QUOTA_MAX_VALUE}, null, or omit."
+            )
+        if raw_q < 0 or raw_q > AGENT_QUOTA_MAX_VALUE:
+            raise ValueError(
+                f"Invalid limits.{quota_key} range in {cfg_path}. Allowed range is 0..{AGENT_QUOTA_MAX_VALUE}."
+            )
+        agent_quotas[quota_key] = {"state": "set", "value": raw_q}
+
     limits = {
         "default_max_duration": str(raw_limits.get("default_max_duration") or "2h"),
         "default_max_turns": int(raw_limits.get("default_max_turns") or 60),
         "default_max_model_calls": int(raw_limits.get("default_max_model_calls") or 150),
         "auto_suspend_idle": bool(raw_limits.get("auto_suspend_idle", True)),
         "token_budgets": token_budgets,
+        "agent_quotas": agent_quotas,
     }
 
     from scripts.lib.onboard_roles import (
@@ -425,7 +450,6 @@ def parse_hub_project(
         "preset": preset,
         "enabled_roles": enabled_roles,
         "disabled_roles": disabled_roles,
-        "max_wip": int(raw_roster.get("max_wip") or 3),
         "reviewer_replicas": int(raw_roster.get("reviewer_replicas") or 1),
     }
 

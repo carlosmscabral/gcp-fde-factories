@@ -250,7 +250,7 @@ def propose_roles(
     deploy_target: str | None = None,
     mode: str = "sandbox-direct",
     track: str = "complete",
-    max_wip: int = 3,
+    max_concurrent_issues: int = 2,
     roster_preset: str = "lean",
     kaizen_enabled: bool = True,
 ) -> dict[str, Any]:
@@ -350,11 +350,11 @@ def propose_roles(
         ):
             enabled.append({"role": role, "reason": complete_reason})
 
-    reviewer_replicas = 2 if max_wip >= 4 else 1
+    reviewer_replicas = 2 if max_concurrent_issues >= 4 else 1
     sizing_note = (
-        f"max_wip={max_wip} >= 4: configure reviewer_replicas=2 so code review stays ahead of developers."
-        if max_wip >= 4
-        else f"max_wip={max_wip}: 1 code-reviewer replica is sufficient."
+        f"intake.max_concurrent_issues={max_concurrent_issues} >= 4: configure reviewer_replicas=2 so code review stays ahead of developers."
+        if max_concurrent_issues >= 4
+        else f"intake.max_concurrent_issues={max_concurrent_issues}: 1 code-reviewer replica is sufficient."
     )
     return {
         "pack": pack,
@@ -363,7 +363,6 @@ def propose_roles(
         "preset_tradeoff": ROSTER_PRESET_TRADEOFFS[preset],
         "enabled_roles": enabled,
         "disabled_roles": disabled,
-        "max_wip": max_wip,
         "reviewer_replicas": reviewer_replicas,
         "sizing_note": sizing_note,
     }

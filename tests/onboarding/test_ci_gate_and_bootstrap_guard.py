@@ -74,7 +74,6 @@ def _base_profile(
             "preset": "lean",
             "enabled_roles": ["coordinator", "developer", "code-reviewer", "security-auditor", "test-engineer"],
             "disabled_roles": disabled_roles or [],
-            "max_wip": 3,
             "reviewer_replicas": 1,
         },
         "limits": {

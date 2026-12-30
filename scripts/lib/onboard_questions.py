@@ -281,13 +281,16 @@ def _seed_draft_from_existing(
     # Recompute proposed roles only when the caller explicitly requests a different roster preset.
     if roster_preset and roster_preset in ("lean", "full") and (not existing_roster or roster_preset != existing_preset):
         chosen_pack = str(pack or seed_pack)
+        existing_intake = draft.get("intake") if isinstance(draft.get("intake"), dict) else {}
+        raw_conc = existing_intake.get("max_concurrent_issues")
+        conc_issues = raw_conc if (isinstance(raw_conc, int) and not isinstance(raw_conc, bool)) else 2
         proposed = propose_roles(
             scan_facts,
             pack=chosen_pack,
             deploy_target=str(draft.get("deploy_target") or "none"),
             mode=str(draft.get("mode") or "sandbox-direct"),
             track=track,
-            max_wip=int(existing_roster.get("max_wip") or 3),
+            max_concurrent_issues=conc_issues,
             roster_preset=roster_preset,
             kaizen_enabled=kz_enabled,
         )
@@ -295,7 +298,6 @@ def _seed_draft_from_existing(
             "preset": proposed["preset"],
             "enabled_roles": [r["role"] for r in proposed["enabled_roles"]],
             "disabled_roles": proposed["disabled_roles"],
-            "max_wip": proposed["max_wip"],
             "reviewer_replicas": proposed["reviewer_replicas"],
         }
         # Scale untouched default token_budgets to match the newly requested preset while keeping custom caps (L-4).
@@ -422,7 +424,6 @@ def build_draft_profile(
             "preset": proposed["preset"],
             "enabled_roles": [r["role"] for r in proposed["enabled_roles"]],
             "disabled_roles": proposed["disabled_roles"],
-            "max_wip": proposed["max_wip"],
             "reviewer_replicas": proposed["reviewer_replicas"],
         },
         "limits": {

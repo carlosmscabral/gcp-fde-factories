@@ -846,7 +846,6 @@ def test_stage03_filters_roster_skips_sa_on_deploy_none_and_starts_coordinator_i
                 roster={
                     "enabled_roles": ["coordinator", "developer", "code-reviewer", "security-auditor"],
                     "disabled_roles": ["web-builder", "generic-deployer"],
-                    "max_wip": 3,
                     "reviewer_replicas": 1,
                 },
             )
@@ -1221,7 +1220,6 @@ def test_dogfood_stage03_uuid_project_role_scoped_overlays_and_advisory_500_line
             "preset": "full",
             "enabled_roles": ["coordinator", "developer", "code-reviewer", "security-auditor", "test-engineer", "qa-tester"],
             "disabled_roles": ["web-builder"],
-            "max_wip": 3,
             "reviewer_replicas": 1,
         },
         "overlay_skills": [

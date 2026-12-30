@@ -81,6 +81,9 @@ def _start_budget_hub(state: dict[str, Any]) -> tuple[http.server.ThreadingHTTPS
                     self._respond(int(state["post_ent_status"]), {"error": "forbidden"})
                     return
                 lid = self.path.split("/")[5]
+                if lid in set(state.get("reject_token_action_limits", ())) and "tokenAction" in payload:
+                    self._respond(400, {"error": "tokenAction is rejected for non-token limits"})
+                    return
                 eid = f"ent-{lid}-{len(state['entitlements'].get(lid, [])) + 1}"
                 rec = {"id": eid, "updatedAt": "2026-12-04T15:00:00Z", **payload}
                 state["entitlements"].setdefault(lid, []).append(rec)
@@ -115,9 +118,12 @@ def _start_budget_hub(state: dict[str, Any]) -> tuple[http.server.ThreadingHTTPS
                         state["entitlements"][lid] = [r for r in rows if r["id"] != eid]
                     self._respond(412, {"error": "precondition failed"})
                     return
-                for rows in state["entitlements"].values():
+                for lid, rows in state["entitlements"].items():
                     for row in rows:
                         if row["id"] == eid:
+                            if lid in set(state.get("reject_token_action_limits", ())) and "tokenAction" in payload:
+                                self._respond(400, {"error": "tokenAction is rejected for non-token limits"})
+                                return
                             expected = f'"{row["updatedAt"]}"'
                             if if_match != expected:
                                 self._respond(412, {"error": "etag mismatch"})
@@ -127,6 +133,22 @@ def _start_budget_hub(state: dict[str, Any]) -> tuple[http.server.ThreadingHTTPS
                             self._respond(200, row)
                             return
                 self._respond(404, {"error": "not found"})
+                return
+            self._respond(404, {"error": "not found"})
+
+        def do_DELETE(self) -> None:  # noqa: N802
+            state["calls"].append(("DELETE", self.path, None, self.headers.get("If-Match")))
+            if self.path.startswith("/api/v1/admin/entitlements/"):
+                eid = self.path.rsplit("/", 1)[-1]
+                del_status = int(state.get("delete_ent_status", 204))
+                if del_status not in (200, 204):
+                    self._respond(del_status, {"error": "delete error"})
+                    return
+                if not state.get("keep_entitlement_after_delete"):
+                    for lid, rows in list(state["entitlements"].items()):
+                        state["entitlements"][lid] = [r for r in rows if r["id"] != eid]
+                self.send_response(del_status)
+                self.end_headers()
                 return
             self._respond(404, {"error": "not found"})
 
@@ -408,3 +430,290 @@ def test_post_hub_doctor_warns_on_wk008_antigravity_deny_policy() -> None:
         "scion", "https://hub.example", profile=allow_profile, run_fn=_run_ok, http_get_fn=_http_ok, hub_token="tok"
     )
     assert "post_hub_wk008_agy_unmeasured_policy" not in {c["name"] for c in res_allow}
+
+
+def _run_reconcile_agent_quotas(
+    hub_url: str,
+    repo_cfg: dict[str, Any],
+    proj_id: str,
+    *,
+    token: str = "dummy-hub-token",
+    allow_missing: bool = False,
+) -> subprocess.CompletedProcess[str]:
+    """Sources hub_api.sh and hub_token_budgets.sh and runs reconcile_project_agent_quotas."""
+    cfg_json = json.dumps(repo_cfg)
+    env = dict(os.environ, TOKEN_BUDGETS_SEED_POLL_SECONDS="0")
+    if token:
+        env["SCION_HUB_TOKEN"] = token
+    else:
+        env.pop("SCION_HUB_TOKEN", None)
+    snippet = (
+        f'set -euo pipefail\n'
+        f'HUB_URL="{hub_url}"\n'
+        f'ALLOW_MISSING_PROJECT_LIMITS="{"true" if allow_missing else "false"}"\n'
+        f'source "{HUB_API_SH}"\n'
+        f'source "{HUB_TB_SH}"\n'
+        f'reconcile_project_agent_quotas \'{cfg_json}\' "{proj_id}"\n'
+    )
+    return subprocess.run(["bash", "-c", snippet], env=env, text=True, capture_output=True, timeout=20)
+
+
+@pytest.mark.regression("ISSUE-92")
+def test_agent_quotas_parser_three_states_and_legacy_max_wip_rejection(tmp_path: pathlib.Path) -> None:
+    """Locks omitted/clear/set parsing for agent quotas and immediate rejection of removed roster.max_wip."""
+    from scripts.lib.onboard_validator import check_v2_readiness
+
+    parser = _load_parser()
+    schema_path = REPO_ROOT / "schemas" / "factory.schema.json"
+    repo = tmp_path / "repo"
+    (repo / ".factory").mkdir(parents=True)
+    base: dict[str, Any] = {
+        "schema_version": "2",
+        "slug": "quota-demo",
+        "pack": "generic",
+        "pack_version": "0.12.0",
+        "confirmed_by": "Ana Silva",
+        "mode": "ci-only",
+        "deploy_target": "none",
+        "diversity_profile": "cross-model",
+        "autonomy": "supervised",
+        "git_flow": {
+            "base_branch": "main",
+            "branch_pattern": "feat/<issue>",
+            "commit_convention": "conventional-commits",
+            "ci_platform": "github-actions",
+        },
+        "commands": {"lint": "true", "test": "pytest -q"},
+        "limits": {
+            "max_agents_per_project": 0,
+            "max_never_suspend_agents_per_project": None,
+        },
+    }
+    (repo / ".factory" / "factory.yaml").write_text(yaml.safe_dump(base, sort_keys=False), encoding="utf-8")
+    parsed = parser.parse_hub_project(repo, expected_pack="generic")
+    assert parsed["limits"]["agent_quotas"] == {
+        "max_agents_per_project": {"state": "set", "value": 0},
+        "max_never_suspend_agents_per_project": {"state": "clear", "value": None},
+    }
+    assert "max_wip" not in parsed["roster"]
+
+    # Omitted keys stay distinct from null and 0.
+    omitted = yaml.safe_load(yaml.safe_dump(base))
+    omitted.pop("limits")
+    (repo / ".factory" / "factory.yaml").write_text(yaml.safe_dump(omitted, sort_keys=False), encoding="utf-8")
+    parsed_omitted = parser.parse_hub_project(repo, expected_pack="generic")
+    assert parsed_omitted["limits"]["agent_quotas"] == {
+        "max_agents_per_project": {"state": "omitted", "value": None},
+        "max_never_suspend_agents_per_project": {"state": "omitted", "value": None},
+    }
+
+    # Invalid values (including booleans and negatives) fail closed.
+    for bad_val in (True, False, -1, 10001, 2.5, "8"):
+        bad = yaml.safe_load(yaml.safe_dump(base))
+        bad["limits"]["max_agents_per_project"] = bad_val
+        (repo / ".factory" / "factory.yaml").write_text(yaml.safe_dump(bad, sort_keys=False), encoding="utf-8")
+        with pytest.raises(ValueError, match="max_agents_per_project"):
+            parser.parse_hub_project(repo, expected_pack="generic")
+
+    # Legacy v0.9.0/v0.12.0 roster.max_wip fails with the explicit migration message in both parser and validator.
+    legacy = yaml.safe_load(yaml.safe_dump(base))
+    legacy["roster"] = {"preset": "lean", "max_wip": 3, "reviewer_replicas": 1}
+    readiness = check_v2_readiness(legacy, schema_path)
+    assert readiness["ready"] is False
+    assert any(
+        "roster.max_wip" in msg
+        and "limits.max_agents_per_project" in msg
+        and "intake.max_concurrent_issues" in msg
+        for msg in readiness["missing_or_weak"]
+    )
+    (repo / ".factory" / "factory.yaml").write_text(yaml.safe_dump(legacy, sort_keys=False), encoding="utf-8")
+    with pytest.raises(ValueError, match="limits\\.max_agents_per_project.*intake\\.max_concurrent_issues"):
+        parser.parse_hub_project(repo, expected_pack="generic")
+
+
+@pytest.mark.regression("ISSUE-92")
+def test_reconcile_agent_quotas_lifecycle_zero_omitted_412_and_403() -> None:
+    """Locks N -> M -> DELETE, explicit 0 POST/PUT, omitted no-op, no tokenAction, 412 retry, and 403 fail-closed."""
+    proj_id = "22222222-aaaa-4bbb-8ccc-666666666666"
+    state: dict[str, Any] = {
+        "calls": [],
+        "limits": [
+            {"id": "lim-agents", "name": "max_agents_per_project"},
+            {"id": "lim-ns", "name": "max_never_suspend_agents_per_project"},
+        ],
+        "reject_token_action_limits": ["lim-agents", "lim-ns"],
+        "entitlements": {
+            "lim-agents": [
+                {
+                    "id": "ent-manual",
+                    "scopeType": "project",
+                    "scopeId": proj_id,
+                    "subjectType": "system_default",
+                    "subjectId": "",
+                    "value": 9,
+                    "updatedAt": "2026-12-30T10:00:00Z",
+                }
+            ],
+            "lim-ns": [],
+        },
+    }
+    server, port = _start_budget_hub(state)
+    hub_url = f"http://127.0.0.1:{port}"
+    try:
+        # 1. Omitted sends zero HTTP requests and leaves manual entitlements untouched (even without token).
+        omitted_cfg = {
+            "limits": {
+                "agent_quotas": {
+                    "max_agents_per_project": {"state": "omitted", "value": None},
+                    "max_never_suspend_agents_per_project": {"state": "omitted", "value": None},
+                }
+            }
+        }
+        r_omit = _run_reconcile_agent_quotas(hub_url, omitted_cfg, proj_id, token="")
+        assert r_omit.returncode == 0 and "AGENT QUOTAS: UNMANAGED" in r_omit.stdout
+        assert state["calls"] == []
+        assert state["entitlements"]["lim-agents"][0]["value"] == 9
+
+        # 2. Explicit 0 on absent lim-ns POSTs value=0 without tokenAction; explicit 12 updates lim-agents via 412 retry.
+        state["fail_next_put_412"] = True
+        set_cfg = {
+            "limits": {
+                "agent_quotas": {
+                    "max_agents_per_project": {"state": "set", "value": 12},
+                    "max_never_suspend_agents_per_project": {"state": "set", "value": 0},
+                }
+            }
+        }
+        r_set = _run_reconcile_agent_quotas(hub_url, set_cfg, proj_id)
+        assert r_set.returncode == 0, r_set.stderr
+        assert "AGENT QUOTAS: ENFORCED" in r_set.stdout
+        assert state["entitlements"]["lim-agents"][0]["value"] == 12
+        assert len(state["entitlements"]["lim-ns"]) == 1 and state["entitlements"]["lim-ns"][0]["value"] == 0
+        assert all("tokenAction" not in (p or {}) for m, _, p, _ in state["calls"] if m in ("POST", "PUT"))
+
+        # 3. Idempotent re-run issues zero POST/PUT/DELETE calls.
+        state["calls"].clear()
+        r_idem = _run_reconcile_agent_quotas(hub_url, set_cfg, proj_id)
+        assert r_idem.returncode == 0
+        assert not any(m in ("POST", "PUT", "DELETE") for m, _, _, _ in state["calls"])
+
+        # 4. Explicit null fails closed on DELETE 403 and on lingering post-delete row, then deletes cleanly.
+        clear_cfg = {
+            "limits": {
+                "agent_quotas": {
+                    "max_agents_per_project": {"state": "clear", "value": None},
+                    "max_never_suspend_agents_per_project": {"state": "omitted", "value": None},
+                }
+            }
+        }
+        state["delete_ent_status"] = 403
+        r_del_403 = _run_reconcile_agent_quotas(hub_url, clear_cfg, proj_id)
+        assert r_del_403.returncode == 1 and "quota:delete" in r_del_403.stderr and "INV-18" in r_del_403.stderr
+
+        state["delete_ent_status"] = 204
+        state["keep_entitlement_after_delete"] = True
+        r_linger = _run_reconcile_agent_quotas(hub_url, clear_cfg, proj_id)
+        assert r_linger.returncode == 1 and "remained present after DELETE" in r_linger.stderr
+
+        state["keep_entitlement_after_delete"] = False
+        r_del = _run_reconcile_agent_quotas(hub_url, clear_cfg, proj_id)
+        assert r_del.returncode == 0, r_del.stderr
+        assert "AGENT QUOTAS: CLEARED" in r_del.stdout
+        assert state["entitlements"]["lim-agents"] == []
+        # lim-ns was omitted during clear and must remain untouched.
+        assert state["entitlements"]["lim-ns"][0]["value"] == 0
+
+        # 5. Missing auth fails closed unless --allow-missing-project-limits is set.
+        r_no_tok = _run_reconcile_agent_quotas(hub_url, set_cfg, proj_id, token="")
+        assert r_no_tok.returncode == 1 and "AGENT QUOTAS: FAILED" in r_no_tok.stdout
+        r_no_tok_ov = _run_reconcile_agent_quotas(hub_url, set_cfg, proj_id, token="", allow_missing=True)
+        assert r_no_tok_ov.returncode == 0 and "AGENT QUOTAS: NOT ENFORCED (override)" in r_no_tok_ov.stdout
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.regression("ISSUE-92")
+def test_doctor_post_hub_agent_quotas_and_day2_merge(tmp_path: pathlib.Path) -> None:
+    """Locks doctor post_hub_agent_quotas reporting (pass/warn/fail) and Day-2 merge preservation of optional quotas."""
+    from scripts.lib.doctor import check_hub_token_budgets_readiness
+    from scripts.lib.onboard_factory_v2 import merge_factory_v2_config
+
+    proj_id = "33333333-aaaa-4bbb-8ccc-777777777777"
+    repo = tmp_path / "repo"
+    (repo / ".scion").mkdir(parents=True)
+    (repo / ".scion" / "settings.yaml").write_text(f"hub:\n  project_id: {proj_id}\n", encoding="utf-8")
+
+    def _run_ok(_cmd: list[str]) -> tuple[int, str, str]:
+        return 0, json.dumps([
+            {"key": "tokenomics.usage_ledger", "enabled": True},
+            {"key": "tokenomics.token_budgets", "enabled": True},
+        ]), ""
+
+    def _http_sync(url: str, _headers: dict[str, str]) -> tuple[int, dict[str, Any]]:
+        if url.endswith("/api/v1/admin/limits"):
+            return 200, {
+                "items": [
+                    {"id": "l1", "name": "llm_tokens_per_project_day"},
+                    {"id": "l2", "name": "llm_tokens_per_project_month"},
+                    {"id": "la", "name": "max_agents_per_project"},
+                ]
+            }
+        if url.endswith("/api/v1/admin/limits/la/entitlements"):
+            return 200, {
+                "items": [
+                    {"id": "e1", "scopeType": "project", "scopeId": proj_id, "subjectType": "system_default", "subjectId": "", "value": 8}
+                ]
+            }
+        return 404, {}
+
+    prof = {"limits": {"max_agents_per_project": 8}}
+    checks_ok = {
+        c["name"]: c
+        for c in check_hub_token_budgets_readiness(
+            "scion", "https://hub.example", profile=prof, target_repo=repo, run_fn=_run_ok, http_get_fn=_http_sync, hub_token="tok"
+        )
+    }
+    assert checks_ok["post_hub_agent_quotas"]["status"] == "pass"
+
+    checks_drift = {
+        c["name"]: c
+        for c in check_hub_token_budgets_readiness(
+            "scion", "https://hub.example", profile={"limits": {"max_agents_per_project": 12}}, target_repo=repo, run_fn=_run_ok, http_get_fn=_http_sync, hub_token="tok"
+        )
+    }
+    assert checks_drift["post_hub_agent_quotas"]["status"] == "warn"
+
+    checks_missing = {
+        c["name"]: c
+        for c in check_hub_token_budgets_readiness(
+            "scion", "https://hub.example", profile={"limits": {"max_never_suspend_agents_per_project": 2}}, target_repo=repo, run_fn=_run_ok, http_get_fn=_http_sync, hub_token="tok"
+        )
+    }
+    assert checks_missing["post_hub_agent_quotas"]["status"] == "fail"
+
+    # Unseeded Day-2 merge keeps existing max_agents_per_project and respects explicit null in profile.
+    (repo / ".factory").mkdir(parents=True)
+    existing_cfg = {
+        "schema_version": "2",
+        "slug": "quota-demo",
+        "pack": "generic",
+        "pack_version": "0.12.0",
+        "confirmed_by": "Ana Silva",
+        "mode": "ci-only",
+        "deploy_target": "none",
+        "diversity_profile": "cross-model",
+        "autonomy": "supervised",
+        "git_flow": {"base_branch": "main", "branch_pattern": "feat/<issue>", "commit_convention": "conventional-commits", "ci_platform": "github-actions"},
+        "commands": {"lint": "true", "test": "pytest -q"},
+        "limits": {"max_agents_per_project": 10, "max_never_suspend_agents_per_project": 2},
+    }
+    (repo / ".factory" / "factory.yaml").write_text(yaml.safe_dump(existing_cfg, sort_keys=False), encoding="utf-8")
+    incoming = yaml.safe_load(yaml.safe_dump(existing_cfg))
+    incoming["limits"] = {"max_never_suspend_agents_per_project": None}
+    merged, _, notes, _ = merge_factory_v2_config(
+        repo, incoming, factory_dir_rel=".factory", conv_dir_rel="skills/quota-demo-repo-conventions"
+    )
+    assert merged["limits"]["max_agents_per_project"] == 10
+    assert merged["limits"]["max_never_suspend_agents_per_project"] is None
+    assert any("limits.max_agents_per_project" in n for n in notes)

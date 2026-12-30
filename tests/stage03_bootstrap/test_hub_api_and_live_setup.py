@@ -69,7 +69,6 @@ def _v2_profile(
             "preset": "lean",
             "enabled_roles": ["coordinator", "developer"],
             "disabled_roles": ["code-reviewer", "test-engineer", "security-auditor"],
-            "max_wip": 3,
             "reviewer_replicas": 1,
         },
         "limits": {

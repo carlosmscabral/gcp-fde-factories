@@ -80,6 +80,13 @@ def render_cfg_shell_env(cfg: dict[str, Any], pack_prefix: str = "", keys: list[
     """Flattens parsed Stage 03 factory config JSON into shlex-quoted CFG_* Bash variables."""
     limits = cfg.get("limits") if isinstance(cfg.get("limits"), dict) else {}
     tb = limits.get("token_budgets") if isinstance(limits.get("token_budgets"), dict) else {}
+    aq = limits.get("agent_quotas") if isinstance(limits.get("agent_quotas"), dict) else {}
+    aq_max = aq.get("max_agents_per_project") if isinstance(aq.get("max_agents_per_project"), dict) else {}
+    aq_ns = (
+        aq.get("max_never_suspend_agents_per_project")
+        if isinstance(aq.get("max_never_suspend_agents_per_project"), dict)
+        else {}
+    )
     harnesses = cfg.get("harnesses") if isinstance(cfg.get("harnesses"), dict) else {}
     routing = cfg.get("model_routing") if isinstance(cfg.get("model_routing"), dict) else {}
     pack_name = str(cfg.get("pack") or "").strip().lower()
@@ -130,6 +137,10 @@ def render_cfg_shell_env(cfg: dict[str, Any], pack_prefix: str = "", keys: list[
         "CFG_TB_MONTHLY": str(tb.get("project_monthly_tokens") if tb.get("project_monthly_tokens") is not None else 0),
         "CFG_TB_ACTION": str(tb.get("action") or "pause_new"),
         "CFG_TB_UNMEASURED": str(tb.get("unmeasured_harness_policy") or "allow"),
+        "CFG_AQ_MAX_AGENTS_STATE": str(aq_max.get("state") or "omitted"),
+        "CFG_AQ_MAX_AGENTS_VALUE": "" if aq_max.get("value") is None else str(aq_max.get("value")),
+        "CFG_AQ_MAX_NEVER_SUSPEND_STATE": str(aq_ns.get("state") or "omitted"),
+        "CFG_AQ_MAX_NEVER_SUSPEND_VALUE": "" if aq_ns.get("value") is None else str(aq_ns.get("value")),
         "CFG_DEFAULT_HARNESS": default_harness,
         "CFG_CLAUDE_MG_ENABLED": _sh_bool(harnesses.get("claude_model_garden_enabled"), False),
         "CFG_CLAUDE_REVIEW_MODEL": claude_review_model,

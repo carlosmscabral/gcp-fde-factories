@@ -438,6 +438,15 @@ def merge_factory_v2_config(
         merged_limits = _merge_section_preserving_day2(
             "limits", DEFAULT_FACTORY_LIMITS, existing_limits, profile_limits, preserved_notes
         )
+        # Preserve optional three-state agent quotas (omitted, null, or int >= 0) because they carry no schema default.
+        for aq_key in ("max_agents_per_project", "max_never_suspend_agents_per_project"):
+            if aq_key in profile_limits:
+                merged_limits[aq_key] = profile_limits[aq_key]
+            elif aq_key in existing_limits:
+                merged_limits[aq_key] = existing_limits[aq_key]
+                preserved_notes.append(
+                    f"limits.{aq_key}: kept Day-2 '{existing_limits[aq_key]}' because unseeded draft omitted it"
+                )
     # Preserve Day-2 project token budgets without silently injecting caps into pre-ADR repos or clobbering partial edits (ADR-026).
     existing_tb = existing_limits.get("token_budgets") if isinstance(existing_limits.get("token_budgets"), dict) else {}
     profile_tb = profile_limits.get("token_budgets") if isinstance(profile_limits.get("token_budgets"), dict) else {}

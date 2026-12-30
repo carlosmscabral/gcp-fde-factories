@@ -42,6 +42,9 @@ from scripts.lib.prereqs_generator import generate_prereqs_plan, parse_github_sl
 SCION_VER_RE = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.]+)?")
 REQUIRED_EXPERIMENTS = ("tokenomics.usage_ledger", "tokenomics.token_budgets")
 REQUIRED_SEEDED_LIMITS = ("llm_tokens_per_project_day", "llm_tokens_per_project_month")
+AGENT_QUOTA_LIMIT_NAMES = ("max_agents_per_project", "max_never_suspend_agents_per_project")
+_HUB_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+_UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 
 
 def _default_hub_get(url: str, headers: dict[str, str]) -> tuple[int, dict[str, Any]]:
@@ -144,11 +147,50 @@ def _iap_cli_auth_source_check(native_doctor: dict[str, Any] | None, clean_hub: 
     )
 
 
+def _declared_agent_quotas(profile: dict[str, Any] | None) -> dict[str, tuple[str, int | None]]:
+    """Extracts declared three-state agent quotas (set, clear) from profile.limits, omitting absent keys."""
+    if not isinstance(profile, dict):
+        return {}
+    limits = profile.get("limits")
+    if not isinstance(limits, dict):
+        return {}
+    out: dict[str, tuple[str, int | None]] = {}
+    for key in AGENT_QUOTA_LIMIT_NAMES:
+        if key not in limits:
+            continue
+        val = limits.get(key)
+        if val is None:
+            out[key] = ("clear", None)
+        elif isinstance(val, int) and not isinstance(val, bool) and val >= 0:
+            out[key] = ("set", val)
+    return out
+
+
+def _resolve_local_project_uuid(profile: dict[str, Any] | None, target_repo: pathlib.Path | None) -> str:
+    """Reads hub.project_id from target_repo/.scion/settings.yaml for non-monorepo projects when valid."""
+    if target_repo is None or not target_repo.is_dir():
+        return ""
+    mono = (profile or {}).get("monorepo") if isinstance(profile, dict) else None
+    if isinstance(mono, dict) and mono.get("enabled"):
+        return ""
+    settings_file = target_repo / ".scion" / "settings.yaml"
+    if not settings_file.is_file() or settings_file.is_symlink():
+        return ""
+    try:
+        loaded = load_yaml(settings_file)
+    except (OSError, ValueError):
+        return ""
+    hub_sec = loaded.get("hub") if isinstance(loaded, dict) and isinstance(loaded.get("hub"), dict) else {}
+    pid = str(hub_sec.get("project_id") or "").strip()
+    return pid if _UUID_RE.fullmatch(pid) else ""
+
+
 def check_hub_token_budgets_readiness(
     scion_bin: str,
     hub_url: str,
     *,
     profile: dict[str, Any] | None = None,
+    target_repo: pathlib.Path | None = None,
     run_fn: RunFn,
     http_get_fn: HttpGetFn | None = None,
     hub_token: str | None = None,
@@ -178,6 +220,7 @@ def check_hub_token_budgets_readiness(
         )
 
     caps_active = _has_active_caps(profile)
+    declared_quotas = _declared_agent_quotas(profile)
     iap_jwt = ""
     clean_hub = ""
     effective_sa_email = hub_admin_sa.strip()
@@ -277,6 +320,7 @@ def check_hub_token_budgets_readiness(
         else:
             checks.append(make_check("post_hub_iap_admin_role", "warn", f"Could not confirm headless IAP SA admin role via GET /api/v1/auth/me (HTTP {me_code}, ADV-R2)."))
         code, body = getter(limits_url, iap_headers)
+        req_headers = iap_headers
     else:
         token = os.environ.get("SCION_HUB_TOKEN", "").strip() if hub_token is None else hub_token.strip()
         if "\r" in token or "\n" in token:
@@ -284,23 +328,98 @@ def check_hub_token_budgets_readiness(
             return checks
         if not token:
             checks.append(make_check("post_hub_token_budget_limits", "warn", "SCION_HUB_TOKEN unset. Export a token with quota:read scope or pass --auth-mode iap-sa to verify system-seeded token budget limits."))
+            if declared_quotas:
+                checks.append(make_check("post_hub_agent_quotas", "warn", "SCION_HUB_TOKEN unset. Export a token with quota:read scope or pass --auth-mode iap-sa to inspect declared project agent quotas."))
             return checks
-        code, body = getter(limits_url, {"Authorization": f"Bearer {token}", "Accept": "application/json"})
+        req_headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
+        code, body = getter(limits_url, req_headers)
 
     if code == 200:
         raw_items = body.get("items") or body.get("limits") or []
         names = {str(it.get("name") or "") for it in raw_items if isinstance(it, dict)}
+        limit_ids = {
+            str(it.get("name") or ""): str(it.get("id") or "")
+            for it in raw_items
+            if isinstance(it, dict) and it.get("name")
+        }
         missing = [n for n in REQUIRED_SEEDED_LIMITS if n not in names]
         if not missing:
             checks.append(make_check("post_hub_token_budget_limits", "pass", "System-seeded Hub limits llm_tokens_per_project_day and llm_tokens_per_project_month are present."))
         else:
             checks.append(make_check("post_hub_token_budget_limits", "fail" if caps_active else "warn", f"Missing system-seeded Hub token limit(s): {missing}. Verify tokenomics.token_budgets is enabled."))
+        if not declared_quotas:
+            seeded_aq = [n for n in AGENT_QUOTA_LIMIT_NAMES if n in names]
+            checks.append(
+                make_check(
+                    "post_hub_agent_quotas",
+                    "pass",
+                    f"Project agent quotas are unmanaged in factory.yaml (Hub seeded: {seeded_aq or 'none'}).",
+                )
+            )
+        else:
+            proj_uuid = _resolve_local_project_uuid(profile, target_repo)
+            aq_status = "pass"
+            aq_parts: list[str] = []
+            for qname, (qstate, qval) in declared_quotas.items():
+                lid = limit_ids.get(qname, "")
+                desired_txt = "delete (null)" if qstate == "clear" else ("0 (unlimited)" if qval == 0 else str(qval))
+                if not lid and qname not in names:
+                    if qstate == "clear":
+                        aq_parts.append(f"{qname}: desired={desired_txt} (limit absent)")
+                    else:
+                        aq_status = "fail"
+                        aq_parts.append(f"{qname}: missing on Hub (desired={desired_txt}; upgrade to Scion v0.5.0+)")
+                    continue
+                if proj_uuid and _HUB_ID_RE.fullmatch(lid):
+                    ec, ebody = getter(f"{rest_base}/api/v1/admin/limits/{lid}/entitlements", req_headers)
+                    if ec == 200:
+                        rows = ebody.get("items") or ebody.get("entitlements") or []
+                        matches = [
+                            r for r in rows
+                            if isinstance(r, dict)
+                            and str(r.get("scopeType") or "") == "project"
+                            and str(r.get("scopeId") or "") == proj_uuid
+                            and str(r.get("subjectType") or "") == "system_default"
+                            and not str(r.get("subjectId") or "")
+                        ]
+                        if len(matches) > 1:
+                            aq_status = "fail"
+                            aq_parts.append(f"{qname}: ambiguous ({len(matches)} system_default entitlements)")
+                        elif qstate == "clear":
+                            if not matches:
+                                aq_parts.append(f"{qname}: absent (matches null)")
+                            else:
+                                if aq_status != "fail":
+                                    aq_status = "warn"
+                                aq_parts.append(f"{qname}: current={matches[0].get('value')}, desired=delete (null)")
+                        else:
+                            cur = matches[0].get("value") if matches else None
+                            if matches and isinstance(cur, int) and not isinstance(cur, bool) and cur == qval:
+                                aq_parts.append(f"{qname}: current={cur} (in sync)")
+                            else:
+                                if aq_status != "fail":
+                                    aq_status = "warn"
+                                aq_parts.append(f"{qname}: current={'absent' if not matches else cur}, desired={desired_txt}")
+                    elif ec in (401, 403) or (300 <= ec < 400):
+                        aq_status = "fail"
+                        aq_parts.append(f"{qname}: HTTP {ec} reading entitlements (INV-18)")
+                    else:
+                        if aq_status != "fail":
+                            aq_status = "warn"
+                        aq_parts.append(f"{qname}: HTTP {ec} reading entitlements")
+                else:
+                    aq_parts.append(f"{qname}: seeded, desired={desired_txt}")
+            checks.append(make_check("post_hub_agent_quotas", aq_status, "Project agent quotas: " + ", ".join(aq_parts) + "."))
     elif 300 <= code < 400:
         checks.append(make_check("post_hub_token_budget_limits", "fail", f"Refused HTTP {code} redirect on /api/v1/admin/limits so auth credentials are never sent cross-host (ADV-L5)."))
     elif code == 403:
         checks.append(make_check("post_hub_token_budget_limits", "fail" if caps_active else "warn", "Hub returned HTTP 403 on GET /api/v1/admin/limits (caller requires quota:read scope, INV-18)."))
+        if declared_quotas:
+            checks.append(make_check("post_hub_agent_quotas", "fail", "Hub returned HTTP 403 on GET /api/v1/admin/limits while project agent quotas are declared (caller requires quota:read scope, INV-18)."))
     elif code in (404, 501):
         checks.append(make_check("post_hub_token_budget_limits", "warn", f"Hub returned HTTP {code} on /api/v1/admin/limits. Upgrade Hub to Scion v0.5.0+."))
+        if declared_quotas:
+            checks.append(make_check("post_hub_agent_quotas", "fail", f"Hub returned HTTP {code} on /api/v1/admin/limits while project agent quotas are declared. Upgrade Hub to Scion v0.5.0+."))
     else:
         checks.append(make_check("post_hub_token_budget_limits", "warn", f"Could not probe /api/v1/admin/limits (HTTP {code})."))
     return checks
@@ -958,6 +1077,7 @@ def run_doctor(
                             resolved_scion,
                             eff_hub_url,
                             profile=profile,
+                            target_repo=target_repo,
                             run_fn=scion_run_fn,
                             http_get_fn=http_get_fn,
                             auth_mode=auth_mode,

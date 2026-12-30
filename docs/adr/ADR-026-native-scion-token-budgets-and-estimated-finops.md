@@ -31,6 +31,18 @@ Wave 1A deferred the optional Stage 01 BigQuery analytical warehouse (`ADR-024`,
 Git JSON artifacts (`.factory/kaizen/` snapshots and proposals) plus per-PR estimated cost Markdown comments remain the single System of Record.
 If future multi-factory scale justifies reintroducing a BigQuery analytical plane, the implementation must keep five guardrails: opt-in Stage 01 toggle (`enable_bigquery_analytics = false`), additive IAM with a dedicated no-delete `bigquery_writer` SA never registered on Scion Hub, Zero-PII date-partitioned core tables with estimated-only views, free batch loads plus partition-bounded idempotent `MERGE` (zero paid streaming `insertAll`), and full `prereqs`/`doctor` parity.
 
+## Amendment (`v0.13.0`): Project-Scoped Native Agent Quotas
+
+Stage 03 `apply` also reconciles `limits.max_agents_per_project` and `limits.max_never_suspend_agents_per_project` onto the target project UUID through `reconcile_project_agent_quotas` (`deploy/03-hub-bootstrap/lib/hub_token_budgets.sh`).
+
+- **No `tokenAction` field:** Scion `v0.5.0` returns HTTP 400 when agent quota entitlements include `tokenAction`. Stage 03 omits `tokenAction` during creation, update, and idempotency checks.
+- **Three explicit states:**
+  - **Omitted:** Stage 03 leaves existing Hub entitlements unchanged and sends no API request.
+  - **Explicit `null`:** Stage 03 verifies `system_default` project ownership before `DELETE /api/v1/admin/entitlements/{id}` and verifies absence afterward because `DELETE` accepts no `If-Match` header.
+  - **Explicit `0`:** Stage 03 writes `value: 0` (unlimited), which overrides a lower global cap under Scion most-generous-wins evaluation.
+- **Counting semantics:** `max_agents_per_project` counts active agents, including the coordinator and `kaizen-analyst`. `max_never_suspend_agents_per_project` counts rows with `suspend_policy='never' AND deleted_at IS NULL`, including stopped agents. Overflow returns `ErrQuotaExceeded` without queueing. Operators configure `max_agents_per_broker` in broker settings, not as a project entitlement.
+- **Legacy clamp cleanup:** Stage 03 preserves automatic removal of legacy `defaultMax*` project clamps while upstream `GoogleCloudPlatform/scion#7421` remains open. `fde-factory doctor --mode post-hub` reports `post_hub_agent_quotas` status.
+
 ## Consequences
 
 - Teams enforce real-time token caps declaratively in Git without leaving `gcp-fde-factories` and without DRS Org Policy friction.
