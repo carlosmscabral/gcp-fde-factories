@@ -6,6 +6,7 @@ doctor, and Stage 03 parser from one single source of truth so all five surfaces
 from __future__ import annotations
 
 import hashlib
+import json
 import pathlib
 import re
 import tomllib
@@ -30,7 +31,7 @@ MANAGED_HEADER_RE = re.compile(
 PR_HYGIENE_CHECK_NAME = "require-linked-issue"
 SDD_GATE_CHECK_NAME = "require-mini-spec"
 # Body-text PR hygiene checks are excluded from Kaizen CI pass-rate rollups so a passing body check never masks missing build CI.
-HYGIENE_CHECK_NAMES: frozenset[str] = frozenset({PR_HYGIENE_CHECK_NAME, SDD_GATE_CHECK_NAME})
+HYGIENE_CHECK_NAMES: frozenset[str] = frozenset({PR_HYGIENE_CHECK_NAME, "pr-hygiene", SDD_GATE_CHECK_NAME})
 # Non-CI-gate managed workflows never count as unmanaged build CI when resolving git_flow.ci_gate=auto.
 NON_CI_GATE_KINDS: frozenset[str] = frozenset({"pr-hygiene", "sdd-gate"})
 NON_CI_GATE_PATHS: frozenset[str] = frozenset({
@@ -655,19 +656,29 @@ def render_generic_l1_ci_workflow(
         job["defaults"] = {"run": {"working-directory": subdir}}
     job["steps"] = steps
 
+    git_flow = cfg.get("git_flow") if isinstance(cfg.get("git_flow"), dict) else {}
+    base_branch = str(git_flow.get("base_branch") or "main").strip() or "main"
+    conc_scope = mono_prefix or slug
     workflow_doc: dict[str, Any] = {
         "name": f"Factory L1 CI ({slug})",
         "on": {
             "pull_request": {
+                "branches": [base_branch],
                 "types": ["opened", "synchronize", "reopened"],
             }
+        },
+        "concurrency": {
+            "group": f"${{{{ github.workflow }}}}-{conc_scope}-${{{{ github.event.pull_request.number || github.ref }}}}",
+            "cancel-in-progress": "${{ github.event_name == 'pull_request' }}",
         },
         "permissions": {"contents": "read"},
         "jobs": {"l1-ci": job},
     }
+    safe_branch_comment = json.dumps(base_branch)
     preamble = (
         "# Lightweight Level 1 PR workflow (zero cloud WIF or Sandbox variables required).\n"
         "# Commands execute via step env variables to prevent GitHub Actions expression injection.\n"
+        f"# NOTE: pull_request runs target branches: [{safe_branch_comment}] only. If a ruleset requires l1-ci on other base branches, add them here.\n"
     )
     body = preamble + yaml.safe_dump(workflow_doc, sort_keys=False, width=120)
     return wrap_managed_workflow(pack, "l1-only", body)

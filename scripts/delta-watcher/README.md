@@ -6,7 +6,7 @@ Provider-agnostic, zero-token intake bridge running as a portable private **Clou
 
 - `intake_models.py`: Normalized `WorkItem`, `CommentEvent`, `PullRequestEvent`, and `WakeupEvent` models plus the `TrackerAdapter` protocol.
 - `github.py`: First-class GitHub GraphQL adapter with bounded pagination, `HEAD:<config_path>` live `.factory/factory.yaml` intake config reader, and zero third-party pip dependencies.
-- `intake_filter.py`: Pure deterministic policy engine (`factory:ready` opt-in, `factory:hold` and `intake.paused` veto, `Depends on #N` gating, SEP `max_concurrent_issues` 1–3 cap, anti-echo bot and `<!-- scion-factory -->` suppression).
+- `intake_filter.py`: Pure deterministic policy engine (`factory:ready` opt-in, `factory:hold`, `intake.paused`, and case-insensitive `intake.veto_labels` immutable-floor veto, `Depends on #N` gating, `max_concurrent_issues` 1–20 cap with default 4, anti-echo bot and `<!-- scion-factory -->` suppression).
 - `runtime_io.py`: Bounded stdlib HTTP retries, optimistic-concurrency GCS (`ifGenerationMatch`) and local flocked cursor stores, and authenticated Scion Hub OIDC (`oidc_allowed_gcp_projects` and optional `oidc_allowed_sa_emails`) `wake=true` notifier.
 - `watcher.py`: Idempotent Cloud Run v2 Job entrypoint and `run_tick` orchestrator with Hub off-hours rollback, runtime `.factory/factory.yaml` intake sync, and backward-compatible CLI diff helper.
 - `Dockerfile`: Non-root `python:3.12-slim` Job image (`CMD ["python3", "/app/watcher.py"]`, zero HTTP listener, zero external pip dependencies).

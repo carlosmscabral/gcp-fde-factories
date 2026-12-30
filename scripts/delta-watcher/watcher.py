@@ -2,7 +2,7 @@
 """External Delta Watcher Cloud Run v2 Job entrypoint and tick orchestrator (ADR-018, P-7).
 
 Executes one deterministic poll-filter-persist-wake cycle per scheduled Job run with zero HTTP
-server footprint. Reads the 5 mutable intake knobs dynamically from HEAD:.factory/factory.yaml
+server footprint. Reads the 6 mutable intake knobs dynamically from HEAD:.factory/factory.yaml
 when available (falling back to Terraform env defaults) while keeping security trust lists strictly
 in Terraform environment variables. Also preserves legacy offline --cursor/--items-json diffing.
 """
@@ -23,10 +23,15 @@ from intake_filter import evaluate_tick, parse_dependencies
 from intake_models import (
     DEFAULT_ALLOWED_AUTHOR_ASSOCIATIONS,
     DEFAULT_BOT_LOGINS,
+    DEFAULT_CONCURRENT_ISSUES,
+    DEFAULT_VETO_LABELS,
+    MAX_CONCURRENT_ISSUES_CEILING,
     IntakePolicy,
     TrackerAdapter,
     WatcherState,
+    merge_veto_labels_additive,
     redact_secrets,
+    sanitize_untrusted_text,
 )
 from runtime_io import (
     DEFAULT_OIDC_AUDIENCE,
@@ -62,7 +67,11 @@ def _env_bool(name: str, default: bool) -> bool:
 
 
 def apply_repo_intake_overrides(policy: IntakePolicy, overrides: dict[str, Any] | None) -> IntakePolicy:
-    """Overlays only the 5 mutable intake fields from customer factory.yaml onto env defaults (P-7)."""
+    """Overlays the 6 mutable intake fields from customer factory.yaml onto env defaults (P-7).
+
+    veto_labels is strictly additive over the immutable Terraform/env floor so repository edits,
+    empty lists, or malformed values never clear or weaken the configured floor.
+    """
     if not overrides:
         return policy
     updates: dict[str, Any] = {}
@@ -71,11 +80,30 @@ def apply_repo_intake_overrides(policy: IntakePolicy, overrides: dict[str, Any] 
             val = overrides[key].strip()
             if key == "scope_label" or val:
                 updates[key] = val
+    if "veto_labels" in overrides and isinstance(overrides["veto_labels"], (list, tuple)):
+        updates["veto_labels"] = merge_veto_labels_additive(policy.veto_labels, overrides["veto_labels"])
     if "paused" in overrides and isinstance(overrides["paused"], bool):
         updates["paused"] = overrides["paused"]
-    if "max_concurrent_issues" in overrides and isinstance(overrides["max_concurrent_issues"], int):
-        updates["max_concurrent_issues"] = max(1, min(3, overrides["max_concurrent_issues"]))
+    raw_cap = overrides.get("max_concurrent_issues")
+    if "max_concurrent_issues" in overrides and isinstance(raw_cap, int) and not isinstance(raw_cap, bool):
+        updates["max_concurrent_issues"] = max(1, min(MAX_CONCURRENT_ISSUES_CEILING, raw_cap))
     return replace(policy, **updates) if updates else policy
+
+
+def _parse_veto_labels_env() -> tuple[str, ...]:
+    """Parses DELTA_WATCHER_VETO_LABELS as a JSON array of non-empty strings, failing closed on malformed input."""
+    raw = os.environ.get("DELTA_WATCHER_VETO_LABELS")
+    if raw is None or not raw.strip():
+        return DEFAULT_VETO_LABELS
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"DELTA_WATCHER_VETO_LABELS must be a valid JSON array: {exc}") from exc
+    if not isinstance(parsed, list) or not all(isinstance(item, str) for item in parsed):
+        raise ValueError("DELTA_WATCHER_VETO_LABELS must be a JSON array of strings.")
+    if any(not item.strip() or not sanitize_untrusted_text(item) for item in parsed):
+        raise ValueError("DELTA_WATCHER_VETO_LABELS must not contain empty, whitespace-only, or invisible-only entries.")
+    return merge_veto_labels_additive((), parsed)
 
 
 def build_runtime_from_env() -> WatcherRuntime:
@@ -100,10 +128,11 @@ def build_runtime_from_env() -> WatcherRuntime:
     policy = IntakePolicy(
         enabled=_env_bool("DELTA_WATCHER_ENABLED", True),
         provider=provider,
-        max_concurrent_issues=int(os.environ.get("DELTA_WATCHER_MAX_CONCURRENT_ISSUES", "2")),
+        max_concurrent_issues=int((os.environ.get("DELTA_WATCHER_MAX_CONCURRENT_ISSUES") or "").strip() or DEFAULT_CONCURRENT_ISSUES),
         scope_label=os.environ.get("DELTA_WATCHER_SCOPE_LABEL", "").strip(),
         release_label=os.environ.get("DELTA_WATCHER_RELEASE_LABEL", "factory:ready").strip(),
         hold_label=os.environ.get("DELTA_WATCHER_HOLD_LABEL", "factory:hold").strip(),
+        veto_labels=_parse_veto_labels_env(),
         paused=_env_bool("DELTA_WATCHER_PAUSED", False),
         bot_logins=tuple(dict.fromkeys([*DEFAULT_BOT_LOGINS, *extra_bots])),
         allowed_author_associations=tuple(raw_assocs) if raw_assocs else DEFAULT_ALLOWED_AUTHOR_ASSOCIATIONS,

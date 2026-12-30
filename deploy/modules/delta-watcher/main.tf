@@ -72,6 +72,10 @@ resource "google_cloud_run_v2_job" "delta_watcher" {
           value = var.delta_watcher_scope_label
         }
         env {
+          name  = "DELTA_WATCHER_VETO_LABELS"
+          value = jsonencode(var.delta_watcher_veto_labels)
+        }
+        env {
           name  = "DELTA_WATCHER_MAX_CONCURRENT_ISSUES"
           value = tostring(var.delta_watcher_max_concurrent_issues)
         }

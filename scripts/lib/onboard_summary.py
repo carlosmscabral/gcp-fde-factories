@@ -31,7 +31,12 @@ from scripts.lib.onboard_factory_v2 import (
 from scripts.lib.onboard_parsers import detect_binaries_and_commands, detect_sdd_framework, detect_spec_knowledge_sources
 from scripts.lib.onboard_roles import PACK_PREFIXES, normalize_overlay_role
 from scripts.lib.onboard_tier_a import read_git_origin_url, scan_tier_a_signals
-from scripts.lib.onboard_validator import check_monorepo_sibling_collisions
+from scripts.lib.onboard_validator import (
+    DEFAULT_CONCURRENT_ISSUES,
+    DEFAULT_VETO_LABELS,
+    check_monorepo_sibling_collisions,
+    merge_default_veto_labels,
+)
 from scripts.lib.prereqs_renderer import build_summary_gcp_prerequisites
 from scripts.lib.sdd_preset import plan_sdd_preset, resolve_sdd_mode
 
@@ -965,8 +970,34 @@ def render_blueprint_markdown(summary: dict[str, Any]) -> str:
     )
     if intake.get("enabled"):
         scope_suffix = f" | scope {_md_code(intake['scope_label'])}" if str(intake.get("scope_label") or "").strip() else ""
+        eff_provider = str(intake.get("provider") or "github")
+        eff_label = str(intake.get("release_label") or "factory:ready")
+        raw_cap = intake.get("max_concurrent_issues")
+        cap_txt = (
+            _md_code(raw_cap)
+            if (isinstance(raw_cap, int) and not isinstance(raw_cap, bool))
+            else f"`{DEFAULT_CONCURRENT_ISSUES}` (default)"
+        )
+        eff_cron = str(intake.get("cadence_cron") or "*/5 * * * *")
+        raw_veto = intake.get("veto_labels")
+        default_list = list(DEFAULT_VETO_LABELS)
+        if isinstance(raw_veto, list):
+            merged_veto = merge_default_veto_labels(raw_veto)
+            veto_codes = ", ".join(_md_code(v) for v in merged_veto)
+            if not raw_veto:
+                veto_desc = f"repo `[]` -> floor union ({len(merged_veto)}): {veto_codes}"
+            elif merged_veto == default_list:
+                veto_desc = f"default ({len(merged_veto)}): {veto_codes}"
+            else:
+                veto_desc = f"floor union ({len(default_list)} default + {len(merged_veto) - len(default_list)} extra): {veto_codes}"
+        else:
+            veto_codes = ", ".join(_md_code(v) for v in default_list)
+            veto_desc = f"default ({len(default_list)}): {veto_codes}"
         lines.append(
-            f"- **External Delta Watcher:** `enabled=true` | provider {_md_code(intake.get('provider'))} | label {_md_code(intake.get('release_label'))}{scope_suffix} | cap {_md_code(intake.get('max_concurrent_issues'))} | cron {_md_code(intake.get('cadence_cron'))}"
+            f"- **External Delta Watcher:** `enabled=true` | provider {_md_code(eff_provider)} | label {_md_code(eff_label)}{scope_suffix} | cap {cap_txt} | cron {_md_code(eff_cron)}"
+        )
+        lines.append(
+            f"- **Delta Watcher Veto Floor:** {veto_desc} (reducing the default floor requires an explicit Stage 02 Terraform edit)"
         )
         if ident.get("existing_hub") or bf.get("monorepo_detected"):
             lines.append(

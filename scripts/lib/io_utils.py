@@ -15,7 +15,7 @@ import unicodedata
 import urllib.request
 from typing import Any
 
-import yaml
+# Keep PyYAML lazy inside load_yaml so stdlib-only callers (such as parse_hub_project --cfg-env) can import helpers safely.
 
 # Shared issue-link keyword fragments reused by PR hygiene and Kaizen cost attribution (ISSUE-114).
 ISSUE_CLOSING_KEYWORDS_PATTERN = r"close[sd]?|fix(?:e[sd])?|resolve[sd]?"
@@ -174,8 +174,27 @@ def safe_write_text_no_symlink(path: pathlib.Path, content: str) -> None:
     atomic_write_bytes(path, content.encode("utf-8"))
 
 
+_JSON_ESC_RE = re.compile(r"\\(.)")
+_HCL_CONTROL_ESC = {"b": r"\u0008", "f": r"\u000c"}
+
+
+def format_hcl_string(value: Any) -> str:
+    """Formats a scalar string as a valid HCL2 quoted literal preserving UTF-8 and escaping template markers."""
+    encoded = json.dumps(str(value), ensure_ascii=False)
+    # HCL2 lacks JSON \b and \f escapes and rejects UTF-16 surrogate pairs emitted by ensure_ascii=True.
+    encoded = _JSON_ESC_RE.sub(lambda m: _HCL_CONTROL_ESC.get(m.group(1), m.group(0)), encoded)
+    return encoded.replace("${", "$${").replace("%{", "%%{")
+
+
+def format_hcl_string_list(values: list[Any] | tuple[Any, ...]) -> str:
+    """Formats a sequence of strings as a valid HCL2 list literal shared by prereqs and Stage 03 output."""
+    return "[" + ", ".join(format_hcl_string(v) for v in values) + "]"
+
+
 def load_yaml(path: pathlib.Path) -> dict[str, Any]:
     """Loads a YAML file and verifies that the root node is a mapping."""
+    import yaml
+
     data = yaml.safe_load(path.read_text(encoding="utf-8"))
     if not isinstance(data, dict):
         raise ValueError(f"Expected YAML mapping in {path}")

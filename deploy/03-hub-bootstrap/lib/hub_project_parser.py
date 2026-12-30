@@ -272,7 +272,14 @@ def parse_hub_project(
     for base in (SCRIPT_DIR.parent, REPO_ROOT, pathlib.Path("/opt/gcp-fde")):
         if (base / "scripts" / "lib" / "onboard_validator.py").is_file() and str(base) not in sys.path:
             sys.path.insert(0, str(base))
-    from scripts.lib.onboard_validator import validate_confirmed_by, validate_no_legacy_max_wip
+    from scripts.lib.onboard_validator import (
+        DEFAULT_CONCURRENT_ISSUES,
+        merge_default_veto_labels,
+        validate_agent_quotas,
+        validate_confirmed_by,
+        validate_intake_config,
+        validate_no_legacy_max_wip,
+    )
     mw_errs = validate_no_legacy_max_wip(raw)
     if mw_errs:
         raise ValueError(f"{cfg_path}: " + " | ".join(mw_errs))
@@ -339,8 +346,6 @@ def parse_hub_project(
             "action": "pause_new",
             "unmeasured_harness_policy": "allow",
         }
-    from scripts.lib.onboard_validator import validate_agent_quotas
-
     quota_errs = validate_agent_quotas({"limits": raw_limits}, source_label=str(cfg_path))
     if quota_errs:
         raise ValueError(quota_errs[0])
@@ -469,9 +474,12 @@ def parse_hub_project(
     intake_provider = str(raw_intake.get("provider") or "github")
     if intake_provider not in ("github", "azure_devops", "gitlab", "jira"):
         raise ValueError(f"Invalid intake.provider '{intake_provider}' in {cfg_path}.")
-    intake_cap = int(raw_intake.get("max_concurrent_issues") if raw_intake.get("max_concurrent_issues") is not None else 2)
-    if intake_cap < 1 or intake_cap > 3:
-        raise ValueError(f"Invalid intake.max_concurrent_issues {intake_cap} in {cfg_path}. Expected 1..3.")
+    intake_errs = validate_intake_config({"intake": raw_intake}, source_label=str(cfg_path))
+    if intake_errs:
+        raise ValueError(intake_errs[0])
+    intake_cap = raw_intake["max_concurrent_issues"] if "max_concurrent_issues" in raw_intake else DEFAULT_CONCURRENT_ISSUES
+    # Emit the union with the 5 defaults so repository lists such as [] or ["spike"] never shrink the Terraform floor.
+    veto_labels = merge_default_veto_labels(raw_intake.get("veto_labels"))
     from scripts.lib.onboard_factory_v2 import effective_post_issue_updates
 
     intake = {
@@ -481,6 +489,7 @@ def parse_hub_project(
         "scope_label": str(raw_intake.get("scope_label") or ""),
         "release_label": str(raw_intake.get("release_label") or "factory:ready"),
         "hold_label": str(raw_intake.get("hold_label") or "factory:hold"),
+        "veto_labels": veto_labels,
         "cadence_cron": str(raw_intake.get("cadence_cron") or "*/5 * * * *"),
         "time_zone": str(raw_intake.get("time_zone") or "America/Sao_Paulo"),
         "paused": bool(raw_intake.get("paused", False)),

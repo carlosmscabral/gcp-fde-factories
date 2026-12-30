@@ -490,12 +490,7 @@ def test_generic_library_deploy_none_ado_queue_and_wip_warning(tmp_path: pathlib
 
     gate = check_v2_readiness(profile, FACTORY_SCHEMA)
     assert gate["ready"] is True
-    # Confirm reviewer_replicas warning triggers when intake.max_concurrent_issues >= 4 (schema ceiling rises to 20 in PR C2).
-    relaxed_schema = tmp_path / "factory.relaxed.schema.json"
-    schema_obj = json.loads(FACTORY_SCHEMA.read_text(encoding="utf-8"))
-    schema_obj["properties"]["intake"]["properties"]["max_concurrent_issues"]["maximum"] = 20
-    relaxed_schema.write_text(json.dumps(schema_obj), encoding="utf-8")
-    gate_high_conc = check_v2_readiness({**profile, "intake": {"max_concurrent_issues": 4}}, relaxed_schema)
+    gate_high_conc = check_v2_readiness({**profile, "intake": {"max_concurrent_issues": 4}}, FACTORY_SCHEMA)
     assert gate_high_conc["ready"] is True
     assert any("reviewer_replicas" in w for w in gate_high_conc["warnings"])
 

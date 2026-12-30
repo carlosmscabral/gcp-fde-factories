@@ -283,7 +283,7 @@ def _seed_draft_from_existing(
         chosen_pack = str(pack or seed_pack)
         existing_intake = draft.get("intake") if isinstance(draft.get("intake"), dict) else {}
         raw_conc = existing_intake.get("max_concurrent_issues")
-        conc_issues = raw_conc if (isinstance(raw_conc, int) and not isinstance(raw_conc, bool)) else 2
+        conc_issues = raw_conc if (isinstance(raw_conc, int) and not isinstance(raw_conc, bool)) else 4
         proposed = propose_roles(
             scan_facts,
             pack=chosen_pack,

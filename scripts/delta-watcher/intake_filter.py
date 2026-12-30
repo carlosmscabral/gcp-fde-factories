@@ -20,6 +20,7 @@ from intake_models import (
     WakeupEvent,
     WatcherState,
     WorkItem,
+    normalize_veto_label_key,
     sanitize_untrusted_text,
 )
 
@@ -138,6 +139,7 @@ def evaluate_tick(
     release_lbl = policy.release_label.strip().lower()
     hold_lbl = policy.hold_label.strip().lower()
     scope_lbl = policy.scope_label.strip().lower()
+    veto_lbls = {k for lbl in policy.veto_labels if (k := normalize_veto_label_key(lbl))}
     candidates: list[WorkItem] = []
 
     for item in open_items:
@@ -152,6 +154,16 @@ def evaluate_tick(
             continue
         if hold_lbl in lowered or "wontfix" in lowered:
             _bump("held_or_wontfix")
+            continue
+        if veto_lbls:
+            # Apply NFKC + invisible-strip normalization strictly to veto matching, keeping opt-in labels exact.
+            item_veto_keys = {k for lbl in item.labels if (k := normalize_veto_label_key(lbl))}
+            if item_veto_keys & veto_lbls:
+                _bump("vetoed_boundary_label")
+                continue
+        if item.labels_truncated:
+            # Fail closed when GraphQL omitted additional labels that might carry a veto or hold label.
+            _bump("truncated_labels")
             continue
         if any(dep in open_by_num or dep not in closed_deps for dep in parse_dependencies(item.body)):
             _bump("unmet_dependency")

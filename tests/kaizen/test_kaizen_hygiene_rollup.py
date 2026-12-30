@@ -12,7 +12,7 @@ from scripts.lib.kaizen_verifier import _pr_ci_checks_passed
 @pytest.mark.parametrize("evaluator", [_pr_ci_checks_passed, _pr_status_rollup_passed])
 def test_kaizen_ci_rollup_excludes_hygiene_checks(evaluator) -> None:
     """Confirm require-linked-issue and require-mini-spec never inflate or poison CI pass-rate rollups."""
-    assert HYGIENE_CHECK_NAMES == frozenset({"require-linked-issue", "require-mini-spec"})
+    assert HYGIENE_CHECK_NAMES == frozenset({"require-linked-issue", "pr-hygiene", "require-mini-spec"})
 
     # Hygiene-only SUCCESS (CheckRun name or StatusContext context) must return None, not True.
     assert evaluator({"statusCheckRollup": [{"name": "require-mini-spec", "conclusion": "SUCCESS"}]}) is None
