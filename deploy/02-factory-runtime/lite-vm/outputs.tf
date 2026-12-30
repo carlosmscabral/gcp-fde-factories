@@ -42,8 +42,13 @@ output "scheduled_janitor_scheduler_job" {
 }
 
 output "iap_proxy_service_uri" {
-  description = "HTTPS URI of the IAP-protected Cloud Run Web UI proxy when enable_iap_proxy is true."
-  value       = var.enable_iap_proxy ? google_cloud_run_v2_service.iap_proxy[0].uri : null
+  description = "Deterministic HTTPS URI of the IAP-protected Cloud Run Web UI proxy when enable_iap_proxy is true (matches SCION_SERVER_BASE_URL and server.hub.public_url when hub_public_url is empty)."
+  value       = var.enable_iap_proxy ? local.iap_proxy_deterministic_url : null
+}
+
+output "hub_public_url" {
+  description = "Effective HTTPS public URL written to SCION_SERVER_BASE_URL and server.hub.public_url on first boot (custom hub_public_url or deterministic IAP proxy URL)."
+  value       = length(local.effective_hub_public_url) > 0 ? local.effective_hub_public_url : null
 }
 
 output "iap_proxy_audience" {

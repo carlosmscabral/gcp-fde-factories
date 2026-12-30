@@ -54,8 +54,12 @@ run "vm_defaults_are_private_shielded_and_iap_off" {
     error_message = "HUB-CLOUD-LOGS: Hub VM cloud-init must enable direct Cloud Logging at startup in both hub.env and settings.yaml."
   }
   assert {
-    condition     = length(google_cloud_run_v2_service.iap_proxy) == 0 && terraform_data.iap_mode.input == false
-    error_message = "IAP proxy must stay absent and iap_mode trigger must record false."
+    condition     = strcontains(google_compute_instance.scion_hub_vm.metadata["user-data"], "key: \"local-docker\"") && strcontains(google_compute_instance.scion_hub_vm.metadata["user-data"], "type: \"docker\"")
+    error_message = "PR-B1B: Hub VM cloud-init must declare server.broker.instances for local-docker alongside container_hub_endpoint."
+  }
+  assert {
+    condition     = length(google_cloud_run_v2_service.iap_proxy) == 0 && terraform_data.iap_mode.input == false && output.hub_public_url == null
+    error_message = "IAP proxy must stay absent, iap_mode trigger must record false, and hub_public_url must be null."
   }
 }
 
@@ -93,6 +97,98 @@ run "iap_enabled_wires_relative_subnet_admin_audience_and_b11_trigger" {
     condition     = google_cloud_run_v2_service_iam_member.iap_proxy_invoker[0].role == "roles/run.invoker" && google_iap_web_cloud_run_service_iam_member.iap_proxy_accessors["group:ops@example.com"].role == "roles/iap.httpsResourceAccessor" && google_iap_web_cloud_run_service_iam_member.iap_proxy_hub_admin[0].role == "roles/iap.httpsResourceAccessor"
     error_message = "IAP proxy IAM must grant roles/run.invoker to the IAP service agent and roles/iap.httpsResourceAccessor to declared principals and hub_admin."
   }
+  assert {
+    condition     = contains([for e in google_cloud_run_v2_service.iap_proxy[0].template[0].containers[0].env : "${e.name}=${e.value}"], "PRESERVE_HOST=true")
+    error_message = "PR-B1B: Cloud Run IAP proxy must set PRESERVE_HOST=true."
+  }
+  assert {
+    condition     = output.iap_proxy_service_uri == "https://gecx-factory-iap-proxy-123456789.us-central1.run.app" && output.hub_public_url == "https://gecx-factory-iap-proxy-123456789.us-central1.run.app"
+    error_message = "PR-B1B: Deterministic Cloud Run IAP URL must be derived at plan time and exported via iap_proxy_service_uri and hub_public_url."
+  }
+  assert {
+    condition     = strcontains(google_compute_instance.scion_hub_vm.metadata["user-data"], "public_url: \"https://gecx-factory-iap-proxy-123456789.us-central1.run.app\"") && strcontains(google_compute_instance.scion_hub_vm.metadata["user-data"], "BASE_URL=\"https://gecx-factory-iap-proxy-123456789.us-central1.run.app\"")
+    error_message = "PR-B1B: Derived deterministic IAP URL must populate both SCION_SERVER_BASE_URL and server.hub.public_url."
+  }
+}
+
+run "iap_custom_hub_public_url_overrides_deterministic_url" {
+  command = plan
+  variables {
+    enable_iap_proxy   = true
+    hub_public_url     = "HTTPS://Hub.Example.COM:443///"
+    iap_proxy_image    = "us-central1-docker.pkg.dev/hub-proj-a/fac-images/proxy@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+    iap_proxy_sa_email = "fac-iap@hub-proj-a.iam.gserviceaccount.com"
+    iap_proxy_members  = ["group:ops@example.com"]
+  }
+
+  assert {
+    condition     = output.hub_public_url == "https://hub.example.com" && output.iap_proxy_service_uri == "https://gecx-factory-iap-proxy-123456789.us-central1.run.app"
+    error_message = "PR-B1B: Custom hub_public_url must lowercase, strip :443 and trailing slashes, and override effective hub_public_url while preserving iap_proxy_service_uri."
+  }
+  assert {
+    condition     = strcontains(google_compute_instance.scion_hub_vm.metadata["user-data"], "public_url: \"https://hub.example.com\"") && strcontains(google_compute_instance.scion_hub_vm.metadata["user-data"], "BASE_URL=\"https://hub.example.com\"")
+    error_message = "PR-B1B: Normalized custom hub_public_url must populate both server.hub.public_url and SCION_SERVER_BASE_URL."
+  }
+}
+
+run "hub_public_url_rejects_cmd_subst" {
+  command = plan
+  variables { hub_public_url = "https://hub.example.com/$(id)" }
+  expect_failures = [var.hub_public_url]
+}
+
+run "hub_public_url_rejects_backtick" {
+  command = plan
+  variables { hub_public_url = "https://hub.example.com/`id`" }
+  expect_failures = [var.hub_public_url]
+}
+
+run "hub_public_url_rejects_empty_host" {
+  command = plan
+  variables { hub_public_url = "https://" }
+  expect_failures = [var.hub_public_url]
+}
+
+run "hub_public_url_rejects_inner_space" {
+  command = plan
+  variables { hub_public_url = "https://hub example.com" }
+  expect_failures = [var.hub_public_url]
+}
+
+run "hub_public_url_rejects_userinfo" {
+  command = plan
+  variables { hub_public_url = "https://user:pass@hub.example.com" }
+  expect_failures = [var.hub_public_url]
+}
+
+run "hub_public_url_rejects_query" {
+  command = plan
+  variables { hub_public_url = "https://hub.example.com/?a=1" }
+  expect_failures = [var.hub_public_url]
+}
+
+run "hub_public_url_rejects_path" {
+  command = plan
+  variables { hub_public_url = "https://hub.example.com/tenant" }
+  expect_failures = [var.hub_public_url]
+}
+
+run "hub_public_url_rejects_bad_ports" {
+  command = plan
+  variables { hub_public_url = "https://hub.example.com:0443" }
+  expect_failures = [var.hub_public_url]
+}
+
+run "hub_public_url_rejects_port_overflow" {
+  command = plan
+  variables { hub_public_url = "https://hub.example.com:65536" }
+  expect_failures = [var.hub_public_url]
+}
+
+run "hub_public_url_rejects_malformed_ipv6" {
+  command = plan
+  variables { hub_public_url = "https://[:::::]" }
+  expect_failures = [var.hub_public_url]
 }
 
 run "iap_enabled_without_members_fails_closed" {

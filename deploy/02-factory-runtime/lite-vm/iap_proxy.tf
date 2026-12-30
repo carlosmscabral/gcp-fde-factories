@@ -2,6 +2,13 @@
 # Reuses upstream GoogleCloudPlatform/scion extras/cloudrun-iap-proxy over Direct VPC Egress
 # with native Cloud Run IAP (iap_enabled = true) and zero allUsers/allAuthenticatedUsers exposure.
 
+locals {
+  # Derive the deterministic Cloud Run v2 URL at plan time so cloud-init avoids a cycle with the service resource.
+  iap_proxy_deterministic_url = var.enable_iap_proxy ? "https://${var.name_prefix}-iap-proxy-${data.google_project.hub[0].number}.${var.region}.run.app" : ""
+  normalized_hub_public_url   = length(trimspace(var.hub_public_url)) > 0 ? trimsuffix(trim(lower(trimspace(var.hub_public_url)), "/"), ":443") : ""
+  effective_hub_public_url    = length(local.normalized_hub_public_url) > 0 ? local.normalized_hub_public_url : local.iap_proxy_deterministic_url
+}
+
 data "google_project" "hub" {
   count = var.enable_iap_proxy ? 1 : 0
 
@@ -56,6 +63,11 @@ resource "google_cloud_run_v2_service" "iap_proxy" {
       env {
         name  = "TARGET_URL"
         value = "http://${google_compute_instance.scion_hub_vm.network_interface[0].network_ip}:8080"
+      }
+
+      env {
+        name  = "PRESERVE_HOST"
+        value = "true"
       }
 
       startup_probe {

@@ -676,10 +676,17 @@ PYEOF
         elif [[ -n "$desired_admins_json" ]]; then
           if scion hub settings set server.hub.admin_emails "$desired_admins_json" --hub "$HUB_URL" >/dev/null 2>&1; then
             echo "RECONCILED HUB SETTING: server.hub.admin_emails=${desired_admins_json}"
+            if [[ -n "$s02_hub_admin" ]]; then
+              echo "NOTE: $(print_hub_admin_promote_hint "$s02_hub_admin")"
+            fi
           else
             echo "WARNING: Could not update server.hub.admin_emails via API on ${CANONICAL_HUB_URL:-$HUB_URL} (recreate VM or update /home/scion/.scion/settings.yaml for Day-2 IAP changes, ADV-M2)." >&2
           fi
         fi
+      fi
+      # Always emit the opt-out revocation reminder when Stage 02 clears hub_admin_sa_email, even if admin_emails is already clean or unreadable.
+      if [[ -z "$s02_hub_admin" && -n "$lz_hub_admin" ]]; then
+        echo "WARNING: ${lz_hub_admin} is absent from Stage 02 outputs (IAP opt-out). Removing an SA from server.hub.admin_emails does NOT revoke its admin-api super-admin binding in Scion v0.5.0 (scion admin has no demote subcommand). Confirm another human super-admin has interactive session access, run PATCH /api/v1/users/{id} with '{\"role\":\"viewer\"}' from that interactive session (removes super-admin bindings and syncs grants in one transaction because self-demotion and removing the last super-admin are rejected), verify both user role and role-bindings, and repeat after any Hub restore." >&2
       fi
     fi
   fi

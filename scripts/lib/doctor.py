@@ -26,6 +26,7 @@ from scripts.lib.doctor_probes import is_remote_hub_local_docker_only_fail, plat
 from scripts.lib.iap_sa_auth import (
     IAPLoopbackProxy,
     SignFn,
+    format_hub_admin_promote_hint,
     mint_iap_sa_jwt,
     redact_auth_secrets,
     validate_https_hub_url,
@@ -118,6 +119,8 @@ def check_hub_token_budgets_readiness(
 
     caps_active = _has_active_caps(profile)
     iap_jwt = ""
+    clean_hub = ""
+    effective_sa_email = hub_admin_sa.strip()
     effective_cli_hub = cli_hub_url or hub_url
     use_loopback_rest = bool(
         auth_mode == "iap-sa"
@@ -126,19 +129,23 @@ def check_hub_token_budgets_readiness(
     )
     proxy: IAPLoopbackProxy | None = None
 
-    if auth_mode == "iap-sa" and not use_loopback_rest:
+    if auth_mode == "iap-sa":
         try:
+            # Validate clean_hub for every iap-sa call, including pre-bound loopback cli_hub_url runs (PR-B1B R2-01).
             clean_hub = validate_https_hub_url(hub_url)
-            clean_sa = validate_service_account_email(hub_admin_sa)
-            iap_jwt, _ = mint_iap_sa_jwt(clean_hub, clean_sa, gcloud_config=gcloud_config, sign_fn=sign_fn)
+            if not use_loopback_rest:
+                clean_sa = validate_service_account_email(hub_admin_sa)
+                effective_sa_email = clean_sa
+                iap_jwt, _ = mint_iap_sa_jwt(clean_hub, clean_sa, gcloud_config=gcloud_config, sign_fn=sign_fn)
         except (ValueError, RuntimeError) as exc:
             checks.append(make_check("post_hub_iap_sa_auth", "fail", redact_auth_secrets(str(exc))))
             return checks
-        checks.append(make_check("post_hub_iap_sa_auth", "pass", f"Minted short-lived IAP JWT for {clean_sa} targeting {clean_hub}."))
-        if scion_bin and not cli_hub_url and sign_fn is None and http_get_fn is None:
-            proxy = IAPLoopbackProxy(clean_hub, clean_sa, gcloud_config=gcloud_config)
-            effective_cli_hub = proxy.start()
-            use_loopback_rest = True
+        if not use_loopback_rest:
+            checks.append(make_check("post_hub_iap_sa_auth", "pass", f"Minted short-lived IAP JWT for {clean_sa} targeting {clean_hub}."))
+            if scion_bin and not cli_hub_url and sign_fn is None and http_get_fn is None:
+                proxy = IAPLoopbackProxy(clean_hub, clean_sa, gcloud_config=gcloud_config)
+                effective_cli_hub = proxy.start()
+                use_loopback_rest = True
 
     try:
         if scion_bin:
@@ -170,14 +177,35 @@ def check_hub_token_budgets_readiness(
             me_url = f"{rest_base}/api/v1/auth/me"
             me_code, me_body = getter(me_url, iap_headers)
             if me_code == 200:
-                user_obj = me_body.get("user") if isinstance(me_body.get("user"), dict) else me_body
+                body_dict = me_body if isinstance(me_body, dict) else {}
+                user_obj = body_dict.get("user") if isinstance(body_dict.get("user"), dict) else body_dict
                 role = str((user_obj or {}).get("role") or "").strip().lower()
                 if role == "admin":
                     checks.append(make_check("post_hub_iap_admin_role", "pass", "Headless IAP SA authenticated with Hub role='admin' via /api/v1/auth/me."))
                 elif role:
-                    checks.append(make_check("post_hub_iap_admin_role", "fail", f"Headless IAP SA authenticated as role='{role}', expected 'admin'. If enable_iap_proxy changed Day-2, back up the Hub and let Stage 02 terraform apply replace the VM (B-11), then re-run Stage 03 apply; if only admin_emails drifted, run platform-init --stage02-outputs (ADV-M2)."))
+                    sa_hint = effective_sa_email or "<HUB_ADMIN_SA>"
+                    checks.append(make_check("post_hub_iap_admin_role", "fail", f"{format_hub_admin_promote_hint(sa_hint, role=role)} (If only admin_emails drifted, run platform-init --stage02-outputs, ADV-M2.)"))
                 else:
                     checks.append(make_check("post_hub_iap_admin_role", "warn", "GET /api/v1/auth/me returned HTTP 200 without a role field (ADV-R2)."))
+                # Always emit post_hub_public_url on HTTP 200 and validate strictly via validate_https_hub_url without echoing raw remote text.
+                hub_pub_raw = body_dict.get("hubPublicUrl")
+                if hub_pub_raw is None and user_obj is not body_dict:
+                    hub_pub_raw = user_obj.get("hubPublicUrl")
+                if hub_pub_raw is None or (isinstance(hub_pub_raw, str) and not hub_pub_raw.strip()):
+                    checks.append(make_check("post_hub_public_url", "warn", "GET /api/v1/auth/me returned HTTP 200 without hubPublicUrl. On Scion v0.5.0, set SCION_SERVER_BASE_URL in /home/scion/.scion/hub.env and server.hub.public_url, then restart scion-hub.service."))
+                elif not isinstance(hub_pub_raw, str):
+                    checks.append(make_check("post_hub_public_url", "fail", f"GET /api/v1/auth/me returned non-string hubPublicUrl ({type(hub_pub_raw).__name__})."))
+                else:
+                    try:
+                        norm_pub = validate_https_hub_url(hub_pub_raw)
+                    except ValueError:
+                        checks.append(make_check("post_hub_public_url", "fail", "GET /api/v1/auth/me returned an invalid hubPublicUrl (expected a canonical origin-only https:// URL). Update SCION_SERVER_BASE_URL in /home/scion/.scion/hub.env and server.hub.public_url, then restart scion-hub.service."))
+                    else:
+                        if norm_pub == clean_hub:
+                            checks.append(make_check("post_hub_public_url", "pass", f"Hub hubPublicUrl matches target Hub URL ({clean_hub})."))
+                        else:
+                            safe_pub = redact_auth_secrets(norm_pub)[:140]
+                            checks.append(make_check("post_hub_public_url", "fail", f"Hub hubPublicUrl ({safe_pub}) does not match target Hub URL ({clean_hub}). Update SCION_SERVER_BASE_URL in /home/scion/.scion/hub.env, run 'scion hub settings set server.hub.public_url {clean_hub}', and restart scion-hub.service."))
             elif me_code in (401, 403):
                 checks.append(make_check("post_hub_iap_admin_role", "fail", f"Hub rejected headless IAP SA on GET /api/v1/auth/me (HTTP {me_code}). Verify roles/iap.httpsResourceAccessor and server.hub.admin_emails."))
             elif 300 <= me_code < 400:
@@ -737,8 +765,9 @@ def run_doctor(
             checks.append(make_check("target_repo_factory_config", "pass" if rep["ok"] else "fail", f"Validated {target_repo} factory config." if rep["ok"] else "; ".join(rep.get("errors", [])[:3])))
 
     s02_iap_uri = lz_val(stage02_outputs, "iap_proxy_service_uri") if stage02_outputs is not None else ""
+    s02_hub_public_url = lz_val(stage02_outputs, "hub_public_url") if stage02_outputs is not None else ""
     s02_hub_admin = lz_val(stage02_outputs, "hub_admin_sa_email") if stage02_outputs is not None else ""
-    eff_hub_url = hub_url or (s02_iap_uri if auth_mode == "iap-sa" else "")
+    eff_hub_url = hub_url or ((s02_hub_public_url or s02_iap_uri) if (auth_mode == "iap-sa" and s02_iap_uri) else "")
     eff_hub_admin_sa = hub_admin_sa or s02_hub_admin or (lz_val(landing_zone, "hub_admin_sa_email") if landing_zone is not None else "")
 
     cli_hub_url = eff_hub_url
