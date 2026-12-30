@@ -267,7 +267,8 @@ def _select_active_conversations(
     default_start: dt.datetime,
     failures: dict[str, dict[str, Any]],
     quarantine_errors: list[str],
-) -> tuple[list[tuple[str, str | None]], list[str], bool]:
+    quarantined_cids_out: list[str] | None = None,
+) -> tuple[list[tuple[str, str | None]], list[str], list[str]]:
     """Filters, quarantines failing streams, and orders DMs first then oldest-scanned first."""
     epoch = dt.datetime(1970, 1, 1, tzinfo=dt.timezone.utc)
     eligible: list[tuple[int, dt.datetime, float, str, str | None]] = []
@@ -297,6 +298,8 @@ def _select_active_conversations(
                 quarantine_errors.append(
                     f"operator_feedback: conversation {cid[:24]} quarantined after {MAX_CONVERSATION_FAILURES} consecutive failures"
                 )
+                if quarantined_cids_out is not None:
+                    quarantined_cids_out.append(cid)
                 continue
 
         cur_dt = parse_iso_utc(conv_cursors.get(cid))
@@ -318,12 +321,33 @@ def _select_active_conversations(
     return selected, overflow_cids, idle_known_cids
 
 
-def _prune_conversation_cursors(cursors: dict[str, str], *, cap: int = MAX_CONVERSATION_CURSORS) -> dict[str, str]:
-    """Retains the newest `cap` per-conversation cursors ordered by timestamp."""
+def _prune_conversation_cursors(
+    cursors: dict[str, str],
+    *,
+    cap: int = MAX_CONVERSATION_CURSORS,
+    protected_ids: Iterable[str] = (),
+) -> dict[str, str]:
+    """Retains up to `cap` per-conversation cursors, preferring protected anchors before newest timestamps."""
     if len(cursors) <= cap:
         return dict(cursors)
-    ordered = sorted(cursors.items(), key=lambda kv: (kv[1], kv[0]), reverse=True)
-    return dict(ordered[:cap])
+
+    def _sort_key(kv: tuple[str, str]) -> tuple[dt.datetime, str]:
+        parsed = parse_iso_utc(kv[1])
+        return (parsed if parsed is not None else dt.datetime(1970, 1, 1, tzinfo=dt.timezone.utc), kv[0])
+
+    protected = {str(cid).strip() for cid in protected_ids if isinstance(cid, str) and cid.strip() and cid.strip() in cursors}
+    kept: dict[str, str] = {}
+    if protected:
+        # Keep the oldest protected anchors first when more than cap anchors exist (safest lower bound).
+        prot_ordered = sorted(((cid, cursors[cid]) for cid in protected), key=_sort_key)
+        for cid, ts in prot_ordered[:cap]:
+            kept[cid] = ts
+    remaining_cap = max(0, cap - len(kept))
+    if remaining_cap > 0:
+        others = sorted(((cid, ts) for cid, ts in cursors.items() if cid not in kept), key=_sort_key, reverse=True)
+        for cid, ts in others[:remaining_cap]:
+            kept[cid] = ts
+    return kept
 
 
 def filter_active_deferred_directives(
@@ -409,6 +433,7 @@ def _collect_conversations_feedback(
     *,
     anchor_cursors_out: dict[str, str] | None = None,
     id_only_user_ids_out: set[str] | None = None,
+    details_out: dict[str, Any] | None = None,
 ) -> tuple[str, bool, bool, list[dict[str, Any]], list[dict[str, Any]], dict[str, str], dict[str, dict[str, Any]], bool, bool, list[str]]:
     """Collects verified human chat messages across active project groups and Coordinator DMs."""
     # Omit `--project` because Scion v0.4.0 drops direct messages (`projectId == nil`) when `--project` is passed.
@@ -419,17 +444,25 @@ def _collect_conversations_feedback(
     ]
     next_failures = {k: dict(v) for k, v in prior_failures.items() if isinstance(v, dict)}
     if clock() >= deadline:
+        if details_out is not None:
+            details_out.update({"list_outcome": "incomplete", "quarantined": [], "overflow": [], "skipped": [], "incomplete": [], "floored_cids": []})
         return "error", False, True, [], [], {}, next_failures, True, True, ["operator_feedback: total time budget exceeded"]
     rc, out, err = run_cmd(list_cmd, None)
     if rc != 0:
         if _is_disabled_or_mode_error(rc, out, err):
+            if details_out is not None:
+                details_out.update({"list_outcome": "skipped", "quarantined": [], "overflow": [], "skipped": [], "incomplete": [], "floored_cids": []})
             return "skipped", False, False, [], [], {}, next_failures, False, False, []
+        if details_out is not None:
+            details_out.update({"list_outcome": "incomplete", "quarantined": [], "overflow": [], "skipped": [], "incomplete": [], "floored_cids": []})
         detail = _safe_error_detail(err or out, 120)
         return "error", False, True, [], [], {}, next_failures, False, False, [f"operator_feedback: conversation list failed (rc={rc}): {detail}"]
 
     try:
         parsed = json.loads(out)
     except json.JSONDecodeError:
+        if details_out is not None:
+            details_out.update({"list_outcome": "incomplete", "quarantined": [], "overflow": [], "skipped": [], "incomplete": [], "floored_cids": []})
         return "error", False, True, [], [], {}, next_failures, False, False, ["operator_feedback: invalid JSON from conversation list"]
 
     if isinstance(parsed, dict):
@@ -439,13 +472,19 @@ def _collect_conversations_feedback(
         raw_convs = None
         list_truncated = False
     if not isinstance(raw_convs, list):
+        if details_out is not None:
+            details_out.update({"list_outcome": "incomplete", "quarantined": [], "overflow": [], "skipped": [], "incomplete": [], "floored_cids": []})
         return "error", False, True, [], [], {}, next_failures, False, False, ["operator_feedback: unexpected JSON root from conversation list"]
 
     quarantine_errors: list[str] = []
+    quarantined_cids: list[str] = []
     conv_floor_errors: list[str] = []
+    conv_floor_cids: list[str] = []
+    skipped_cids: list[str] = []
+    incomplete_cids: list[str] = []
     fetch_errors: list[str] = []
     selected, overflow_cids, idle_known_cids = _select_active_conversations(
-        raw_convs, project_id, prior_conv_cursors, default_start, next_failures, quarantine_errors
+        raw_convs, project_id, prior_conv_cursors, default_start, next_failures, quarantine_errors, quarantined_cids
     )
     # Warn human host callers when Coordinator DMs are skipped because dmPeer.kind is "agent" (Q10-F6).
     if os.environ.get("SCION_CLI_MODE", "").strip().lower() != "agent":
@@ -473,10 +512,10 @@ def _collect_conversations_feedback(
                 file=sys.stderr,
             )
     cap_truncated = bool(overflow_cids)
-    # Anchor unselected first-seen overflow conversations so cap rotation keeps their lower bound individually.
-    if anchor_cursors_out is not None and overflow_cids:
+    # Anchor unselected first-seen overflow and quarantined conversations so global watermark checks stay anchored.
+    if anchor_cursors_out is not None and (overflow_cids or quarantined_cids):
         default_anchor = _anchor_ts(default_start, default_strict)
-        for ocid in overflow_cids:
+        for ocid in (*overflow_cids, *quarantined_cids):
             if ocid not in prior_conv_cursors:
                 anchor_cursors_out[ocid] = default_anchor
     # Treat conversation-list truncation as benign when the oldest listed row is strictly older than
@@ -516,16 +555,21 @@ def _collect_conversations_feedback(
     seen_in_run: set[str] = set()
     query_before = _format_utc_z(window_end + dt.timedelta(seconds=1))
 
-    for cid, last_z in selected:
+    for idx, (cid, last_z) in enumerate(selected):
         if clock() >= deadline:
             budget_exceeded = True
             truncated = True
+            for rem_cid, _ in selected[idx:]:
+                incomplete_cids.append(rem_cid)
             fetch_errors.append("operator_feedback: total time budget exceeded")
             break
         if cid in prior_conv_cursors:
+            before_floor = len(conv_floor_errors)
             stream_start, strict_lower = _resolve_stream_window(
                 prior_conv_cursors[cid], legacy_snapshot, window_end, cid[:24], conv_floor_errors
             )
+            if len(conv_floor_errors) > before_floor:
+                conv_floor_cids.append(cid)
         else:
             stream_start, strict_lower = default_start, default_strict
             # Record a first-seen lower-bound anchor so consecutive failures cannot slide past 48 h.
@@ -543,7 +587,9 @@ def _collect_conversations_feedback(
         m_rc, m_out, m_err = run_cmd(msg_cmd, None)
         if m_rc != 0:
             if _is_disabled_or_mode_error(m_rc, m_out, m_err):
+                skipped_cids.append(cid)
                 continue
+            incomplete_cids.append(cid)
             prev_cnt = int((next_failures.get(cid) or {}).get("count") or 0)
             next_failures[cid] = {"count": prev_cnt + 1, "last_activity_utc": last_z}
             detail = _safe_error_detail(m_err or m_out, 100)
@@ -552,6 +598,7 @@ def _collect_conversations_feedback(
         try:
             m_parsed = json.loads(m_out)
         except json.JSONDecodeError:
+            incomplete_cids.append(cid)
             prev_cnt = int((next_failures.get(cid) or {}).get("count") or 0)
             next_failures[cid] = {"count": prev_cnt + 1, "last_activity_utc": last_z}
             fetch_errors.append(f"operator_feedback: invalid JSON from messages for {cid[:24]}")
@@ -566,6 +613,7 @@ def _collect_conversations_feedback(
         else:
             items = None
         if not isinstance(items, list):
+            incomplete_cids.append(cid)
             prev_cnt = int((next_failures.get(cid) or {}).get("count") or 0)
             next_failures[cid] = {"count": prev_cnt + 1, "last_activity_utc": last_z}
             fetch_errors.append(f"operator_feedback: unexpected JSON root from messages for {cid[:24]}")
@@ -575,6 +623,8 @@ def _collect_conversations_feedback(
         next_failures.pop(cid, None)
         if not conv_truncated:
             completed_cursors[cid] = window_end_z
+        else:
+            incomplete_cids.append(cid)
 
         for msg in items:
             if not isinstance(msg, dict):
@@ -645,6 +695,16 @@ def _collect_conversations_feedback(
         and all((ocid in prior_conv_cursors or ocid in anchor_cursors_out) for ocid in overflow_cids)
     )
     blocking_trunc = effective_list_truncated or any_msg_truncated or (cap_truncated and not overflow_covered)
+    if details_out is not None:
+        details_out.update({
+            "list_outcome": "incomplete" if effective_list_truncated else "scanned",
+            "quarantined": sorted(set(quarantined_cids)),
+            "overflow": sorted(set(overflow_cids)),
+            "skipped": sorted(set(skipped_cids)),
+            "incomplete": sorted(set(incomplete_cids)),
+            "floored_cids": sorted(set(conv_floor_cids)),
+            "effective_list_truncated": effective_list_truncated,
+        })
     errors = [*conv_floor_errors, *quarantine_errors, *fetch_errors]
     conv_status = "error" if (errors or budget_exceeded) else "ok"
     return conv_status, True, bool(fetch_errors) or blocking_trunc, explicit, signals, completed_cursors, next_failures, truncated, budget_exceeded, errors
@@ -840,6 +900,7 @@ def collect_operator_feedback(
     anchor_fb_cursor = _anchor_ts(default_start, default_strict) if not prior_cursor_utc else None
     anchor_conv_cursors: dict[str, str] = {}
     id_only_user_ids: set[str] = set()
+    conv_details: dict[str, Any] = {}
 
     proposed_refs = {str(x).strip() for x in trusted_proposal_refs if isinstance(x, str) and str(x).strip()}
     acked = {str(x).strip() for x in acked_directive_ids if isinstance(x, str) and str(x).strip()}
@@ -877,6 +938,7 @@ def collect_operator_feedback(
         run_cmd,
         anchor_cursors_out=anchor_conv_cursors,
         id_only_user_ids_out=id_only_user_ids,
+        details_out=conv_details,
     )
     dec_status, dec_raw, dec_budget, dec_errs = _collect_decisions_feedback(
         hub_url,
@@ -892,8 +954,27 @@ def collect_operator_feedback(
         run_cmd,
         rejected_id_only_users=id_only_user_ids,
     )
-    if dec_status != "skipped":
+    default_floored = bool(floor_errors)
+    dec_floored = bool(dec_status != "skipped" and dec_floor_errors)
+    if dec_floored:
         floor_errors.extend(dec_floor_errors)
+    floored_streams: list[str] = sorted(
+        {
+            *(["default"] if default_floored else []),
+            *(["decisions"] if dec_floored else []),
+            *(f"conv:{cid}" for cid in (conv_details.get("floored_cids") or ())),
+        }
+    )
+    anchor_dec_cursor = (
+        _anchor_ts(dec_start, dec_strict)
+        if (not prior_decisions_cursor_utc and dec_status in ("skipped", "error"))
+        else None
+    )
+    quarantined_list = list(conv_details.get("quarantined") or [])
+    overflow_list = list(conv_details.get("overflow") or [])
+    skipped_list = list(conv_details.get("skipped") or [])
+    incomplete_list = list(conv_details.get("incomplete") or [])
+    required_anchored_convs = sorted(set(quarantined_list) | set(overflow_list) | set(skipped_list) | set(incomplete_list))
     eviction_errors: list[str] = []
     active_deferred = filter_active_deferred_directives(
         deferred_directives,
@@ -910,9 +991,23 @@ def collect_operator_feedback(
     if not conv_list_ok and dec_status != "ok" and not active_deferred:
         if cursor_plan_out is not None:
             cursor_plan_out.update({
+                "window_end_utc": window_end_z,
                 "anchor_feedback_cursor_utc": anchor_fb_cursor,
-                "anchor_conversation_cursors": _prune_conversation_cursors(anchor_conv_cursors),
+                "anchor_decisions_cursor_utc": anchor_dec_cursor,
+                "anchor_conversation_cursors": _prune_conversation_cursors(
+                    anchor_conv_cursors, protected_ids=required_anchored_convs
+                ),
                 "conversation_failures": next_failures,
+                "floored_streams": floored_streams,
+                "decisions_status": dec_status,
+                "conversations_status": conv_status,
+                "decisions_needs_anchor": dec_status != "ok",
+                "required_anchored_conversations": required_anchored_convs,
+                "stream_outcomes": {
+                    "decisions": "skipped" if dec_status == "skipped" else "incomplete",
+                    "conversations_list": str(conv_details.get("list_outcome") or "incomplete"),
+                    "conversations": "skipped" if conv_status == "skipped" else "incomplete",
+                },
             })
         return "error", None, errors
 
@@ -935,14 +1030,40 @@ def collect_operator_feedback(
     # Advance the global unscanned watermark even after surfacing a 7d floor drop or quarantining a dead stream.
     fb_cursor_next: str | None = window_end_z if all_streams_fetched else None
 
+    dec_outcome = "scanned" if (dec_status == "ok" and not t_dec and not budget_exceeded) else ("skipped" if dec_status == "skipped" else "incomplete")
+    raw_list_outcome = str(conv_details.get("list_outcome") or ("scanned" if conv_list_ok else "incomplete"))
+    conv_list_outcome = "incomplete" if (t_exp or t_sig or conv_budget) else raw_list_outcome
+    conv_outcome = (
+        "scanned"
+        if (conv_list_outcome == "scanned" and not required_anchored_convs)
+        else ("skipped" if conv_status == "skipped" else "incomplete")
+    )
     if cursor_plan_out is not None:
         cursor_plan_out.update({
+            "window_end_utc": window_end_z,
             "anchor_feedback_cursor_utc": anchor_fb_cursor,
-            "anchor_conversation_cursors": _prune_conversation_cursors(anchor_conv_cursors),
+            "anchor_decisions_cursor_utc": anchor_dec_cursor,
+            "anchor_conversation_cursors": _prune_conversation_cursors(
+                anchor_conv_cursors, protected_ids=required_anchored_convs
+            ),
             "pending_feedback_cursor_utc": fb_cursor_next,
             "pending_conversation_cursors": _prune_conversation_cursors(completed_cursors),
             "pending_decisions_cursor_utc": dec_cursor_next,
             "conversation_failures": dict(list(next_failures.items())[-200:]),
+            "floored_streams": floored_streams,
+            "decisions_status": dec_status,
+            "conversations_status": conv_status,
+            "decisions_needs_anchor": bool(dec_status != "ok" or t_dec or budget_exceeded),
+            "required_anchored_conversations": required_anchored_convs,
+            "quarantined_conversations": quarantined_list,
+            "overflow_conversations": overflow_list,
+            "skipped_conversations": skipped_list,
+            "incomplete_conversations": incomplete_list,
+            "stream_outcomes": {
+                "decisions": dec_outcome,
+                "conversations_list": conv_list_outcome,
+                "conversations": conv_outcome,
+            },
         })
 
     # Report the earliest active stream start as the snapshot summary lower bound.

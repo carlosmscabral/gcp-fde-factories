@@ -36,6 +36,12 @@ Every upstream bump (`scion`, `agent-team`, `agents-cli`, `addyosmani`, or `cxas
    - Container smoke probes validate non-root execution, read-only `/opt/*` permissions, login shell `PATH`, and `FINAL_USER=root` compatibility.
 5. Verify context budgets (`scripts/lib/budget_engine.py`), `WORKAROUNDS.yaml` 90-day TTLs, `scripts/sanitize-public-check.py`, and Terraform validation across Stage 01 and Stage 02.
 
+> [!NOTE]
+> **Supplemental PR review cadence (complements `vendor/agent-team/`):**
+> - Rebase onto the latest base branch **before** running final review or mutation checks so checks inspect the merge candidate.
+> - Cite the exact staged remote `HEAD` commit SHA together with its green CI run when requesting sign-off (matching `vendor/agent-team/skills/software-engineering-process/SKILL.md`).
+> - Bound targeted single-fix mutation checks (`vendor/agent-team/skills/code-review/SKILL.md`) to `8–12` mutants or `10 min` per PR.
+
 ### Stage 2 — Live GCP Qualification Gate (`L2` / `L3`)
 
 Before merging a `scion` or runtime toolchain bump into `main`:

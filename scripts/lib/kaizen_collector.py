@@ -5,17 +5,22 @@ deterministic proposal verification (`verified_pass` / `rollback_triggered` / `i
 """
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
+import fcntl
 import json
+import os
 import pathlib
 import re
+import time
 import uuid
-from typing import Any, Iterable
+from typing import Any, Iterable, Iterator
 from zoneinfo import ZoneInfo
 
-from scripts.lib.io_utils import atomic_write_bytes, safe_write_text_no_symlink
+from scripts.lib.io_utils import atomic_write_bytes, safe_write_text_no_symlink, sha256_bytes
 from scripts.lib.kaizen_feedback import (
     MAX_DEFERRED_DIRECTIVES,
+    _format_utc_z,
     _prune_conversation_cursors,
     collect_operator_feedback,
     extract_feedback_ids,
@@ -41,9 +46,11 @@ from scripts.lib.kaizen_usage import (
 from scripts.lib.kaizen_verifier import (
     KAIZEN_REF_RE,
     _parse_iso,
+    compute_kaizen_state_hash,
     load_kaizen_state,
     load_latest_prior_snapshot,
     load_proposals,
+    serialize_proposal_state,
     verify_proposals,
     write_proposal_state,
 )
@@ -51,6 +58,18 @@ from scripts.lib.pr_cost_estimate import build_unit_economics
 from scripts.lib.schema_validator import validate_against_schema
 
 EXIT_CODE_IDLE = 3
+EXIT_CODE_RETRY = 4
+IDLE_CLOCK_SKEW_MARGIN_SECONDS = 120
+ORPHAN_EMPTY_PENDING_HOURS = 2
+AGING_FEEDBACK_DAYS = 5
+TERMINAL_EVICTION_AGE_DAYS = 8
+PER_RUN_SNAPSHOT_RETENTION_DAYS = 14
+STATE_LOCK_TIMEOUT_SECONDS = 10.0
+_PER_RUN_HEX_RE = re.compile(r"^[0-9a-f]{16}$")
+
+
+class KaizenStateConflictError(RuntimeError):
+    """Raised when proposals.state.json lock acquisition times out or an active write sees a concurrent mutation."""
 _URGENT_PROPOSAL_STATUSES = frozenset({"rollback_triggered", "invalidated_regression", "regressed_standing"})
 _TERMINAL_PRUNE_STATUSES = frozenset({"retired", "superseded", "reverted", "rejected"})
 _DIRECTIVE_REF_LINE_RE = re.compile(r"(?im)^\s*(?:[-*]\s+)?Directive-Refs?\s*:\s*(.+)$")
@@ -198,80 +217,407 @@ def _is_path_inside(candidate: pathlib.Path | None, root: pathlib.Path | None) -
         return False
 
 
+def validate_private_kaizen_path(
+    path: pathlib.Path,
+    *,
+    scratchpad_dir: pathlib.Path | None = None,
+    out_path: pathlib.Path | None = None,
+    trusted_root: pathlib.Path | None = None,
+) -> None:
+    """Validates a Coordinator-private Kaizen path against symlinks below trusted_root and scratchpad overlap."""
+    abs_path = pathlib.Path(os.path.abspath(str(path)))
+    if path.is_symlink() or abs_path.is_symlink():
+        raise ValueError(f"Refusing to read or write through symlink: {path}")
+    if trusted_root is not None:
+        abs_root = pathlib.Path(os.path.abspath(str(trusted_root)))
+        try:
+            rel_parts = abs_path.relative_to(abs_root).parts
+        except ValueError:
+            rel_parts = ()
+        if rel_parts:
+            cur = abs_root
+            for part in rel_parts[:-1]:
+                cur = cur / part
+                if cur.is_symlink():
+                    raise ValueError(f"Refusing to traverse symlink below trusted private root: {cur}")
+        else:
+            if abs_path.parent.is_symlink():
+                raise ValueError(f"Refusing to traverse symlink parent: {abs_path.parent}")
+    else:
+        for anc in path.parents:
+            if anc.is_symlink():
+                raise ValueError(f"Refusing to read or write through symlink: {anc}")
+            if anc == anc.parent or anc.exists():
+                break
+
+    if scratchpad_dir is not None and _is_path_inside(path, scratchpad_dir):
+        raise ValueError(f"Refusing Coordinator-private Kaizen path inside shared scratchpad: {path}")
+    if out_path is not None:
+        try:
+            if path.resolve(strict=False) == out_path.resolve(strict=False):
+                raise ValueError(f"Refusing Coordinator-private Kaizen path equal to shared --out: {path}")
+        except OSError as exc:
+            raise ValueError(f"Could not resolve Kaizen path {path}: {exc}") from exc
+
+
+def infer_trusted_private_root(path: pathlib.Path, *, repo_dir: pathlib.Path | None = None) -> pathlib.Path | None:
+    """Infers the lexical trusted private root (HOME or repo_dir) so OS symlinks above HOME do not break Kaizen."""
+    abs_path = pathlib.Path(os.path.abspath(str(path)))
+    candidates = [pathlib.Path.home()]
+    if repo_dir is not None:
+        candidates.append(repo_dir)
+    for root in candidates:
+        abs_root = pathlib.Path(os.path.abspath(str(root)))
+        try:
+            abs_path.relative_to(abs_root)
+            return abs_root
+        except ValueError:
+            continue
+    return None
+
+
+@contextlib.contextmanager
+def kaizen_state_lock(
+    state_path: pathlib.Path,
+    *,
+    scratchpad_dir: pathlib.Path | None = None,
+    out_path: pathlib.Path | None = None,
+    trusted_root: pathlib.Path | None = None,
+    timeout_seconds: float = STATE_LOCK_TIMEOUT_SECONDS,
+) -> Iterator[None]:
+    """Acquires an exclusive non-blocking flock on proposals.state.json.lock with bounded retry wait."""
+    validate_private_kaizen_path(state_path, scratchpad_dir=scratchpad_dir, out_path=out_path, trusted_root=trusted_root)
+    lock_path = state_path.with_name(f"{state_path.name}.lock")
+    validate_private_kaizen_path(lock_path, scratchpad_dir=scratchpad_dir, out_path=out_path, trusted_root=trusted_root)
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    if lock_path.parent.is_symlink():
+        raise ValueError(f"Refusing to create lockfile inside symlink directory: {lock_path.parent}")
+    flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(str(lock_path), flags, 0o600)
+    except OSError as exc:
+        raise ValueError(f"Refusing to open lockfile {lock_path}: {exc}") from exc
+    deadline = time.monotonic() + max(0.0, float(timeout_seconds))
+    locked = False
+    try:
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                locked = True
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise KaizenStateConflictError(
+                        f"Timed out waiting {timeout_seconds:.1f}s for exclusive lock on {lock_path}."
+                    ) from None
+                time.sleep(0.05)
+        yield
+    finally:
+        if locked:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+        os.close(fd)
+
+
 def _advance_iso(existing: str | None, pending: str | None) -> str | None:
-    """Returns pending when it is a valid UTC timestamp at or after existing, else existing."""
+    """Returns pending when it is a valid UTC timestamp strictly after existing, else existing."""
     if not pending:
         return existing
     p_dt = _parse_iso(pending)
     if p_dt is None:
         return existing
     e_dt = _parse_iso(existing) if existing else None
-    if e_dt is None or p_dt >= e_dt:
+    if e_dt is None or p_dt > e_dt:
         return pending
     return existing
 
 
-def ack_pending_feedback(state_path: pathlib.Path, *, run_id: str) -> tuple[str | None, int, bool]:
-    """Promotes pending operator feedback cursors, IDs, and deferred directives matching `run_id`.
+def _max_utc_iso(*values: str | None) -> str | None:
+    """Returns the latest valid UTC ISO string by parsed datetime instant, or None."""
+    best_str: str | None = None
+    best_dt: dt.datetime | None = None
+    for val in values:
+        if not val:
+            continue
+        parsed = _parse_iso(val)
+        if parsed is None:
+            continue
+        if best_dt is None or parsed > best_dt:
+            best_dt = parsed
+            best_str = val
+    return best_str
+
+
+def _min_utc_iso(values: Iterable[str | None]) -> str | None:
+    """Returns the earliest valid UTC ISO string by parsed datetime instant, or None."""
+    best_str: str | None = None
+    best_dt: dt.datetime | None = None
+    for val in values:
+        if not val:
+            continue
+        parsed = _parse_iso(val)
+        if parsed is None:
+            continue
+        if best_dt is None or parsed < best_dt:
+            best_dt = parsed
+            best_str = val
+    return best_str
+
+
+def _clamp_iso_ceiling(candidate: str | None, ceiling_dt: dt.datetime) -> str | None:
+    """Clamps candidate UTC timestamp to ceiling_dt using parsed datetime comparison."""
+    if not candidate:
+        return None
+    cand_dt = _parse_iso(candidate)
+    if cand_dt is None:
+        return None
+    return _format_utc_z(ceiling_dt) if cand_dt > ceiling_dt else candidate
+
+
+def _can_advance_global_feedback_cursor(
+    target_fb: str | None,
+    *,
+    final_conv_cursors: dict[str, str],
+    final_dec_cursor: str | None,
+    decisions_needs_anchor: bool,
+    required_convs: Iterable[str],
+    conv_list_outcome: str = "scanned",
+) -> bool:
+    """Returns True only when every skipped/incomplete/overflow/quarantined stream stays anchored <= target_fb."""
+    if not target_fb or conv_list_outcome in ("skipped", "incomplete"):
+        return False
+    target_dt = _parse_iso(target_fb)
+    if target_dt is None:
+        return False
+    if decisions_needs_anchor:
+        dec_dt = _parse_iso(final_dec_cursor) if final_dec_cursor else None
+        if dec_dt is None or dec_dt > target_dt:
+            return False
+    for cid in required_convs:
+        c_iso = final_conv_cursors.get(cid)
+        c_dt = _parse_iso(c_iso) if c_iso else None
+        if c_dt is None or c_dt > target_dt:
+            return False
+    return True
+
+
+def _apply_terminal_eviction(
+    pending_ids: list[str],
+    *,
+    protected_delivered_ids: set[str],
+    first_seen_map: dict[str, str],
+    fallback_created_at: str | None,
+    collected_ids: set[str],
+    cursor_plan: dict[str, Any] | None,
+    window_end_dt: dt.datetime,
+    truncated: bool,
+    has_operator_senders_error: bool,
+    eviction_log: list[str],
+) -> tuple[list[str], dict[str, str]]:
+    """Evicts undelivered pending IDs without acking on full-coverage absence or >8d per-ID age limit."""
+    if not pending_ids:
+        return [], {}
+    plan = cursor_plan if isinstance(cursor_plan, dict) else {}
+    outcomes = plan.get("stream_outcomes") if isinstance(plan.get("stream_outcomes"), dict) else {}
+    base_ok = (
+        bool(plan)
+        and plan.get("pending_feedback_cursor_utc") is not None
+        and not truncated
+        and not has_operator_senders_error
+    )
+    dec_full = base_ok and outcomes.get("decisions") == "scanned"
+    conv_full = base_ok and outcomes.get("conversations") == "scanned" and outcomes.get("conversations_list") == "scanned"
+
+    kept_ids: list[str] = []
+    kept_first_seen: dict[str, str] = {}
+    for pid in pending_ids:
+        fs_iso = first_seen_map.get(pid) or fallback_created_at
+        if pid in protected_delivered_ids or pid in collected_ids:
+            kept_ids.append(pid)
+            if fs_iso:
+                kept_first_seen[pid] = fs_iso
+            continue
+        fs_dt = _parse_iso(fs_iso) if fs_iso else None
+        if fs_dt is not None and (window_end_dt - fs_dt) > dt.timedelta(days=TERMINAL_EVICTION_AGE_DAYS):
+            eviction_log.append(f"operator_feedback: undelivered pending {pid} evicted (age limit)")
+            continue
+        if pid.startswith("dec:"):
+            can_evict = dec_full
+        elif pid.startswith("msg:"):
+            can_evict = conv_full
+        else:
+            can_evict = dec_full and conv_full
+        if can_evict:
+            eviction_log.append(f"operator_feedback: undelivered pending {pid} evicted (no longer collectable)")
+            continue
+        kept_ids.append(pid)
+        if fs_iso:
+            kept_first_seen[pid] = fs_iso
+    return kept_ids, kept_first_seen
+
+
+def _prune_stale_per_run_snapshots(out_path: pathlib.Path, now_utc: dt.datetime, *, keep_path: pathlib.Path | None = None) -> None:
+    """Deletes stale per-run `<stem>.<16-hex><suffix>` files older than 14 days without following symlinks."""
+    parent = out_path.parent
+    if not parent.is_dir() or parent.is_symlink():
+        return
+    cutoff_ts = (now_utc - dt.timedelta(days=PER_RUN_SNAPSHOT_RETENTION_DAYS)).timestamp()
+    prefix = f"{out_path.stem}."
+    suffix = out_path.suffix
+    try:
+        entries = list(parent.iterdir())
+    except OSError:
+        return
+    for entry in entries:
+        if keep_path is not None and entry == keep_path:
+            continue
+        name = entry.name
+        if not (name.startswith(prefix) and (not suffix or name.endswith(suffix))):
+            continue
+        mid = name[len(prefix) : len(name) - len(suffix) if suffix else len(name)]
+        if not _PER_RUN_HEX_RE.fullmatch(mid):
+            continue
+        try:
+            if entry.is_symlink() or not entry.is_file():
+                continue
+            if entry.stat(follow_symlinks=False).st_mtime < cutoff_ts:
+                entry.unlink(missing_ok=True)
+        except OSError:
+            continue
+
+
+def _unlink_acked_snapshot(snap_path_str: str | None, run_id: str, scratchpad_dir: pathlib.Path | None) -> None:
+    """Deletes the acked per-run snapshot file safely without following symlinks or escaping its directory."""
+    if not snap_path_str or not run_id:
+        return
+    snap_path = pathlib.Path(snap_path_str)
+    if run_id not in snap_path.name:
+        return
+    if scratchpad_dir is not None and not _is_path_inside(snap_path.parent, scratchpad_dir):
+        # Allow deletion only inside scratchpad_dir when scratchpad_dir is supplied and snap_path matches `.run_id.`.
+        if f".{run_id}." not in snap_path.name and not snap_path.name.endswith(f".{run_id}"):
+            return
+    try:
+        if snap_path.is_symlink() or not snap_path.is_file():
+            return
+        snap_path.unlink(missing_ok=True)
+    except OSError:
+        return
+
+
+def ack_pending_feedback(
+    state_path: pathlib.Path,
+    *,
+    run_id: str,
+    scratchpad_dir: pathlib.Path | None = None,
+    trusted_root: pathlib.Path | None = None,
+    lock_timeout_seconds: float = STATE_LOCK_TIMEOUT_SECONDS,
+) -> tuple[str | None, int, bool]:
+    """Promotes pending operator feedback cursors, delivered IDs, and deferred directives matching `run_id`.
 
     Returns `(cursor_utc, acked_count, applied)`. Skips as a no-op when no pending run exists,
-    raises ValueError on `run_id` mismatch or symlinked state path, and preserves proposals untouched.
+    raises ValueError on `run_id` mismatch or invalid/corrupt state, raises KaizenStateConflictError
+    on lock timeout, and leaves undelivered carry-over IDs in `pending_directive_ids`.
     """
-    if state_path.is_symlink():
-        raise ValueError(f"Refusing to read or write through symlink: {state_path}")
-    state = load_kaizen_state(state_path)
-    expected_run_id = state["pending_run_id"]
-    if not expected_run_id:
-        return state["feedback_cursor_utc"] or state["decisions_cursor_utc"], 0, False
-    clean_run_id = (run_id or "").strip()
-    if clean_run_id != expected_run_id:
-        raise ValueError(f"Pending feedback run_id mismatch: expected '{expected_run_id}', got '{clean_run_id or '<empty>'}'.")
+    eff_root = trusted_root if trusted_root is not None else infer_trusted_private_root(state_path)
+    with kaizen_state_lock(state_path, scratchpad_dir=scratchpad_dir, trusted_root=eff_root, timeout_seconds=lock_timeout_seconds):
+        state = load_kaizen_state(state_path, strict=True)
+        expected_run_id = state["pending_run_id"]
+        if not expected_run_id:
+            return state["feedback_cursor_utc"] or state["decisions_cursor_utc"], 0, False
+        clean_run_id = (run_id or "").strip()
+        if clean_run_id != expected_run_id:
+            raise ValueError(f"Pending feedback run_id mismatch: expected '{expected_run_id}', got '{clean_run_id or '<empty>'}'.")
 
-    next_fb_cursor = _advance_iso(state["feedback_cursor_utc"], state["pending_feedback_cursor_utc"])
-    next_dec_cursor = _advance_iso(state["decisions_cursor_utc"], state["pending_decisions_cursor_utc"])
-    merged_conv_cursors = dict(state["conversation_cursors"])
-    for cid, pending_ts in state["pending_conversation_cursors"].items():
-        advanced = _advance_iso(merged_conv_cursors.get(cid), pending_ts)
-        if advanced:
-            merged_conv_cursors[cid] = advanced
-    next_conv_cursors = _prune_conversation_cursors(merged_conv_cursors)
+        required_anchors = list(state.get("pending_required_anchors") or ())
+        decisions_needs_anchor = bool(state.get("pending_decisions_needs_anchor"))
 
-    pending_ids = state["pending_directive_ids"]
-    next_acked = merge_seen_directive_ids(state["acked_directive_ids"], pending_ids)
+        next_dec_cursor = _advance_iso(state["decisions_cursor_utc"], state["pending_decisions_cursor_utc"])
+        merged_conv_cursors = dict(state["conversation_cursors"])
+        for cid, pending_ts in state["pending_conversation_cursors"].items():
+            advanced = _advance_iso(merged_conv_cursors.get(cid), pending_ts)
+            if advanced:
+                merged_conv_cursors[cid] = advanced
+        next_conv_cursors = _prune_conversation_cursors(merged_conv_cursors, protected_ids=required_anchors)
 
-    # Retain unproposed explicit directives strictly in Coordinator-private state for tier (2b) carry-over.
-    deferred_by_id: dict[str, dict[str, Any]] = {}
-    for item in (*state["deferred_directives"], *state["pending_explicit_directives"]):
-        if not isinstance(item, dict) or item.get("already_proposed") is True:
-            continue
-        iid = str(item.get("id") or "").strip()
-        if iid:
-            deferred_by_id[iid] = {**item, "already_proposed": False}
-    # Retain up to 2x cap across ack so the next collector run evicts resolved items before logging true cap overflows.
-    next_deferred = sorted(
-        deferred_by_id.values(),
-        key=lambda it: (str(it.get("ts_utc") or ""), str(it.get("id") or "")),
-        reverse=True,
-    )[: MAX_DEFERRED_DIRECTIVES * 2]
+        cand_fb = _advance_iso(state["feedback_cursor_utc"], state["pending_feedback_cursor_utc"])
+        if (
+            cand_fb
+            and cand_fb != state["feedback_cursor_utc"]
+            and not _can_advance_global_feedback_cursor(
+                cand_fb,
+                final_conv_cursors=next_conv_cursors,
+                final_dec_cursor=next_dec_cursor,
+                decisions_needs_anchor=decisions_needs_anchor and state["pending_decisions_cursor_utc"] is None,
+                required_convs=required_anchors,
+            )
+        ):
+            next_fb_cursor = state["feedback_cursor_utc"]
+        else:
+            next_fb_cursor = cand_fb
 
-    proposals_list = list(state["proposals"].values())
-    write_proposal_state(
-        state_path,
-        proposals_list,
-        feedback_cursor_utc=next_fb_cursor,
-        conversation_cursors=next_conv_cursors or None,
-        conversation_failures=state["conversation_failures"] or None,
-        decisions_cursor_utc=next_dec_cursor,
-        acked_directive_ids=next_acked or None,
-        deferred_directives=next_deferred or None,
-        pending_run_id=None,
-        pending_feedback_cursor_utc=None,
-        pending_conversation_cursors=None,
-        pending_decisions_cursor_utc=None,
-        pending_directive_ids=None,
-        pending_explicit_directives=None,
-    )
-    return next_fb_cursor or next_dec_cursor, len(pending_ids), True
+        # Move strictly pending_delivered_ids into acked_directive_ids (legacy state without the key falls back to pending_directive_ids).
+        if state["pending_delivered_ids"] is None:
+            delivered_ids = list(state["pending_directive_ids"])
+        else:
+            delivered_ids = list(state["pending_delivered_ids"])
+        delivered_set = set(delivered_ids)
+        remaining_pending_ids = [pid for pid in state["pending_directive_ids"] if pid not in delivered_set]
+        remaining_first_seen = {
+            pid: ts
+            for pid, ts in (state.get("pending_directive_first_seen") or {}).items()
+            if pid in remaining_pending_ids
+        }
+        next_created_at = (
+            (_min_utc_iso(remaining_first_seen.values()) or state.get("pending_created_at_utc"))
+            if remaining_pending_ids
+            else None
+        )
+        next_acked = merge_seen_directive_ids(state["acked_directive_ids"], delivered_ids)
+
+        # Retain unproposed explicit directives strictly in Coordinator-private state for tier (2b) carry-over.
+        deferred_by_id: dict[str, dict[str, Any]] = {}
+        for item in (*state["deferred_directives"], *state["pending_explicit_directives"]):
+            if not isinstance(item, dict) or item.get("already_proposed") is True:
+                continue
+            iid = str(item.get("id") or "").strip()
+            if iid:
+                deferred_by_id[iid] = {**item, "already_proposed": False}
+        # Retain up to 2x cap across ack so the next collector run evicts resolved items before logging true cap overflows.
+        next_deferred = sorted(
+            deferred_by_id.values(),
+            key=lambda it: (str(it.get("ts_utc") or ""), str(it.get("id") or "")),
+            reverse=True,
+        )[: MAX_DEFERRED_DIRECTIVES * 2]
+
+        old_snap_path = state.get("pending_snapshot_path")
+        proposals_list = list(state["proposals"].values())
+        write_proposal_state(
+            state_path,
+            proposals_list,
+            feedback_cursor_utc=next_fb_cursor,
+            conversation_cursors=next_conv_cursors or None,
+            conversation_failures=state["conversation_failures"] or None,
+            decisions_cursor_utc=next_dec_cursor,
+            acked_directive_ids=next_acked or None,
+            deferred_directives=next_deferred or None,
+            pending_run_id=None,
+            pending_created_at_utc=next_created_at,
+            pending_feedback_cursor_utc=None,
+            pending_conversation_cursors=None,
+            pending_decisions_cursor_utc=None,
+            pending_directive_ids=remaining_pending_ids or None,
+            pending_delivered_ids=None,
+            pending_directive_first_seen=remaining_first_seen or None,
+            pending_explicit_directives=None,
+            pending_snapshot_path=None,
+            pending_required_anchors=None,
+            pending_decisions_needs_anchor=False,
+        )
+        _unlink_acked_snapshot(old_snap_path, clean_run_id, scratchpad_dir)
+        return next_fb_cursor or next_dec_cursor, len(delivered_ids), True
 
 
 def _extract_work_item_calls(snapshot: dict[str, Any], excluded: set[str] | None = None) -> dict[str, int]:
@@ -423,6 +769,14 @@ def compute_activity_delta(
     *,
     merged_prs: list[dict[str, Any]] | None = None,
     exclude_agents: set[str] | None = None,
+    floored_streams: Iterable[str] | None = None,
+    cursor_plan: dict[str, Any] | None = None,
+    pending_created_at_utc: str | None = None,
+    pending_explicit_directives: Iterable[dict[str, Any]] | None = None,
+    pending_delivered_ids: Iterable[str] | None = None,
+    prior_conversation_cursors: dict[str, str] | None = None,
+    prior_decisions_cursor_utc: str | None = None,
+    window_end_utc: str | None = None,
 ) -> dict[str, Any]:
     """Computes a WK-008-safe, self-wake-free quiet-wake activity delta against prior_snapshot."""
     excluded = {s.strip().lower() for s in (exclude_agents or set()) if s.strip()}
@@ -506,15 +860,27 @@ def compute_activity_delta(
     if has_ue_both:
         prev_wi_calls = _extract_work_item_calls(prior_snapshot, excluded)
         new_model_calls = sum(max(0, calls - prev_wi_calls.get(wi, 0)) for wi, calls in curr_wi_calls.items())
-        # Include unattributed_overhead calls only when no self-agent is mixed into that bucket.
-        curr_unattr = curr_ue.get("unattributed_overhead") if isinstance(curr_ue.get("unattributed_overhead"), dict) else {}
-        prev_unattr = prev_ue.get("unattributed_overhead") if isinstance(prev_ue.get("unattributed_overhead"), dict) else {}
-        curr_u_slugs = [str(s) for s in (curr_unattr.get("agent_slugs") or []) if isinstance(s, str) and s.strip()]
-        if curr_u_slugs and not any(_is_kaizen_self_agent(s, excluded) for s in curr_u_slugs):
-            new_model_calls += max(
-                0,
-                _safe_nonneg_int(curr_unattr.get("model_calls")) - _safe_nonneg_int(prev_unattr.get("model_calls")),
-            )
+        # Prefer the separated unattributed_worker_overhead bucket when present so mixed coordinator + worker
+        # traffic wakes strictly on worker call increases without self-waking on coordinator overhead (#123).
+        curr_worker_ov = curr_ue.get("unattributed_worker_overhead")
+        prev_worker_ov = prev_ue.get("unattributed_worker_overhead")
+        if isinstance(curr_worker_ov, dict) and isinstance(prev_worker_ov, dict):
+            curr_w_slugs = [str(s) for s in (curr_worker_ov.get("agent_slugs") or []) if isinstance(s, str) and s.strip()]
+            if not any(_is_kaizen_self_agent(s, excluded) for s in curr_w_slugs):
+                new_model_calls += max(
+                    0,
+                    _safe_nonneg_int(curr_worker_ov.get("model_calls")) - _safe_nonneg_int(prev_worker_ov.get("model_calls")),
+                )
+        else:
+            # Legacy snapshots without split buckets: include unattributed_overhead only when no self-agent is mixed in.
+            curr_unattr = curr_ue.get("unattributed_overhead") if isinstance(curr_ue.get("unattributed_overhead"), dict) else {}
+            prev_unattr = prev_ue.get("unattributed_overhead") if isinstance(prev_ue.get("unattributed_overhead"), dict) else {}
+            curr_u_slugs = [str(s) for s in (curr_unattr.get("agent_slugs") or []) if isinstance(s, str) and s.strip()]
+            if curr_u_slugs and not any(_is_kaizen_self_agent(s, excluded) for s in curr_u_slugs):
+                new_model_calls += max(
+                    0,
+                    _safe_nonneg_int(curr_unattr.get("model_calls")) - _safe_nonneg_int(prev_unattr.get("model_calls")),
+                )
     else:
         curr_fb = sum(curr_wi_calls.values()) if isinstance(curr_ue, dict) else _extract_fallback_model_calls(current_snapshot)
         prev_fb = (
@@ -543,7 +909,11 @@ def compute_activity_delta(
             continue
         pid = str(p["proposal_id"])
         curr_st = str(p.get("status") or "")
-        if prev_prop_map.get(pid) != curr_st:
+        prev_st = prev_prop_map.get(pid)
+        # Do not self-wake when a newly authored proposal enters the registry as "proposed" for the first time.
+        if prev_st is None and curr_st == "proposed":
+            continue
+        if prev_st != curr_st:
             proposal_state_changes += 1
             if curr_st in _URGENT_PROPOSAL_STATUSES:
                 newly_urgent = True
@@ -566,6 +936,76 @@ def compute_activity_delta(
         reasons.append("new_repo_drift")
     if new_operator_directives > 0:
         reasons.append("new_operator_directives")
+
+    # Aging operator feedback (>5d) from deliverable fresh items, carried pending_explicit_directives, or active delivered run.
+    ref_end_dt = _parse_iso(window_end_utc) or _parse_iso(current_snapshot.get("collected_at_utc"))
+    if ref_end_dt is not None:
+        aging_timestamps: list[str] = []
+        fb_obj = current_snapshot.get("operator_feedback")
+        if isinstance(fb_obj, dict):
+            for bucket in ("human_chat_signals", "decided_prompts", "explicit_directives"):
+                for item in fb_obj.get(bucket) or ():
+                    if isinstance(item, dict) and isinstance(item.get("ts_utc"), str):
+                        aging_timestamps.append(item["ts_utc"])
+        for item in pending_explicit_directives or ():
+            if isinstance(item, dict) and isinstance(item.get("ts_utc"), str):
+                aging_timestamps.append(item["ts_utc"])
+        if pending_created_at_utc and list(pending_delivered_ids or ()):
+            aging_timestamps.append(pending_created_at_utc)
+        if any(
+            (ts_dt := _parse_iso(ts)) is not None and (ref_end_dt - ts_dt) > dt.timedelta(days=AGING_FEEDBACK_DAYS)
+            for ts in aging_timestamps
+        ):
+            reasons.append("aging_operator_feedback")
+
+    # Heal-gated operator_feedback_floor_gap: controls ONLY adding this reason, never suppressing other reasons.
+    fl_list = [str(s) for s in (floored_streams or ()) if str(s)]
+    if fl_list and isinstance(cursor_plan, dict):
+        plan_fb = cursor_plan.get("pending_feedback_cursor_utc")
+        plan_dec = cursor_plan.get("pending_decisions_cursor_utc")
+        plan_conv = cursor_plan.get("pending_conversation_cursors") or {}
+        req_convs = list(cursor_plan.get("required_anchored_conversations") or ())
+        dec_needs_anchor = bool(cursor_plan.get("decisions_needs_anchor"))
+        list_outcome = str((cursor_plan.get("stream_outcomes") or {}).get("conversations_list") or "scanned")
+
+        all_healable = True
+        for stream_key in fl_list:
+            if stream_key == "default":
+                if not plan_fb:
+                    all_healable = False
+                    break
+                proj_conv = dict(prior_conversation_cursors or {})
+                for cid, ats in (cursor_plan.get("anchor_conversation_cursors") or {}).items():
+                    proj_conv.setdefault(cid, ats)
+                for cid, pts in plan_conv.items():
+                    adv = _advance_iso(proj_conv.get(cid), pts)
+                    if adv:
+                        proj_conv[cid] = adv
+                proj_conv = _prune_conversation_cursors(proj_conv, protected_ids=req_convs)
+                proj_dec = _advance_iso(
+                    prior_decisions_cursor_utc or cursor_plan.get("anchor_decisions_cursor_utc"),
+                    plan_dec,
+                )
+                if not _can_advance_global_feedback_cursor(
+                    plan_fb,
+                    final_conv_cursors=proj_conv,
+                    final_dec_cursor=proj_dec,
+                    decisions_needs_anchor=dec_needs_anchor,
+                    required_convs=req_convs,
+                    conv_list_outcome=list_outcome,
+                ):
+                    all_healable = False
+                    break
+            elif stream_key == "decisions":
+                if not plan_dec:
+                    all_healable = False
+                    break
+            elif stream_key.startswith("conv:"):
+                if not plan_conv.get(stream_key[5:]):
+                    all_healable = False
+                    break
+        if all_healable:
+            reasons.append("operator_feedback_floor_gap")
 
     return {
         "has_new_activity": bool(reasons),
@@ -673,6 +1113,17 @@ def build_kaizen_snapshot(
         del_status, deleted_agents, del_errs = collect_agents_with_deleted(hub_url, project_id, run_cmd=run_cmd)
         all_errors.extend(del_errs)
         attr_prs = collect_github_prs_for_attribution(repo_dir, merged_prs=merged_prs, run_cmd=run_cmd)
+        configured_coords = _load_configured_coordinator_slugs(repo_dir)
+        standing_ids: set[str] = set()
+        standing_slugs: set[str] = set(configured_coords)
+        for ag in deleted_agents:
+            if not isinstance(ag, dict):
+                continue
+            vals = [str(ag.get(k) or "").strip() for k in ("template", "slug", "name") if str(ag.get(k) or "").strip()]
+            if any(_is_kaizen_self_agent(v, standing_slugs) for v in vals):
+                if aid := str(ag.get("id") or "").strip():
+                    standing_ids.add(aid.lower())
+                standing_slugs.update(v.lower() for v in vals)
         try:
             unit_economics = build_unit_economics(
                 ue_usage,
@@ -681,6 +1132,8 @@ def build_kaizen_snapshot(
                 since=usage_since,
                 pricing_path=pricing_path,
                 agents_status=del_status,
+                standing_agent_ids=standing_ids,
+                standing_agent_slugs=standing_slugs,
             )
         except (OSError, ValueError) as exc:
             all_errors.append(f"unit_economics: failed to build rollup: {exc}")
@@ -730,32 +1183,58 @@ def build_kaizen_snapshot(
     prior_conv_failures: dict[str, dict[str, Any]] = {}
     acked_ids: list[str] = []
     deferred_directives: list[dict[str, Any]] = []
+    prior_pending_created_at: str | None = None
+    prior_pending_explicit: list[dict[str, Any]] = []
+    prior_pending_delivered: list[str] = []
+    base_state_hash: str | None = None
     if isinstance(prior_snap, dict):
         for entry in prior_snap.get("proposal_verifications") or []:
             if isinstance(entry, dict) and isinstance(entry.get("proposal_id"), str) and entry["proposal_id"].strip():
                 prior_state[entry["proposal_id"].strip()] = entry
     for cand in state_candidates:
-        if cand and cand.is_file() and not cand.is_symlink():
-            loaded_full = load_kaizen_state(cand)
-            if loaded_full["proposals"]:
-                prior_state.update(loaded_full["proposals"])
-            prior_cursor_utc = loaded_full["feedback_cursor_utc"]
-            prior_conv_cursors = loaded_full["conversation_cursors"]
-            prior_dec_cursor_utc = loaded_full["decisions_cursor_utc"]
-            prior_conv_failures = loaded_full["conversation_failures"]
-            acked_ids = loaded_full["acked_directive_ids"]
-            deferred_directives = loaded_full["deferred_directives"]
-            if (
-                loaded_full["proposals"]
-                or prior_cursor_utc
-                or prior_conv_cursors
-                or prior_dec_cursor_utc
-                or prior_conv_failures
-                or acked_ids
-                or deferred_directives
-                or loaded_full["pending_run_id"]
-            ):
-                break
+        if cand is None:
+            continue
+        if cand == proposal_state_path:
+            validate_private_kaizen_path(
+                cand,
+                scratchpad_dir=scratchpad_dir,
+                trusted_root=infer_trusted_private_root(cand, repo_dir=repo_dir),
+            )
+            loaded_full = load_kaizen_state(cand, strict=True)
+            base_state_hash = compute_kaizen_state_hash(loaded_full)
+        elif cand.is_file() and not cand.is_symlink():
+            validate_private_kaizen_path(
+                cand,
+                scratchpad_dir=scratchpad_dir,
+                trusted_root=infer_trusted_private_root(cand, repo_dir=repo_dir),
+            )
+            loaded_full = load_kaizen_state(cand, strict=True)
+            base_state_hash = compute_kaizen_state_hash(loaded_full)
+        else:
+            continue
+        if loaded_full["proposals"]:
+            prior_state.update(loaded_full["proposals"])
+        prior_cursor_utc = loaded_full["feedback_cursor_utc"]
+        prior_conv_cursors = loaded_full["conversation_cursors"]
+        prior_dec_cursor_utc = loaded_full["decisions_cursor_utc"]
+        prior_conv_failures = loaded_full["conversation_failures"]
+        acked_ids = loaded_full["acked_directive_ids"]
+        deferred_directives = loaded_full["deferred_directives"]
+        prior_pending_created_at = loaded_full.get("pending_created_at_utc")
+        prior_pending_explicit = list(loaded_full.get("pending_explicit_directives") or ())
+        prior_pending_delivered = list(loaded_full.get("pending_delivered_ids") or ())
+        if (
+            cand == proposal_state_path
+            or loaded_full["proposals"]
+            or prior_cursor_utc
+            or prior_conv_cursors
+            or prior_dec_cursor_utc
+            or prior_conv_failures
+            or acked_ids
+            or deferred_directives
+            or loaded_full["pending_run_id"]
+        ):
+            break
 
     # Trust directive_refs for fresh `already_proposed` strictly from non-rejected proposals outside scratchpad (N1).
     # Keep merged Kaizen-PR `Directive-Ref:` trailers separate so they only evict already-deferred items.
@@ -787,6 +1266,7 @@ def build_kaizen_snapshot(
         resolved_ops, enforce_allowlist, ops_errs = _load_configured_operator_senders(repo_dir, coordinator_slug)
     all_errors.extend(ops_errs)
 
+    local_cursor_plan: dict[str, Any] = cursor_plan_out if cursor_plan_out is not None else {}
     of_status, of_data, of_errs = collect_operator_feedback(
         hub_url,
         project_id,
@@ -803,8 +1283,10 @@ def build_kaizen_snapshot(
         enforce_allowlist=enforce_allowlist,
         window_end_utc=feedback_window_end,
         run_cmd=run_cmd,
-        cursor_plan_out=cursor_plan_out,
+        cursor_plan_out=local_cursor_plan,
     )
+    if ops_errs and local_cursor_plan:
+        local_cursor_plan["operator_senders_error"] = True
     all_errors.extend(of_errs)
 
     verifications = verify_proposals(
@@ -824,6 +1306,8 @@ def build_kaizen_snapshot(
         meta_out["trusted_proposal_refs"] = sorted(trusted_proposal_refs)
         meta_out["deferred_eviction_refs"] = sorted(trusted_proposal_refs | set(merged_pr_eviction_prs))
         meta_out["window_end_utc"] = feedback_window_end.isoformat().replace("+00:00", "Z")
+        meta_out["base_state_hash"] = base_state_hash
+        meta_out["has_operator_senders_error"] = bool(ops_errs)
 
     resolved_now = now_utc or dt.datetime.now(dt.timezone.utc)
     if resolved_now.tzinfo is None:
@@ -871,6 +1355,14 @@ def build_kaizen_snapshot(
         prior_snap,
         merged_prs=merged_prs,
         exclude_agents=self_agents,
+        floored_streams=local_cursor_plan.get("floored_streams"),
+        cursor_plan=local_cursor_plan or None,
+        pending_created_at_utc=prior_pending_created_at,
+        pending_explicit_directives=prior_pending_explicit,
+        pending_delivered_ids=prior_pending_delivered,
+        prior_conversation_cursors=prior_conv_cursors,
+        prior_decisions_cursor_utc=prior_dec_cursor_utc,
+        window_end_utc=feedback_window_end.isoformat().replace("+00:00", "Z"),
     )
     return snapshot
 
@@ -892,139 +1384,487 @@ def write_validated_snapshot(
     today: dt.date | None = None,
     proposal_state_path: pathlib.Path | None = None,
     *,
+    idle: bool = False,
     cursor_plan: dict[str, Any] | None = None,
     trusted_proposal_refs: Iterable[str] = (),
     prune_terminal_missing: bool = False,
     actual_out_path_out: list[pathlib.Path] | None = None,
+    base_state_hash: str | None = None,
+    scratchpad_dir: pathlib.Path | None = None,
+    trusted_root: pathlib.Path | None = None,
+    has_operator_senders_error: bool = False,
+    now_utc: dt.datetime | None = None,
+    lock_timeout_seconds: float = STATE_LOCK_TIMEOUT_SECONDS,
+    write_result_out: dict[str, Any] | None = None,
 ) -> list[str]:
-    """Validates snapshot, persists private history and state first, then atomically writes shared out_path."""
+    """Validates snapshot, persists private history and state under flock, then writes shared out_path.
+
+    On idle=True, runs Phase A (unconditional maintenance) and guarded Phase B (per-stream cursor promotion)
+    without writing dated history or overwriting shared out_path while a pending run remains active.
+    On idle=False, writes a unique per-run `<stem>.<file_id><suffix>` file plus updates out_path as a pointer.
+    """
     errors = validate_against_schema(snapshot, schema_path)
     if errors:
         return errors
     rendered = json.dumps(snapshot, indent=2) + "\n"
-    # Write Coordinator-private history and state BEFORE the shared scratchpad file so a worker-side
-    # filesystem hazard on out_path cannot abort durable state updates.
-    if history_dir is not None:
-        tz = str(snapshot.get("time_zone") or "America/Sao_Paulo")
-        date_slug = (today or dt.datetime.now(ZoneInfo(tz)).date()).isoformat()
-        safe_write_text_no_symlink(history_dir / f"{date_slug}.json", rendered)
-    pending_run_id: str | None = None
+    rendered_bytes = rendered.encode("utf-8")
+    digest = sha256_bytes(rendered_bytes)
+
+    fb = snapshot.get("operator_feedback")
+    ref_now = now_utc or (
+        _parse_iso(fb.get("window_end_utc")) if isinstance(fb, dict) else None
+    ) or _parse_iso(snapshot.get("collected_at_utc")) or dt.datetime.now(dt.timezone.utc)
+    if ref_now.tzinfo is None:
+        ref_now = ref_now.replace(tzinfo=dt.timezone.utc)
+    else:
+        ref_now = ref_now.astimezone(dt.timezone.utc)
+    now_z = _format_utc_z(ref_now)
+    window_end_dt = (
+        _parse_iso((cursor_plan or {}).get("window_end_utc"))
+        or (_parse_iso(fb.get("window_end_utc")) if isinstance(fb, dict) else None)
+        or ref_now
+    )
+    if window_end_dt.tzinfo is None:
+        window_end_dt = window_end_dt.replace(tzinfo=dt.timezone.utc)
+    else:
+        window_end_dt = window_end_dt.astimezone(dt.timezone.utc)
+
+    eff_root = trusted_root
+    if eff_root is None and proposal_state_path is not None:
+        eff_root = infer_trusted_private_root(proposal_state_path)
+    if history_dir is not None and not idle:
+        h_root = trusted_root if trusted_root is not None else infer_trusted_private_root(history_dir)
+        validate_private_kaizen_path(history_dir, scratchpad_dir=scratchpad_dir, out_path=out_path, trusted_root=h_root)
     if proposal_state_path is not None:
-        # Merge verifications into existing durable state so a missing or unreadable proposals.jsonl
-        # never wipes previously persisted verified_pass or standing_check records.
-        existing = load_kaizen_state(proposal_state_path)
-        merged_proposals = dict(existing["proposals"])
-        current_ids: set[str] = set()
-        for entry in snapshot.get("proposal_verifications") or []:
-            if isinstance(entry, dict) and isinstance(entry.get("proposal_id"), str) and entry["proposal_id"].strip():
-                pid = entry["proposal_id"].strip()
-                current_ids.add(pid)
-                merged_proposals[pid] = entry
-        # Prune deleted terminal proposals only after a clean, non-empty registry load.
-        if prune_terminal_missing and current_ids:
-            for pid, old_entry in list(merged_proposals.items()):
-                if pid not in current_ids and str(old_entry.get("status") or "").strip().lower() in _TERMINAL_PRUNE_STATUSES:
-                    del merged_proposals[pid]
+        validate_private_kaizen_path(proposal_state_path, scratchpad_dir=scratchpad_dir, out_path=out_path, trusted_root=eff_root)
 
-        fb = snapshot.get("operator_feedback")
-        ref_now = (
-            _parse_iso(fb.get("window_end_utc")) if isinstance(fb, dict) else None
-        ) or _parse_iso(snapshot.get("collected_at_utc")) or dt.datetime.now(dt.timezone.utc)
-        next_deferred = filter_active_deferred_directives(existing["deferred_directives"], trusted_proposal_refs, ref_now)
-        next_failures = (
-            dict(cursor_plan["conversation_failures"])
-            if (cursor_plan is not None and isinstance(cursor_plan.get("conversation_failures"), dict))
-            else dict(existing["conversation_failures"])
+    lock_ctx = (
+        kaizen_state_lock(
+            proposal_state_path,
+            scratchpad_dir=scratchpad_dir,
+            out_path=out_path,
+            trusted_root=eff_root,
+            timeout_seconds=lock_timeout_seconds,
         )
+        if proposal_state_path is not None
+        else contextlib.nullcontext()
+    )
 
-        # Commit lower-bound anchors immediately without waiting for ack so repeated failures during bootstrap
-        # cannot slide the default 48 h window past unseen directives.
-        committed_fb_cursor = existing["feedback_cursor_utc"]
-        committed_conv_cursors = dict(existing["conversation_cursors"])
-        if cursor_plan is not None:
-            anchor_fb = cursor_plan.get("anchor_feedback_cursor_utc")
-            if committed_fb_cursor is None and isinstance(anchor_fb, str) and _parse_iso(anchor_fb) is not None:
-                committed_fb_cursor = anchor_fb
-            raw_anchors = cursor_plan.get("anchor_conversation_cursors")
-            if isinstance(raw_anchors, dict):
-                for cid, ats in raw_anchors.items():
-                    if cid not in committed_conv_cursors and isinstance(ats, str) and _parse_iso(ats) is not None:
-                        committed_conv_cursors[cid] = ats
-                committed_conv_cursors = _prune_conversation_cursors(committed_conv_cursors)
-        elif committed_fb_cursor is None and isinstance(fb, dict) and isinstance(fb.get("window_start_utc"), str):
-            ws_dt = _parse_iso(fb["window_start_utc"])
-            if ws_dt is not None:
-                committed_fb_cursor = (ws_dt - dt.timedelta(seconds=1)).replace(microsecond=0).strftime("%Y-%m-%dT%H:%M:%SZ")
+    with lock_ctx:
+        pending_run_id: str | None = None
+        active_pending_blocks_idle_out = False
+        idle_conflict = False
+        eviction_log: list[str] = []
+        orphan_cleared_id: str | None = None
+        plan = cursor_plan if isinstance(cursor_plan, dict) else {}
+        ops_err = bool(has_operator_senders_error or plan.get("operator_senders_error"))
+        req_convs = list(plan.get("required_anchored_conversations") or ())
+        dec_needs_anchor = bool(plan.get("decisions_needs_anchor"))
+        list_outcome = str((plan.get("stream_outcomes") or {}).get("conversations_list") or "scanned")
 
-        pending_fb_cursor: str | None = None
-        pending_conv_cursors: dict[str, str] = {}
-        pending_dec_cursor: str | None = None
-        pending_ids: list[str] = []
-        pending_explicit: list[dict[str, Any]] = []
-        if isinstance(fb, dict):
-            pending_ids = extract_feedback_ids(fb)
-            pending_explicit = [
-                dict(item)
-                for item in (fb.get("explicit_directives") or [])
-                if isinstance(item, dict) and item.get("already_proposed") is False
-            ]
-            if cursor_plan is not None:
-                pending_fb_cursor = cursor_plan.get("pending_feedback_cursor_utc")
-                pending_conv_cursors = dict(cursor_plan.get("pending_conversation_cursors") or {})
-                pending_dec_cursor = cursor_plan.get("pending_decisions_cursor_utc")
-            elif fb.get("window_complete") is True and isinstance(fb.get("window_end_utc"), str):
-                pending_fb_cursor = fb["window_end_utc"]
+        # Prepare per-run snapshot path upfront for active runs once pending_run_id is decided.
+        file_id: str | None = None
+        per_run_path: pathlib.Path | None = None
 
-        has_pending = bool(pending_fb_cursor or pending_conv_cursors or pending_dec_cursor or pending_ids or pending_explicit)
-        pending_run_id = uuid.uuid4().hex[:16] if has_pending else None
-        verifs_list = list(merged_proposals.values())
-        should_write = bool(
-            verifs_list
-            or existing["proposals"]
-            or existing["feedback_cursor_utc"]
-            or committed_fb_cursor
-            or existing["conversation_cursors"]
-            or committed_conv_cursors
-            or existing["decisions_cursor_utc"]
-            or existing["conversation_failures"]
-            or next_failures
-            or existing["acked_directive_ids"]
-            or existing["deferred_directives"]
-            or next_deferred
-            or existing["pending_run_id"]
-            or has_pending
-        )
-        if should_write:
-            write_proposal_state(
-                proposal_state_path,
-                verifs_list,
-                feedback_cursor_utc=committed_fb_cursor,
-                conversation_cursors=committed_conv_cursors or None,
-                conversation_failures=next_failures or None,
-                decisions_cursor_utc=existing["decisions_cursor_utc"],
-                acked_directive_ids=existing["acked_directive_ids"] or None,
-                deferred_directives=next_deferred or None,
-                pending_run_id=pending_run_id,
-                pending_feedback_cursor_utc=pending_fb_cursor,
-                pending_conversation_cursors=pending_conv_cursors or None,
-                pending_decisions_cursor_utc=pending_dec_cursor,
-                pending_directive_ids=pending_ids or None,
-                pending_explicit_directives=pending_explicit or None,
-            )
+        if proposal_state_path is not None:
+            existing = load_kaizen_state(proposal_state_path, strict=True)
+            if base_state_hash is not None and compute_kaizen_state_hash(existing) != base_state_hash:
+                if idle:
+                    idle_conflict = True
+                    active_pending_blocks_idle_out = True
+                else:
+                    raise KaizenStateConflictError(
+                        f"Concurrent mutation detected on {proposal_state_path} during active collection."
+                    )
 
-    # Replace any symlink at shared out_path atomically without following it, fall back to a per-run filename
-    # if a worker planted a directory or unwritable entry at out_path, and keep mode 0644 for cross-UID readers.
-    target_out = out_path
-    if target_out.is_dir() and not target_out.is_symlink():
-        suffix = pending_run_id or uuid.uuid4().hex[:12]
-        target_out = out_path.with_name(f"{out_path.stem}-{suffix}{out_path.suffix}")
-    _assert_parent_not_symlink(target_out)
-    try:
-        atomic_write_bytes(target_out, rendered.encode("utf-8"), mode=0o644)
-    except (IsADirectoryError, PermissionError):
-        target_out = out_path.with_name(f"{out_path.stem}-{uuid.uuid4().hex[:12]}{out_path.suffix}")
-        _assert_parent_not_symlink(target_out)
-        atomic_write_bytes(target_out, rendered.encode("utf-8"), mode=0o644)
-    if actual_out_path_out is not None:
-        actual_out_path_out.append(target_out)
+            if not idle_conflict and idle:
+                active_pending_blocks_idle_out = bool(existing["pending_run_id"])
+                if plan:
+                    # Phase A: unconditional private maintenance on idle when feedback ran.
+                    committed_fb = existing["feedback_cursor_utc"]
+                    if committed_fb is None:
+                        anchor_fb = plan.get("anchor_feedback_cursor_utc")
+                        if isinstance(anchor_fb, str) and _parse_iso(anchor_fb) is not None:
+                            committed_fb = anchor_fb
+                    committed_conv = dict(existing["conversation_cursors"])
+                    for cid, ats in (plan.get("anchor_conversation_cursors") or {}).items():
+                        if cid not in committed_conv and isinstance(ats, str) and _parse_iso(ats) is not None:
+                            committed_conv[cid] = ats
+                    committed_conv = _prune_conversation_cursors(committed_conv, protected_ids=req_convs)
+                    committed_dec = existing["decisions_cursor_utc"]
+                    if committed_dec is None:
+                        anchor_dec = plan.get("anchor_decisions_cursor_utc")
+                        if isinstance(anchor_dec, str) and _parse_iso(anchor_dec) is not None:
+                            committed_dec = anchor_dec
+                    next_failures = (
+                        dict(plan["conversation_failures"])
+                        if isinstance(plan.get("conversation_failures"), dict)
+                        else dict(existing["conversation_failures"])
+                    )
+                    next_pending_run_id = existing["pending_run_id"]
+                    next_pending_created = existing.get("pending_created_at_utc")
+                    if next_pending_run_id and not next_pending_created:
+                        next_pending_created = now_z
+                    next_pending_fb = existing["pending_feedback_cursor_utc"]
+                    next_pending_conv = dict(existing["pending_conversation_cursors"])
+                    next_pending_dec = existing["pending_decisions_cursor_utc"]
+                    next_pending_delivered = existing.get("pending_delivered_ids")
+                    next_pending_explicit = list(existing["pending_explicit_directives"])
+                    next_pending_snap = existing.get("pending_snapshot_path")
+                    next_pending_req_anchors = list(existing.get("pending_required_anchors") or ())
+                    next_pending_dec_anchor = bool(existing.get("pending_decisions_needs_anchor"))
+
+                    collected_ids = set(extract_feedback_ids(fb if isinstance(fb, dict) else None))
+                    is_truncated = bool(isinstance(fb, dict) and fb.get("truncated") is True)
+                    protected_delivered = set(next_pending_delivered or ())
+                    next_pending_ids, next_first_seen = _apply_terminal_eviction(
+                        list(existing["pending_directive_ids"]),
+                        protected_delivered_ids=protected_delivered,
+                        first_seen_map=dict(existing.get("pending_directive_first_seen") or {}),
+                        fallback_created_at=next_pending_created,
+                        collected_ids=collected_ids,
+                        cursor_plan=plan,
+                        window_end_dt=window_end_dt,
+                        truncated=is_truncated,
+                        has_operator_senders_error=ops_err,
+                        eviction_log=eviction_log,
+                    )
+                    if next_pending_ids:
+                        next_pending_created = _min_utc_iso(next_first_seen.values()) or next_pending_created
+                    elif not next_pending_run_id:
+                        next_pending_created = None
+
+                    # Phase B: guarded per-stream cursor promotion.
+                    floored = list(plan.get("floored_streams") or ())
+                    zero_new_fb = (
+                        not isinstance(fb, dict)
+                        or (
+                            not (fb.get("explicit_directives") or [])
+                            and not (fb.get("human_chat_signals") or [])
+                            and not (fb.get("decided_prompts") or [])
+                            and not collected_ids
+                        )
+                    )
+                    zero_prior_pending = (
+                        not next_pending_ids
+                        and not list(next_pending_delivered or ())
+                        and not next_pending_explicit
+                    )
+                    run_is_orphan = False
+                    if next_pending_run_id and zero_prior_pending and next_pending_created:
+                        created_dt = _parse_iso(next_pending_created)
+                        if created_dt is not None and (ref_now - created_dt) >= dt.timedelta(hours=ORPHAN_EMPTY_PENDING_HOURS):
+                            run_is_orphan = True
+                    no_inflight_run = (next_pending_run_id is None) or run_is_orphan
+
+                    if (not ops_err) and (not floored) and zero_new_fb and zero_prior_pending and no_inflight_run:
+                        safe_ceiling = window_end_dt - dt.timedelta(seconds=IDLE_CLOCK_SKEW_MARGIN_SECONDS)
+
+                        def _promote_stream(cur_val: str | None, *plan_vals: str | None) -> str | None:
+                            cur_dt = _parse_iso(cur_val) if cur_val else None
+                            if cur_dt is not None and window_end_dt < cur_dt:
+                                return cur_val
+                            cand = _clamp_iso_ceiling(_max_utc_iso(*plan_vals), safe_ceiling)
+                            return _advance_iso(cur_val, cand)
+
+                        plan_conv = plan.get("pending_conversation_cursors") or {}
+                        all_cids = set(committed_conv) | set(next_pending_conv) | set(plan_conv)
+                        promoted_conv = dict(committed_conv)
+                        for cid in all_cids:
+                            adv = _promote_stream(committed_conv.get(cid), next_pending_conv.get(cid), plan_conv.get(cid))
+                            if adv:
+                                promoted_conv[cid] = adv
+                        promoted_conv = _prune_conversation_cursors(promoted_conv, protected_ids=req_convs)
+
+                        promoted_dec = _promote_stream(committed_dec, next_pending_dec, plan.get("pending_decisions_cursor_utc"))
+                        cand_fb = _promote_stream(committed_fb, next_pending_fb, plan.get("pending_feedback_cursor_utc"))
+                        if (
+                            cand_fb
+                            and cand_fb != committed_fb
+                            and _can_advance_global_feedback_cursor(
+                                cand_fb,
+                                final_conv_cursors=promoted_conv,
+                                final_dec_cursor=promoted_dec,
+                                decisions_needs_anchor=dec_needs_anchor,
+                                required_convs=req_convs,
+                                conv_list_outcome=list_outcome,
+                            )
+                        ):
+                            promoted_fb = cand_fb
+                        else:
+                            promoted_fb = committed_fb
+                            if cand_fb and cand_fb != committed_fb:
+                                eviction_log.append(
+                                    "operator_feedback: kept prior feedback_cursor_utc because a required sub-stream anchor was missing post-prune"
+                                )
+
+                        committed_fb = promoted_fb
+                        committed_conv = promoted_conv
+                        committed_dec = promoted_dec
+                        if run_is_orphan:
+                            orphan_cleared_id = next_pending_run_id
+                        next_pending_run_id = None
+                        next_pending_created = None
+                        next_pending_fb = None
+                        next_pending_conv = {}
+                        next_pending_dec = None
+                        next_pending_delivered = None
+                        next_pending_snap = None
+                        next_pending_req_anchors = []
+                        next_pending_dec_anchor = False
+
+                    active_pending_blocks_idle_out = bool(next_pending_run_id)
+                    new_serialized = serialize_proposal_state(
+                        list(existing["proposals"].values()),
+                        feedback_cursor_utc=committed_fb,
+                        conversation_cursors=committed_conv or None,
+                        conversation_failures=next_failures or None,
+                        decisions_cursor_utc=committed_dec,
+                        acked_directive_ids=existing["acked_directive_ids"] or None,
+                        deferred_directives=existing["deferred_directives"] or None,
+                        pending_run_id=next_pending_run_id,
+                        pending_created_at_utc=next_pending_created,
+                        pending_feedback_cursor_utc=next_pending_fb,
+                        pending_conversation_cursors=next_pending_conv or None,
+                        pending_decisions_cursor_utc=next_pending_dec,
+                        pending_directive_ids=next_pending_ids or None,
+                        pending_delivered_ids=next_pending_delivered,
+                        pending_directive_first_seen=next_first_seen or None,
+                        pending_explicit_directives=next_pending_explicit or None,
+                        pending_snapshot_path=next_pending_snap,
+                        pending_required_anchors=next_pending_req_anchors or None,
+                        pending_decisions_needs_anchor=next_pending_dec_anchor,
+                    )
+                    old_serialized = proposal_state_path.read_text(encoding="utf-8") if proposal_state_path.is_file() else ""
+                    if new_serialized != old_serialized:
+                        safe_write_text_no_symlink(proposal_state_path, new_serialized)
+                    if eviction_log:
+                        src_errs = list(snapshot.get("source_errors") or ())
+                        src_errs.extend(msg[:240] for msg in eviction_log)
+                        snapshot["source_errors"] = src_errs
+                        rendered = json.dumps(snapshot, indent=2) + "\n"
+                        rendered_bytes = rendered.encode("utf-8")
+                        digest = sha256_bytes(rendered_bytes)
+
+            elif not idle_conflict and not idle:
+                merged_proposals = dict(existing["proposals"])
+                current_ids: set[str] = set()
+                for entry in snapshot.get("proposal_verifications") or []:
+                    if isinstance(entry, dict) and isinstance(entry.get("proposal_id"), str) and entry["proposal_id"].strip():
+                        pid = entry["proposal_id"].strip()
+                        current_ids.add(pid)
+                        merged_proposals[pid] = entry
+                if prune_terminal_missing and current_ids:
+                    for pid, old_entry in list(merged_proposals.items()):
+                        if pid not in current_ids and str(old_entry.get("status") or "").strip().lower() in _TERMINAL_PRUNE_STATUSES:
+                            del merged_proposals[pid]
+
+                next_deferred = filter_active_deferred_directives(existing["deferred_directives"], trusted_proposal_refs, ref_now)
+                next_failures = (
+                    dict(plan["conversation_failures"])
+                    if isinstance(plan.get("conversation_failures"), dict)
+                    else dict(existing["conversation_failures"])
+                )
+
+                committed_fb_cursor = existing["feedback_cursor_utc"]
+                committed_conv_cursors = dict(existing["conversation_cursors"])
+                committed_dec_cursor = existing["decisions_cursor_utc"]
+                if plan:
+                    anchor_fb = plan.get("anchor_feedback_cursor_utc")
+                    if committed_fb_cursor is None and isinstance(anchor_fb, str) and _parse_iso(anchor_fb) is not None:
+                        committed_fb_cursor = anchor_fb
+                    anchor_dec = plan.get("anchor_decisions_cursor_utc")
+                    if committed_dec_cursor is None and isinstance(anchor_dec, str) and _parse_iso(anchor_dec) is not None:
+                        committed_dec_cursor = anchor_dec
+                    raw_anchors = plan.get("anchor_conversation_cursors")
+                    if isinstance(raw_anchors, dict):
+                        for cid, ats in raw_anchors.items():
+                            if cid not in committed_conv_cursors and isinstance(ats, str) and _parse_iso(ats) is not None:
+                                committed_conv_cursors[cid] = ats
+                        committed_conv_cursors = _prune_conversation_cursors(committed_conv_cursors, protected_ids=req_convs)
+                elif committed_fb_cursor is None and isinstance(fb, dict) and isinstance(fb.get("window_start_utc"), str):
+                    ws_dt = _parse_iso(fb["window_start_utc"])
+                    if ws_dt is not None:
+                        committed_fb_cursor = (ws_dt - dt.timedelta(seconds=1)).replace(microsecond=0).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+                pending_fb_cursor: str | None = None
+                pending_conv_cursors: dict[str, str] = {}
+                pending_dec_cursor: str | None = None
+                collected_ids_list: list[str] = []
+                pending_explicit: list[dict[str, Any]] = []
+                if isinstance(fb, dict):
+                    collected_ids_list = extract_feedback_ids(fb)
+                    pending_explicit = [
+                        dict(item)
+                        for item in (fb.get("explicit_directives") or [])
+                        if isinstance(item, dict) and item.get("already_proposed") is False
+                    ]
+                    if plan:
+                        pending_fb_cursor = plan.get("pending_feedback_cursor_utc")
+                        pending_conv_cursors = dict(plan.get("pending_conversation_cursors") or {})
+                        pending_dec_cursor = plan.get("pending_decisions_cursor_utc")
+                    elif fb.get("window_complete") is True and isinstance(fb.get("window_end_utc"), str):
+                        pending_fb_cursor = fb["window_end_utc"]
+
+                if pending_fb_cursor and plan:
+                    proj_conv = dict(committed_conv_cursors)
+                    for cid, pts in pending_conv_cursors.items():
+                        adv = _advance_iso(proj_conv.get(cid), pts)
+                        if adv:
+                            proj_conv[cid] = adv
+                    proj_conv = _prune_conversation_cursors(proj_conv, protected_ids=req_convs)
+                    proj_dec = _advance_iso(committed_dec_cursor, pending_dec_cursor)
+                    if not _can_advance_global_feedback_cursor(
+                        pending_fb_cursor,
+                        final_conv_cursors=proj_conv,
+                        final_dec_cursor=proj_dec,
+                        decisions_needs_anchor=dec_needs_anchor,
+                        required_convs=req_convs,
+                        conv_list_outcome=list_outcome,
+                    ):
+                        pending_fb_cursor = None
+                        eviction_log.append(
+                            "operator_feedback: withheld pending_feedback_cursor_utc because a required sub-stream anchor was missing post-prune"
+                        )
+
+                # Single pending-ID model: retain undelivered carry-over IDs while delivering only collected + carried snapshot items.
+                snap_ids = set(collected_ids_list)
+                carried_in_snap = [
+                    str(it.get("id") or "").strip()
+                    for it in (existing.get("pending_explicit_directives") or ())
+                    if isinstance(it, dict) and str(it.get("id") or "").strip() in snap_ids
+                ]
+                delivered_ids = list(dict.fromkeys([*collected_ids_list, *carried_in_snap]))
+                is_truncated = bool(isinstance(fb, dict) and fb.get("truncated") is True)
+                protected_at_scan = set(existing.get("pending_delivered_ids") or ()) | set(delivered_ids)
+                surviving_ids, next_first_seen = _apply_terminal_eviction(
+                    list(existing["pending_directive_ids"]),
+                    protected_delivered_ids=protected_at_scan,
+                    first_seen_map=dict(existing.get("pending_directive_first_seen") or {}),
+                    fallback_created_at=existing.get("pending_created_at_utc"),
+                    collected_ids=snap_ids,
+                    cursor_plan=plan or None,
+                    window_end_dt=window_end_dt,
+                    truncated=is_truncated,
+                    has_operator_senders_error=ops_err,
+                    eviction_log=eviction_log,
+                )
+                next_pending_ids = list(dict.fromkeys([*surviving_ids, *delivered_ids]))
+                for pid in next_pending_ids:
+                    next_first_seen.setdefault(pid, now_z)
+
+                has_pending = bool(
+                    pending_fb_cursor or pending_conv_cursors or pending_dec_cursor or delivered_ids or pending_explicit
+                )
+                pending_run_id = uuid.uuid4().hex[:16] if has_pending else None
+                file_id = pending_run_id or uuid.uuid4().hex[:16]
+                per_run_path = out_path.with_name(f"{out_path.stem}.{file_id}{out_path.suffix}")
+                if next_pending_ids:
+                    next_pending_created = _min_utc_iso(next_first_seen.values()) or now_z
+                elif pending_run_id:
+                    next_pending_created = now_z
+                else:
+                    next_pending_created = None
+
+                verifs_list = list(merged_proposals.values())
+                should_write = bool(
+                    verifs_list
+                    or existing["proposals"]
+                    or existing["feedback_cursor_utc"]
+                    or committed_fb_cursor
+                    or existing["conversation_cursors"]
+                    or committed_conv_cursors
+                    or existing["decisions_cursor_utc"]
+                    or committed_dec_cursor
+                    or existing["conversation_failures"]
+                    or next_failures
+                    or existing["acked_directive_ids"]
+                    or existing["deferred_directives"]
+                    or next_deferred
+                    or existing["pending_run_id"]
+                    or existing["pending_directive_ids"]
+                    or next_pending_ids
+                    or has_pending
+                )
+                if should_write:
+                    write_proposal_state(
+                        proposal_state_path,
+                        verifs_list,
+                        feedback_cursor_utc=committed_fb_cursor,
+                        conversation_cursors=committed_conv_cursors or None,
+                        conversation_failures=next_failures or None,
+                        decisions_cursor_utc=committed_dec_cursor,
+                        acked_directive_ids=existing["acked_directive_ids"] or None,
+                        deferred_directives=next_deferred or None,
+                        pending_run_id=pending_run_id,
+                        pending_created_at_utc=next_pending_created,
+                        pending_feedback_cursor_utc=pending_fb_cursor,
+                        pending_conversation_cursors=pending_conv_cursors or None,
+                        pending_decisions_cursor_utc=pending_dec_cursor,
+                        pending_directive_ids=next_pending_ids or None,
+                        pending_delivered_ids=delivered_ids if has_pending else None,
+                        pending_directive_first_seen=next_first_seen or None,
+                        pending_explicit_directives=pending_explicit or None,
+                        pending_snapshot_path=str(per_run_path) if has_pending else None,
+                        pending_required_anchors=req_convs if has_pending else None,
+                        pending_decisions_needs_anchor=dec_needs_anchor if has_pending else False,
+                    )
+                if eviction_log:
+                    src_errs = list(snapshot.get("source_errors") or ())
+                    src_errs.extend(msg[:240] for msg in eviction_log)
+                    snapshot["source_errors"] = src_errs
+                    rendered = json.dumps(snapshot, indent=2) + "\n"
+                    rendered_bytes = rendered.encode("utf-8")
+                    digest = sha256_bytes(rendered_bytes)
+                if history_dir is not None:
+                    tz = str(snapshot.get("time_zone") or "America/Sao_Paulo")
+                    date_slug = (today or dt.datetime.now(ZoneInfo(tz)).date()).isoformat()
+                    safe_write_text_no_symlink(history_dir / f"{date_slug}.json", rendered)
+        elif history_dir is not None and not idle:
+            tz = str(snapshot.get("time_zone") or "America/Sao_Paulo")
+            date_slug = (today or dt.datetime.now(ZoneInfo(tz)).date()).isoformat()
+            safe_write_text_no_symlink(history_dir / f"{date_slug}.json", rendered)
+
+        # Publish shared snapshot while holding flock.
+        target_out = out_path
+        if idle:
+            if not active_pending_blocks_idle_out:
+                if target_out.is_dir() and not target_out.is_symlink():
+                    target_out = out_path.with_name(f"{out_path.stem}-{uuid.uuid4().hex[:12]}{out_path.suffix}")
+                _assert_parent_not_symlink(target_out)
+                try:
+                    atomic_write_bytes(target_out, rendered_bytes, mode=0o644)
+                except (IsADirectoryError, PermissionError):
+                    target_out = out_path.with_name(f"{out_path.stem}-{uuid.uuid4().hex[:12]}{out_path.suffix}")
+                    _assert_parent_not_symlink(target_out)
+                    atomic_write_bytes(target_out, rendered_bytes, mode=0o644)
+        else:
+            if per_run_path is None:
+                file_id = pending_run_id or uuid.uuid4().hex[:16]
+                per_run_path = out_path.with_name(f"{out_path.stem}.{file_id}{out_path.suffix}")
+            _assert_parent_not_symlink(per_run_path)
+            if per_run_path.is_dir() and not per_run_path.is_symlink():
+                per_run_path = out_path.with_name(f"{out_path.stem}.{uuid.uuid4().hex[:16]}{out_path.suffix}")
+            atomic_write_bytes(per_run_path, rendered_bytes, mode=0o644)
+            target_out = per_run_path
+            # Update --out atomically as a best-effort latest-view convenience pointer without failing on worker-planted dir.
+            if not (out_path.is_dir() and not out_path.is_symlink()):
+                try:
+                    _assert_parent_not_symlink(out_path)
+                    atomic_write_bytes(out_path, rendered_bytes, mode=0o644)
+                except (IsADirectoryError, PermissionError):
+                    pass
+            _prune_stale_per_run_snapshots(out_path, ref_now, keep_path=per_run_path)
+
+        if actual_out_path_out is not None:
+            actual_out_path_out.append(target_out)
+        if write_result_out is not None:
+            write_result_out.update({
+                "path": target_out,
+                "sha256": digest,
+                "pending_run_id": pending_run_id,
+                "idle_conflict": idle_conflict,
+                "orphan_cleared_id": orphan_cleared_id,
+                "eviction_warnings": eviction_log,
+            })
     return []

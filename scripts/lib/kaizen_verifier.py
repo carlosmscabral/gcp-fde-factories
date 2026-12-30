@@ -9,6 +9,7 @@ or `superseded`, persisting durable lifecycle state across rolling PR windows.
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import json
 import os
 import pathlib
@@ -351,8 +352,12 @@ def _clean_feedback_items(raw_items: Any) -> list[dict[str, Any]]:
     return out
 
 
-def load_kaizen_state(state_path: pathlib.Path | None) -> dict[str, Any]:
-    """Loads proposals and two-phase operator feedback cursor state from proposals.state.json."""
+def load_kaizen_state(state_path: pathlib.Path | None, *, strict: bool = True) -> dict[str, Any]:
+    """Loads proposals and two-phase operator feedback cursor state from proposals.state.json.
+
+    Distinguishes a missing state file (empty bootstrap dict) from symlinks, unreadable files,
+    or corrupt/non-object JSON (raises ValueError when strict=True so proposals are never wiped).
+    """
     empty: dict[str, Any] = {
         "proposals": {},
         "feedback_cursor_utc": None,
@@ -362,19 +367,39 @@ def load_kaizen_state(state_path: pathlib.Path | None) -> dict[str, Any]:
         "acked_directive_ids": [],
         "deferred_directives": [],
         "pending_run_id": None,
+        "pending_created_at_utc": None,
         "pending_feedback_cursor_utc": None,
         "pending_conversation_cursors": {},
         "pending_decisions_cursor_utc": None,
         "pending_directive_ids": [],
+        "pending_delivered_ids": None,
+        "pending_directive_first_seen": {},
         "pending_explicit_directives": [],
+        "pending_snapshot_path": None,
+        "pending_required_anchors": [],
+        "pending_decisions_needs_anchor": False,
     }
-    if not (state_path and state_path.is_file()) or (state_path and state_path.is_symlink()):
+    if state_path is None:
+        return empty
+    if state_path.is_symlink():
+        if strict:
+            raise ValueError(f"Refusing to read or write through symlink: {state_path}")
+        return empty
+    if not state_path.exists():
+        return empty
+    if not state_path.is_file():
+        if strict:
+            raise ValueError(f"Kaizen state path is not a regular file: {state_path}")
         return empty
     try:
         raw = json.loads(state_path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, TypeError) as exc:
+        if strict:
+            raise ValueError(f"Corrupt or unreadable Kaizen state at {state_path}: {exc}") from exc
         return empty
     if not isinstance(raw, dict):
+        if strict:
+            raise ValueError(f"Corrupt Kaizen state at {state_path}: root must be a JSON object.")
         return empty
     by_id: dict[str, dict[str, Any]] = {}
     items = raw.get("proposals")
@@ -387,6 +412,14 @@ def load_kaizen_state(state_path: pathlib.Path | None) -> dict[str, Any]:
         acked = _clean_str_list(raw.get("seen_directive_ids"))
     raw_run_id = raw.get("pending_run_id")
     pending_run_id = raw_run_id.strip() if isinstance(raw_run_id, str) and raw_run_id.strip() else None
+    raw_snap_path = raw.get("pending_snapshot_path")
+    pending_snapshot_path = (
+        raw_snap_path.strip()
+        if isinstance(raw_snap_path, str) and raw_snap_path.strip() and "\n" not in raw_snap_path and "\r" not in raw_snap_path
+        else None
+    )
+    has_delivered_key = "pending_delivered_ids" in raw
+    pending_delivered = _clean_str_list(raw.get("pending_delivered_ids")) if has_delivered_key else None
     return {
         "proposals": by_id,
         "feedback_cursor_utc": _valid_utc_iso(raw.get("feedback_cursor_utc")),
@@ -396,12 +429,44 @@ def load_kaizen_state(state_path: pathlib.Path | None) -> dict[str, Any]:
         "acked_directive_ids": acked,
         "deferred_directives": _clean_feedback_items(raw.get("deferred_directives")),
         "pending_run_id": pending_run_id,
+        "pending_created_at_utc": _valid_utc_iso(raw.get("pending_created_at_utc")),
         "pending_feedback_cursor_utc": _valid_utc_iso(raw.get("pending_feedback_cursor_utc")),
         "pending_conversation_cursors": _clean_cursor_map(raw.get("pending_conversation_cursors")),
         "pending_decisions_cursor_utc": _valid_utc_iso(raw.get("pending_decisions_cursor_utc")),
         "pending_directive_ids": _clean_str_list(raw.get("pending_directive_ids")),
+        "pending_delivered_ids": pending_delivered,
+        "pending_directive_first_seen": _clean_cursor_map(raw.get("pending_directive_first_seen")),
         "pending_explicit_directives": _clean_feedback_items(raw.get("pending_explicit_directives")),
+        "pending_snapshot_path": pending_snapshot_path,
+        "pending_required_anchors": _clean_str_list(raw.get("pending_required_anchors")),
+        "pending_decisions_needs_anchor": bool(raw.get("pending_decisions_needs_anchor")),
     }
+
+
+def compute_kaizen_state_hash(state: dict[str, Any]) -> str:
+    """Computes a deterministic SHA-256 hash of committed cursors and pending_* fields for CAS checks."""
+    subset = {
+        "feedback_cursor_utc": state.get("feedback_cursor_utc"),
+        "conversation_cursors": dict(sorted((state.get("conversation_cursors") or {}).items())),
+        "conversation_failures": dict(sorted((state.get("conversation_failures") or {}).items())),
+        "decisions_cursor_utc": state.get("decisions_cursor_utc"),
+        "acked_directive_ids": list(state.get("acked_directive_ids") or []),
+        "deferred_directives": list(state.get("deferred_directives") or []),
+        "pending_run_id": state.get("pending_run_id"),
+        "pending_created_at_utc": state.get("pending_created_at_utc"),
+        "pending_feedback_cursor_utc": state.get("pending_feedback_cursor_utc"),
+        "pending_conversation_cursors": dict(sorted((state.get("pending_conversation_cursors") or {}).items())),
+        "pending_decisions_cursor_utc": state.get("pending_decisions_cursor_utc"),
+        "pending_directive_ids": list(state.get("pending_directive_ids") or []),
+        "pending_delivered_ids": state.get("pending_delivered_ids"),
+        "pending_directive_first_seen": dict(sorted((state.get("pending_directive_first_seen") or {}).items())),
+        "pending_explicit_directives": list(state.get("pending_explicit_directives") or []),
+        "pending_snapshot_path": state.get("pending_snapshot_path"),
+        "pending_required_anchors": list(state.get("pending_required_anchors") or []),
+        "pending_decisions_needs_anchor": bool(state.get("pending_decisions_needs_anchor")),
+    }
+    encoded = json.dumps(subset, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
 
 
 def load_proposal_state(state_path: pathlib.Path | None) -> dict[str, dict[str, Any]]:
@@ -409,8 +474,7 @@ def load_proposal_state(state_path: pathlib.Path | None) -> dict[str, dict[str, 
     return dict(load_kaizen_state(state_path)["proposals"])
 
 
-def write_proposal_state(
-    state_path: pathlib.Path,
+def serialize_proposal_state(
     verifications: list[dict[str, Any]],
     *,
     feedback_cursor_utc: str | None = None,
@@ -420,14 +484,20 @@ def write_proposal_state(
     acked_directive_ids: list[str] | None = None,
     deferred_directives: list[dict[str, Any]] | None = None,
     pending_run_id: str | None = None,
+    pending_created_at_utc: str | None = None,
     pending_feedback_cursor_utc: str | None = None,
     pending_conversation_cursors: dict[str, str] | None = None,
     pending_decisions_cursor_utc: str | None = None,
     pending_directive_ids: list[str] | None = None,
+    pending_delivered_ids: list[str] | None = None,
+    pending_directive_first_seen: dict[str, str] | None = None,
     pending_explicit_directives: list[dict[str, Any]] | None = None,
+    pending_snapshot_path: str | None = None,
+    pending_required_anchors: list[str] | None = None,
+    pending_decisions_needs_anchor: bool = False,
     seen_directive_ids: list[str] | None = None,
-) -> None:
-    """Persists proposal verification and feedback cursor state atomically without following symlinks."""
+) -> str:
+    """Serializes proposal verification and two-phase feedback cursor state to canonical JSON."""
     body: dict[str, Any] = {"schema_version": "1", "proposals": verifications}
     if feedback_cursor_utc:
         body["feedback_cursor_utc"] = feedback_cursor_utc
@@ -444,6 +514,8 @@ def write_proposal_state(
         body["deferred_directives"] = list(deferred_directives)
     if pending_run_id:
         body["pending_run_id"] = pending_run_id
+    if pending_created_at_utc:
+        body["pending_created_at_utc"] = pending_created_at_utc
     if pending_feedback_cursor_utc:
         body["pending_feedback_cursor_utc"] = pending_feedback_cursor_utc
     if pending_conversation_cursors:
@@ -452,9 +524,69 @@ def write_proposal_state(
         body["pending_decisions_cursor_utc"] = pending_decisions_cursor_utc
     if pending_directive_ids:
         body["pending_directive_ids"] = list(pending_directive_ids)
+    # Preserve an explicit empty list when pending_run_id is active so ack never confuses it with legacy state.
+    if pending_delivered_ids is not None and (pending_run_id or pending_delivered_ids):
+        body["pending_delivered_ids"] = list(pending_delivered_ids)
+    if pending_directive_first_seen:
+        body["pending_directive_first_seen"] = dict(pending_directive_first_seen)
     if pending_explicit_directives:
         body["pending_explicit_directives"] = list(pending_explicit_directives)
-    payload = json.dumps(body, indent=2) + "\n"
+    if pending_snapshot_path:
+        body["pending_snapshot_path"] = pending_snapshot_path
+    if pending_required_anchors:
+        body["pending_required_anchors"] = list(pending_required_anchors)
+    if pending_decisions_needs_anchor and pending_run_id:
+        body["pending_decisions_needs_anchor"] = True
+    return json.dumps(body, indent=2) + "\n"
+
+
+def write_proposal_state(
+    state_path: pathlib.Path,
+    verifications: list[dict[str, Any]],
+    *,
+    feedback_cursor_utc: str | None = None,
+    conversation_cursors: dict[str, str] | None = None,
+    conversation_failures: dict[str, dict[str, Any]] | None = None,
+    decisions_cursor_utc: str | None = None,
+    acked_directive_ids: list[str] | None = None,
+    deferred_directives: list[dict[str, Any]] | None = None,
+    pending_run_id: str | None = None,
+    pending_created_at_utc: str | None = None,
+    pending_feedback_cursor_utc: str | None = None,
+    pending_conversation_cursors: dict[str, str] | None = None,
+    pending_decisions_cursor_utc: str | None = None,
+    pending_directive_ids: list[str] | None = None,
+    pending_delivered_ids: list[str] | None = None,
+    pending_directive_first_seen: dict[str, str] | None = None,
+    pending_explicit_directives: list[dict[str, Any]] | None = None,
+    pending_snapshot_path: str | None = None,
+    pending_required_anchors: list[str] | None = None,
+    pending_decisions_needs_anchor: bool = False,
+    seen_directive_ids: list[str] | None = None,
+) -> None:
+    """Persists proposal verification and feedback cursor state atomically without following symlinks."""
+    payload = serialize_proposal_state(
+        verifications,
+        feedback_cursor_utc=feedback_cursor_utc,
+        conversation_cursors=conversation_cursors,
+        conversation_failures=conversation_failures,
+        decisions_cursor_utc=decisions_cursor_utc,
+        acked_directive_ids=acked_directive_ids,
+        deferred_directives=deferred_directives,
+        pending_run_id=pending_run_id,
+        pending_created_at_utc=pending_created_at_utc,
+        pending_feedback_cursor_utc=pending_feedback_cursor_utc,
+        pending_conversation_cursors=pending_conversation_cursors,
+        pending_decisions_cursor_utc=pending_decisions_cursor_utc,
+        pending_directive_ids=pending_directive_ids,
+        pending_delivered_ids=pending_delivered_ids,
+        pending_directive_first_seen=pending_directive_first_seen,
+        pending_explicit_directives=pending_explicit_directives,
+        pending_snapshot_path=pending_snapshot_path,
+        pending_required_anchors=pending_required_anchors,
+        pending_decisions_needs_anchor=pending_decisions_needs_anchor,
+        seen_directive_ids=seen_directive_ids,
+    )
     safe_write_text_no_symlink(state_path, payload)
 
 

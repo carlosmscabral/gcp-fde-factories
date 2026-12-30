@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import math
 import pathlib
 from typing import Any, Callable
 from zoneinfo import ZoneInfo
@@ -20,6 +21,137 @@ RunCmdFn = Callable[[list[str], pathlib.Path | None], tuple[int, str, str]]
 
 # Fields that newer gh releases expose but gh 2.46.0 rejects (Q04-B-F4).
 OPTIONAL_GH_JSON_FIELDS: tuple[str, ...] = ("closingIssuesReferences", "statusCheckRollup")
+MAX_CI_RUNS_FOR_JOBS = 10
+MAX_PRS_FOR_TIMELINE = 25
+
+
+def _percentile(values: list[float], pct: float) -> float | None:
+    """Computes nearest-rank percentile (0..100) rounded to 2 decimals, or None for empty input."""
+    if not values:
+        return None
+    ordered = sorted(values)
+    idx = max(0, min(len(ordered) - 1, math.ceil((pct / 100.0) * len(ordered)) - 1))
+    return round(ordered[idx], 2)
+
+
+def _median(values: list[float]) -> float | None:
+    """Computes median rounded to 2 decimals, or None for empty input."""
+    if not values:
+        return None
+    ordered = sorted(values)
+    mid = len(ordered) // 2
+    if len(ordered) % 2 == 1:
+        return round(ordered[mid], 2)
+    return round((ordered[mid - 1] + ordered[mid]) / 2.0, 2)
+
+
+def _summarize_durations(values: list[float]) -> dict[str, float | None] | None:
+    """Returns median, p90, and max summary in minutes, or None when no valid timings exist."""
+    if not values:
+        return None
+    return {"median": _median(values), "p90": _percentile(values, 90.0), "max": round(max(values), 2)}
+
+
+def _first_approved_at(pr: dict[str, Any]) -> dt.datetime | None:
+    """Returns the earliest valid UTC timestamp of an APPROVED review on pr, or None."""
+    reviews = pr.get("reviews") if isinstance(pr.get("reviews"), list) else []
+    approved: list[dt.datetime] = []
+    for rev in reviews:
+        if not isinstance(rev, dict) or str(rev.get("state") or "").upper() != "APPROVED":
+            continue
+        ts = _parse_iso(rev.get("submittedAt") or rev.get("createdAt"))
+        if ts is not None:
+            approved.append(ts)
+    return min(approved) if approved else None
+
+
+def _resolve_repo_slug(repo_dir: pathlib.Path | None, run_cmd: RunCmdFn) -> tuple[str, str] | None:
+    """Resolves (owner, name) via gh repo view, returning None when unavailable."""
+    rc, out, _ = run_cmd(["gh", "repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"], repo_dir)
+    if rc != 0:
+        return None
+    slug = (out or "").strip().splitlines()[0].strip() if (out or "").strip() else ""
+    parts = slug.split("/")
+    if len(parts) != 2 or not parts[0] or not parts[1]:
+        return None
+    return parts[0], parts[1]
+
+
+def _collect_pr_force_pushes(
+    owner: str,
+    name: str,
+    pr_numbers: list[int],
+    repo_dir: pathlib.Path | None,
+    run_cmd: RunCmdFn,
+) -> dict[int, int] | None:
+    """Queries HEAD_REF_FORCE_PUSHED_EVENT counts for up to MAX_PRS_FOR_TIMELINE PRs in one GraphQL call."""
+    bounded = pr_numbers[:MAX_PRS_FOR_TIMELINE]
+    if not bounded:
+        return None
+    aliases = "\n".join(
+        f"p{n}: pullRequest(number: {n}) {{ timelineItems(first: 100, itemTypes: [HEAD_REF_FORCE_PUSHED_EVENT]) {{ totalCount }} }}"
+        for n in bounded
+    )
+    query = f"query($owner: String!, $name: String!) {{ repository(owner: $owner, name: $name) {{ {aliases} }} }}"
+    rc, out, _ = run_cmd(
+        ["gh", "api", "graphql", "-f", f"query={query}", "-f", f"owner={owner}", "-f", f"name={name}"],
+        repo_dir,
+    )
+    if rc != 0:
+        return None
+    try:
+        parsed = json.loads(out or "{}")
+    except json.JSONDecodeError:
+        return None
+    repo_node = (parsed.get("data") or {}).get("repository") if isinstance(parsed, dict) else None
+    if not isinstance(repo_node, dict):
+        return None
+    counts: dict[int, int] = {}
+    for n in bounded:
+        pr_node = repo_node.get(f"p{n}")
+        if not isinstance(pr_node, dict):
+            continue
+        total = (pr_node.get("timelineItems") or {}).get("totalCount")
+        if isinstance(total, int) and not isinstance(total, bool) and total >= 0:
+            counts[n] = total
+    return counts or None
+
+
+def _collect_ci_job_durations(
+    owner: str,
+    name: str,
+    run_ids: list[int],
+    repo_dir: pathlib.Path | None,
+    run_cmd: RunCmdFn,
+) -> tuple[dict[str, float | None] | None, dict[str, float | None] | None]:
+    """Queries bounded first-page Actions jobs for up to MAX_CI_RUNS_FOR_JOBS runs and summarizes queue/exec minutes."""
+    queue_waits: list[float] = []
+    exec_mins: list[float] = []
+    for rid in run_ids[:MAX_CI_RUNS_FOR_JOBS]:
+        rc, out, _ = run_cmd(
+            ["gh", "api", f"repos/{owner}/{name}/actions/runs/{rid}/jobs?per_page=100"],
+            repo_dir,
+        )
+        if rc != 0:
+            continue
+        try:
+            parsed = json.loads(out or "{}")
+        except json.JSONDecodeError:
+            continue
+        jobs = parsed.get("jobs") if isinstance(parsed, dict) else None
+        if not isinstance(jobs, list):
+            continue
+        for job in jobs:
+            if not isinstance(job, dict):
+                continue
+            created = _parse_iso(job.get("created_at"))
+            started = _parse_iso(job.get("started_at"))
+            completed = _parse_iso(job.get("completed_at"))
+            if created and started and started >= created:
+                queue_waits.append((started - created).total_seconds() / 60.0)
+            if started and completed and completed >= started:
+                exec_mins.append((completed - started).total_seconds() / 60.0)
+    return _summarize_durations(queue_waits), _summarize_durations(exec_mins)
 
 
 def count_pr_review_rounds(pr: dict[str, Any]) -> int:
@@ -116,6 +248,13 @@ def collect_github_ci(
         "pr_ci_pass_rate": None,
         "hygiene_issues_open": 0,
         "merged_pr_numbers": [],
+        "open_to_first_approve_minutes": None,
+        "first_approve_to_merge_minutes": None,
+        "force_push_count_per_pr": None,
+        "ci_queue_wait_minutes": None,
+        "ci_exec_minutes": None,
+        "rework_reason": {"rebase": 0, "defect": 0},
+        "pr_rework_reasons": [],
     }
     if not (repo_dir and repo_dir.exists()):
         return "skipped", empty, [], []
@@ -144,13 +283,20 @@ def collect_github_ci(
     valid_prs = [pr for pr in prs if isinstance(pr, dict)]
     lead_hours: list[float] = []
     review_rounds: list[int] = []
+    open_to_approve: list[float] = []
+    approve_to_merge: list[float] = []
     ci_verified_prs = 0
     prs_with_ci = 0
     for pr in valid_prs:
         created = _parse_iso(pr.get("createdAt"))
         merged = _parse_iso(pr.get("mergedAt"))
+        first_app = _first_approved_at(pr)
         if created and merged and merged >= created:
             lead_hours.append((merged - created).total_seconds() / 3600.0)
+        if created and first_app and first_app >= created:
+            open_to_approve.append((first_app - created).total_seconds() / 60.0)
+        if first_app and merged and merged >= first_app:
+            approve_to_merge.append((merged - first_app).total_seconds() / 60.0)
         review_rounds.append(count_pr_review_rounds(pr))
         ci_ok = _pr_status_rollup_passed(pr)
         if ci_ok is not None:
@@ -160,13 +306,21 @@ def collect_github_ci(
 
     failed_runs = 0
     passed_runs = 0
-    rc_run, run_out, _ = run_cmd(["gh", "run", "list", "--limit", "30", "--json", "conclusion"], repo_dir)
+    run_ids: list[int] = []
+    rc_run, run_out, _ = run_cmd(["gh", "run", "list", "--limit", "30", "--json", "databaseId,conclusion"], repo_dir)
+    if rc_run != 0:
+        rc_run, run_out, _ = run_cmd(["gh", "run", "list", "--limit", "30", "--json", "conclusion"], repo_dir)
     if rc_run == 0:
         try:
             runs = json.loads(run_out)
             if isinstance(runs, list):
                 failed_runs = sum(1 for r in runs if isinstance(r, dict) and str(r.get("conclusion", "")).lower() == "failure")
                 passed_runs = sum(1 for r in runs if isinstance(r, dict) and str(r.get("conclusion", "")).lower() == "success")
+                run_ids = [
+                    r["databaseId"]
+                    for r in runs
+                    if isinstance(r, dict) and isinstance(r.get("databaseId"), int) and not isinstance(r.get("databaseId"), bool) and r["databaseId"] >= 1
+                ]
         except json.JSONDecodeError:
             pass
 
@@ -190,7 +344,44 @@ def collect_github_ci(
             if isinstance(pr.get("number"), int) and not isinstance(pr.get("number"), bool) and pr["number"] >= 1
         },
         reverse=True,
-    )[:50]
+    )[:25]
+
+    force_push_counts: dict[int, int] | None = None
+    ci_queue_wait: dict[str, float | None] | None = None
+    ci_exec: dict[str, float | None] | None = None
+    if merged_pr_numbers or run_ids:
+        slug_pair = _resolve_repo_slug(repo_dir, run_cmd)
+        if slug_pair is not None:
+            owner, name = slug_pair
+            if merged_pr_numbers:
+                force_push_counts = _collect_pr_force_pushes(owner, name, merged_pr_numbers, repo_dir, run_cmd)
+            if run_ids:
+                ci_queue_wait, ci_exec = _collect_ci_job_durations(owner, name, run_ids, repo_dir, run_cmd)
+
+    rework_counts = {"rebase": 0, "defect": 0}
+    pr_rework_reasons: list[dict[str, Any]] = []
+    for pr in valid_prs:
+        pnum = pr.get("number")
+        if not isinstance(pnum, int) or isinstance(pnum, bool) or pnum < 1:
+            continue
+        reviews = pr.get("reviews") if isinstance(pr.get("reviews"), list) else []
+        has_changes_req = any(isinstance(r, dict) and str(r.get("state") or "").upper() == "CHANGES_REQUESTED" for r in reviews)
+        fp = (force_push_counts or {}).get(pnum, 0)
+        reason: str | None = None
+        if has_changes_req:
+            reason = "defect"
+            rework_counts["defect"] += 1
+        elif fp > 0:
+            reason = "rebase"
+            rework_counts["rebase"] += 1
+        pr_rework_reasons.append({"pr_number": pnum, "rework_reason": reason})
+    pr_rework_reasons = sorted(pr_rework_reasons, key=lambda r: r["pr_number"], reverse=True)[:25]
+
+    force_push_avg = (
+        round(sum(force_push_counts.values()) / len(force_push_counts), 2)
+        if force_push_counts is not None and len(force_push_counts) > 0
+        else None
+    )
     return "ok", {
         "merged_prs": len(valid_prs),
         "avg_review_rounds": round(sum(review_rounds) / len(review_rounds), 2) if review_rounds else None,
@@ -201,6 +392,13 @@ def collect_github_ci(
         "pr_ci_pass_rate": round(ci_verified_prs / prs_with_ci, 4) if prs_with_ci > 0 else None,
         "hygiene_issues_open": hygiene_open,
         "merged_pr_numbers": merged_pr_numbers,
+        "open_to_first_approve_minutes": _median(open_to_approve),
+        "first_approve_to_merge_minutes": _median(approve_to_merge),
+        "force_push_count_per_pr": force_push_avg,
+        "ci_queue_wait_minutes": ci_queue_wait,
+        "ci_exec_minutes": ci_exec,
+        "rework_reason": rework_counts,
+        "pr_rework_reasons": pr_rework_reasons,
     }, valid_prs, []
 
 

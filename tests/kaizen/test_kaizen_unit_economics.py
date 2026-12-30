@@ -277,7 +277,7 @@ def test_kaizen_snapshot_validates_unit_economics_and_pr_cli_shallow_and_symlink
     shallow = tmp_path / "opt-fde"
     shallow.mkdir()
     shutil.copy2(REPO_ROOT / "core-gcp-fde/scripts/pr_unit_economics.py", shallow / "pr_unit_economics.py")
-    shutil.copytree(REPO_ROOT / "scripts/lib", shallow / "scripts/lib")
+    shutil.copytree(REPO_ROOT / "scripts/lib", shallow / "scripts/lib", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
     shutil.copytree(REPO_ROOT / "core-gcp-fde/data", shallow / "data")
     shutil.copytree(REPO_ROOT / "schemas", shallow / "schemas")
 
