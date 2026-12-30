@@ -55,7 +55,7 @@ def main() -> int:
     parser.add_argument(
         "--snapshot",
         type=pathlib.Path,
-        default=pathlib.Path(__file__).resolve().parent / "cxas_1.11.0_cli_contract.json",
+        default=pathlib.Path(__file__).resolve().parent / "cxas_1.12.0_cli_contract.json",
     )
     parser.add_argument("--live-cxas", default="", help="Optional path to live cxas binary.")
     args = parser.parse_args()

@@ -455,7 +455,7 @@ def test_anchored_patches_standalone_roles_exclude_role_skills_and_low_cleanups(
     assert "vendor/addyosmani-agent-skills/" in (REPO_ROOT / "core-gcp-fde" / "skills" / "gcp-kaizen-analyst" / "SKILL.md").read_text(encoding="utf-8")
     assert "vendor/addyosmani-agent-skills/" in (REPO_ROOT / "core-gcp-fde" / "templates" / "kaizen-analyst" / "delta.md").read_text(encoding="utf-8")
     gecx_guard = (REPO_ROOT / "packs" / "gecx" / "skills" / "gecx-domain-guardrails" / "SKILL.md").read_text(encoding="utf-8")
-    assert "2a9d1cf555e6085b2b5cefd2cd7771a1dcac0c7e" in gecx_guard
+    assert "34223288c6301a113f20412376724c4e03abdd22" in gecx_guard
     assert "f55e877638dfc07879aad4082abc35c34f18359c" not in gecx_guard
     assert "5ed000c973ad02f008eb6b6d1cf2b6c6590c8dfe" not in gecx_guard
 

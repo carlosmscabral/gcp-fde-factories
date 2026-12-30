@@ -1,7 +1,7 @@
 # Verbatim MIT snapshot of selected addyosmani/agent-skills workflow skills.
 # Updated transactionally by `fde-factory bump --apply --component addyosmani`.
 repository: addyosmani/agent-skills
-commit: 57d90c8b288b6d87787e6451f24af6e095ef4488
+commit: abeb209c43eb9fff62ab078d48c16d8d11d6257c
 license: MIT
 upstream_skills:
   - accessibility-engineering

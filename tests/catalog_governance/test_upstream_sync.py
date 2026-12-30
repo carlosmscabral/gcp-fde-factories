@@ -372,7 +372,7 @@ def test_tag_release_tracking_for_cxas_and_addyosmani_and_pip_notices(
         tags = {
             "google/agents-cli": ("v1.19.0", "1" * 40),
             "addyosmani/agent-skills": ("0.6.22", "2" * 40),
-            "GoogleCloudPlatform/cxas-scrapi": ("v1.12.0", "3" * 40),
+            "GoogleCloudPlatform/cxas-scrapi": ("v9.12.0", "3" * 40),
         }
         tag, sha = tags[repo_slug]
         return {"repository": repo_slug, "tag": tag, "commit": sha, "license": "Apache-2.0"}
@@ -397,7 +397,7 @@ def test_tag_release_tracking_for_cxas_and_addyosmani_and_pip_notices(
     assert set(tag_calls) == {"google/agents-cli", "addyosmani/agent-skills", "GoogleCloudPlatform/cxas-scrapi"}
     assert head_calls == ["scion-frontiers/agent-team"]
     assert snap["addyosmani"]["tag"] == "0.6.22"
-    assert snap["cxas-scrapi"]["tag"] == "v1.12.0"
+    assert snap["cxas-scrapi"]["tag"] == "v9.12.0"
 
     repo = _copy_sync_fixture(tmp_path)
     monkeypatch.setattr(
@@ -408,7 +408,7 @@ def test_tag_release_tracking_for_cxas_and_addyosmani_and_pip_notices(
         else (_ for _ in ()).throw(AssertionError(url)),
     )
     notices = uf.fetch_advisory_pip_notices(repo, snap, components=["agents-cli", "cxas-scrapi"], fetch_remote=True)
-    assert any("cxas-scrapi:" in n and "v1.12.0" in n and "toolchain-manifest.json" in n for n in notices)
+    assert any("cxas-scrapi:" in n and "v9.12.0" in n and "toolchain-manifest.json" in n for n in notices)
     assert any("google-adk:" in n and "v9.9.9" in n for n in notices)
 
     # Confirm offline mode (fetch_remote=False) skips ADK network lookup and transient ADK failure stays advisory.
@@ -421,9 +421,13 @@ def test_tag_release_tracking_for_cxas_and_addyosmani_and_pip_notices(
     # Confirm root toolchain.cxas_scrapi mismatch is detected even when packs.gecx matches the release tag.
     compat_path = repo / "compat.yaml"
     compat_txt = compat_path.read_text(encoding="utf-8")
-    compat_path.write_text(compat_txt.replace("      cxas_scrapi:\n        pip_version: 1.11.0", "      cxas_scrapi:\n        pip_version: 1.12.0"), encoding="utf-8")
-    root_only_notices = uf.fetch_advisory_pip_notices(repo, {"cxas-scrapi": {"tag": "v1.12.0"}})
-    assert any("cxas-scrapi:" in n and "1.11.0" in n for n in root_only_notices)
+    cur_cx_pip = str((uf.load_yaml(compat_path)["toolchain"]["cxas_scrapi"]["pip_version"]))
+    compat_path.write_text(
+        compat_txt.replace(f"      cxas_scrapi:\n        pip_version: {cur_cx_pip}", "      cxas_scrapi:\n        pip_version: 9.8.7"),
+        encoding="utf-8",
+    )
+    root_only_notices = uf.fetch_advisory_pip_notices(repo, {"cxas-scrapi": {"tag": "v9.8.7"}})
+    assert any("cxas-scrapi:" in n and cur_cx_pip in n for n in root_only_notices)
     compat_path.write_text(compat_txt, encoding="utf-8")
 
     # Confirm advisory pip notices render in Markdown without flipping --fail-on-drift when pins match.

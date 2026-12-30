@@ -18,7 +18,7 @@ description: Native google-agents-cli (adk_python) Dockerfile-first ADK 2.16+ la
 - source: https://github.com/google/agents-cli
 
 ## 2. MCP Toolsets, Memory Gating, and Model Location
-- On `google-adk 2.16.1`, set `tool_list_cache_ttl_seconds` on `McpToolset` and pass static headers with `header_provider`.
+- On `google-adk 2.17.1`, set `tool_list_cache_ttl_seconds` on `McpToolset` and pass static headers with `header_provider`.
 - Gate `PreloadMemoryTool` or `VertexAiMemoryBankService` queries by `invocation_id` to prevent per-step memory storms.
 - For Gemini 4 models on Agent Engine, set `GOOGLE_CLOUD_LOCATION=global` for inference and non-reserved `ADK_AGENT_ENGINE_REGION=<region>` (such as `us-central1`) so `app/app_utils/services.py` binds `VertexAiSessionService` regionally while rejecting `global` (HC-10 F9, HC-11 F4/F5).
 - Never pass reserved GCP project env vars (`GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_QUOTA_PROJECT`) in Vertex AI Agent Engine `deploymentSpec.env` (returns HTTP `400 FAILED_PRECONDITION`). Prefer `agents-cli deploy` and use non-reserved app env vars for cross-project inference.

@@ -1,7 +1,7 @@
 # Verbatim Apache-2.0 snapshot of scion-frontiers/agent-team templates and SEP skills.
 # Upstream scion-agent.yaml files are omitted because release_kit.py composes offline Hub Skill Bank URIs.
 repository: scion-frontiers/agent-team
-commit: fa07e578d7b79b25ef9b9edddaebc5f0228989d3
+commit: 421b5ca7fc074b58764607f7ec9fd659a067ac47
 license: Apache-2.0
 upstream_skills:
   - agent-state-continuity

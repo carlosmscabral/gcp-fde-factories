@@ -12,7 +12,7 @@ pack:
 
 upstream:
   agent_team_repo: "scion-frontiers/agent-team"
-  agent_team_commit: "fa07e578d7b79b25ef9b9edddaebc5f0228989d3"
+  agent_team_commit: "421b5ca7fc074b58764607f7ec9fd659a067ac47"
   skills_lock: "skills.lock"
 
 specialist_templates:
@@ -124,7 +124,7 @@ specialist_templates:
       - "gcp-kaizen-analyst"
       - "artifact-durability"
 
-  # --- Supporting roles inherited cleanly from pinned agent-team@fa07e578 ---
+  # --- Supporting roles inherited cleanly from pinned agent-team@421b5ca7 ---
   - name: "qa-tester"
     base_role: "qa-tester"
     hub_role: "baseline"
@@ -145,6 +145,7 @@ specialist_templates:
     sandbox_sa_slot: "worker"
     role_skills:
       - "artifact-durability"
+      - "docs-update"
 
   - name: "release-notes"
     base_role: "release-notes"
@@ -215,6 +216,11 @@ project_skills:
     version: "1.0.0"
     scope: "global"
     attach_to_project: false
+  - name: "docs-update"
+    local_dir: "vendor/agent-team/skills/docs-update"
+    version: "1.0.0"
+    scope: "global"
+    attach_to_project: false
   - name: "release-notes-daily"
     local_dir: "vendor/agent-team/skills/release-notes-daily"
     version: "1.0.0"
@@ -240,7 +246,7 @@ vendored_image_assets:
   - name: "cxas-agent-foundry"
     target_path: "/opt/gecx-foundry"
     upstream_repo: "GoogleCloudPlatform/cxas-scrapi"
-    commit: "2a9d1cf555e6085b2b5cefd2cd7771a1dcac0c7e"
+    commit: "34223288c6301a113f20412376724c4e03abdd22"
     license: "Apache-2.0"
 
 runtime_image:
