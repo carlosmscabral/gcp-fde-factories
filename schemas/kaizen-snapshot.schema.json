@@ -31,8 +31,7 @@
         "scion_control_plane",
         "github_ci",
         "scratchpad",
-        "repo_drift",
-        "gcp_observability"
+        "repo_drift"
       ],
       "additionalProperties": false,
       "properties": {

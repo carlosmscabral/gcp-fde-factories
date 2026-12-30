@@ -21,6 +21,13 @@ RunCmdFn = Callable[[list[str], pathlib.Path | None], tuple[int, str, str]]
 # Fields that newer gh releases expose but gh 2.46.0 rejects (Q04-B-F4).
 OPTIONAL_GH_JSON_FIELDS: tuple[str, ...] = ("closingIssuesReferences", "statusCheckRollup")
 
+def count_pr_review_rounds(pr: dict[str, Any]) -> int:
+    """Counts review rounds for one PR across repo, verifier, and cost-estimation adapters."""
+    reviews = pr.get("reviews") if isinstance(pr.get("reviews"), list) else []
+    changes = sum(1 for r in reviews if isinstance(r, dict) and str(r.get("state", "")).upper() == "CHANGES_REQUESTED")
+    return changes + (1 if reviews else 0)
+
+
 _CI_PASS_CONCLUSIONS = frozenset({"SUCCESS"})
 _CI_IGNORED_CONCLUSIONS = frozenset({"SKIPPED", "NEUTRAL"})
 
@@ -143,9 +150,7 @@ def collect_github_ci(
         merged = _parse_iso(pr.get("mergedAt"))
         if created and merged and merged >= created:
             lead_hours.append((merged - created).total_seconds() / 3600.0)
-        reviews = pr.get("reviews") if isinstance(pr.get("reviews"), list) else []
-        changes = sum(1 for r in reviews if isinstance(r, dict) and str(r.get("state", "")).upper() == "CHANGES_REQUESTED")
-        review_rounds.append(changes + (1 if reviews else 0))
+        review_rounds.append(count_pr_review_rounds(pr))
         ci_ok = _pr_status_rollup_passed(pr)
         if ci_ok is not None:
             prs_with_ci += 1
