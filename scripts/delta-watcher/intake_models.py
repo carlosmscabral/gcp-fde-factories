@@ -60,15 +60,92 @@ def redact_secrets(text: str) -> str:
     return _SECRET_RE.sub(lambda m: f"{m.group(1)}[REDACTED]" if m.group(1) else "[REDACTED]", str(text or ""))
 
 
-_YAML_NON_STRING_WORDS = frozenset({"true", "false", "yes", "no", "on", "off", "null", "~", ".inf", "+.inf", "-.inf", ".nan"})
-_YAML_NUMBER_RE = re.compile(
-    r"^[+-]?(?:0x[0-9a-fA-F]+|0o[0-7]+|\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$"
+# Align unquoted non-string detection with PyYAML 1.1 (yaml.safe_load) used by validator and Stage 03.
+_YAML_NULL_RE = re.compile(r"^(?:~|null|Null|NULL)$")
+_YAML_BOOL_RE = re.compile(r"^(?:yes|Yes|YES|no|No|NO|true|True|TRUE|false|False|FALSE|on|On|ON|off|Off|OFF)$")
+_YAML_INT_RE = re.compile(
+    r"^(?:[-+]?0b[0-1_]+|[-+]?0[0-7_]+|[-+]?(?:0|[1-9][0-9_]*)|[-+]?0x[0-9a-fA-F_]+|[-+]?[1-9][0-9_]*(?::[0-5]?[0-9])+)$"
 )
+_YAML_FLOAT_RE = re.compile(
+    r"^(?:[-+]?(?:[0-9][0-9_]*)\.[0-9_]*(?:[eE][-+][0-9]+)?"
+    r"|\.[0-9][0-9_]*(?:[eE][-+][0-9]+)?"
+    r"|[-+]?[0-9][0-9_]*(?::[0-5]?[0-9])+\.[0-9_]*"
+    r"|[-+]?\.(?:inf|Inf|INF)"
+    r"|\.(?:nan|NaN|NAN))$"
+)
+_YAML_DQ_ESCAPES: dict[str, str] = {
+    "0": "\0",
+    "a": "\a",
+    "b": "\b",
+    "t": "\t",
+    "\t": "\t",
+    "n": "\n",
+    "v": "\v",
+    "f": "\f",
+    "r": "\r",
+    "e": "\x1b",
+    " ": " ",
+    '"': '"',
+    "/": "/",
+    "\\": "\\",
+    "N": "\x85",
+    "_": "\xa0",
+    "L": "\u2028",
+    "P": "\u2029",
+}
+_YAML_HEX_ESCAPES: dict[str, int] = {"x": 2, "u": 4, "U": 8}
 
 
 def normalize_veto_label_key(raw: str) -> str:
     """Returns the canonical normalized comparison key for one veto label (NFKC, no invisibles, max 64 chars, lowercase)."""
-    return sanitize_untrusted_text(raw)[:64].lower()
+    # Strip after slicing at 64 chars so a truncation boundary never leaves a trailing space on re-normalization.
+    return sanitize_untrusted_text(raw)[:64].strip().lower()
+
+
+def _is_yaml_quote_start(text: str, idx: int) -> bool:
+    """Returns True when a quote at idx starts a YAML scalar rather than appearing inside a plain word."""
+    j = idx - 1
+    while j >= 0 and text[j] in " \t":
+        j -= 1
+    return j < 0 or text[j] in "[,:{"
+
+
+def _decode_yaml_double_quoted(inner: str) -> str | None:
+    """Decodes YAML 1.1 double-quoted escapes (including PyYAML \\xHH and \\UHHHHHHHH) while preserving literal UTF-8."""
+    out: list[str] = []
+    n = len(inner)
+    i = 0
+    while i < n:
+        ch = inner[i]
+        if ch == '"':
+            return None
+        if ch != "\\":
+            out.append(ch)
+            i += 1
+            continue
+        i += 1
+        if i >= n:
+            return None
+        esc = inner[i]
+        if esc in _YAML_DQ_ESCAPES:
+            out.append(_YAML_DQ_ESCAPES[esc])
+            i += 1
+        elif esc in _YAML_HEX_ESCAPES:
+            width = _YAML_HEX_ESCAPES[esc]
+            hex_part = inner[i + 1 : i + 1 + width]
+            if len(hex_part) != width:
+                return None
+            try:
+                cp = int(hex_part, 16)
+            except ValueError:
+                return None
+            if cp > 0x10FFFF or 0xD800 <= cp <= 0xDFFF:
+                return None
+            out.append(chr(cp))
+            i += 1 + width
+        else:
+            return None
+    return "".join(out)
 
 
 def _strip_inline_yaml_comment(raw: str) -> str:
@@ -93,7 +170,7 @@ def _strip_inline_yaml_comment(raw: str) -> str:
                     continue
                 quote = ""
         else:
-            if ch in ("'", '"') and (i == 0 or raw[i - 1] in " \t[,:{}"):
+            if ch in ("'", '"') and _is_yaml_quote_start(raw, i):
                 quote = ch
             elif ch == "#" and (i == 0 or raw[i - 1] in " \t"):
                 return raw[:i].rstrip()
@@ -124,7 +201,7 @@ def _count_unquoted_brackets(text: str) -> int:
                     continue
                 quote = ""
         else:
-            if ch in ("'", '"') and (i == 0 or text[i - 1] in " \t[,:{}"):
+            if ch in ("'", '"') and _is_yaml_quote_start(text, i):
                 quote = ch
             elif ch == "[":
                 depth += 1
@@ -142,11 +219,7 @@ def _parse_yaml_scalar(raw_val: str) -> tuple[str | None, bool]:
     if val[0] == '"':
         if len(val) < 2 or not val.endswith('"'):
             return None, True
-        try:
-            decoded = json.loads(val)
-        except json.JSONDecodeError:
-            return None, True
-        return (decoded, True) if isinstance(decoded, str) else (None, True)
+        return _decode_yaml_double_quoted(val[1:-1]), True
     if val[0] == "'":
         if len(val) < 2 or not val.endswith("'"):
             return None, True
@@ -165,9 +238,13 @@ def _strip_yaml_comment(raw_val: str) -> str:
 
 
 def _is_unquoted_non_string_yaml(val: str) -> bool:
-    """Returns True when an unquoted YAML scalar represents a boolean, null, or numeric literal."""
-    low = val.lower()
-    return low in _YAML_NON_STRING_WORDS or bool(_YAML_NUMBER_RE.fullmatch(val))
+    """Returns True when an unquoted YAML scalar resolves to null, bool, int, or float in PyYAML 1.1."""
+    return bool(
+        _YAML_NULL_RE.fullmatch(val)
+        or _YAML_BOOL_RE.fullmatch(val)
+        or _YAML_INT_RE.fullmatch(val)
+        or _YAML_FLOAT_RE.fullmatch(val)
+    )
 
 
 def _split_yaml_mapping_line(stripped: str) -> tuple[str, str] | None:
@@ -304,8 +381,8 @@ def merge_veto_labels_additive(floor: tuple[str, ...], extra: list[str] | tuple[
     for raw in (*floor, *extra):
         if not isinstance(raw, str):
             continue
-        clean = sanitize_untrusted_text(raw)[:64]
-        low = normalize_veto_label_key(raw)
+        clean = sanitize_untrusted_text(raw)[:64].strip()
+        low = clean.lower()
         if clean and low and low not in seen:
             seen.add(low)
             out.append(clean)
@@ -361,16 +438,30 @@ def parse_intake_yaml_block(raw_yaml: str) -> dict[str, Any]:
         if pending_flow_key is not None:
             if indent == 0:
                 break
-            part = _strip_inline_yaml_comment(stripped).strip()
-            if part:
-                pending_flow_buf.append(part)
-                pending_flow_depth += _count_unquoted_brackets(part)
-            if pending_flow_depth <= 0:
-                _commit_flow_veto_labels(parsed, " ".join(pending_flow_buf))
+            # Recover if an unclosed flow list runs into a sibling mutable intake key so paused: true is never swallowed.
+            split_pending = (
+                _split_yaml_mapping_line(stripped) if (intake_indent is not None and indent == intake_indent) else None
+            )
+            if split_pending is not None and split_pending[0] in MUTABLE_REPO_INTAKE_KEYS:
+                LOG.warning(
+                    json.dumps(
+                        {"event": "delta_watcher_invalid_intake_field", "field": pending_flow_key, "reason": "unclosed_flow_list"}
+                    )
+                )
                 pending_flow_key = None
                 pending_flow_buf = []
                 pending_flow_depth = 0
-            continue
+            else:
+                part = _strip_inline_yaml_comment(stripped).strip()
+                if part:
+                    pending_flow_buf.append(part)
+                    pending_flow_depth += _count_unquoted_brackets(part)
+                if pending_flow_depth <= 0:
+                    _commit_flow_veto_labels(parsed, " ".join(pending_flow_buf))
+                    pending_flow_key = None
+                    pending_flow_buf = []
+                    pending_flow_depth = 0
+                continue
 
         if indent == 0:
             break

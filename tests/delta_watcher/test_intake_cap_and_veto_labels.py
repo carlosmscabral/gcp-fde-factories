@@ -443,3 +443,47 @@ def test_hcl_escaping_roles_default_summary_ci_note_and_standalone_watcher(tmp_p
         check=False,
     )
     assert proc.returncode == 0, proc.stderr
+
+
+@pytest.mark.regression("C2-R2")
+def test_pyyaml_safe_dump_escapes_midword_apostrophe_unclosed_flow_and_64_char_boundary() -> None:
+    """Locks C2-R2 G5-R2/R2-1/R2-2: PyYAML \\xHH/\\UHHHHHHHH escapes, 1e3 string, apostrophe, and 64-char cut stability."""
+    day2_labels = ["revisão manual", "🚩 review", "café", "1e3", "1.0e3", "0o7", r"team\ops", 'review "A"', "a\\nb"]
+    # Use the exact emitter serializer (yaml.safe_dump with default allow_unicode=False).
+    dumped = yaml.safe_dump({"intake": {"veto_labels": day2_labels}}, sort_keys=False)
+    assert r"\xE3" in dumped or r"\xe3" in dumped
+    assert r"\U0001F6A9" in dumped
+    parsed = parse_intake_yaml_block(dumped)
+    assert parsed["veto_labels"] == [lbl for lbl in day2_labels]
+
+    # End-to-end: each emitted Day-2 label added on top of an older floor blocks dispatch.
+    base_policy = IntakePolicy(veto_labels=("type:epic",))
+    updated = apply_repo_intake_overrides(base_policy, parsed)
+    for idx, lbl in enumerate(day2_labels, start=1):
+        item = WorkItem(str(idx), idx, "T", "", "OPEN", ("factory:ready", lbl), "po", f"https://example/{idx}", "2026-12-30T00:00:00Z")
+        dec = evaluate_tick(updated, WatcherState(), [item], [], [])
+        assert dec.metrics["dispatched_ids"] == [], f"PyYAML Day-2 label {lbl!r} bypassed veto"
+        assert dec.metrics["skipped_reasons"] == {"vetoed_boundary_label": 1}
+
+    # Mid-word apostrophe inside a flow list never swallows following paused: true, and inline comments still strip.
+    apostrophe_yaml = "intake:\n  veto_labels: [a, rock 'n roll]\n  paused: true\n  max_concurrent_issues: 1\n"
+    ap = parse_intake_yaml_block(apostrophe_yaml)
+    assert ap == {"veto_labels": ["a", "rock 'n roll"], "paused": True, "max_concurrent_issues": 1}
+    assert parse_intake_yaml_block("intake:\n  veto_labels:\n    - rock 'n roll # note\n")["veto_labels"] == ["rock 'n roll"]
+
+    # Unclosed flow list recovers at the next known intake key so paused: true stays active.
+    unclosed = "intake:\n  veto_labels: [\n    a,\n  paused: true\n"
+    assert parse_intake_yaml_block(unclosed) == {"paused": True}
+
+    # 64-char NFKC expansion ending on a trailing space at index 63 stays idempotent across merge and evaluate_tick.
+    boundary_lbl = ("…" * 21) + " x"
+    pol = apply_repo_intake_overrides(IntakePolicy(veto_labels=()), {"veto_labels": [boundary_lbl]})
+    dec_b = evaluate_tick(
+        pol,
+        WatcherState(),
+        [WorkItem("99", 99, "T", "", "OPEN", ("factory:ready", boundary_lbl), "po", "https://example/99", "2026-12-30T00:00:00Z")],
+        [],
+        [],
+    )
+    assert dec_b.metrics["dispatched_ids"] == []
+    assert dec_b.metrics["skipped_reasons"] == {"vetoed_boundary_label": 1}
