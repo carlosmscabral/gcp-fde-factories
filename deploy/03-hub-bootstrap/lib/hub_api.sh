@@ -171,7 +171,7 @@ print_hub_admin_promote_hint() {
 }
 
 ensure_iap_sa_admin_role() {
-  # Calls GET /api/v1/auth/me once before any Stage 03 write so fresh v0.5.0 SAs register and get the promote command.
+  # Calls GET /api/v1/auth/me once before dispatching any Stage 03 action (including preflight and plan) so fresh v0.5.0 SAs register and get the promote command.
   if [[ "${AUTH_MODE:-token}" != "iap-sa" ]]; then
     return 0
   fi

@@ -129,20 +129,23 @@ def check_hub_token_budgets_readiness(
     )
     proxy: IAPLoopbackProxy | None = None
 
-    if auth_mode == "iap-sa" and not use_loopback_rest:
+    if auth_mode == "iap-sa":
         try:
+            # Validate clean_hub for every iap-sa call, including pre-bound loopback cli_hub_url runs (PR-B1B R2-01).
             clean_hub = validate_https_hub_url(hub_url)
-            clean_sa = validate_service_account_email(hub_admin_sa)
-            effective_sa_email = clean_sa
-            iap_jwt, _ = mint_iap_sa_jwt(clean_hub, clean_sa, gcloud_config=gcloud_config, sign_fn=sign_fn)
+            if not use_loopback_rest:
+                clean_sa = validate_service_account_email(hub_admin_sa)
+                effective_sa_email = clean_sa
+                iap_jwt, _ = mint_iap_sa_jwt(clean_hub, clean_sa, gcloud_config=gcloud_config, sign_fn=sign_fn)
         except (ValueError, RuntimeError) as exc:
             checks.append(make_check("post_hub_iap_sa_auth", "fail", redact_auth_secrets(str(exc))))
             return checks
-        checks.append(make_check("post_hub_iap_sa_auth", "pass", f"Minted short-lived IAP JWT for {clean_sa} targeting {clean_hub}."))
-        if scion_bin and not cli_hub_url and sign_fn is None and http_get_fn is None:
-            proxy = IAPLoopbackProxy(clean_hub, clean_sa, gcloud_config=gcloud_config)
-            effective_cli_hub = proxy.start()
-            use_loopback_rest = True
+        if not use_loopback_rest:
+            checks.append(make_check("post_hub_iap_sa_auth", "pass", f"Minted short-lived IAP JWT for {clean_sa} targeting {clean_hub}."))
+            if scion_bin and not cli_hub_url and sign_fn is None and http_get_fn is None:
+                proxy = IAPLoopbackProxy(clean_hub, clean_sa, gcloud_config=gcloud_config)
+                effective_cli_hub = proxy.start()
+                use_loopback_rest = True
 
     try:
         if scion_bin:

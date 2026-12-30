@@ -71,6 +71,7 @@ variable "hub_public_url" {
       !strcontains(var.hub_public_url, "\r") &&
       !strcontains(var.hub_public_url, "\t") &&
       can(regex("^(?i:https)://([A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*|\\[[0-9A-Fa-f:]*:[0-9A-Fa-f:]*\\])(:[1-9][0-9]{0,4})?/*$", trimspace(var.hub_public_url))) &&
+      (length(regexall("\\[([^\\]]+)\\]", trimspace(var.hub_public_url))) == 0 ? true : can(cidrhost("${regexall("\\[([^\\]]+)\\]", trimspace(var.hub_public_url))[0][0]}/128", 0))) &&
       (length(regexall(":([1-9][0-9]{0,4})/*$", trimspace(var.hub_public_url))) == 0 ? true : tonumber(regexall(":([1-9][0-9]{0,4})/*$", trimspace(var.hub_public_url))[0][0]) <= 65535)
     )
     error_message = "hub_public_url must be empty or a valid origin-only https:// URL (host, optional port 1-65535, no credentials, path, query, fragment, whitespace, or shell metacharacters)."

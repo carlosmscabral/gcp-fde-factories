@@ -107,7 +107,7 @@ def validate_https_hub_url(url: str, *, allow_path: bool = False) -> str:
     stripped = raw.strip()
     if not stripped or any(ch.isspace() for ch in stripped):
         raise ValueError("Hub URL is empty or contains whitespace. Provide a valid https:// URL.")
-    if stripped.endswith(("?", "#")):
+    if "?" in stripped or "#" in stripped:
         raise ValueError("Hub URL must not contain query parameters or fragments.")
     clean = stripped.rstrip("/")
     try:

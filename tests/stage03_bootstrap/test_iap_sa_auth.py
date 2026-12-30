@@ -93,7 +93,9 @@ def test_iap_sa_validators_claims_and_secret_redaction() -> None:
         f"{SAMPLE_HUB}/?x=1",
         f"{SAMPLE_HUB}/#frag",
         f"{SAMPLE_HUB}?",
+        f"{SAMPLE_HUB}?///",
         f"{SAMPLE_HUB}#",
+        f"{SAMPLE_HUB}#///",
         f"{SAMPLE_HUB}/tenant",
         f"{SAMPLE_HUB}:0",
         f"{SAMPLE_HUB}:0443",
@@ -1204,5 +1206,38 @@ cat "{code_file}"
         assert res_b.returncode == 0, res_b.stderr
         assert expected_broker in post_log.read_text(encoding="utf-8")
 
+
+@pytest.mark.regression("PR-B1B-R2-01")
+def test_pr_b1b_doctor_prebound_loopback_validates_clean_hub_without_resigning() -> None:
+    """Locks PR-B1B R2-01: pre-bound cli_hub_url loopback path validates clean_hub without re-minting a JWT."""
+    from unittest.mock import patch
+
+    sign_calls: list[object] = []
+    with patch("scripts.lib.doctor._default_hub_get") as mock_get, patch(
+        "scripts.lib.doctor.mint_iap_sa_jwt", side_effect=lambda *a, **kw: sign_calls.append(a)
+    ):
+        for pub, want_status in (
+            (f"{SAMPLE_HUB}/", "pass"),
+            ("https://other.example.run.app", "fail"),
+            (None, "warn"),
+            ("https://[malformed", "fail"),
+        ):
+            mock_get.return_value = (200, {"role": "admin", "hubPublicUrl": pub})
+            checks = {
+                c["name"]: c
+                for c in check_hub_token_budgets_readiness(
+                    "",
+                    f"{SAMPLE_HUB}:443/",
+                    run_fn=None,
+                    auth_mode="iap-sa",
+                    hub_admin_sa=SAMPLE_SA,
+                    cli_hub_url="http://127.0.0.1:48201/deadbeef01234567",
+                )
+            }
+            assert checks["post_hub_public_url"]["status"] == want_status, f"pub={pub} got={checks['post_hub_public_url']}"
+            if pub == "https://other.example.run.app":
+                assert SAMPLE_HUB in checks["post_hub_public_url"]["detail"]
+                assert "server.hub.public_url " + SAMPLE_HUB in checks["post_hub_public_url"]["detail"]
+    assert sign_calls == []
 
 

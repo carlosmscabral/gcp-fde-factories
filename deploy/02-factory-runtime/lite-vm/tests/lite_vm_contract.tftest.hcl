@@ -185,6 +185,12 @@ run "hub_public_url_rejects_port_overflow" {
   expect_failures = [var.hub_public_url]
 }
 
+run "hub_public_url_rejects_malformed_ipv6" {
+  command = plan
+  variables { hub_public_url = "https://[:::::]" }
+  expect_failures = [var.hub_public_url]
+}
+
 run "iap_enabled_without_members_fails_closed" {
   command = plan
   variables {
