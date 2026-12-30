@@ -59,7 +59,10 @@ HUB_URL=""
 CANONICAL_HUB_URL=""
 AUTH_MODE="token"
 HUB_ADMIN_SA=""
-IAP_PROXY_PID=""
+IAP_JWT_TOKEN=""
+IAP_JWT_EXP=0
+IAP_AUTH_SA=""
+IAP_AUTH_PY=""
 DRY_RUN="false"
 PROJECT_SLUG=""
 TARGET_REPO=""
@@ -88,11 +91,6 @@ PROJ_FLAGS=()
 
 cleanup_tmp() {
   local d f
-  if [[ -n "${IAP_PROXY_PID:-}" ]]; then
-    kill "$IAP_PROXY_PID" >/dev/null 2>&1 || true
-    wait "$IAP_PROXY_PID" >/dev/null 2>&1 || true
-    IAP_PROXY_PID=""
-  fi
   for f in "${TMP_CLEANUP_FILES[@]:-}"; do
     [[ -n "$f" && -f "$f" ]] && rm -f "$f"
   done
@@ -230,7 +228,7 @@ if [[ "$AUTH_MODE" == "iap-sa" ]]; then
   init_iap_sa_auth_session
   ensure_iap_sa_admin_role
 fi
-# Export the canonical Hub URL (never the ephemeral loopback proxy URL or session token) to child processes (ADV-L7).
+# Export the canonical Hub URL to child processes (ADV-L7).
 export SCION_HUB_ENDPOINT="$CANONICAL_HUB_URL"
 [[ -n "$PROJECT_SLUG" ]] && PROJ_FLAGS=(--project "$PROJECT_SLUG")
 

@@ -24,8 +24,7 @@ from typing import Any, Callable
 
 from scripts.lib.ci_gate import PR_HYGIENE_CHECK_NAME, SDD_GATE_CHECK_NAME
 from scripts.lib.doctor_probes import make_check
-from scripts.lib.iap_sa_auth import redact_auth_secrets
-from scripts.lib.io_utils import NoRedirectHandler, read_secret
+from scripts.lib.io_utils import NoRedirectHandler, read_secret, redact_secrets
 from scripts.lib.onboard_tier_a import read_git_origin_url
 from scripts.lib.prereqs_tfvars import parse_github_slug
 
@@ -58,7 +57,7 @@ def default_github_get(url: str, headers: dict[str, str]) -> tuple[int, dict[str
             body = {}
         return exc.code, hdrs, body
     except Exception as exc:
-        return 0, {}, {"error": redact_auth_secrets(str(exc))}
+        return 0, {}, {"error": redact_secrets(str(exc))}
 
 
 def _b64url(data: bytes) -> str:
@@ -95,7 +94,7 @@ def sign_github_app_jwt(
     except (OSError, subprocess.TimeoutExpired) as exc:
         return "", f"Could not run openssl to sign GitHub App JWT: {exc}"
     if proc.returncode != 0 or not proc.stdout:
-        err = redact_auth_secrets(proc.stderr.decode("utf-8", errors="replace").strip()[:160])
+        err = redact_secrets(proc.stderr.decode("utf-8", errors="replace").strip()[:160])
         return "", f"openssl RS256 signing failed for GitHub App JWT: {err or 'empty signature'}"
     return f"{header}.{payload}.{_b64url(proc.stdout)}", None
 

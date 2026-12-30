@@ -116,47 +116,101 @@ resolve_iap_hub_admin_sa() {
   printf '%s\n' "$HUB_ADMIN_SA"
 }
 
-init_iap_sa_auth_session() {
-  # Starts a loopback-only 127.0.0.1:0 IAP Proxy-Authorization forwarder shared by scion CLI and Hub REST calls (Issue #53, P-2).
-  validate_https_hub_url_for_iap "$CANONICAL_HUB_URL" || exit 1
-  local sa_email auth_py proxy_dir ready_file err_log local_url waited=0
-  sa_email="$(resolve_iap_hub_admin_sa)" || exit 1
-  HUB_ADMIN_SA="$sa_email"
-  auth_py="$(resolve_iap_sa_auth_py)" || exit 1
-  proxy_dir="$(mktemp -d)"
-  chmod 0700 "$proxy_dir"
-  TMP_CLEANUP_DIRS+=("$proxy_dir")
-  ready_file="${proxy_dir}/ready.url"
-  err_log="${proxy_dir}/proxy.err"
+IAP_JWT_TTL=600
+IAP_JWT_REFRESH_MARGIN=120
+# Keep IAP_JWT_TOKEN strictly unexported in the parent shell (never export to child subprocesses).
+: "${IAP_JWT_TOKEN:=}"
+: "${IAP_JWT_EXP:=0}"
+: "${IAP_AUTH_SA:=}"
+: "${IAP_AUTH_PY:=}"
 
-  local proxy_args=(proxy --hub "$CANONICAL_HUB_URL" --sa "$sa_email" --parent-pid "$$" --ready-file "$ready_file")
-  if [[ -n "${GCLOUD_CONFIG:-}" ]]; then
-    proxy_args+=(--gcloud-config "$GCLOUD_CONFIG")
+_validate_token_cmd_part() {
+  # Rejects single quotes and ASCII control characters before embedding values in SCION_TRANSPORT_TOKEN_CMD.
+  local val="$1" label="$2"
+  if [[ -z "$val" ]]; then
+    echo "ERROR: ${label} must not be empty for SCION_TRANSPORT_TOKEN_CMD." >&2
+    return 1
   fi
-  "${FDE_PYTHON:-python3}" "$auth_py" "${proxy_args[@]}" 2>"$err_log" &
-  IAP_PROXY_PID=$!
+  if LC_ALL=C grep -q $'[\x01-\x1f\x7f\']' <<< "$val"; then
+    echo "ERROR: ${label} contains a single quote or control character." >&2
+    return 1
+  fi
+}
 
-  while [[ "$waited" -lt 100 ]]; do
-    if [[ -s "$ready_file" ]]; then
-      local_url="$(tr -d '\r\n' < "$ready_file")"
-      break
-    fi
-    if ! kill -0 "$IAP_PROXY_PID" 2>/dev/null; then
-      echo "ERROR: Headless IAP loopback forwarder failed to start: $(cat "$err_log" 2>/dev/null || true)" >&2
-      IAP_PROXY_PID=""
+ensure_fresh_iap_jwt() {
+  # Refreshes the unexported parent-shell IAP JWT when remaining lifetime drops to or below IAP_JWT_REFRESH_MARGIN.
+  # Call this in the parent shell before $(...) subshells and before curl status captures so updates persist.
+  [[ "${AUTH_MODE:-token}" == "iap-sa" ]] || return 0
+  if [[ -z "${IAP_AUTH_SA:-}" || -z "${IAP_AUTH_PY:-}" ]]; then
+    echo "ERROR: IAP SA auth session is not initialized. Call init_iap_sa_auth_session in the parent shell before hub_api_request." >&2
+    return 1
+  fi
+  local now
+  now="$(date +%s)"
+  if [[ -n "${IAP_JWT_TOKEN:-}" && "${IAP_JWT_EXP:-0}" =~ ^[0-9]+$ && "${IAP_JWT_EXP}" -gt $((now + IAP_JWT_REFRESH_MARGIN)) ]]; then
+    return 0
+  fi
+  local err_file minted="" rc=0
+  err_file="$(mktemp)"
+  chmod 0600 "$err_file"
+  local mint_args=("$IAP_AUTH_PY" mint --hub "$CANONICAL_HUB_URL" --sa "$IAP_AUTH_SA" --ttl "$IAP_JWT_TTL")
+  if [[ -n "${GCLOUD_CONFIG:-}" ]]; then
+    mint_args+=(--gcloud-config "$GCLOUD_CONFIG")
+  fi
+  minted="$("${FDE_PYTHON:-python3}" "${mint_args[@]}" 2>"$err_file")" || rc=$?
+  if [[ "$rc" -ne 0 ]]; then
+    echo "ERROR: Failed to mint IAP JWT: $(cat "$err_file" 2>/dev/null || true)" >&2
+    rm -f "$err_file"
+    return 1
+  fi
+  rm -f "$err_file"
+  if [[ ! "$minted" =~ ^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$ ]]; then
+    echo "ERROR: iap_sa_auth.py mint returned a malformed IAP JWT." >&2
+    return 1
+  fi
+  IAP_JWT_TOKEN="$minted"
+  IAP_JWT_EXP=$((now + IAP_JWT_TTL))
+  return 0
+}
+
+init_iap_sa_auth_session() {
+  # Configures stateless SCION_TRANSPORT_TOKEN_CMD for scion CLI and primes the parent-shell IAP JWT cache for REST (WK-009).
+  validate_https_hub_url_for_iap "$CANONICAL_HUB_URL" || exit 1
+  local sa_email auth_py py_bin
+  sa_email="$(resolve_iap_hub_admin_sa)" || exit 1
+  auth_py="$(resolve_iap_sa_auth_py)" || exit 1
+  py_bin="${FDE_PYTHON:-python3}"
+
+  _validate_token_cmd_part "$py_bin" "Python interpreter path" || exit 1
+  _validate_token_cmd_part "$auth_py" "iap_sa_auth.py path" || exit 1
+  _validate_token_cmd_part "$CANONICAL_HUB_URL" "Hub URL" || exit 1
+  _validate_token_cmd_part "$sa_email" "Hub admin SA email" || exit 1
+  if [[ -n "${GCLOUD_CONFIG:-}" ]]; then
+    if [[ ! "$GCLOUD_CONFIG" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]]; then
+      echo "ERROR: Invalid gcloud configuration name '${GCLOUD_CONFIG}'." >&2
       exit 1
     fi
-    sleep 0.1
-    waited=$((waited + 1))
-  done
-  if [[ -z "${local_url:-}" ]]; then
-    echo "ERROR: Timed out waiting for headless IAP loopback forwarder to bind." >&2
-    exit 1
+    _validate_token_cmd_part "$GCLOUD_CONFIG" "gcloud configuration" || exit 1
   fi
-  # Route both scion CLI and Hub REST calls via the in-memory loopback forwarder while keeping CANONICAL_HUB_URL for settings.yaml (P-2).
-  HUB_URL="$local_url"
-  unset SCION_HUB_TOKEN || true
-  echo "HEADLESS IAP SA AUTH ACTIVE: ${sa_email} -> ${CANONICAL_HUB_URL} (loopback forwarder bound)"
+
+  # Clear inherited Scion auth variables strictly in iap-sa mode so stale tokens or SCION_TRANSPORT_SA cannot override cmdsource.
+  unset SCION_HUB_TOKEN SCION_AUTH_TOKEN SCION_TRANSPORT_TOKEN SCION_TRANSPORT_TOKEN_FILE SCION_TRANSPORT_TOKEN_EXPIRY SCION_TRANSPORT_SA SCION_TRANSPORT_AUDIENCE SCION_TRANSPORT_IAP_METHOD
+
+  local token_cmd="'${py_bin}' '${auth_py}' 'mint' '--hub' '${CANONICAL_HUB_URL}' '--sa' '${sa_email}' '--ttl' '${IAP_JWT_TTL}'"
+  if [[ -n "${GCLOUD_CONFIG:-}" ]]; then
+    token_cmd+=" '--gcloud-config' '${GCLOUD_CONFIG}'"
+  fi
+  export SCION_TRANSPORT_MODE="iap"
+  export SCION_TRANSPORT_TOKEN_CMD="$token_cmd"
+
+  IAP_AUTH_SA="$sa_email"
+  HUB_ADMIN_SA="$sa_email"
+  IAP_AUTH_PY="$auth_py"
+  IAP_JWT_TOKEN=""
+  IAP_JWT_EXP=0
+  HUB_URL="$CANONICAL_HUB_URL"
+  ensure_fresh_iap_jwt || exit 1
+  echo "HEADLESS IAP SA AUTH ACTIVE: ${sa_email} -> ${CANONICAL_HUB_URL} (SCION_TRANSPORT_TOKEN_CMD)"
 }
 
 print_hub_admin_promote_hint() {
@@ -176,7 +230,7 @@ ensure_iap_sa_admin_role() {
     return 0
   fi
   hub_api_request "GET" "/api/v1/auth/me" || exit 1
-  local sa_hint="${HUB_ADMIN_SA:-}"
+  local sa_hint="${HUB_ADMIN_SA:-${IAP_AUTH_SA:-}}"
   if [[ -z "$sa_hint" ]]; then
     sa_hint="$(resolve_iap_hub_admin_sa 2>/dev/null || true)"
   fi
@@ -214,47 +268,26 @@ PYEOF
   return 0
 }
 
-scion() {
-  # Redacts the ephemeral loopback session prefix from scion CLI stdout/stderr in --auth-mode iap-sa without touching JSON payloads (Q08-F2).
-  if [[ "${AUTH_MODE:-token}" != "iap-sa" || -z "${HUB_URL:-}" || ! "${HUB_URL}" =~ ^http://127\.0\.0\.1:[0-9]+/[0-9a-fA-F]{16,}$ ]]; then
-    command scion "$@"
-    return $?
-  fi
-  local _redacted="${HUB_URL%/*}/[REDACTED]"
-  local _rc=0
-  local _err_file
-  _err_file="$(mktemp)"
-  chmod 0600 "$_err_file"
-  command scion "$@" 2>"$_err_file" | sed "s|${HUB_URL}|${_redacted}|g" || _rc=${PIPESTATUS[0]}
-  if [[ -s "$_err_file" ]]; then
-    sed "s|${HUB_URL}|${_redacted}|g" "$_err_file" >&2
-  fi
-  rm -f "$_err_file"
-  return "$_rc"
-}
-
 hub_api_request() {
-  # Executes an authenticated Hub REST call with timeout, zero argv secret exposure (L1), and HTTP status capture (M8).
-  # In --auth-mode iap-sa, routes through the bound loopback forwarder via curl -K url so JWTs never touch disk and session prefixes never appear in argv (P-2).
+  # Executes an authenticated Hub REST call with timeout, zero argv/disk JWT exposure, and HTTP 3xx rejection.
+  # In --auth-mode iap-sa, pipes Proxy-Authorization via `curl -q -K -` (never -L, never here-string <<<).
   # Optional 4th argument passes one extra HTTP header (for example If-Match for optimistic concurrency, ADR-026).
   # Sets HUB_HTTP_STATUS and HUB_HTTP_BODY in the caller scope.
   local method="$1" path="$2" body="${3:-}" extra_header="${4:-}"
   local target_base="${CANONICAL_HUB_URL:-$HUB_URL}"
-  local cfg_file resp_file body_file="" status rc=0 url_in_cfg="false"
-  cfg_file="$(mktemp)"
+  local cfg_file="" resp_file body_file="" status rc=0
   resp_file="$(mktemp)"
-  chmod 0600 "$cfg_file" "$resp_file"
-  # Register temporary auth and response files in the parent cleanup list so EXIT/SIGINT/SIGTERM removes them (D-6).
-  TMP_CLEANUP_FILES+=("$cfg_file" "$resp_file")
+  chmod 0600 "$resp_file"
+  # Register temporary response files in the parent cleanup list so EXIT/SIGINT/SIGTERM removes them (D-6).
+  TMP_CLEANUP_FILES+=("$resp_file")
 
   if [[ "${AUTH_MODE:-token}" == "iap-sa" ]]; then
     validate_https_hub_url_for_iap "$target_base" || return 1
-    if [[ ! "${HUB_URL:-}" =~ ^http://127\.0\.0\.1:[0-9]+/[^[:space:]]+$ ]]; then
-      echo "ERROR: IAP loopback forwarder URL is unbound. Call init_iap_sa_auth_session in the parent shell before hub_api_request (P-2)." >&2
+    ensure_fresh_iap_jwt || return 1
+    if [[ ! "${IAP_JWT_TOKEN:-}" =~ ^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$ ]]; then
+      echo "ERROR: Cached IAP JWT is missing or malformed." >&2
       return 1
     fi
-    printf 'url = "%s%s"\n' "${HUB_URL%/}" "$path" > "$cfg_file"
-    url_in_cfg="true"
   else
     validate_hub_url_for_api "$target_base" || return 1
     if [[ -z "${SCION_HUB_TOKEN:-}" ]]; then
@@ -265,13 +298,15 @@ hub_api_request() {
       echo "ERROR: SCION_HUB_TOKEN contains embedded CR/LF characters." >&2
       return 1
     fi
+    cfg_file="$(mktemp)"
+    chmod 0600 "$cfg_file"
+    TMP_CLEANUP_FILES+=("$cfg_file")
     printf 'header = "Authorization: Bearer %s"\n' "$SCION_HUB_TOKEN" > "$cfg_file"
   fi
   local curl_args=(
     -sS
     --max-time 30
     --connect-timeout 10
-    -K "$cfg_file"
     -X "$method"
     -o "$resp_file"
     -w '%{http_code}'
@@ -288,17 +323,24 @@ hub_api_request() {
     TMP_CLEANUP_FILES+=("$body_file")
     printf '%s' "$body" > "$body_file"
     curl_args+=(-H "Content-Type: application/json" --data-binary "@${body_file}")
+  elif [[ "$method" == "POST" || "$method" == "PUT" || "$method" == "PATCH" ]]; then
+    # Cloud Run GFE rejects empty mutating requests without an explicit Content-Length: 0 header (Q07-F5).
+    curl_args+=(-H "Content-Length: 0")
   fi
-  if [[ "$url_in_cfg" == "true" ]]; then
-    status="$(curl "${curl_args[@]}")" || rc=$?
+  if [[ "${AUTH_MODE:-token}" == "iap-sa" ]]; then
+    status="$(printf 'header = "Proxy-Authorization: Bearer %s"\n' "$IAP_JWT_TOKEN" | curl -q -K - "${curl_args[@]}" "${target_base%/}${path}")" || rc=$?
   else
-    status="$(curl "${curl_args[@]}" "${target_base%/}${path}")" || rc=$?
+    status="$(curl -q -K "$cfg_file" "${curl_args[@]}" "${target_base%/}${path}")" || rc=$?
   fi
   HUB_HTTP_STATUS="${status:-000}"
   HUB_HTTP_BODY="$(cat "$resp_file" 2>/dev/null || true)"
-  rm -f "$cfg_file" "$resp_file" "${body_file:-}"
+  rm -f "${cfg_file:-}" "$resp_file" "${body_file:-}"
   if [[ "$rc" -ne 0 ]]; then
     echo "ERROR: Hub REST ${method} ${path} transport failed (curl rc=${rc}, status=${HUB_HTTP_STATUS})." >&2
+    return 1
+  fi
+  if [[ "$HUB_HTTP_STATUS" =~ ^3[0-9][0-9]$ ]]; then
+    echo "ERROR: Refused HTTP ${HUB_HTTP_STATUS} redirect on Hub REST ${method} ${path} (credential redirect blocked, ADV-L5)." >&2
     return 1
   fi
   return 0
@@ -443,6 +485,7 @@ resolve_project_id() {
       local file_slug=""
       expected_slug="$(compute_target_project_slug "$repo_cfg")"
       if has_hub_api_auth; then
+        ensure_fresh_iap_jwt || return 1
         if ! all_projs="$(fetch_all_hub_projects 2>/dev/null)"; then
           echo "ERROR: Failed to query Hub projects while verifying monorepo ownership of ${base_dir}/.scion (${file_pid})." >&2
           return 1
@@ -494,6 +537,7 @@ resolve_project_id() {
   if [[ -n "$PROJECT_SLUG" ]] && has_hub_api_auth; then
     local matches="" mcount=0
     if [[ -z "$all_projs" ]]; then
+      ensure_fresh_iap_jwt || return 1
       if ! all_projs="$(fetch_all_hub_projects 2>/dev/null)"; then
         echo "ERROR: Failed to query Hub projects while resolving --project '${PROJECT_SLUG}' (refusing fallback to inherited SCION_HUB_PROJECT_ID)." >&2
         return 1
@@ -777,6 +821,7 @@ ensure_remote_hub_project() {
       echo "  Export SCION_HUB_TOKEN or pass --project <hub-project-uuid> explicitly so Stage 03 does not mutate a sibling factory." >&2
       exit 1
     fi
+    ensure_fresh_iap_jwt || exit 1
     projects_json="$(fetch_all_hub_projects)" || exit 1
     root_slug="$(jq -r --arg id "$root_pid" '(.[] | select((.id // "") == $id) | .slug) // empty' <<< "$projects_json" | head -n 1)"
     if [[ -n "$root_pid" && ( "$root_slug" == "$slug" || "$slug" == "$root_pid" ) ]]; then
@@ -802,6 +847,7 @@ ensure_remote_hub_project() {
     echo "MONOREPO ISOLATION: Root ${TARGET_REPO}/.scion points to sibling project '${root_slug:-unknown}' (${root_pid}). Resolving '${slug}' without modifying root .scion/settings.yaml."
   else
     has_hub_api_auth || return 0
+    ensure_fresh_iap_jwt || exit 1
     projects_json="$(fetch_all_hub_projects)" || exit 1
   fi
 
