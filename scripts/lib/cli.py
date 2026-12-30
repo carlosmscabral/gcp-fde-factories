@@ -147,7 +147,12 @@ def _build_parser() -> argparse.ArgumentParser:
     p_doc.add_argument("--enable-github-wif", action=argparse.BooleanOptionalAction, default=None)
     p_doc.add_argument("--fail-on-delta", action="store_true")
     p_doc.add_argument("--hub", default="")
-    p_doc.add_argument("--auth-mode", choices=("token", "iap-sa"), default="token")
+    p_doc.add_argument(
+        "--auth-mode",
+        choices=("token", "iap-sa"),
+        default="token",
+        help="Hub auth mode. For iap-sa on fresh Scion v0.5.0 Hubs, run scion admin promote once on the Hub VM after the first /api/v1/auth/me call.",
+    )
     p_doc.add_argument("--hub-admin-sa", default="")
     p_doc.add_argument("--hub-project", default="")
     p_doc.add_argument("--inference-project", default="")

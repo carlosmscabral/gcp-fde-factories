@@ -61,13 +61,19 @@ variable "scion_binary_sha256" {
 }
 
 variable "hub_public_url" {
-  description = "Optional HTTPS public URL when behind an IAP Cloud Run proxy. When empty and enable_iap_proxy is true, Stage 02 derives the deterministic https://<name_prefix>-iap-proxy-<project_number>.<region>.run.app URL at plan time. When enable_iap_proxy is false, leave empty to use an internal HTTPS base URL with bridge-mode container_hub_endpoint."
+  description = "Optional origin-only HTTPS public URL (no path, query, fragment, or credentials) when behind an IAP Cloud Run proxy. When empty and enable_iap_proxy is true, Stage 02 derives the deterministic https://<name_prefix>-iap-proxy-<project_number>.<region>.run.app URL at plan time. When enable_iap_proxy is false, leave empty to use an internal HTTPS base URL with bridge-mode container_hub_endpoint."
   type        = string
   default     = ""
 
   validation {
-    condition     = !strcontains(var.hub_public_url, "\n") && !strcontains(var.hub_public_url, "\r") && !strcontains(var.hub_public_url, "\"") && (trimspace(var.hub_public_url) == "" || startswith(trimspace(var.hub_public_url), "https://"))
-    error_message = "hub_public_url must be empty or start with https:// with no quotes or newlines."
+    condition = trimspace(var.hub_public_url) == "" || (
+      !strcontains(var.hub_public_url, "\n") &&
+      !strcontains(var.hub_public_url, "\r") &&
+      !strcontains(var.hub_public_url, "\t") &&
+      can(regex("^(?i:https)://([A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*|\\[[0-9A-Fa-f:]*:[0-9A-Fa-f:]*\\])(:[1-9][0-9]{0,4})?/*$", trimspace(var.hub_public_url))) &&
+      (length(regexall(":([1-9][0-9]{0,4})/*$", trimspace(var.hub_public_url))) == 0 ? true : tonumber(regexall(":([1-9][0-9]{0,4})/*$", trimspace(var.hub_public_url))[0][0]) <= 65535)
+    )
+    error_message = "hub_public_url must be empty or a valid origin-only https:// URL (host, optional port 1-65535, no credentials, path, query, fragment, whitespace, or shell metacharacters)."
   }
 }
 

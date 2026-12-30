@@ -121,6 +121,7 @@ init_iap_sa_auth_session() {
   validate_https_hub_url_for_iap "$CANONICAL_HUB_URL" || exit 1
   local sa_email auth_py proxy_dir ready_file err_log local_url waited=0
   sa_email="$(resolve_iap_hub_admin_sa)" || exit 1
+  HUB_ADMIN_SA="$sa_email"
   auth_py="$(resolve_iap_sa_auth_py)" || exit 1
   proxy_dir="$(mktemp -d)"
   chmod 0700 "$proxy_dir"
@@ -156,6 +157,61 @@ init_iap_sa_auth_session() {
   HUB_URL="$local_url"
   unset SCION_HUB_TOKEN || true
   echo "HEADLESS IAP SA AUTH ACTIVE: ${sa_email} -> ${CANONICAL_HUB_URL} (loopback forwarder bound)"
+}
+
+print_hub_admin_promote_hint() {
+  # Reuses the single-source Scion v0.5.0 promote hint from scripts/lib/iap_sa_auth.py (no duplicated marker text).
+  local sa_email="${1:-}" role="${2:-}" auth_py=""
+  auth_py="$(resolve_iap_sa_auth_py 2>/dev/null || true)"
+  if [[ -n "$auth_py" ]]; then
+    "${FDE_PYTHON:-python3}" "$auth_py" promote-hint --sa "$sa_email" --role "$role"
+    return $?
+  fi
+  echo "Promote ${sa_email:-<HUB_ADMIN_SA>} on the Hub VM with scion admin promote and wait up to 60 s."
+}
+
+ensure_iap_sa_admin_role() {
+  # Calls GET /api/v1/auth/me once before any Stage 03 write so fresh v0.5.0 SAs register and get the promote command.
+  if [[ "${AUTH_MODE:-token}" != "iap-sa" ]]; then
+    return 0
+  fi
+  hub_api_request "GET" "/api/v1/auth/me" || exit 1
+  local sa_hint="${HUB_ADMIN_SA:-}"
+  if [[ -z "$sa_hint" ]]; then
+    sa_hint="$(resolve_iap_hub_admin_sa 2>/dev/null || true)"
+  fi
+  if [[ "$HUB_HTTP_STATUS" == "200" ]]; then
+    local role=""
+    role="$("${FDE_PYTHON:-python3}" - "$HUB_HTTP_BODY" <<'PYEOF'
+import json, sys
+try:
+    body = json.loads(sys.argv[1])
+except Exception:
+    print("")
+    raise SystemExit(0)
+if isinstance(body, dict):
+    user = body.get("user") if isinstance(body.get("user"), dict) else body
+    print(str((user or {}).get("role") or "").strip().lower())
+PYEOF
+)"
+    if [[ "$role" == "admin" ]]; then
+      return 0
+    fi
+    if [[ -n "$role" ]]; then
+      echo "ERROR: $(print_hub_admin_promote_hint "$sa_hint" "$role")" >&2
+      exit 1
+    fi
+    echo "WARNING: GET /api/v1/auth/me returned HTTP 200 without a role field (ADV-R2)." >&2
+    return 0
+  elif [[ "$HUB_HTTP_STATUS" == "401" || "$HUB_HTTP_STATUS" == "403" ]]; then
+    echo "ERROR: Hub rejected headless IAP SA on GET /api/v1/auth/me (HTTP ${HUB_HTTP_STATUS}). Verify roles/iap.httpsResourceAccessor and server.hub.admin_emails." >&2
+    exit 1
+  elif [[ "$HUB_HTTP_STATUS" =~ ^3[0-9][0-9]$ ]]; then
+    echo "ERROR: Refused HTTP ${HUB_HTTP_STATUS} redirect on GET /api/v1/auth/me (credential redirect blocked, ADV-L5)." >&2
+    exit 1
+  fi
+  echo "WARNING: Could not confirm headless IAP SA admin role via GET /api/v1/auth/me (HTTP ${HUB_HTTP_STATUS}, ADV-R2)." >&2
+  return 0
 }
 
 scion() {
@@ -815,8 +871,18 @@ ensure_remote_hub_project() {
     if [[ "$b_count" -eq 1 ]]; then
       broker_id="$(jq -r '.[0].id // empty' <<< "$brokers_json")"
     elif [[ "$b_count" -gt 1 ]]; then
-      default_ids="$(jq -c '[.[] | select(.colocated == true or .isDefault == true or .default == true or .is_default == true)]' <<< "$brokers_json")"
+      # Scion v0.5.0 flat Runtime Broker instances expose hostedByThisServer=true instead of legacy colocated/default keys.
+      default_ids="$(jq -c '[.[] | select(.hostedByThisServer == true or .colocated == true or .isDefault == true or .default == true or .is_default == true)]' <<< "$brokers_json")"
       d_count="$(jq 'length' <<< "$default_ids")"
+      if [[ "$d_count" -gt 1 ]]; then
+        local online_ids o_count
+        online_ids="$(jq -c '[.[] | select((.status // "" | ascii_downcase) == "online")]' <<< "$default_ids")"
+        o_count="$(jq 'length' <<< "$online_ids")"
+        if [[ "$o_count" -eq 1 ]]; then
+          default_ids="$online_ids"
+          d_count=1
+        fi
+      fi
       if [[ "$d_count" -eq 1 ]]; then
         broker_id="$(jq -r '.[0].id // empty' <<< "$default_ids")"
       else

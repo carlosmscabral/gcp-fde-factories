@@ -115,7 +115,7 @@ run "iap_custom_hub_public_url_overrides_deterministic_url" {
   command = plan
   variables {
     enable_iap_proxy   = true
-    hub_public_url     = "https://hub.example.com/"
+    hub_public_url     = "HTTPS://Hub.Example.COM:443///"
     iap_proxy_image    = "us-central1-docker.pkg.dev/hub-proj-a/fac-images/proxy@sha256:0000000000000000000000000000000000000000000000000000000000000000"
     iap_proxy_sa_email = "fac-iap@hub-proj-a.iam.gserviceaccount.com"
     iap_proxy_members  = ["group:ops@example.com"]
@@ -123,12 +123,66 @@ run "iap_custom_hub_public_url_overrides_deterministic_url" {
 
   assert {
     condition     = output.hub_public_url == "https://hub.example.com" && output.iap_proxy_service_uri == "https://gecx-factory-iap-proxy-123456789.us-central1.run.app"
-    error_message = "PR-B1B: Custom hub_public_url must trim trailing slashes and override effective hub_public_url while preserving iap_proxy_service_uri."
+    error_message = "PR-B1B: Custom hub_public_url must lowercase, strip :443 and trailing slashes, and override effective hub_public_url while preserving iap_proxy_service_uri."
   }
   assert {
-    condition     = strcontains(google_compute_instance.scion_hub_vm.metadata["user-data"], "public_url: \"https://hub.example.com\"")
-    error_message = "PR-B1B: Custom hub_public_url must populate server.hub.public_url."
+    condition     = strcontains(google_compute_instance.scion_hub_vm.metadata["user-data"], "public_url: \"https://hub.example.com\"") && strcontains(google_compute_instance.scion_hub_vm.metadata["user-data"], "BASE_URL=\"https://hub.example.com\"")
+    error_message = "PR-B1B: Normalized custom hub_public_url must populate both server.hub.public_url and SCION_SERVER_BASE_URL."
   }
+}
+
+run "hub_public_url_rejects_cmd_subst" {
+  command = plan
+  variables { hub_public_url = "https://hub.example.com/$(id)" }
+  expect_failures = [var.hub_public_url]
+}
+
+run "hub_public_url_rejects_backtick" {
+  command = plan
+  variables { hub_public_url = "https://hub.example.com/`id`" }
+  expect_failures = [var.hub_public_url]
+}
+
+run "hub_public_url_rejects_empty_host" {
+  command = plan
+  variables { hub_public_url = "https://" }
+  expect_failures = [var.hub_public_url]
+}
+
+run "hub_public_url_rejects_inner_space" {
+  command = plan
+  variables { hub_public_url = "https://hub example.com" }
+  expect_failures = [var.hub_public_url]
+}
+
+run "hub_public_url_rejects_userinfo" {
+  command = plan
+  variables { hub_public_url = "https://user:pass@hub.example.com" }
+  expect_failures = [var.hub_public_url]
+}
+
+run "hub_public_url_rejects_query" {
+  command = plan
+  variables { hub_public_url = "https://hub.example.com/?a=1" }
+  expect_failures = [var.hub_public_url]
+}
+
+run "hub_public_url_rejects_path" {
+  command = plan
+  variables { hub_public_url = "https://hub.example.com/tenant" }
+  expect_failures = [var.hub_public_url]
+}
+
+run "hub_public_url_rejects_bad_ports" {
+  command = plan
+  variables { hub_public_url = "https://hub.example.com:0443" }
+  expect_failures = [var.hub_public_url]
+}
+
+run "hub_public_url_rejects_port_overflow" {
+  command = plan
+  variables { hub_public_url = "https://hub.example.com:65536" }
+  expect_failures = [var.hub_public_url]
 }
 
 run "iap_enabled_without_members_fails_closed" {

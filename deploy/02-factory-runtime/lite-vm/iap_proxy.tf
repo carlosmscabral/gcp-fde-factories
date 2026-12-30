@@ -5,7 +5,8 @@
 locals {
   # Derive the deterministic Cloud Run v2 URL at plan time so cloud-init avoids a cycle with the service resource.
   iap_proxy_deterministic_url = var.enable_iap_proxy ? "https://${var.name_prefix}-iap-proxy-${data.google_project.hub[0].number}.${var.region}.run.app" : ""
-  effective_hub_public_url    = length(trimspace(var.hub_public_url)) > 0 ? trimsuffix(trimspace(var.hub_public_url), "/") : local.iap_proxy_deterministic_url
+  normalized_hub_public_url   = length(trimspace(var.hub_public_url)) > 0 ? trimsuffix(trim(lower(trimspace(var.hub_public_url)), "/"), ":443") : ""
+  effective_hub_public_url    = length(local.normalized_hub_public_url) > 0 ? local.normalized_hub_public_url : local.iap_proxy_deterministic_url
 }
 
 data "google_project" "hub" {

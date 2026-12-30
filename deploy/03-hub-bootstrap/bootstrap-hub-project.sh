@@ -228,6 +228,7 @@ if [[ "$AUTH_MODE" != "token" && "$AUTH_MODE" != "iap-sa" ]]; then
 fi
 if [[ "$AUTH_MODE" == "iap-sa" ]]; then
   init_iap_sa_auth_session
+  ensure_iap_sa_admin_role
 fi
 # Export the canonical Hub URL (never the ephemeral loopback proxy URL or session token) to child processes (ADV-L7).
 export SCION_HUB_ENDPOINT="$CANONICAL_HUB_URL"

@@ -32,6 +32,7 @@ from scripts.lib.doctor import run_doctor
 from scripts.lib.doctor import _default_hub_get, check_hub_token_budgets_readiness
 from scripts.lib.iap_sa_auth import (
     IAPLoopbackProxy,
+    format_hub_admin_promote_hint,
     iap_jwt_audience,
     mint_iap_sa_jwt,
     redact_auth_secrets,
@@ -83,11 +84,24 @@ def test_iap_sa_validators_claims_and_secret_redaction() -> None:
     for bad_url in (
         "http://127.0.0.1:8080",
         "http://hub.example.run.app",
+        "https://",
+        "https://@hub.example.run.app",
         f"{SAMPLE_HUB}\nX-Evil: 1",
+        f"{SAMPLE_HUB}\x1b[2K",
         "https://user:pass@hub.example.run.app",
         "https://hub.example.run.app with space",
         f"{SAMPLE_HUB}/?x=1",
         f"{SAMPLE_HUB}/#frag",
+        f"{SAMPLE_HUB}?",
+        f"{SAMPLE_HUB}#",
+        f"{SAMPLE_HUB}/tenant",
+        f"{SAMPLE_HUB}:0",
+        f"{SAMPLE_HUB}:0443",
+        f"{SAMPLE_HUB}:65536",
+        f"{SAMPLE_HUB}:",
+        "https://[malformed",
+        "https://[::1%25eth0]",
+        "https://hub.example.run.app/$(id)",
     ):
         with pytest.raises(ValueError):
             validate_https_hub_url(bad_url)
@@ -537,8 +551,16 @@ apply_hub_global_governance "2h" "60" "150" "true"
     r_down = subprocess.run(["bash", "-c", snippet_down], env=env, capture_output=True, text=True, timeout=20)
     assert r_down.returncode == 0, r_down.stderr
     assert json.loads(scion_state.read_text(encoding="utf-8")) == ["ops@example.com"]
-    assert "DELETE /api/v1/admin/role-bindings/{id}" in r_down.stderr
     assert "PATCH /api/v1/users/{id}" in r_down.stderr
+    assert "interactive session" in r_down.stderr
+
+    # PR-B1B G2: Opt-out reminder still prints when admin_emails is already clean or empty (no SET executed).
+    for fixture_admins in (["ops@example.com"], []):
+        scion_state.write_text(json.dumps(fixture_admins), encoding="utf-8")
+        r_repeat = subprocess.run(["bash", "-c", snippet_down], env=env, capture_output=True, text=True, timeout=20)
+        assert r_repeat.returncode == 0, r_repeat.stderr
+        assert "PATCH /api/v1/users/{id}" in r_repeat.stderr
+        assert SAMPLE_SA in r_repeat.stderr
 
     # ADV-R1: Failed GET or unrecognized JSON shape MUST skip writing admin_emails fail-closed (never wipe human admins!).
     stage02_json.write_text(json.dumps({"hub_admin_sa_email": {"value": SAMPLE_SA}, "gcp_iam_deny_unknown_policy": {"value": "fail-open"}}), encoding="utf-8")
@@ -634,12 +656,12 @@ def test_doctor_iap_sa_admin_role_no_redirect_skip_msg_and_terraform_invariants(
     assert "admin_emails" in non_admin_by["post_hub_iap_admin_role"]["detail"]
     assert f'scion admin promote --email "{SAMPLE_SA}"' in non_admin_by["post_hub_iap_admin_role"]["detail"]
 
-    # PR-B1B: hubPublicUrl matches (ignoring trailing slash and default :443) or fails with remediation command.
+    # PR-B1B: hubPublicUrl always emits on HTTP 200, validates strictly, and never echoes raw remote text.
     checks_pub_ok = check_hub_token_budgets_readiness(
         str(fake_scion),
         f"{SAMPLE_HUB}/",
         run_fn=_run_ok,
-        http_get_fn=lambda u, _h: (200, {"role": "admin", "hubPublicUrl": f"{SAMPLE_HUB.replace('https://', 'HTTPS://')}:443/"}) if u.endswith("/auth/me") else (200, {"items": []}),
+        http_get_fn=lambda u, _h: (200, {"role": "admin", "hubPublicUrl": f"{SAMPLE_HUB.replace('https://', 'HTTPS://')}:443///"}) if u.endswith("/auth/me") else (200, {"items": []}),
         auth_mode="iap-sa",
         hub_admin_sa=SAMPLE_SA,
         sign_fn=lambda *_a: SYNTH_JWT_1,
@@ -658,6 +680,38 @@ def test_doctor_iap_sa_admin_role_no_redirect_skip_msg_and_terraform_invariants(
     pub_bad = {c["name"]: c for c in checks_pub_bad}["post_hub_public_url"]
     assert pub_bad["status"] == "fail"
     assert "SCION_SERVER_BASE_URL" in pub_bad["detail"] and "server.hub.public_url" in pub_bad["detail"]
+    assert "--hub https://other-hub.run.app" not in pub_bad["detail"]
+
+    for missing_body in ({"role": "admin"}, {"role": "admin", "hubPublicUrl": None}, {"role": "admin", "hubPublicUrl": ""}):
+        res_miss = {c["name"]: c for c in check_hub_token_budgets_readiness(
+            str(fake_scion), SAMPLE_HUB, run_fn=_run_ok,
+            http_get_fn=lambda u, _h, bd=missing_body: (200, bd) if u.endswith("/auth/me") else (200, {"items": []}),
+            auth_mode="iap-sa", hub_admin_sa=SAMPLE_SA, sign_fn=lambda *_a: SYNTH_JWT_1,
+        )}
+        assert res_miss["post_hub_public_url"]["status"] == "warn"
+
+    for invalid_pub, forbidden_tok in (
+        (42, "42"),
+        (["https://x"], "https://x"),
+        (f"{SAMPLE_HUB}?test=EXAMPLE", "EXAMPLE"),
+        ("https://[malformed", "malformed"),
+        ("https://admin:secret-val-99@evil.example/\x1b[2K\rFAKE", "secret-val-99"),
+    ):
+        res_inv = {c["name"]: c for c in check_hub_token_budgets_readiness(
+            str(fake_scion), SAMPLE_HUB, run_fn=_run_ok,
+            http_get_fn=lambda u, _h, iv=invalid_pub: (200, {"role": "admin", "hubPublicUrl": iv}) if u.endswith("/auth/me") else (200, {"items": []}),
+            auth_mode="iap-sa", hub_admin_sa=SAMPLE_SA, sign_fn=lambda *_a: SYNTH_JWT_1,
+        )}
+        assert res_inv["post_hub_public_url"]["status"] == "fail"
+        assert forbidden_tok not in res_inv["post_hub_public_url"]["detail"]
+        assert "\x1b" not in res_inv["post_hub_public_url"]["detail"]
+
+    res_nested = {c["name"]: c for c in check_hub_token_budgets_readiness(
+        str(fake_scion), SAMPLE_HUB, run_fn=_run_ok,
+        http_get_fn=lambda u, _h: (200, {"user": {"role": "admin", "hubPublicUrl": "https://other.run.app"}}) if u.endswith("/auth/me") else (200, {"items": []}),
+        auth_mode="iap-sa", hub_admin_sa=SAMPLE_SA, sign_fn=lambda *_a: SYNTH_JWT_1,
+    )}
+    assert res_nested["post_hub_public_url"]["status"] == "fail"
 
     # ADV-R2 / Q07-F3: /api/v1/auth/me returning 404, 500, 0, or 200 without role emits an explicit warn check (INV-18).
     for probe_status, probe_body in ((404, {}), (500, {}), (0, {"error": "down"}), (200, {})):
@@ -1044,5 +1098,111 @@ def test_q09_f1_doctor_redacts_loopback_iap_session_prefix_in_nested_scion_docto
     assert redacted["hub"]["endpoint"] == "http://127.0.0.1:39633/[REDACTED]"
     assert redacted["hub"]["nested"] == ["http://127.0.0.1:39633/[REDACTED]/api/v1/health"]
     assert redacted["count"] == 1
+
+
+@pytest.mark.regression("PR-B1B-C01")
+@pytest.mark.regression("PR-B1B-C02")
+def test_pr_b1b_ensure_iap_sa_admin_role_and_hosted_broker_selection(tmp_path: pathlib.Path) -> None:
+    """Locks PR-B1B: Stage 03 pre-write /auth/me promote hint reuse and hostedByThisServer broker selection."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    py_wrap = bin_dir / "python3"
+    py_wrap.write_text(f'#!/usr/bin/env bash\nexec "{sys.executable}" "$@"\n', encoding="utf-8")
+    py_wrap.chmod(0o755)
+    resp_file = tmp_path / "mock_resp.json"
+    code_file = tmp_path / "mock_code.txt"
+    post_log = tmp_path / "post.log"
+    fake_curl = bin_dir / "curl"
+    fake_curl.write_text(
+        f"""#!/usr/bin/env bash
+set -euo pipefail
+out="" method="GET" data_file="" cfg=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -o) out="$2"; shift 2 ;;
+    -X) method="$2"; shift 2 ;;
+    --data-binary) data_file="${{2#@}}"; shift 2 ;;
+    -K) cfg="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+if [[ "$method" == "POST" ]]; then
+  echo "$(cat "$cfg") :: $(cat "$data_file")" >> "{post_log}"
+  printf '{{}}' > "$out"
+  printf '200'
+  exit 0
+fi
+cat "{resp_file}" > "$out"
+cat "{code_file}"
+""",
+        encoding="utf-8",
+    )
+    fake_curl.chmod(0o755)
+    hub_api = REPO_ROOT / "deploy" / "03-hub-bootstrap" / "lib" / "hub_api.sh"
+    script_dir = REPO_ROOT / "deploy" / "03-hub-bootstrap"
+    env = dict(os.environ, PATH=f"{bin_dir}:{os.environ.get('PATH', '')}", FDE_PYTHON=str(py_wrap))
+    expected_viewer = format_hub_admin_promote_hint(SAMPLE_SA, role="viewer")
+
+    for status_code, payload, want_rc, want_err in (
+        ("200", json.dumps({"role": "admin"}), 0, ""),
+        ("200", json.dumps({"role": "viewer"}), 1, expected_viewer),
+        ("200", json.dumps({"user": {"role": "member"}}), 1, 'scion admin promote --email "' + SAMPLE_SA + '"'),
+        ("403", "{}", 1, "HTTP 403"),
+        ("302", "", 1, "Refused HTTP 302 redirect"),
+        ("500", "{}", 0, "WARNING: Could not confirm"),
+    ):
+        resp_file.write_text(payload, encoding="utf-8")
+        code_file.write_text(status_code, encoding="utf-8")
+        res = subprocess.run(
+            [
+                "bash", "-c",
+                f'set -euo pipefail; SCRIPT_DIR="{script_dir}"; AUTH_MODE="iap-sa"; '
+                f'CANONICAL_HUB_URL="{SAMPLE_HUB}"; HUB_URL="http://127.0.0.1:49999/deadbeef01234567"; '
+                f'HUB_ADMIN_SA="{SAMPLE_SA}"; TMP_CLEANUP_FILES=(); source "{hub_api}"; ensure_iap_sa_admin_role',
+            ],
+            env=env, capture_output=True, text=True, timeout=15,
+        )
+        assert res.returncode == want_rc, f"code={status_code} payload={payload} stderr={res.stderr}"
+        if want_err:
+            assert want_err in res.stderr, f"missing {want_err!r} in {res.stderr!r}"
+
+    # C01: 2-broker fixture (flat hostedByThisServer=true + legacy Hosted Broker null) picks the flat instance.
+    proj_uuid = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    for brokers, expected_broker in (
+        (
+            [
+                {"id": "broker-flat-01", "name": "Local Docker", "hostedByThisServer": True, "status": "online"},
+                {"id": "broker-legacy-01", "name": "Hosted Broker", "hostedByThisServer": None, "status": "online"},
+            ],
+            "broker-flat-01",
+        ),
+        (
+            [
+                {"id": "broker-off-01", "name": "Old Local", "hostedByThisServer": True, "status": "offline"},
+                {"id": "broker-on-02", "name": "New Local", "hostedByThisServer": True, "status": "online"},
+            ],
+            "broker-on-02",
+        ),
+    ):
+        repo = tmp_path / f"repo_{expected_broker}"
+        repo.mkdir()
+        post_log.unlink(missing_ok=True)
+        resp_file.write_text(json.dumps({"brokers": brokers}), encoding="utf-8")
+        code_file.write_text("200", encoding="utf-8")
+        res_b = subprocess.run(
+            [
+                "bash", "-c",
+                f'set -euo pipefail; SCRIPT_DIR="{script_dir}"; AUTH_MODE="iap-sa"; '
+                f'CANONICAL_HUB_URL="{SAMPLE_HUB}"; HUB_URL="http://127.0.0.1:49999/deadbeef01234567"; '
+                f'PROJECT_SLUG="{proj_uuid}"; TARGET_REPO="{repo}"; BROKER_ID_OVERRIDE=""; TMP_CLEANUP_FILES=(); '
+                f'source "{hub_api}"; '
+                f'fetch_all_hub_projects() {{ printf \'[{{"id":"{proj_uuid}","slug":"demo-b1b"}}]\'; }}; '
+                f'ensure_remote_hub_project \'{{"slug":"demo-b1b","monorepo":{{"enabled":false}}}}\'',
+            ],
+            env=env, capture_output=True, text=True, timeout=15,
+        )
+        assert res_b.returncode == 0, res_b.stderr
+        assert expected_broker in post_log.read_text(encoding="utf-8")
+
 
 

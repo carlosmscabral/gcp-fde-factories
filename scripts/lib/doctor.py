@@ -14,7 +14,6 @@ import re
 import shutil
 import subprocess
 import urllib.error
-import urllib.parse
 import urllib.request
 from typing import Any
 
@@ -27,6 +26,7 @@ from scripts.lib.doctor_probes import is_remote_hub_local_docker_only_fail, plat
 from scripts.lib.iap_sa_auth import (
     IAPLoopbackProxy,
     SignFn,
+    format_hub_admin_promote_hint,
     mint_iap_sa_jwt,
     redact_auth_secrets,
     validate_https_hub_url,
@@ -86,22 +86,6 @@ def _uses_antigravity_with_deny(profile: dict[str, Any] | None) -> bool:
     return any(isinstance(v, dict) and v.get("harness") == "antigravity-vertex" for v in routing.values())
 
 
-def _normalize_hub_url_for_compare(url: str) -> str:
-    """Normalizes a Hub URL for equality checks by lowercasing scheme/host and dropping default ports and trailing slashes."""
-    parsed = urllib.parse.urlsplit(url.strip())
-    scheme = parsed.scheme.lower()
-    host = (parsed.hostname or "").lower()
-    try:
-        port = parsed.port
-    except ValueError:
-        return url.strip().rstrip("/").lower()
-    if ":" in host and not host.startswith("["):
-        host = f"[{host}]"
-    netloc = host if (port is None or (scheme == "https" and port == 443) or (scheme == "http" and port == 80)) else f"{host}:{port}"
-    path = parsed.path.rstrip("/")
-    return f"{scheme}://{netloc}{path}" if scheme and host else url.strip().rstrip("/").lower()
-
-
 def check_hub_token_budgets_readiness(
     scion_bin: str,
     hub_url: str,
@@ -135,6 +119,7 @@ def check_hub_token_budgets_readiness(
 
     caps_active = _has_active_caps(profile)
     iap_jwt = ""
+    clean_hub = ""
     effective_sa_email = hub_admin_sa.strip()
     effective_cli_hub = cli_hub_url or hub_url
     use_loopback_rest = bool(
@@ -189,23 +174,35 @@ def check_hub_token_budgets_readiness(
             me_url = f"{rest_base}/api/v1/auth/me"
             me_code, me_body = getter(me_url, iap_headers)
             if me_code == 200:
-                user_obj = me_body.get("user") if isinstance(me_body.get("user"), dict) else me_body
+                body_dict = me_body if isinstance(me_body, dict) else {}
+                user_obj = body_dict.get("user") if isinstance(body_dict.get("user"), dict) else body_dict
                 role = str((user_obj or {}).get("role") or "").strip().lower()
                 if role == "admin":
                     checks.append(make_check("post_hub_iap_admin_role", "pass", "Headless IAP SA authenticated with Hub role='admin' via /api/v1/auth/me."))
                 elif role:
                     sa_hint = effective_sa_email or "<HUB_ADMIN_SA>"
-                    checks.append(make_check("post_hub_iap_admin_role", "fail", f"Headless IAP SA authenticated as role='{role}', expected 'admin'. In Scion v0.5.0, server.hub.admin_emails admits the SA under domain_restricted as viewer without granting admin. On the Hub VM (after backing up an existing Hub), run: sudo -u scion -H /opt/scion/current/scion admin promote --email \"{sa_hint}\" --config /home/scion/.scion/settings.yaml (if only admin_emails drifted, run platform-init --stage02-outputs, ADV-M2)."))
+                    checks.append(make_check("post_hub_iap_admin_role", "fail", f"{format_hub_admin_promote_hint(sa_hint, role=role)} (If only admin_emails drifted, run platform-init --stage02-outputs, ADV-M2.)"))
                 else:
                     checks.append(make_check("post_hub_iap_admin_role", "warn", "GET /api/v1/auth/me returned HTTP 200 without a role field (ADV-R2)."))
-                hub_pub_raw = me_body.get("hubPublicUrl") if isinstance(me_body, dict) else None
-                if isinstance(hub_pub_raw, str) and hub_pub_raw.strip():
-                    hub_pub = hub_pub_raw.strip()
-                    if _normalize_hub_url_for_compare(hub_pub) == _normalize_hub_url_for_compare(hub_url):
-                        checks.append(make_check("post_hub_public_url", "pass", f"Hub hubPublicUrl matches --hub ({hub_pub})."))
+                # Always emit post_hub_public_url on HTTP 200 and validate strictly via validate_https_hub_url without echoing raw remote text.
+                hub_pub_raw = body_dict.get("hubPublicUrl")
+                if hub_pub_raw is None and user_obj is not body_dict:
+                    hub_pub_raw = user_obj.get("hubPublicUrl")
+                if hub_pub_raw is None or (isinstance(hub_pub_raw, str) and not hub_pub_raw.strip()):
+                    checks.append(make_check("post_hub_public_url", "warn", "GET /api/v1/auth/me returned HTTP 200 without hubPublicUrl. On Scion v0.5.0, set SCION_SERVER_BASE_URL in /home/scion/.scion/hub.env and server.hub.public_url, then restart scion-hub.service."))
+                elif not isinstance(hub_pub_raw, str):
+                    checks.append(make_check("post_hub_public_url", "fail", f"GET /api/v1/auth/me returned non-string hubPublicUrl ({type(hub_pub_raw).__name__})."))
+                else:
+                    try:
+                        norm_pub = validate_https_hub_url(hub_pub_raw)
+                    except ValueError:
+                        checks.append(make_check("post_hub_public_url", "fail", "GET /api/v1/auth/me returned an invalid hubPublicUrl (expected a canonical origin-only https:// URL). Update SCION_SERVER_BASE_URL in /home/scion/.scion/hub.env and server.hub.public_url, then restart scion-hub.service."))
                     else:
-                        target_clean = hub_url.strip().rstrip("/")
-                        checks.append(make_check("post_hub_public_url", "fail", f"Hub hubPublicUrl '{hub_pub}' does not match --hub '{target_clean}'. Update SCION_SERVER_BASE_URL in /home/scion/.scion/hub.env, run 'scion hub settings set server.hub.public_url {target_clean}', and restart scion-hub.service (or pass --hub {hub_pub})."))
+                        if norm_pub == clean_hub:
+                            checks.append(make_check("post_hub_public_url", "pass", f"Hub hubPublicUrl matches target Hub URL ({clean_hub})."))
+                        else:
+                            safe_pub = redact_auth_secrets(norm_pub)[:140]
+                            checks.append(make_check("post_hub_public_url", "fail", f"Hub hubPublicUrl ({safe_pub}) does not match target Hub URL ({clean_hub}). Update SCION_SERVER_BASE_URL in /home/scion/.scion/hub.env, run 'scion hub settings set server.hub.public_url {clean_hub}', and restart scion-hub.service."))
             elif me_code in (401, 403):
                 checks.append(make_check("post_hub_iap_admin_role", "fail", f"Hub rejected headless IAP SA on GET /api/v1/auth/me (HTTP {me_code}). Verify roles/iap.httpsResourceAccessor and server.hub.admin_emails."))
             elif 300 <= me_code < 400:

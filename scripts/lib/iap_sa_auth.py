@@ -26,6 +26,7 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
 import urllib.parse
 from typing import Callable
 
@@ -81,26 +82,67 @@ def redact_auth_secrets(text: str) -> str:
     return out
 
 
-def validate_https_hub_url(url: str) -> str:
-    """Validates strict HTTPS Hub URL with no whitespace, CR/LF, credentials, query, or fragment (ADV-L11)."""
+_HOSTNAME_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$")
+
+
+def format_hub_admin_promote_hint(sa_email: str, role: str = "") -> str:
+    """Formats the canonical Scion v0.5.0 hub_admin SA promotion hint shared by doctor and Stage 03."""
+    clean_sa = re.sub(r"[\x00-\x1f\x7f\"'`$\\]", "", str(sa_email or "").strip()) or "<HUB_ADMIN_SA>"
+    clean_role = re.sub(r"[^a-zA-Z0-9_.-]", "?", str(role or "").strip())[:40]
+    prefix = f"Headless IAP SA authenticated as role='{clean_role}', expected 'admin'. " if clean_role else ""
+    return (
+        f"{prefix}In Scion v0.5.0, server.hub.admin_emails admits service accounts with default_user_role "
+        "and does not auto-promote them. "
+        "After backing up an existing Hub, run on the Hub VM: "
+        f'sudo -u scion -H /opt/scion/current/scion admin promote --email "{clean_sa}" --config /home/scion/.scion/settings.yaml. '
+        "Wait up to 60 s for the Hub identity cache to expire (or restart scion-hub.service) before retrying."
+    )
+
+
+def validate_https_hub_url(url: str, *, allow_path: bool = False) -> str:
+    """Validates strict HTTPS Hub origin (optional path only for audience extraction) without controls or secrets."""
     raw = str(url or "")
-    if "\r" in raw or "\n" in raw:
-        raise ValueError("Hub URL contains CR/LF characters. Provide a single-line https:// URL.")
-    clean = raw.strip().rstrip("/")
-    if not clean or any(ch.isspace() for ch in clean):
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F or unicodedata.category(ch).startswith("C") for ch in raw):
+        raise ValueError("Hub URL contains control characters. Provide a single-line https:// URL.")
+    stripped = raw.strip()
+    if not stripped or any(ch.isspace() for ch in stripped):
         raise ValueError("Hub URL is empty or contains whitespace. Provide a valid https:// URL.")
-    parsed = urllib.parse.urlsplit(clean)
-    if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
+    if stripped.endswith(("?", "#")):
+        raise ValueError("Hub URL must not contain query parameters or fragments.")
+    clean = stripped.rstrip("/")
+    try:
+        parsed = urllib.parse.urlsplit(clean)
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError("Hub URL is malformed. Provide a valid https:// origin.") from exc
+    if parsed.scheme != "https" or not parsed.hostname or "@" in parsed.netloc or parsed.username is not None or parsed.password is not None:
         raise ValueError("Headless IAP SA auth requires an https:// Hub URL without embedded credentials.")
     if parsed.query or parsed.fragment:
         raise ValueError("Hub URL must not contain query parameters or fragments.")
+    if parsed.netloc.endswith(":"):
+        raise ValueError("Hub URL contains an empty port.")
+    host_raw = parsed.hostname.lower()
+    if ":" in host_raw:
+        if "%" in host_raw:
+            raise ValueError("Hub URL IPv6 literal must not include a zone identifier.")
+        try:
+            ipaddress.ip_address(host_raw)
+        except ValueError as exc:
+            raise ValueError("Hub URL contains an invalid IPv6 host literal.") from exc
+        host = f"[{host_raw}]"
+    else:
+        if not _HOSTNAME_RE.fullmatch(host_raw):
+            raise ValueError("Hub URL contains an invalid hostname.")
+        host = host_raw
+    if port is not None:
+        port_text = parsed.netloc.rsplit(":", 1)[1]
+        if port_text.startswith("0") or not (1 <= port <= 65535):
+            raise ValueError("Hub URL port must be an integer between 1 and 65535.")
     # Normalize explicit default :443 port out of netloc so IAP aud and curl paths stay canonical (ADV-L11).
-    host = parsed.hostname.lower()
-    if ":" in host:
-        host = f"[{host}]"
-    port = parsed.port
     norm_netloc = f"{host}:{port}" if (port is not None and port != 443) else host
     norm_path = parsed.path.rstrip("/")
+    if not allow_path and norm_path:
+        raise ValueError("Headless IAP SA auth requires an origin-only https:// Hub URL without a path.")
     return f"https://{norm_netloc}{norm_path}"
 
 
@@ -119,7 +161,7 @@ def validate_service_account_email(email: str) -> str:
 
 def iap_jwt_audience(hub_url: str) -> str:
     """Derives the deterministic wildcard IAP JWT audience claim (`https://<host>/*`) from hub_url."""
-    clean = validate_https_hub_url(hub_url)
+    clean = validate_https_hub_url(hub_url, allow_path=True)
     parsed = urllib.parse.urlsplit(clean)
     return f"https://{parsed.netloc}/*"
 
@@ -645,8 +687,15 @@ def main(argv: list[str] | None = None) -> int:
     p_proxy.add_argument("--gcloud-config", default="")
     p_proxy.add_argument("--ready-file", required=True, type=pathlib.Path)
 
+    p_hint = sub.add_parser("promote-hint", help="Print the canonical Scion v0.5.0 hub_admin SA promotion hint.")
+    p_hint.add_argument("--sa", default="")
+    p_hint.add_argument("--role", default="")
+
     args = parser.parse_args(argv)
     try:
+        if args.cmd == "promote-hint":
+            print(format_hub_admin_promote_hint(args.sa, role=args.role))
+            return 0
         if args.cmd == "proxy":
             stop_evt = threading.Event()
             parent_pid = int(args.parent_pid) if int(args.parent_pid) > 0 else None

@@ -159,14 +159,14 @@ Pre-existing Lite-VM Hubs without `SCION_CLOUD_LOGGING=true` stay in query-only 
 
 ### 10.1 Day-2 Matrix for `hub.env`, `settings.yaml`, and IAP Proxy
 
-`cloud-init.tftpl` writes `/home/scion/.scion/hub.env` and `/home/scion/.scion/settings.yaml` only on first boot (`if [ ! -f ... ]`). On an existing VM, a second `terraform apply` or an isolated YAML edit does not change the effective public URL without restarting `scion-hub.service`. `SCION_SERVER_BASE_URL` overrides `server.hub.public_url`.
+`cloud-init.tftpl` writes `/home/scion/.scion/hub.env` and `/home/scion/.scion/settings.yaml` only on first boot (`if [ ! -f ... ]`). On an existing VM, a second `terraform apply` or an isolated YAML edit does not change the effective public URL without restarting `scion-hub.service`. Hub public URL precedence in Scion `v0.5.0` has three levels: (1) a database-stored `server.hub.public_url` wins for the Hub operator endpoint and `/api/v1/auth/me` `hubPublicUrl`, (2) `SCION_SERVER_BASE_URL` (env or flag) overrides YAML and governs the Web base URL, and (3) `server.hub.public_url` in `settings.yaml` is the fallback. Update **both** `hub.env` and `scion hub settings set server.hub.public_url <url>`, then restart `scion-hub.service` (a passing `post_hub_public_url` check alone does not confirm `SCION_SERVER_BASE_URL` for the Web base URL).
 
-| Key / setting | Fresh install (`v0.13.0`) | In-place upgrade (`v0.12.0 -> v0.13.0`) | VM replacement |
+| Key / setting | Fresh install (this release) | In-place upgrade (from Scion `v0.4.0`) or legacy-DB restore | VM replacement (fresh DB) |
 | :--- | :--- | :--- | :--- |
 | `PRESERVE_HOST=true` (`iap_proxy.tf`) | Applied by Terraform | Applied by Terraform on Cloud Run (rebuild `iap_proxy_image` from `v0.5.0`) | Applied by Terraform |
-| `SCION_SERVER_BASE_URL` (`/home/scion/.scion/hub.env`) | Derived at plan time (or `hub_public_url`) on first boot | Edit `hub.env` when still internal **and** restart `scion-hub.service` before running headless `iap-sa` without loopback proxy | Derived at plan time (or `hub_public_url`) |
-| `server.hub.public_url` (`settings.yaml` / DB) | Derived at plan time (or `hub_public_url`) on first boot | Run `scion hub settings set server.hub.public_url <url>` **and** restart `scion-hub.service` | Derived at plan time (or `hub_public_url`) |
-| `server.broker.instances` | Written by `cloud-init.tftpl` (`local-docker`) | Edit `/home/scion/.scion/settings.yaml` before `preflight` and restart | Written by `cloud-init.tftpl` |
+| `SCION_SERVER_BASE_URL` (`/home/scion/.scion/hub.env`) | Derived at plan time (or normalized `hub_public_url`) on first boot | Edit `hub.env` when still internal **and** restart `scion-hub.service` | Derived at plan time (or normalized `hub_public_url`) |
+| `server.hub.public_url` (`settings.yaml` / DB) | Derived at plan time (or normalized `hub_public_url`) on first boot | Run `scion hub settings set server.hub.public_url <url>` **and** restart `scion-hub.service` | Derived at plan time (or normalized `hub_public_url`) |
+| `server.broker.instances` | Written by `cloud-init.tftpl` (`local-docker`, experimental in `v0.5.0`) | **Keep the existing legacy embedded broker.** Do not hand-add `server.broker.instances` while legacy agents or projects exist (on a VM replacement restoring a legacy `hub.db`, keep the restored `settings.yaml`). To migrate later, inspect `scion runtime-broker convert --plan`, then drain agents, stop the Hub, and run the multi-pass `--apply --host-mode colocated` flow (required for `--foreground` systemd hosts) and verify the online broker ID, project providers, defaults, and an existing agent | Written by `cloud-init.tftpl` (`local-docker`) |
 | `server.hub.admin_emails` (SA admission) | Written by `vm.tf` | Reconciled by `hub_reconcile.sh` | Written by `vm.tf` |
 
 ### 10.2 Preflight, `hub_admin` SA Admission vs. Promotion, and Opt-Out
@@ -176,18 +176,29 @@ Pre-existing Lite-VM Hubs without `SCION_CLOUD_LOGGING=true` stay in query-only 
    sudo -u scion -H bash -lc 'set -a && source /home/scion/.scion/hub.env && set +a && /opt/scion/releases/v0.5.0/scion server preflight --config /home/scion/.scion/settings.yaml --hosted'
    ```
    Manual `preflight` checks settings and confirms the database opens read-only, without running the legacy co-located profile check. To run the legacy co-located profile check, pass `SCION_PREFLIGHT_DB=<dsn>` in the `scion` user environment together with `--colocated-broker-id "<broker-id>"` (an empty ID or flat broker returns not applicable).
-2. **Admit and promote `hub_admin_sa_email` (fresh install):** Under `domain_restricted`, Scion `v0.5.0` checks domain membership before user lookup. Stage 02 keeps `hub_admin_sa_email` in `server.hub.admin_emails` strictly as an admission exception (never add `iam.gserviceaccount.com` to `authorized_domains`). If customer policy forbids that exception, block headless mode and use a human admin.
-   - Trigger the first `GET /api/v1/auth/me` as the SA so the Hub creates the user record with role `viewer`.
-   - Back up an existing Hub first, then promote the SA on the Hub VM as user `scion`:
+2. **Admit and promote `hub_admin_sa_email` (fresh install):** In Scion `v0.5.0`, `server.hub.admin_emails` still auto-promotes eligible human emails, but it **never** auto-promotes service account emails (under either `domain_restricted` or `open`). The first request admits the SA with `server.auth.default_user_role` (`viewer` when `enable_delta_watcher = true`, or `member` when disabled). Stage 02 keeps `hub_admin_sa_email` in `server.hub.admin_emails` strictly as an admission exception under `domain_restricted` (never add `iam.gserviceaccount.com` to `authorized_domains`). If customer policy forbids that exception, block headless mode and use a human admin.
+   - Run the full post-hub doctor check (omit `--hub` so Stage 02 `hub_public_url` applies, and supply `--profile` or `--repo` for your factory). The first run triggers `GET /api/v1/auth/me`, creates the SA record with `default_user_role`, and expectedly fails `post_hub_iap_admin_role` with the exact promote command:
+     ```bash
+     fde-factory doctor --mode post-hub \
+       --landing-zone <lz-outputs.json> \
+       --stage02-outputs <stage02-outputs.json> \
+       --profile <factory.yaml> \
+       --repo <TARGET_REPO> \
+       --auth-mode iap-sa
+     ```
+   - Back up any existing Hub first, then promote the SA on the Hub VM as user `scion` (grants a system-scope `super-admin` binding with `createdBy: admin-api`):
      ```bash
      sudo -u scion -H /opt/scion/current/scion admin promote --email "${HUB_ADMIN_SA}" --config /home/scion/.scion/settings.yaml
      ```
-   - Verify with `fde-factory doctor --mode post-hub --hub <HUB_URL> --auth-mode iap-sa` that both `post_hub_iap_admin_role` and `post_hub_public_url` (`hubPublicUrl` vs. `--hub`) pass.
-3. **Revoke on opt-out (`enable_iap_proxy: true -> false`):** Removing `hub_admin_sa_email` from `server.hub.admin_emails` does not revoke its `admin-api` role-binding, and `scion admin` has no `demote` subcommand. Delete the binding via `DELETE /api/v1/admin/role-bindings/{id}` and downgrade the user via `PATCH /api/v1/users/{id}` with `{"role":"viewer"}`.
+   - Wait up to `60 s` for the Hub process identity cache to expire (or restart `scion-hub.service`), then re-run the same `fde-factory doctor` command and confirm both `post_hub_iap_admin_role` and `post_hub_public_url` pass.
+3. **Revoke on opt-out (`enable_iap_proxy: true -> false`):** Removing `hub_admin_sa_email` from `server.hub.admin_emails` does not revoke its `admin-api` `super-admin` binding, and `scion admin` has no `demote` subcommand.
+   - Before disabling the proxy, confirm a **separate human `super-admin`** has interactive session access (Scion rejects self-demotion and removing the last active `super-admin`, and requires an interactive session credential).
+   - From that human `super-admin`'s interactive session, run `PATCH /api/v1/users/{id}` with `{"role":"viewer"}`. That handler removes all `super-admin` bindings and synchronizes Hub role grants inside one transaction.
+   - Verify both the user's `role` and `GET /api/v1/admin/role-bindings`, and repeat that verification after any Hub restore. Only then apply `enable_iap_proxy = false` and verify over the human SSH tunnel session (not `--auth-mode iap-sa`).
 
 ### 10.3 Pre-Destroy `purpose=SERVERLESS` Subnet Sweep (Disposable Projects Only)
 
-Cloud Run Direct VPC Egress can leave `RESERVED` `purpose=SERVERLESS` regional addresses attached to the subnet after service teardown, blocking Stage 01 subnet deletion. On **disposable ephemeral projects only** (never on shared or production subnets), list and delete only addresses matching both the target subnet URI and owner project:
+Cloud Run Direct VPC Egress can leave `RESERVED` `purpose=SERVERLESS` regional addresses attached to the subnet after service teardown, blocking Stage 01 subnet deletion. On **disposable ephemeral projects only** (never on a Shared VPC host project shared with other service projects or on production subnets), list `RESERVED` `purpose=SERVERLESS` addresses attached to the target subnet URI and delete them manually only after confirming the subnet belongs exclusively to the disposable project:
 
 ```bash
 SUBNET_URI="https://www.googleapis.com/compute/v1/projects/${NETWORK_PROJECT_ID}/regions/${REGION}/subnetworks/${SUBNET_NAME}"
@@ -196,5 +207,7 @@ gcloud compute addresses list \
   --regions="${REGION}" \
   --filter="purpose=SERVERLESS AND status=RESERVED AND subnetwork=\"${SUBNET_URI}\"" \
   --format='value(name)'
+# Delete only after verifying the subnet is exclusive to the disposable project:
+# gcloud compute addresses delete <ADDRESS_NAME> --region="${REGION}" --project="${NETWORK_PROJECT_ID}"
 ```
 
