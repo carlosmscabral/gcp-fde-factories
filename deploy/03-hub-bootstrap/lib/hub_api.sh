@@ -149,9 +149,11 @@ ensure_fresh_iap_jwt() {
     echo "ERROR: IAP SA auth session is not initialized. Call init_iap_sa_auth_session in the parent shell before hub_api_request." >&2
     return 1
   fi
-  local now
+  local now _had_xtrace=0 _had_allexport=0
   now="$(date +%s)"
+  { if [[ $- == *x* ]]; then _had_xtrace=1; set +x; fi; } 2>/dev/null
   if [[ -n "${IAP_JWT_TOKEN:-}" && "${IAP_JWT_EXP:-0}" =~ ^[0-9]+$ && "${IAP_JWT_EXP}" -gt $((now + IAP_JWT_REFRESH_MARGIN)) ]]; then
+    if [[ "$_had_xtrace" -eq 1 ]]; then set -x; fi
     return 0
   fi
   local err_file minted="" rc=0
@@ -161,8 +163,6 @@ ensure_fresh_iap_jwt() {
   if [[ -n "${GCLOUD_CONFIG:-}" ]]; then
     mint_args+=(--gcloud-config "$GCLOUD_CONFIG")
   fi
-  local _had_xtrace=0 _had_allexport=0
-  { if [[ $- == *x* ]]; then _had_xtrace=1; set +x; fi; } 2>/dev/null
   if [[ $- == *a* ]]; then _had_allexport=1; set +a; fi
   minted="$("${FDE_PYTHON:-python3}" "${mint_args[@]}" 2>"$err_file")" || rc=$?
   if [[ "$rc" -ne 0 ]]; then
@@ -250,10 +250,11 @@ init_iap_sa_auth_session() {
     local doc_json="" auth_src=""
     doc_json="$(scion doctor --format json --hub "$CANONICAL_HUB_URL" 2>/dev/null || true)"
     if [[ -n "$doc_json" ]]; then
-      auth_src="$("$py_bin" - "$doc_json" <<'PYEOF'
+      # Pass doctor JSON on stdin via -c instead of a heredoc so stdin stays bound to the pipe and avoids argv E2BIG.
+      auth_src="$(printf '%s' "$doc_json" | "$py_bin" -c '
 import json, sys
 try:
-    payload = json.loads(sys.argv[1])
+    payload = json.load(sys.stdin)
 except Exception:
     raise SystemExit(0)
 if isinstance(payload, dict):
@@ -262,8 +263,7 @@ if isinstance(payload, dict):
     src = auth.get("source")
     if isinstance(src, str):
         print(src.strip())
-PYEOF
-)"
+')"
       if [[ -n "$auth_src" && "$auth_src" != "transport" ]]; then
         echo "ERROR: Scion CLI selected auth source '${auth_src}' instead of 'transport' for ${CANONICAL_HUB_URL}. A stored login or ~/.scion/scion-token overrides --auth-mode iap-sa. Run 'scion hub auth logout --hub \"${CANONICAL_HUB_URL}\"' (or remove ~/.scion/scion-token) and retry." >&2
         exit 1

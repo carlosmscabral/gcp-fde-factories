@@ -898,6 +898,8 @@ printf '{{"experiments":[]}}\\n'
             f'source "{hub_api}"; resolve_iap_sa_auth_py() {{ printf "%s\\n" "{fake_auth}"; }}; '
             f'if _validate_token_cmd_part $\'/tmp/a\\nb/x\' path 2>/dev/null; then echo LF_ACCEPTED; exit 9; fi; '
             f'init_iap_sa_auth_session; '
+            f'ensure_fresh_iap_jwt; '
+            f'if [[ $- != *x* ]]; then echo XTRACE_LOST; exit 7; fi; '
             f'echo "NORM=$CANONICAL_HUB_URL"; echo "CMD=$SCION_TRANSPORT_TOKEN_CMD"; '
             f'if printenv IAP_JWT_TOKEN >/dev/null 2>&1; then echo LEAKED_EXPORT; exit 8; fi',
         ],
@@ -969,4 +971,41 @@ printf '{{"experiments":[]}}\\n'
     ):
         with pytest.raises(RuntimeError, match="Timed out"):
             iap_sa_auth._gcloud_sign_jwt(SAMPLE_SA, {"sub": SAMPLE_SA}, "")
-    assert time.monotonic() - t0 < 1.2
+    assert time.monotonic() - t0 < 0.65
+
+    # G-F2 R2 / C-R2-2: real socketpair HTTPResponse with trickling Content-Length body returns before the last byte arrives.
+    import socket
+
+    for status_line in (b"200 OK", b"503 Service Unavailable"):
+        s_cli, s_srv = socket.socketpair()
+        def _trickle(sock: socket.socket, line: bytes = status_line) -> None:
+            try:
+                sock.sendall(b"HTTP/1.1 " + line + b"\r\nContent-Length: 10\r\n\r\n")
+                for _ in range(10):
+                    time.sleep(0.09)
+                    try:
+                        sock.sendall(b"x")
+                    except OSError:
+                        break
+            finally:
+                sock.close()
+        threading.Thread(target=_trickle, args=(s_srv,), daemon=True).start()
+        resp = http.client.HTTPResponse(s_cli)
+        resp.begin()
+        class _BoundOpener:
+            def __init__(self, r: http.client.HTTPResponse, is_err: bool) -> None:
+                self._r = r
+                self._is_err = is_err
+
+            def open(self, _req: object, timeout: float = 0) -> object:
+                if self._is_err:
+                    raise urllib.error.HTTPError("https://example.invalid", 503, "err", self._r.headers, self._r)
+                return self._r
+
+        opener = _BoundOpener(resp, status_line.startswith(b"503"))
+        req = urllib.request.Request("https://example.invalid")
+        t_start = time.monotonic()
+        with pytest.raises(TimeoutError):
+            iap_sa_auth._open_and_read_with_deadline(opener, req, t_start + 0.25)  # type: ignore[arg-type]
+        elapsed = time.monotonic() - t_start
+        assert elapsed < 0.55, f"status={status_line!r} elapsed={elapsed:.3f}s waited for trickle"

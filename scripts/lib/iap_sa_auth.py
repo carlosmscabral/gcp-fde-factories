@@ -234,7 +234,8 @@ def _read_bounded_with_deadline(stream: object, deadline: float, *, max_bytes: i
     """Reads up to max_bytes from stream while enforcing the cumulative monotonic deadline across chunks."""
     chunks: list[bytes] = []
     total = 0
-    read_fn = getattr(stream, "read")
+    # Prefer read1 so a trickling Content-Length response yields after each packet instead of blocking until full.
+    read_fn = getattr(stream, "read1", None) or stream.read
     while True:
         rem = _remaining_timeout(deadline)
         _set_stream_timeout(stream, rem)
@@ -264,25 +265,30 @@ def _open_and_read_with_deadline(
     """Executes opener.open and full body read inside one cumulative deadline, including error responses."""
     done = threading.Event()
     result: dict[str, object] = {}
-    active: list[object] = []
 
     def _worker() -> None:
         try:
             with opener.open(req, timeout=_remaining_timeout(deadline)) as resp:
-                active.append(resp)
                 status = int(resp.status)
                 data = _read_bounded_with_deadline(resp, deadline)
                 result["ok"] = (status, data)
         except urllib.error.HTTPError as exc:
-            active.append(exc)
             try:
-                err_bytes = _read_bounded_with_deadline(exc, deadline, max_bytes=4096) if hasattr(exc, "read") else b""
-            except TimeoutError as t_exc:
-                result["err"] = t_exc
-                return
-            except Exception:
-                err_bytes = b""
-            result["http_error"] = (int(exc.code), err_bytes, str(exc))
+                try:
+                    # Unwrap HTTPError.fp so _set_stream_timeout and read1 reach the underlying HTTPResponse socket.
+                    err_stream = getattr(exc, "fp", None) or exc
+                    err_bytes = _read_bounded_with_deadline(err_stream, deadline, max_bytes=4096) if hasattr(err_stream, "read") else b""
+                except TimeoutError as t_exc:
+                    result["err"] = t_exc
+                    return
+                except Exception:
+                    err_bytes = b""
+                result["http_error"] = (int(exc.code), err_bytes, str(exc))
+            finally:
+                try:
+                    exc.close()
+                except Exception:
+                    pass
         except Exception as exc:
             result["err"] = exc
         finally:
@@ -291,13 +297,8 @@ def _open_and_read_with_deadline(
     thread = threading.Thread(target=_worker, daemon=True)
     thread.start()
     if not done.wait(timeout=_remaining_timeout(deadline)):
-        for handle in active:
-            try:
-                close_fn = getattr(handle, "close", None)
-                if callable(close_fn):
-                    close_fn()
-            except Exception:
-                pass
+        # Do not call resp.close() from the caller thread because BufferedReader holds a lock while read() is active.
+        # The daemon worker closes the response (and HTTPError) in its own context once read1() or the socket returns.
         raise TimeoutError("Timed out while minting IAP JWT.")
     if "ok" in result:
         _remaining_timeout(deadline)
