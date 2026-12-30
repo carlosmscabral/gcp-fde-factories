@@ -1726,10 +1726,11 @@ def write_validated_snapshot(
                             committed_conv[cid] = ats
                     prior_fb_a = existing["feedback_cursor_utc"] or committed_fb
                     req_set_a = set(req_convs)
+                    listed_or_req_a = req_set_a | set(plan.get("listed_conversation_ids") or ()) | set((plan.get("pending_conversation_cursors") or {}).keys())
                     next_unread_a_pre = _expire_unlisted_unread_ids(
                         list(dict.fromkeys([*(existing.get("unread_conversation_ids") or ()), *req_convs])),
                         committed_conv,
-                        req_set_a,
+                        listed_or_req_a,
                         window_end_dt,
                         list_ok=bool(plan.get("conversations_list_ok")),
                         warnings_out=eviction_log,
@@ -1959,10 +1960,11 @@ def write_validated_snapshot(
                             if cid not in committed_conv_cursors and isinstance(ats, str) and _parse_iso(ats) is not None:
                                 committed_conv_cursors[cid] = ats
                         prior_fb_act_a = existing["feedback_cursor_utc"] or committed_fb_cursor
+                        listed_or_req_act = set(req_convs) | set(plan.get("listed_conversation_ids") or ()) | set((plan.get("pending_conversation_cursors") or {}).keys())
                         unread_act_pre = _expire_unlisted_unread_ids(
                             list(dict.fromkeys([*committed_unread_act, *req_convs])),
                             committed_conv_cursors,
-                            set(req_convs),
+                            listed_or_req_act,
                             window_end_dt,
                             list_ok=bool(plan.get("conversations_list_ok")),
                             warnings_out=eviction_log,

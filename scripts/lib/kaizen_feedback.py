@@ -731,8 +731,10 @@ def _collect_conversations_feedback(
     )
     blocking_trunc = effective_list_truncated or any_msg_truncated or (cap_truncated and not overflow_covered)
     if details_out is not None:
+        listed_cids = sorted({str(c.get("id") or "").strip() for c in raw_convs if isinstance(c, dict) and str(c.get("id") or "").strip()})
         details_out.update({
             "list_outcome": "incomplete" if effective_list_truncated else "scanned",
+            "listed_conversation_ids": listed_cids,
             "quarantined": sorted(set(quarantined_cids)),
             "overflow": sorted(set(overflow_cids)),
             "skipped": sorted(set(skipped_cids)),
@@ -1113,6 +1115,7 @@ def collect_operator_feedback(
             "decisions_status": dec_status,
             "conversations_status": conv_status,
             "conversations_list_ok": bool(conv_list_ok),
+            "listed_conversation_ids": list(conv_details.get("listed_conversation_ids") or ()) if conv_list_ok else [],
             "decisions_needs_anchor": bool(dec_status != "ok" or t_dec or budget_exceeded),
             "required_anchored_conversations": effective_required,
             "quarantined_conversations": quarantined_list,

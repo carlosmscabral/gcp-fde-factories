@@ -764,3 +764,54 @@ def test_c4_r4_unlisted_unread_equal_to_global_survives_simultaneous_new(tmp_pat
         assert after["conversation_cursors"].get("error") == "2026-12-19T12:00:00Z"
         assert "error" in after["unread_conversation_ids"]
         assert after["feedback_cursor_utc"] != "2026-12-19T12:00:00Z"
+
+
+@pytest.mark.regression("C4-R5")
+def test_c4_r5_listed_returning_unread_past_8d_survives_until_ack(tmp_path: pathlib.Path) -> None:
+    """Locks G-R5.1: a listed unread conversation at 9d stays protected after an unacked active run, even if bucket-truncated, until ack."""
+    from scripts.lib.kaizen_collector import ack_pending_feedback, write_validated_snapshot
+    from scripts.lib.kaizen_verifier import write_proposal_state
+
+    st_path = tmp_path / "ret.json"
+    scr = tmp_path / "scr"
+    scr.mkdir()
+    cursors = {f"read-{i:02d}": "2026-12-19T12:00:00Z" for i in range(99)}
+    cursors["returning"] = "2026-12-11T12:00:00Z"
+    write_proposal_state(
+        st_path, [], feedback_cursor_utc="2026-12-19T12:00:00Z", decisions_cursor_utc="2026-12-19T12:00:00Z",
+        conversation_cursors=cursors, unread_conversation_ids=["returning"],
+    )
+    snap = _base_snapshot("2026-12-20T12:00:00Z", fb=_empty_fb("2026-12-11T12:00:01Z", "2026-12-20T12:00:00Z"))
+    # Even when bucket truncation leaves pending_conversation_cursors empty, listed_conversation_ids prevents premature expiry.
+    plan_trunc = {
+        "window_end_utc": "2026-12-20T12:00:00Z",
+        "anchor_conversation_cursors": {"new": "2026-12-19T12:00:00Z"},
+        "pending_conversation_cursors": {},
+        "required_anchored_conversations": [],
+        "conversations_list_ok": True,
+        "listed_conversation_ids": ["returning", "new"],
+        "stream_outcomes": {"conversations_list": "incomplete", "decisions": "ok"},
+    }
+    res1: dict[str, Any] = {}
+    assert write_validated_snapshot(
+        snap, scr / "out.json", SCHEMA_PATH, proposal_state_path=st_path, idle=False,
+        cursor_plan=plan_trunc, scratchpad_dir=scr,
+        now_utc=dt.datetime(2026, 12, 20, 12, 0, tzinfo=dt.timezone.utc), write_result_out=res1,
+    ) == []
+    mid = load_kaizen_state(st_path, strict=True)
+    assert len(mid["conversation_cursors"]) == 100
+    assert mid["conversation_cursors"].get("returning") == "2026-12-11T12:00:00Z"
+    assert "returning" in mid["unread_conversation_ids"]
+
+    # Second run completes and promotes 'returning'; ack clears unread protection.
+    plan_ok = {**plan_trunc, "pending_conversation_cursors": {"returning": "2026-12-21T12:00:00Z"}, "stream_outcomes": {"conversations_list": "scanned", "decisions": "ok"}}
+    res2: dict[str, Any] = {}
+    assert write_validated_snapshot(
+        snap, scr / "out.json", SCHEMA_PATH, proposal_state_path=st_path, idle=False,
+        cursor_plan=plan_ok, scratchpad_dir=scr,
+        now_utc=dt.datetime(2026, 12, 21, 12, 0, tzinfo=dt.timezone.utc), write_result_out=res2,
+    ) == []
+    assert res2.get("pending_run_id")
+    ack_pending_feedback(st_path, run_id=res2["pending_run_id"], scratchpad_dir=scr)
+    after = load_kaizen_state(st_path, strict=True)
+    assert "returning" not in after["unread_conversation_ids"]
