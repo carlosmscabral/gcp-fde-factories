@@ -17,7 +17,7 @@ import yaml
 from scripts.lib.release_kit import build_release_kit
 from tests.helpers.paths import REPO_ROOT
 
-SCION_CONTRACT = REPO_ROOT / "canaries/scion/scion_v0.4.0_cli_contract.json"
+SCION_CONTRACT = REPO_ROOT / "canaries/scion/scion_v0.5.0_cli_contract.json"
 
 
 def _load_parse_hub_project():
@@ -134,7 +134,7 @@ def test_hc08_f2_bootstrap_plan_reflects_roster_and_no_sandbox(tmp_path: pathlib
     scion_stub = bin_dir / "scion"
     scion_stub.write_text(
         """#!/usr/bin/env bash
-if [[ "$1" == "version" ]]; then echo "scion version v0.4.0"; exit 0; fi
+if [[ "$1" == "version" ]]; then echo "scion version v0.5.0"; exit 0; fi
 exit 0
 """,
         encoding="utf-8",
@@ -199,7 +199,7 @@ def test_hc09_f1_shared_hub_concurrent_409_and_existing_hub_default_guard(tmp_pa
     stub.write_text(
         f"""#!/usr/bin/env bash
 echo "$*" >> "{log_file}"
-if [[ "$1" == "version" ]]; then echo "scion version v0.4.0"; exit 0; fi
+if [[ "$1" == "version" ]]; then echo "scion version v0.5.0"; exit 0; fi
 if [[ "$1" == "skills" && "$2" == "resolve" ]]; then
   key="$(echo "$3" | tr '/:@' '___')"
   if [[ -f "{state_dir}/$key" ]]; then exit 0; fi
@@ -286,7 +286,7 @@ def test_stage03_bootstrap_resolves_dot_scion_project_id_and_hardening_helpers()
 def test_stage03_scion_preview5_experiments_and_agent_registry_paths() -> None:
     """Confirms Stage 03 enables Decisions/Artifacts/Tokenomics experiments and ADK templates reference Agent Registry."""
     bootstrap = _read_stage03_shell()
-    for exp_name in ("web.decisions", "hub.artifacts", "web.artifact_review_editor", "hub.artifact_archive", "tokenomics.usage_ledger"):
+    for exp_name in ("web.decisions", "hub.artifact_archive", "tokenomics.usage_ledger"):
         assert exp_name in bootstrap
     assert "--never-suspend" in bootstrap
 
@@ -400,7 +400,7 @@ def test_hc13_f4_f5_f6_f7_stage03_preview4_ordering_never_suspend_isolation_and_
     stub.write_text(
         f"""#!/usr/bin/env bash
 echo "$*" >> "{log_file}"
-if [[ "$1" == "version" ]]; then echo "scion version v0.4.0"; exit 0; fi
+if [[ "$1" == "version" ]]; then echo "scion version v0.5.0"; exit 0; fi
 if [[ "$1" == "help" && "$2" == "start" ]]; then echo "  --never-suspend  Keep alive"; exit 0; fi
 if [[ "$*" == *"service-accounts list"* || "$*" == *"schedule list"* || "$*" == *"project skills list"* || "$*" == *"--format json list"* ]]; then echo "[]"; exit 0; fi
 if [[ "$*" == *"service-accounts add"* ]]; then echo '{{"id":"sa-1"}}'; exit 0; fi
@@ -730,7 +730,7 @@ def test_h1_h2_h3_m7_stage03_contract_fail_closed_idempotency_and_core_version(t
     stub.write_text(
         f"""#!/usr/bin/env bash
 echo "$*" >> "{log_file}"
-if [[ "$1" == "version" ]]; then echo "scion version v0.4.0"; exit 0; fi
+if [[ "$1" == "version" ]]; then echo "scion version v0.5.0"; exit 0; fi
 if [[ "$*" == *"--format json list"* ]]; then
   mode="$(cat "{list_mode}")"
   if [[ "$mode" == "fail" ]]; then exit 1; fi
@@ -872,7 +872,7 @@ def test_stage03_filters_roster_skips_sa_on_deploy_none_and_starts_coordinator_i
     stub.write_text(
         f"""#!/usr/bin/env bash
 echo "$*" >> "{log_file}"
-if [[ "$1" == "version" ]]; then echo "scion version v0.4.0"; exit 0; fi
+if [[ "$1" == "version" ]]; then echo "scion version v0.5.0"; exit 0; fi
 if [[ "$*" == *"--format json list"* ]]; then cat "{state_file}"; exit 0; fi
 if [[ "$*" == *"service-accounts list"* || "$*" == *"schedule list"* || "$*" == *"project skills list"* ]]; then echo "[]"; exit 0; fi
 if [[ "$*" == *"service-accounts add"* ]]; then echo '{{"id":"sa-stub-1"}}'; exit 0; fi
@@ -1011,7 +1011,7 @@ def test_stage03_github_app_object_status_pre_mutation_remote_gate_and_phase_res
     stub.write_text(
         f"""#!/usr/bin/env bash
 echo "$*" >> "{log_file}"
-if [[ "$1" == "version" ]]; then echo "scion version v0.4.0"; exit 0; fi
+if [[ "$1" == "version" ]]; then echo "scion version v0.5.0"; exit 0; fi
 if [[ "$*" == *"service-accounts list"* || "$*" == *"schedule list"* || "$*" == *"project skills list"* ]]; then echo "[]"; exit 0; fi
 if [[ "$*" == *"--format json list"* ]]; then echo '[{{"name":"sw-coordinator","projectId":"d17e9e44-3c26-404a-88c5-6ddba83820c1","phase":"suspended"}}]'; exit 0; fi
 if [[ "$*" == *"service-accounts add"* ]]; then echo '{{"id":"sa-1"}}'; exit 0; fi
@@ -1131,7 +1131,7 @@ def test_wave0_b1_deny_unknown_policy_no_silent_downgrade_and_kaizen_default_ena
     fake_scion.write_text(
         f"""#!/usr/bin/env bash
 echo "$*" >> "{log_file}"
-if [[ "$1" == "version" ]]; then echo "scion v0.4.0"; exit 0; fi
+if [[ "$1" == "version" ]]; then echo "scion v0.5.0"; exit 0; fi
 if [[ "$1 $2 $3" == "hub settings get" && "$4" == "server.hub.gcp_iam_deny_unknown_policy" ]]; then
   echo "${{FAKE_HUB_DENY_POLICY:-}}"
   exit 0
@@ -1340,7 +1340,7 @@ def test_qw3_stage03_auto_kit_auto_hub_apply_dry_run_and_experiments_ssot(tmp_pa
 
     log_file = tmp_path / "scion.log"
     fake_bin = tmp_path / "bin"
-    create_fake_scion(fake_bin, version="v0.4.0", log_file=log_file)
+    create_fake_scion(fake_bin, version="v0.5.0", log_file=log_file)
 
     env = {**os.environ, "PATH": _test_path(fake_bin), "FDE_PYTHON": sys.executable}
     proc = subprocess.run(

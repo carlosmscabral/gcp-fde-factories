@@ -263,7 +263,7 @@ def test_legacy_upgrade_parser_spawn_resolver_and_shared_inference_tf(tmp_path) 
     ok = subprocess.run([*cli, "--role", "code-reviewer"], capture_output=True, text=True, check=False)
     assert ok.returncode == 0, ok.stderr
     role = json.loads(ok.stdout)["roles"]["code-reviewer"]
-    assert role["model"] == "medium" and role["family"] == "gemini-4-hydrogen"
+    assert role["model"] == "medium" and role["family"] == "gemini-helium"
     raw = yaml.safe_load((repo / ".factory/factory.yaml").read_text(encoding="utf-8"))
     raw["model_routing"] = {"code-reviewer": dict(LEGACY_CROSS_MODEL_REVIEWER)}
     (repo / ".factory/factory.yaml").write_text(yaml.safe_dump(raw), encoding="utf-8")
@@ -300,7 +300,7 @@ def test_renderer_canary_scaffolds_and_shallow_import(tmp_path) -> None:
 
     from canaries.scion.check_cli_contract import check_contract_snapshot
 
-    snapshot = REPO_ROOT / "canaries/scion/scion_v0.4.0_cli_contract.json"
+    snapshot = REPO_ROOT / "canaries/scion/scion_v0.5.0_cli_contract.json"
     contract = REPO_ROOT / "canaries/scion/cli_contract.json"
     assert check_contract_snapshot(snapshot, contract, compat_path=REPO_ROOT / "compat.yaml") == []
 

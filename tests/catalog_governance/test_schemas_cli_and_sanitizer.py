@@ -282,7 +282,7 @@ def test_doctor_composes_native_scion_doctor_and_validates_catalog_and_repo(tmp_
     from scripts.lib.cli import _build_parser
 
     fake_bin = tmp_path / "bin"
-    fake_scion = create_fake_scion(fake_bin, version="v0.4.0")
+    fake_scion = create_fake_scion(fake_bin, version="v0.5.0")
 
     report = run_doctor(
         REPO_ROOT,
@@ -339,7 +339,7 @@ def test_doctor_fails_closed_on_untested_scion_version_and_reports_gcp_org_polic
 def test_cli_doctor_json_and_check_entrypoint(capsys: Any, monkeypatch: Any, tmp_path: pathlib.Path) -> None:
     """Confirms `fde-factory doctor --json` and `fde-factory check` execute cleanly via CLI."""
     fake_bin = tmp_path / "bin"
-    fake_scion = create_fake_scion(fake_bin, version="v0.4.0")
+    fake_scion = create_fake_scion(fake_bin, version="v0.5.0")
     monkeypatch.setenv("SCION_BIN", str(fake_scion))
 
     rc = cli.main(["doctor", "--json"])

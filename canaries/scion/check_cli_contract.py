@@ -38,8 +38,8 @@ REQUIRED_FLAGS: dict[str, tuple[str, ...]] = {
     "doctor": ("--verbose",),
 }
 
+# Scion v0.5.0 promoted --json to list (#6590), while artifact list still omits --json.
 FORBIDDEN_FLAGS: dict[str, tuple[str, ...]] = {
-    "list": ("--json",),
     "artifact list": ("--json",),
     "schedule create-recurring": ("--template",),
 }
@@ -737,6 +737,86 @@ def check_live_embedded_platform_skills(scion_bin: str, contract_path: pathlib.P
     return []
 
 
+def check_live_version_and_commit(
+    scion_bin: str,
+    snapshot_path: pathlib.Path,
+    contract_path: pathlib.Path,
+) -> list[str]:
+    """Verifies `scion version --format json` matches the pinned version and snapshot commit prefix.
+
+    Scion `version --format json` omits `downgrade_floor`, so pin bumps verify `downgrade_floor`
+    against `pkg/version/downgrade_floor.go` at the pinned commit.
+    """
+    proc = subprocess.run([scion_bin, "version", "--format", "json"], text=True, capture_output=True, timeout=20, check=False)
+    if proc.returncode != 0:
+        return [f"'{scion_bin} version --format json' exited {proc.returncode}."]
+    try:
+        payload = json.loads(proc.stdout)
+    except json.JSONDecodeError as exc:
+        return [f"'{scion_bin} version --format json' returned invalid JSON: {exc}"]
+    snap = json.loads(snapshot_path.read_text(encoding="utf-8"))
+    contract = json.loads(contract_path.read_text(encoding="utf-8"))
+    errors: list[str] = []
+    expected_ver = str(contract.get("scion_version") or "").strip()
+    expected_commit = str(snap.get("commit") or "").strip()
+    if str(payload.get("version") or "").strip() != expected_ver:
+        errors.append(f"Live scion version '{payload.get('version')}' != pinned '{expected_ver}'.")
+    got_commit = str(payload.get("commit") or "").strip()
+    if expected_commit and not got_commit.startswith(expected_commit):
+        errors.append(f"Live scion commit '{got_commit}' does not start with snapshot commit '{expected_commit}'.")
+    return errors
+
+
+def check_live_preflight_settings(scion_bin: str, repo_root: pathlib.Path) -> list[str]:
+    """Runs `scion server preflight --settings-only --hosted` on the rendered lite-vm settings.yaml.
+
+    Uses the literal filename `settings.yaml` because Scion v0.5.0 falls back to its legacy
+    parser when given another filename.
+    """
+    import tempfile
+    import textwrap
+
+    tpl_path = repo_root / "deploy/02-factory-runtime/lite-vm/cloud-init.tftpl"
+    if not tpl_path.is_file():
+        return [f"Missing cloud-init template for preflight check: {tpl_path}"]
+    raw = tpl_path.read_text(encoding="utf-8")
+    m = re.search(r"cat > /home/scion/\.scion/settings\.yaml <<'EOF'\n(.*?)\n    EOF", raw, re.DOTALL)
+    if not m:
+        return ["Could not locate settings.yaml heredoc inside cloud-init.tftpl."]
+    body = textwrap.dedent(m.group(1))
+    # Remove Terraform template directives and substitute representative scalar values for static preflight.
+    kept_lines: list[str] = []
+    for line in body.splitlines():
+        if re.match(r"^\s*%\{.*\}\s*$", line):
+            continue
+        substituted = re.sub(r"\$\{[^}]+\}", "example.com", line)
+        kept_lines.append(substituted)
+    rendered = "\n".join(kept_lines) + "\n"
+    rendered = rendered.replace('public_url: "example.com"', 'public_url: "https://hub.example.com"')
+    rendered = rendered.replace('gcp_iam_deny_unknown_policy: "example.com"', 'gcp_iam_deny_unknown_policy: "fail-open"')
+    rendered = rendered.replace('default_user_role: "example.com"', 'default_user_role: "viewer"')
+    rendered = rendered.replace('user_access_mode: "example.com"', 'user_access_mode: "domain_restricted"')
+    rendered = rendered.replace('audience: "example.com"', 'audience: "/projects/123456/locations/us-central1/services/fac-iap-proxy"')
+    rendered = rendered.replace('image_registry: "example.com"', 'image_registry: "us-central1-docker.pkg.dev/demo/repo"')
+    rendered = rendered.replace('gcp_project_id: "example.com"', 'gcp_project_id: "demo-hub"')
+    rendered = rendered.replace('- "example.com"', '- "admin@example.com"')
+    with tempfile.TemporaryDirectory(prefix="scion-preflight-") as tmp:
+        cfg_file = pathlib.Path(tmp) / "settings.yaml"
+        cfg_file.write_text(rendered, encoding="utf-8")
+        proc = subprocess.run(
+            [scion_bin, "server", "preflight", "--config", str(cfg_file), "--settings-only", "--hosted"],
+            env={**os.environ, "HOME": tmp},
+            text=True,
+            capture_output=True,
+            timeout=30,
+            check=False,
+        )
+        if proc.returncode != 0:
+            out = (proc.stdout + "\n" + proc.stderr).strip()
+            return [f"scion server preflight failed (rc={proc.returncode}): {out[-600:]}"]
+    return []
+
+
 def main(argv: list[str] | None = None) -> int:
     """Runs snapshot validation and optional live scion binary contract validation."""
     base_dir = pathlib.Path(__file__).resolve().parent
@@ -744,7 +824,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--snapshot",
         type=pathlib.Path,
-        default=base_dir / "scion_v0.4.0_cli_contract.json",
+        default=base_dir / "scion_v0.5.0_cli_contract.json",
     )
     parser.add_argument(
         "--contract",
@@ -757,7 +837,9 @@ def main(argv: list[str] | None = None) -> int:
     compat_path = base_dir.parent.parent / "compat.yaml"
     errors = check_contract_snapshot(args.snapshot, args.contract, compat_path=compat_path)
     if args.live_scion:
+        errors.extend(check_live_version_and_commit(args.live_scion, args.snapshot, args.contract))
         errors.extend(check_live_cli(args.live_scion))
+        errors.extend(check_live_preflight_settings(args.live_scion, base_dir.parent.parent))
         errors.extend(check_live_embedded_platform_skills(args.live_scion, args.contract))
         errors.extend(check_live_schedule_list_json(args.live_scion))
         errors.extend(check_live_stage03_output_shapes(args.live_scion))

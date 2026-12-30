@@ -19,6 +19,14 @@ disclaimer: >-
 aliases: {}
 
 models:
+  gemini-helium:
+    # Effort suffixes (-low, -medium, -high) resolve to this base SKU. Gemini context caching bills storage per hour.
+    input: 1.50
+    output: 7.50
+    cache_read: 0.075
+    as_of: "2026-12-30"
+    source: "https://cloud.google.com/vertex-ai/generative-ai/pricing"
+    long_context_note: "Standard <=200K tier. Prompts >200K and regional endpoints bill at higher public list rates."
   gemini-4-hydrogen:
     # Effort suffixes (-low, -medium) resolve to this base SKU. Gemini context caching bills storage per hour.
     input: 1.50

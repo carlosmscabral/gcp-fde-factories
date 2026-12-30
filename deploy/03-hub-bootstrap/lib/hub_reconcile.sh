@@ -607,14 +607,11 @@ apply_hub_global_governance() {
   fi
   scion hub experiments enable lifecycle.never_suspend --hub "$HUB_URL" \
     || echo "WARNING: Could not enable lifecycle.never_suspend on ${CANONICAL_HUB_URL:-$HUB_URL}." >&2
-  # Require core Decisions/Artifacts experiments fail-closed (ADV-M19).
-  for _core_exp in web.decisions hub.artifacts; do
-    scion hub experiments enable "$_core_exp" --hub "$HUB_URL"
-  done
-  for _opt_exp in web.artifact_review_editor hub.artifact_archive; do
-    scion hub experiments enable "$_opt_exp" --hub "$HUB_URL" \
-      || echo "WARNING: Optional experiment ${_opt_exp} unavailable on ${CANONICAL_HUB_URL:-$HUB_URL}." >&2
-  done
+  # Require web.decisions fail-closed (hub.artifacts graduated in Scion v0.5.0, ADV-M19).
+  scion hub experiments enable web.decisions --hub "$HUB_URL"
+  # Keep hub.artifact_archive idempotently enabled (web.artifact_review_editor graduated in Scion v0.5.0).
+  scion hub experiments enable hub.artifact_archive --hub "$HUB_URL" \
+    || echo "WARNING: Optional experiment hub.artifact_archive unavailable on ${CANONICAL_HUB_URL:-$HUB_URL}." >&2
   # Enable Scion native Tokenomics & agent_policy run controls when supported by Hub (ADR-021, v0.4.0+).
   for _fin_exp in tokenomics.usage_ledger tokenomics.token_budgets agent_policy.limit_ceilings agent_policy.duration_backstop; do
     if scion hub experiments enable "$_fin_exp" --hub "$HUB_URL" >/dev/null 2>&1; then

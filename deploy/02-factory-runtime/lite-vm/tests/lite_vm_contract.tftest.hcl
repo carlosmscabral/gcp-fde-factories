@@ -18,8 +18,8 @@ variables {
   artifact_registry_url = "us-central1-docker.pkg.dev/hub-proj-a/fac-images"
   region                = "us-central1"
   zone                  = "us-central1-a"
-  scion_version         = "v0.4.0"
-  scion_binary_sha256   = "1ab0b3aa9de8d70ad3c4e145344b1b4b8f1ad41cea49e30450a7f540a3901c31"
+  scion_version         = "v0.5.0"
+  scion_binary_sha256   = "1a74c2393c176c50aaf8442bb90de440208c67d011a69a30afc83ae09fc3493f"
 }
 
 run "vm_defaults_are_private_shielded_and_iap_off" {

@@ -1,6 +1,6 @@
 {
   "schema_version": "1",
-  "scion_version": "v0.4.0",
+  "scion_version": "v0.5.0",
   "commands": {
     "list_agents_json": [
       "scion",
@@ -137,7 +137,7 @@
       "--message",
       "--hub"
     ],
-    "forbidden_flags_on_list_or_artifact": [
+    "forbidden_flags_on_artifact_list": [
       "--json"
     ],
     "forbidden_flags_on_schedule_list": [
@@ -148,14 +148,18 @@
     ]
   },
   "embedded_platform_skills": [
+    "agent-design",
     "git-operations",
     "git-sandbox",
+    "jira",
+    "scion-access-token-link",
     "scion-agent-manage",
     "scion-artifacts",
     "scion-cli-operations",
     "scion-conversation",
     "scion-messaging",
     "scion-scheduler",
+    "scion-system-one",
     "scion-triggers",
     "scion-web-serving",
     "team-creation"

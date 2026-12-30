@@ -245,4 +245,41 @@ def check_upstream_pin_consistency(repo_root: pathlib.Path) -> list[str]:
             errors.append("Pin drift: NOTICE missing pinned agent-team commit.")
         if addy_commit and addy_commit not in notice_txt:
             errors.append("Pin drift: NOTICE missing pinned addyosmani/agent-skills commit.")
+
+    downgrade_floor = str(scion_cfg.get("downgrade_floor") or "").strip()
+    upgrade_doc = repo_root / "docs/UPGRADE_AND_MAINTENANCE.md"
+    if downgrade_floor and upgrade_doc.is_file():
+        if f"downgrade_floor: {downgrade_floor}" not in upgrade_doc.read_text(encoding="utf-8"):
+            errors.append(
+                f"Pin drift: docs/UPGRADE_AND_MAINTENANCE.md missing 'downgrade_floor: {downgrade_floor}' from compat.yaml."
+            )
+    errors.extend(check_cloud_init_no_legacy_settings_keys(repo_root))
     return errors
+
+
+_LEGACY_SETTINGS_KEY_RE = re.compile(r"^(active_profile|profiles|runtimes):", re.MULTILINE)
+
+
+def check_cloud_init_no_legacy_settings_keys(repo_root: pathlib.Path) -> list[str]:
+    """Rejects legacy active_profile, profiles, and runtimes keys in lite-vm cloud-init settings.yaml.
+
+    Scion v0.5.0 `preflight --settings-only --hosted` does not reject these legacy keys, so this
+    static check acts as the fail-closed guard.
+    """
+    import textwrap
+
+    tpl_path = repo_root / "deploy/02-factory-runtime/lite-vm/cloud-init.tftpl"
+    if not tpl_path.is_file():
+        return []
+    raw = tpl_path.read_text(encoding="utf-8")
+    m = re.search(r"cat > /home/scion/\.scion/settings\.yaml <<'EOF'\n(.*?)\n    EOF", raw, re.DOTALL)
+    if not m:
+        return ["Pin drift: deploy/02-factory-runtime/lite-vm/cloud-init.tftpl is missing settings.yaml heredoc."]
+    body = textwrap.dedent(m.group(1))
+    found = sorted(set(_LEGACY_SETTINGS_KEY_RE.findall(body)))
+    if found:
+        return [
+            f"Legacy Scion settings.yaml keys forbidden in cloud-init.tftpl: {', '.join(found)} "
+            "(preflight --settings-only does not reject them)."
+        ]
+    return []

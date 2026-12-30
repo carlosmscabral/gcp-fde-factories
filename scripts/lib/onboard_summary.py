@@ -613,8 +613,6 @@ def build_blueprint_summary(
     }
     hub_experiments = [
         "web.decisions",
-        "hub.artifacts",
-        "web.artifact_review_editor",
         "hub.artifact_archive",
         "lifecycle.never_suspend",
         "hub.admin_managed_brokers",
@@ -623,7 +621,7 @@ def build_blueprint_summary(
     ]
     # On shared Hubs, lifecycle.idle_suspend is managed once by Phase A platform-init rather than per-factory limits (L7).
     if existing_hub or limits.get("auto_suspend_idle", True):
-        hub_experiments.insert(4, "lifecycle.idle_suspend")
+        hub_experiments.insert(2, "lifecycle.idle_suspend")
     scion_platform_defaults = {
         "hub_scope_note": (
             "inherited from Phase A platform-init (existing_hub=true)"

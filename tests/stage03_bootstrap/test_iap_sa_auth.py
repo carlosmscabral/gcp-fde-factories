@@ -577,13 +577,13 @@ exit 0
 def test_doctor_iap_sa_admin_role_no_redirect_skip_msg_and_terraform_invariants(tmp_path: pathlib.Path) -> None:
     """Locks doctor admin role check (ADV-M2), no-redirect credential guard (ADV-L5), skip reason (ADV-L6), and ADV-L8."""
     seen_urls: list[tuple[str, dict[str, str]]] = []
-    fake_scion = create_fake_scion(tmp_path / "bin", version="v0.4.0")
+    fake_scion = create_fake_scion(tmp_path / "bin", version="v0.5.0")
 
     def _run_ok(cmd: list[str]) -> tuple[int, str, str]:
         if "auth" in cmd and "list" in cmd:
             return 0, "admin@example.com\n", ""
         if cmd[-1] == "version":
-            return 0, "scion v0.4.0", ""
+            return 0, "scion v0.5.0", ""
         if "experiments" in cmd:
             return 0, json.dumps([
                 {"key": "tokenomics.usage_ledger", "enabled": True},

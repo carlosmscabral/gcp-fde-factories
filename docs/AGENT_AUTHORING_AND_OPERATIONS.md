@@ -97,7 +97,7 @@ No Scion `v0.4`, **todo comando passa por um Hub**. Você escolhe 1 entre 3 modo
 
 - **No Scion Nativo (manual):** para cada novo repositório, você entra na pasta, roda `scion init`, `scion hub link`, sobe manualmente templates (`scion templates sync`), publica skills (`scion skills publish`), cadastra segredos (`scion hub secret set`), registra Service Accounts (`scion service-accounts add`), monta `harness-config` e dispara agentes com `scion start`.
 - **No `gcp-fde-factories` (automatizado em 2 fases):**
-  - **Phase A — Plataforma (roda 1× por Hub):** o time de plataforma provisiona Stages 01 & 02 via Terraform e roda `bootstrap-hub-project.sh platform-init` uma única vez para travar governança global (`enforce` de IAM, `web.decisions`, `hub.artifacts`, `lifecycle.never_suspend` e telemetria GCP).
+  - **Phase A — Plataforma (roda 1× por Hub):** o time de plataforma provisiona Stages 01 & 02 via Terraform e roda `bootstrap-hub-project.sh platform-init` uma única vez para travar governança global (`enforce` de IAM, `web.decisions`, `lifecycle.never_suspend` (com Artifacts ativo nativamente no `v0.5.0`) e telemetria GCP).
   - **Phase B — Fábrica (roda N×, uma vez por repositório):** você abre seu AI Coding Agent com `/grill-me`, aprova o **Blueprint Summary**, faz merge do PR com `.factory/factory.yaml` e roda `bootstrap-hub-project.sh apply`. Em 1 comando, o script cria/vincula o projeto no Hub (mesmo sem Docker local), trava limites por projeto, sincroniza skills/templates/SAs e sobe o agente líder (`@sw-coordinator`) em **standby** aguardando aprovação do PO.
 
 ### Momento 3 — Dia a Dia Operacional (Ciclo de Entrega & Kaizen)

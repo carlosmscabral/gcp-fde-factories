@@ -62,11 +62,15 @@ def test_freshness_detects_stale_pin_and_regressions() -> None:
     current_pin = read_current_scion_pin()
     runs, _ = load_ledger(REPO_ROOT / "docs/hillclimbing-runs.jsonl")
     baseline = _latest_full_pass_run(runs)
-    fresh = compute_coverage_freshness([baseline], current_scion_version=current_pin)
+    baseline_pin = str(baseline["scion_version"])
+    fresh = compute_coverage_freshness([baseline], current_scion_version=baseline_pin)
     assert all(row["freshness"] == "FRESH" for row in fresh)
 
     live = compute_coverage_freshness(runs, current_scion_version=current_pin)
-    assert all(row["freshness"] in ("FRESH", "REGRESSED") for row in live)
+    if current_pin == baseline_pin:
+        assert all(row["freshness"] in ("FRESH", "REGRESSED") for row in live)
+    else:
+        assert all(row["freshness"] in ("STALE", "REGRESSED") for row in live)
 
     stale = compute_coverage_freshness([baseline], current_scion_version="v0.9.9-future")
     assert all(row["freshness"] == "STALE" for row in stale)

@@ -49,7 +49,7 @@ state = json.loads(state_path.read_text(encoding="utf-8"))
 joined = " ".join(args)
 
 if args[:1] == ["version"]:
-    print("scion v0.4.0 (commit stub)")
+    print("scion v0.5.0 (commit stub)")
     raise SystemExit(0)
 if args[:2] == ["help", "start"]:
     print("  --never-suspend")

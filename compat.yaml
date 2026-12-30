@@ -6,16 +6,16 @@ pack: gecx
 pack_version: 0.12.0
 scion:
   tested:
-  - v0.4.0
-  binary_url: https://github.com/GoogleCloudPlatform/scion/releases/download/v0.4.0/scion-linux-amd64.tar.gz
-  binary_sha256: 1ab0b3aa9de8d70ad3c4e145344b1b4b8f1ad41cea49e30450a7f540a3901c31
-  downgrade_floor: nightly-20261129
+  - v0.5.0
+  binary_url: https://github.com/GoogleCloudPlatform/scion/releases/download/v0.5.0/scion-linux-amd64.tar.gz
+  binary_sha256: 1a74c2393c176c50aaf8442bb90de440208c67d011a69a30afc83ae09fc3493f
+  downgrade_floor: nightly-20261222
   experiments_required:
   - lifecycle.never_suspend
-  # Upstream Scion v0.4.0 GA points to commit 8333e761 (GHCR published :8333e761 and :v0.4.0-preview.6, not :v0.4.0).
+  # Upstream Scion v0.5.0 GA points to commit 34e6741a (pinned by immutable GHCR @sha256 digest).
   harness_base_images:
-    antigravity: ghcr.io/homebrew-scion/scion-antigravity@sha256:614d496fa9b409bbcddc4bbdefdfcc258390c416fb1af8c0adbb8814a9d5cc4f
-    claude: ghcr.io/homebrew-scion/scion-claude@sha256:b4ab31da587dfde3f3f42667aaad1fdbf5b0393aba9738ba16cef191c9020555
+    antigravity: ghcr.io/homebrew-scion/scion-antigravity@sha256:5409d9e63de81194ee535615db9c6e08ef84612fa37d44442f16c613eedd01c8
+    claude: ghcr.io/homebrew-scion/scion-claude@sha256:dd890ffc19c008ab4a5b0dab258290a700c6ad033abd3f4a2de441f033a0ebd2
 agent_team:
   repository: scion-frontiers/agent-team
   commit: 421b5ca7fc074b58764607f7ec9fd659a067ac47
@@ -33,14 +33,14 @@ images:
 models:
   antigravity_default: gemini-4-neon-high
   antigravity_reviewer_alt: gemini-4-carbon-high
-  antigravity_fast: gemini-4-hydrogen-medium
+  antigravity_fast: gemini-helium-medium
   claude_default: claude-opus-5-5
   claude_fast: claude-sonnet-5-5
   # Pinned copy of the upstream Scion harness-config model_aliases (verified by L1 canary, ADR-025).
   tier_aliases:
     antigravity:
-      small: gemini-4-hydrogen
-      medium: gemini-4-hydrogen
+      small: gemini-helium
+      medium: gemini-helium
       large: gemini-4-neon
       extra-large: gemini-4-neon
     claude:

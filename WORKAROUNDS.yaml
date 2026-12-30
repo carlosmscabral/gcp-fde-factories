@@ -27,7 +27,7 @@ workarounds:
     removal_test: "Verify upstream cxas ci-test supports split SAs, automatic teardown, and non-zero exit on zero evaluations."
 
   - id: "WK-003"
-    component: "scion==v0.4.0"
+    component: "scion==v0.5.0"
     added_date: "2026-11-22"
     expires_date: "2027-02-20"
     summary: "Run external Delta Watcher for private VPC / IAP Hubs (governed by ADR-018; use native scion trigger github on public Hubs)."
@@ -36,7 +36,7 @@ workarounds:
     removal_test: "Verify GA GitHub App outbound polling or IAP-safe webhook relay in a future Scion release."
 
   - id: "WK-004"
-    component: "scion==v0.4.0"
+    component: "scion==v0.5.0"
     added_date: "2026-11-24"
     expires_date: "2027-02-22"
     summary: "Set server.hub.gcp_iam_deny_unknown_policy to fail-open for project-scoped Hub SAs while keeping gcp_iam_check_mode=enforce."
@@ -45,7 +45,7 @@ workarounds:
     removal_test: "Grant org-level roles/iam.denyReviewer to Hub SA or verify upstream Scion supports project-scoped IAM deny checks without UNKNOWN_INFO."
 
   - id: "WK-006"
-    component: "scion==v0.4.0"
+    component: "scion==v0.5.0"
     added_date: "2026-11-24"
     expires_date: "2027-02-22"
     summary: "Federated non-admin OIDC users must be added to the hub-members group to resolve global Hub Skill Bank skills."
@@ -54,7 +54,7 @@ workarounds:
     removal_test: "Sign in as a new non-admin OIDC user on v0.4.0+ and verify scion start resolves global skills without manual hub-members group insertion."
 
   - id: "WK-008"
-    component: "scion==v0.4.0"
+    component: "scion==v0.5.0"
     added_date: "2026-12-08"
     expires_date: "2027-03-08"
     summary: "Antigravity Track 1 token telemetry degrades to calls_only until upstream agydecode.VerifiedVersions accepts floating agy 1.5.20+ builds."
@@ -63,7 +63,7 @@ workarounds:
     removal_test: "Run one live Antigravity agent turn on the next Scion release and verify scion usage --by agent,model --json reports measured non-null input/output tokens (not calls_only)."
 
   - id: "WK-009"
-    component: "scion==v0.4.0"
+    component: "scion==v0.5.0"
     added_date: "2026-12-08"
     expires_date: "2027-03-08"
     summary: "Run an ephemeral loopback forwarder (scripts/lib/iap_sa_auth.py) for headless Stage 03 and doctor scion CLI calls behind Cloud Run IAP (upstream GoogleCloudPlatform/scion#7076)."

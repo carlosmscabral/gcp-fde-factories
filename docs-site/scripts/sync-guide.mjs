@@ -32,7 +32,7 @@ const PAGE_SPEC = [
   {
     slug: 'scion/mapa-e-deltas',
     title: 'Mapa Rápido do Scion & Deltas FDE',
-    description: 'Ponteiros diretos para os guias oficiais do Scion v0.4.0, kit de sobrevivência CLI/tmux, roteamento semântico cross-vendor e pipeline seguro de Dockerfile.customer.',
+    description: 'Ponteiros diretos para os guias oficiais do Scion v0.5.0, kit de sobrevivência CLI/tmux, roteamento semântico cross-vendor e pipeline seguro de Dockerfile.customer.',
     startHeading: '## Capítulo 4 —',
     endHeading: '# Bloco III —',
   },
