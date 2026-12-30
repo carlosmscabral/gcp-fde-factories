@@ -872,6 +872,15 @@ def _stage_writes(
             contract = json.loads(contract_path.read_text(encoding="utf-8"))
             contract["scion_version"] = tag
             writes.append((contract_path, (json.dumps(contract, indent=2) + "\n").encode("utf-8"), "canaries/scion/cli_contract.json"))
+        walkthrough_path = repo_root / "docs/HANDS_ON_WALKTHROUGH.md"
+        if walkthrough_path.is_file():
+            orig_wt = walkthrough_path.read_text(encoding="utf-8")
+            patched_wt = re.sub(r'^SCION_VER="[^"]*"', lambda _: f'SCION_VER="{tag}"', orig_wt, flags=re.MULTILINE)
+            new_sha = str(snapshot["scion"].get("binary_sha256") or "").strip()
+            if new_sha:
+                patched_wt = re.sub(r'^SCION_SHA="[^"]*"', lambda _: f'SCION_SHA="{new_sha}"', patched_wt, flags=re.MULTILINE)
+            if patched_wt != orig_wt:
+                writes.append((walkthrough_path, patched_wt.encode("utf-8"), "docs/HANDS_ON_WALKTHROUGH.md"))
 
     new_baselines: dict[str, int] | None = None
     template_tree_digests: dict[str, str] = {}

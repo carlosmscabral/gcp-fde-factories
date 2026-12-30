@@ -47,6 +47,10 @@ def _copy_sync_fixture(tmp_path: pathlib.Path) -> pathlib.Path:
     tf_rel = pathlib.Path("deploy/02-factory-runtime/lite-vm/variables.tf")
     (root / tf_rel).parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(REPO_ROOT / tf_rel, root / tf_rel)
+    for doc_rel in ("docs/HANDS_ON_WALKTHROUGH.md", "docs/UPGRADE_AND_MAINTENANCE.md"):
+        dst = root / doc_rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(REPO_ROOT / doc_rel, dst)
     return root
 
 
@@ -734,6 +738,50 @@ def test_pr2_prefix_digest_parity_template_fixed_point_legacy_snapshot_and_fetch
     )
     rc = ub.cli_main(["--check", "--repo-root", str(repo), "--component", "scion,addyosmani", "--fail-on-drift", "--json"])
     assert rc == 4
+
+
+@pytest.mark.regression("PR-B1A-R2-1")
+def test_scion_bump_updates_walkthrough_idempotent_and_rolls_back(tmp_path: pathlib.Path) -> None:
+    """Locks transactional SCION_VER/SCION_SHA sync in HANDS_ON_WALKTHROUGH.md, idempotency, and rollback."""
+    from scripts.lib.compat_checks import check_upstream_pin_consistency
+
+    repo = _copy_sync_fixture(tmp_path)
+    wt_path = repo / "docs/HANDS_ON_WALKTHROUGH.md"
+    orig_wt = wt_path.read_text(encoding="utf-8")
+    new_sha = "c" * 64
+    snap = {
+        "scion": {
+            "tag": "v0.5.1",
+            "binary_sha256": new_sha,
+            "binary_url": "https://github.com/GoogleCloudPlatform/scion/releases/download/v0.5.1/scion-linux-amd64.tar.gz",
+        }
+    }
+    res = apply_upstream_bump(repo, snap, today_brt="2026-12-30")
+    assert res["applied"] is True, res["validation_errors"]
+    assert "docs/HANDS_ON_WALKTHROUGH.md" in res["updated_files"]
+    updated_wt = wt_path.read_text(encoding="utf-8")
+    assert 'SCION_VER="v0.5.1"' in updated_wt
+    assert f'SCION_SHA="{new_sha}"' in updated_wt
+    assert check_upstream_pin_consistency(repo) == []
+
+    # Second run with the same snapshot is a clean no-op.
+    res_idem = apply_upstream_bump(repo, snap, today_brt="2026-12-30")
+    assert res_idem["updated_files"] == []
+    assert res_idem["validation_errors"] == []
+
+    # Rollback restores HANDS_ON_WALKTHROUGH.md when post-write pin validation fails.
+    (repo / "docs/UPGRADE_AND_MAINTENANCE.md").write_text("missing floor\n", encoding="utf-8")
+    snap2 = {
+        "scion": {
+            "tag": "v0.5.2",
+            "binary_sha256": "d" * 64,
+            "binary_url": "https://github.com/GoogleCloudPlatform/scion/releases/download/v0.5.2/scion-linux-amd64.tar.gz",
+        }
+    }
+    res_fail = apply_upstream_bump(repo, snap2, today_brt="2026-12-30")
+    assert res_fail["applied"] is False
+    assert wt_path.read_text(encoding="utf-8") == updated_wt
+    assert updated_wt != orig_wt
 
 
 
