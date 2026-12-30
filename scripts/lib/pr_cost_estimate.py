@@ -31,8 +31,13 @@ PHASE_TO_BUCKET: dict[str, str] = {
     "build": "build", "review": "review", "rework": "rework",
     "security": "eval_deploy", "qa": "eval_deploy", "eval": "eval_deploy", "deploy": "eval_deploy",
 }
-WORK_ITEM_PATTERN = r"^(?:issue|pr)-[1-9]\d{0,9}$|^wave-\d{1,4}-[a-z0-9]{1,16}$"
-WORK_ITEM_RE = re.compile(WORK_ITEM_PATTERN)
+WORK_ITEM_PATTERN = (
+    r"^(?:issue|pr)-[1-9]\d{0,9}$"
+    r"|^wave-\d{1,4}-[a-z0-9]{1,16}$"
+    r"|^(?:daily-)?kaizen-(?:[0-9]{8}|[0-9]{4}-[0-9]{2}-[0-9]{2})$"
+    r"|^v\d+-rc\d+-deploy$"
+)
+WORK_ITEM_RE = re.compile(WORK_ITEM_PATTERN, re.ASCII)
 _ASCII_POS_INT_RE = re.compile(r"^[1-9]\d{0,9}$")
 _ISSUE_ANCHOR_RE = re.compile(r"^issue-([1-9]\d{0,9})$")
 _PR_ANCHOR_RE = re.compile(r"^pr-([1-9]\d{0,9})$")
@@ -393,6 +398,59 @@ def _build_work_item_entry(
     }
 
 
+def _is_standing_agent_identity(
+    ag: dict[str, Any] | None,
+    slug: str,
+    standing_ids: set[str],
+    standing_slugs: set[str],
+) -> bool:
+    """Identifies standing coordinators or Kaizen analysts from trusted Hub metadata, never work_item labels."""
+    if ag is not None:
+        for key in ("id",):
+            val = str(ag.get(key) or "").strip().lower()
+            if val and val in standing_ids:
+                return True
+        # Match template strictly against fixed standing patterns so one agent cannot contaminate a worker template (C4-3).
+        tmpl = str(ag.get("template") or "").strip().lower()
+        if tmpl and (
+            tmpl == "coordinator"
+            or tmpl.endswith("-coordinator")
+            or tmpl.startswith("kaizen-")
+            or "kaizen-analyst" in tmpl
+        ):
+            return True
+        for key in ("slug", "name"):
+            val = str(ag.get(key) or "").strip().lower()
+            if not val:
+                continue
+            if val in standing_slugs:
+                return True
+            if val == "coordinator" or val.endswith("-coordinator") or val.startswith("kaizen-") or "kaizen-analyst" in val:
+                return True
+    norm_slug = slug.strip().lower()
+    if norm_slug and (
+        norm_slug in standing_slugs
+        or norm_slug == "coordinator"
+        or norm_slug.endswith("-coordinator")
+        or norm_slug.startswith("kaizen-")
+        or "kaizen-analyst" in norm_slug
+    ):
+        return True
+    return False
+
+
+def _format_overhead_bucket(acc: WorkItemAccumulator, slugs: set[str]) -> dict[str, Any]:
+    """Serializes an overhead accumulator with nullable token/USD fields."""
+    return {
+        "summable_tokens": acc.total_tokens(),
+        "model_calls": acc.model_calls,
+        "error_calls": acc.error_calls,
+        "estimated_cost_usd": acc.cost_summary()[0],
+        "agent_count": len(slugs),
+        "agent_slugs": sorted(acc.agents)[:40],
+    }
+
+
 def build_unit_economics(
     usage_payload: dict[str, Any] | None,
     agents: list[dict[str, Any]],
@@ -403,6 +461,8 @@ def build_unit_economics(
     agents_status: str = "ok",
     usage_limit: int = 500,
     agents_count_limit: int = 500,
+    standing_agent_ids: set[str] | None = None,
+    standing_agent_slugs: set[str] | None = None,
 ) -> dict[str, Any] | None:
     """Joins agent-model usage rows with agent labels and PR metadata into a schema-valid rollup."""
     if not isinstance(usage_payload, dict):
@@ -426,7 +486,11 @@ def build_unit_economics(
 
     items: dict[str, WorkItemAccumulator] = {}
     overhead = WorkItemAccumulator()
-    unpriced, attr_agents, unattr_agents = set(), set(), set()
+    standing_overhead = WorkItemAccumulator()
+    worker_overhead = WorkItemAccumulator()
+    norm_standing_ids = {s.strip().lower() for s in (standing_agent_ids or set()) if s and s.strip()}
+    norm_standing_slugs = {s.strip().lower() for s in (standing_agent_slugs or set()) if s and s.strip()}
+    unpriced, attr_agents, unattr_agents, standing_agents, worker_unattr_agents = set(), set(), set(), set(), set()
     notes: list[str] = []
     unresolved_rows = invalid_wi_rows = clipped_agents = 0
 
@@ -453,12 +517,17 @@ def build_unit_economics(
 
         labels = ag.get("labels", {}) if isinstance(ag, dict) and isinstance(ag.get("labels"), dict) else {}
         slug = clean_token_str((ag or {}).get("slug") or (ag or {}).get("name") or aid, 80)
-        wi_raw = clean_token_str(labels.get("work_item") or "", 64).lower()
+        # Validate work_item length and absence of CR/LF before normalizing or truncating (G9).
+        wi_orig = labels.get("work_item")
+        wi_str = wi_orig if isinstance(wi_orig, str) else ""
+        wi_raw = wi_str.strip().lower()
+        wi_has_crlf = ("\n" in wi_str) or ("\r" in wi_str)
+        wi_valid = bool(wi_raw) and not wi_has_crlf and len(wi_raw) <= 64 and bool(WORK_ITEM_RE.fullmatch(wi_raw))
         phase = str(labels.get("work_phase") or "").strip().lower()
         pr_raw = str(labels.get("pr_number") or "").strip()
         pr_lbl = int(pr_raw) if _ASCII_POS_INT_RE.fullmatch(pr_raw) else None
 
-        if wi_raw and WORK_ITEM_RE.fullmatch(wi_raw):
+        if wi_valid:
             attr_agents.add(slug or aid)
             items.setdefault(wi_raw, WorkItemAccumulator()).add(
                 PHASE_TO_BUCKET.get(phase, "other"), slug, model_raw, calls, err_calls, null_ev,
@@ -469,9 +538,15 @@ def build_unit_economics(
                 invalid_wi_rows += 1
             unattr_agents.add(slug or aid or "unknown")
             overhead.add("other", slug, model_raw, calls, err_calls, null_ev, summable, row_has_null, row_cost, cost_partial, None, clipped)
+            if _is_standing_agent_identity(ag, slug or aid, norm_standing_ids, norm_standing_slugs):
+                standing_agents.add(slug or aid or "unknown")
+                standing_overhead.add("other", slug, model_raw, calls, err_calls, null_ev, summable, row_has_null, row_cost, cost_partial, None, clipped)
+            else:
+                worker_unattr_agents.add(slug or aid or "unknown")
+                worker_overhead.add("other", slug, model_raw, calls, err_calls, null_ev, summable, row_has_null, row_cost, cost_partial, None, clipped)
 
     by_wi = [_build_work_item_entry(k, items[k], prs_by_issue, prs_by_num) for k in sorted(items)]
-    ov_cost, all_accs = overhead.cost_summary()[0], [*items.values(), overhead]
+    all_accs = [*items.values(), overhead]
     known_tok = [t for a in all_accs if (t := a.total_tokens()) is not None]
     known_usd = [c for a in all_accs if (c := a.cost_summary()[0]) is not None]
     truncated = bool(usage_payload.get("truncated", False)) or (len(raw_rows) >= usage_limit) or (len(agents) >= agents_count_limit)
@@ -512,11 +587,9 @@ def build_unit_economics(
             "estimated_cost_usd": round(sum(known_usd), 6) if known_usd else None,
             "attributed_work_items": len(by_wi), "attributed_agents": len(attr_agents), "unattributed_agents": len(unattr_agents),
         },
-        "unattributed_overhead": {
-            "summable_tokens": overhead.total_tokens(), "model_calls": overhead.model_calls,
-            "error_calls": overhead.error_calls, "estimated_cost_usd": ov_cost,
-            "agent_count": len(unattr_agents), "agent_slugs": sorted(overhead.agents)[:40],
-        },
+        "unattributed_overhead": _format_overhead_bucket(overhead, unattr_agents),
+        "standing_coordinator_overhead": _format_overhead_bucket(standing_overhead, standing_agents),
+        "unattributed_worker_overhead": _format_overhead_bucket(worker_overhead, worker_unattr_agents),
         "by_work_item": by_wi, "unpriced_models": sorted(unpriced)[:20], "source_notes": [n[:240] for n in notes[:12]],
     }
 
@@ -548,7 +621,11 @@ def validate_unit_economics_payload(ue: Any, schema_path: pathlib.Path | None) -
         full_schema = json.loads(schema_path.read_text(encoding="utf-8"))
         ue_sub = (full_schema.get("properties") or {}).get("unit_economics")
         if isinstance(ue_sub, dict):
-            sub_schema = {"$schema": full_schema.get("$schema", "https://json-schema.org/draft/2020-12/schema"), **ue_sub}
+            sub_schema = {
+                "$schema": full_schema.get("$schema", "https://json-schema.org/draft/2020-12/schema"),
+                **({"$defs": full_schema["$defs"]} if isinstance(full_schema.get("$defs"), dict) else {}),
+                **ue_sub,
+            }
             validator = jsonschema.Draft202012Validator(sub_schema, format_checker=jsonschema.FormatChecker())
             return [
                 f"{schema_path.name} [unit_economics.{'.'.join(str(p) for p in e.path) or '<root>'}]: {e.message}"

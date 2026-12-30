@@ -737,7 +737,7 @@ raise SystemExit(127)
     ]
     r1 = subprocess.run(collect_cmd, env=env, text=True, capture_output=True, timeout=30)
     assert r1.returncode == 0, r1.stderr + r1.stdout
-    m_run1 = re.search(r"\(run_id=([0-9a-f]+)\)", r1.stdout)
+    m_run1 = re.search(r"\(sha256=[0-9a-f]{64}, run_id=([0-9a-f]+)\)", r1.stdout)
     assert m_run1, r1.stdout
     run_id_1 = m_run1.group(1)
     assert (out_path.stat().st_mode & 0o777) == 0o644
@@ -748,7 +748,7 @@ raise SystemExit(127)
     # Simulate crashed analyst (no --ack-feedback): same-day retry MUST still wake and issue a new run_id.
     r_retry = subprocess.run(collect_cmd, env=env, text=True, capture_output=True, timeout=30)
     assert r_retry.returncode == 0, r_retry.stderr + r_retry.stdout
-    m_run2 = re.search(r"\(run_id=([0-9a-f]+)\)", r_retry.stdout)
+    m_run2 = re.search(r"\(sha256=[0-9a-f]{64}, run_id=([0-9a-f]+)\)", r_retry.stdout)
     assert m_run2 and m_run2.group(1) != run_id_1, r_retry.stdout
     run_id_2 = m_run2.group(1)
     snap_retry = json.loads(out_path.read_text(encoding="utf-8"))

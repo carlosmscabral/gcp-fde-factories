@@ -20,12 +20,16 @@ if str(REPO_ROOT) not in sys.path:
 
 from scripts.lib.kaizen_collector import (  # noqa: E402
     EXIT_CODE_IDLE,
+    EXIT_CODE_RETRY,
+    KaizenStateConflictError,
+    _is_path_inside,
     ack_pending_feedback,
     build_kaizen_snapshot,
+    infer_trusted_private_root,
+    validate_private_kaizen_path,
     write_validated_snapshot,
 )
 from scripts.lib.kaizen_sources import resolve_hub_auth_header  # noqa: E402
-from scripts.lib.kaizen_verifier import load_kaizen_state  # noqa: E402
 
 
 def _default_workarounds(repo: pathlib.Path) -> pathlib.Path | None:
@@ -100,6 +104,9 @@ def main(argv: list[str] | None = None) -> int:
     scratchpad = pathlib.Path(os.environ.get("KAIZEN_SCRATCHPAD_DIR", "/scion-volumes/scratchpad"))
     proposals_env = os.environ.get("KAIZEN_PROPOSALS_PATH", "").strip()
     proposals_path = pathlib.Path(proposals_env) if proposals_env else None
+    if proposals_path is not None and _is_path_inside(proposals_path, scratchpad):
+        print(f"ERROR: KAIZEN_PROPOSALS_PATH must not resolve inside shared scratchpad: {proposals_path}", file=sys.stderr)
+        return 1
     time_zone = os.environ.get("KAIZEN_TIME_ZONE", "America/Sao_Paulo").strip() or "America/Sao_Paulo"
     schema_path = REPO_ROOT / "schemas" / "kaizen-snapshot.schema.json"
 
@@ -113,16 +120,38 @@ def main(argv: list[str] | None = None) -> int:
     else:
         state_path = args.repo / ".factory" / "kaizen" / "proposals.state.json"
 
+    for private_target in (resolved_history, state_path):
+        if private_target is None:
+            continue
+        try:
+            validate_private_kaizen_path(
+                private_target,
+                scratchpad_dir=scratchpad,
+                out_path=args.out,
+                trusted_root=infer_trusted_private_root(private_target, repo_dir=args.repo),
+            )
+        except ValueError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 1
+
     if args.ack_feedback:
         if not (args.run_id and args.run_id.strip()):
             print("ERROR: --run-id is required when --ack-feedback is set.", file=sys.stderr)
             return 2
         if state_path is None:
-            print("ERROR: --ack-feedback requires a writable state path (omit --no-history).", file=sys.stderr)
+            print("ERROR: --ack-feedback requires a writable state path (omit --no-history or set KAIZEN_PROPOSALS_PATH).", file=sys.stderr)
             return 2
         try:
-            cursor_utc, ack_count, applied = ack_pending_feedback(state_path, run_id=args.run_id.strip())
-        except ValueError as exc:
+            cursor_utc, ack_count, applied = ack_pending_feedback(
+                state_path,
+                run_id=args.run_id.strip(),
+                scratchpad_dir=scratchpad,
+                trusted_root=infer_trusted_private_root(state_path, repo_dir=args.repo),
+            )
+        except KaizenStateConflictError as exc:
+            print(f"RETRYABLE ERROR: {exc}", file=sys.stderr)
+            return EXIT_CODE_RETRY
+        except (ValueError, OSError) as exc:
             print(f"ERROR: {exc}", file=sys.stderr)
             return 1
         if not applied:
@@ -138,34 +167,49 @@ def main(argv: list[str] | None = None) -> int:
     )
     cursor_plan: dict[str, object] = {}
     meta_out: dict[str, object] = {}
-    snapshot = build_kaizen_snapshot(
-        hub_url=hub_url, project_id=project_id, auth_headers=resolve_hub_auth_header(),
-        repo_dir=args.repo, scratchpad_dir=scratchpad, verdicts_dir=None,
-        workarounds_path=_default_workarounds(args.repo), proposals_path=proposals_path,
-        proposal_state_path=state_path, standing_ref=args.standing_ref, history_dir=resolved_history, use_history=not args.no_history,
-        toolchain_manifest=_default_toolchain_manifest(),
-        include_drift=not args.skip_drift, time_zone=time_zone,
-        coordinator_slug=coord_slug,
-        cursor_plan_out=cursor_plan,
-        meta_out=meta_out,
-        usage_since=args.usage_since, pricing_path=None,
-    )
+    try:
+        snapshot = build_kaizen_snapshot(
+            hub_url=hub_url, project_id=project_id, auth_headers=resolve_hub_auth_header(),
+            repo_dir=args.repo, scratchpad_dir=scratchpad, verdicts_dir=None,
+            workarounds_path=_default_workarounds(args.repo), proposals_path=proposals_path,
+            proposal_state_path=state_path, standing_ref=args.standing_ref, history_dir=resolved_history, use_history=not args.no_history,
+            out_path=args.out,
+            toolchain_manifest=_default_toolchain_manifest(),
+            include_drift=not args.skip_drift, time_zone=time_zone,
+            coordinator_slug=coord_slug,
+            cursor_plan_out=cursor_plan,
+            meta_out=meta_out,
+            usage_since=args.usage_since, pricing_path=None,
+        )
+    except (ValueError, OSError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
     delta = snapshot.get("activity_delta") if isinstance(snapshot.get("activity_delta"), dict) else {}
     idle_skip = bool(args.exit_if_idle and delta.get("has_new_activity") is False)
-    # Avoid dirtying history or proposal state files when skipping an idle scheduled wake.
     actual_out: list[pathlib.Path] = []
+    write_result: dict[str, object] = {}
+    trusted_root = infer_trusted_private_root(state_path, repo_dir=args.repo) if state_path is not None else None
     try:
         errors = write_validated_snapshot(
             snapshot,
             args.out,
             schema_path,
             history_dir=None if idle_skip else resolved_history,
-            proposal_state_path=None if idle_skip else state_path,
+            proposal_state_path=state_path,
+            idle=idle_skip,
             cursor_plan=cursor_plan,
             trusted_proposal_refs=meta_out.get("deferred_eviction_refs") or (),  # type: ignore[arg-type]
             prune_terminal_missing=bool(meta_out.get("proposals_loaded_cleanly")),
             actual_out_path_out=actual_out,
+            base_state_hash=meta_out.get("base_state_hash"),  # type: ignore[arg-type]
+            scratchpad_dir=scratchpad,
+            trusted_root=trusted_root,
+            has_operator_senders_error=bool(meta_out.get("has_operator_senders_error")),
+            write_result_out=write_result,
         )
+    except KaizenStateConflictError as exc:
+        print(f"RETRYABLE SNAPSHOT CONFLICT: {exc}", file=sys.stderr)
+        return EXIT_CODE_RETRY
     except (ValueError, OSError) as exc:
         print(f"SNAPSHOT WRITE ERROR: {exc}", file=sys.stderr)
         return 1
@@ -173,17 +217,21 @@ def main(argv: list[str] | None = None) -> int:
         for err in errors:
             print(f"SNAPSHOT SCHEMA ERROR: {err}", file=sys.stderr)
         return 1
+    orphan_id = write_result.get("orphan_cleared_id")
+    if orphan_id:
+        print(f"KAIZEN IDLE: cleared orphaned empty pending_run_id={orphan_id}", file=sys.stderr)
+    for warn_msg in write_result.get("eviction_warnings") or ():  # type: ignore[union-attr]
+        print(f"WARNING: {warn_msg}", file=sys.stderr)
     written_out = actual_out[0] if actual_out else args.out
-    if written_out != args.out:
-        print(f"WARNING: requested --out path {args.out} was blocked, wrote snapshot to {written_out}", file=sys.stderr)
     if idle_skip:
         print(f"KAIZEN IDLE: no new activity since prior snapshot ({written_out})")
         return EXIT_CODE_IDLE
-    pending_run_id = load_kaizen_state(state_path)["pending_run_id"] if state_path is not None else None
+    digest = str(write_result.get("sha256") or "")
+    pending_run_id = write_result.get("pending_run_id")
     if pending_run_id:
-        print(f"KAIZEN SNAPSHOT READY: {written_out} (run_id={pending_run_id})")
+        print(f"KAIZEN SNAPSHOT READY: {written_out} (sha256={digest}, run_id={pending_run_id})")
     else:
-        print(f"KAIZEN SNAPSHOT READY: {written_out}")
+        print(f"KAIZEN SNAPSHOT READY: {written_out} (sha256={digest})")
     return 0
 
 

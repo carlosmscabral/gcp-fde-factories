@@ -2069,12 +2069,14 @@ exit 0
         '--history-dir "$HOME/.local/state/gcp-fde/kaizen/sw-coordinator/snapshots" '
         "--out /scion-volumes/scratchpad/kaizen-snapshot.json --exit-if-idle. "
         "If exit code is 3 (KAIZEN IDLE), log the quiet skip and stop without spawning sw-kaizen-analyst. "
-        "Otherwise use the snapshot path printed by KAIZEN SNAPSHOT READY "
-        "(default /scion-volumes/scratchpad/kaizen-snapshot.json), "
+        "If exit code is 4 (retryable state conflict), retry the collector once then stop if it does not exit 0. "
+        "If exit code is any other non-zero value, stop without spawning sw-kaizen-analyst or reading --out. "
+        "Only when exit code is 0, verify the exact per-run <snapshot_path> and sha256 printed by "
+        "KAIZEN SNAPSHOT READY: <snapshot_path> (sha256=<hex>[, run_id=<run_id>]), "
         "run python3 /opt/gcp-fde/pr_unit_economics.py --snapshot <snapshot_path> --repo . --post-pr-comments || true, "
         "then spawn sw-kaizen-analyst (--role baseline, worker SA) reading <snapshot_path>, "
         "publish report and Artifact, then retire it. "
-        "After sw-kaizen-analyst completes successfully, if KAIZEN SNAPSHOT READY printed (run_id=<run_id>), "
+        "After sw-kaizen-analyst completes successfully, if KAIZEN SNAPSHOT READY printed run_id=<run_id>, "
         "run python3 /opt/gcp-fde/kaizen_collect.py "
         '--history-dir "$HOME/.local/state/gcp-fde/kaizen/sw-coordinator/snapshots" '
         "--ack-feedback --run-id <run_id> "
