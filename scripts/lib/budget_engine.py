@@ -318,6 +318,8 @@ def check_workarounds_ttl(
             verified = dt.date.fromisoformat(str(raw_verified))
             if verified < added:
                 errors.append(f"Workaround {wid} has last_verified_date ({verified}) earlier than added_date ({added}).")
+            if verified > ref_day:
+                errors.append(f"Workaround {wid} has last_verified_date ({verified}) in the future relative to {ref_day}.")
             baseline = verified
             baseline_label = "last_verified_date"
         else:

@@ -67,7 +67,7 @@ def test_gecx_context_budget_and_workarounds_pass() -> None:
     assert errs == []
     assert "gecx-deployer" in report["roles"]
     assert "gecx-eval-tester" in report["roles"]
-    assert check_workarounds_ttl(REPO_ROOT / "WORKAROUNDS.yaml", today=dt.date(2026, 11, 22)) == []
+    assert check_workarounds_ttl(REPO_ROOT / "WORKAROUNDS.yaml", today=dt.date(2026, 12, 30)) == []
 
 
 def test_overlay_skill_name_collision_fails_closed(tmp_path: pathlib.Path) -> None:
@@ -136,6 +136,18 @@ def test_workaround_ttl_enforces_90_day_window_and_last_verified_date(tmp_path: 
     )
     order_errs = check_workarounds_ttl(wk_path, today=dt.date(2026, 12, 30))
     assert any("WK-T3" in e and "earlier than added_date" in e for e in order_errs)
+
+    wk_path.write_text(
+        (
+            'schema_version: "1"\nmax_age_days: 90\nworkarounds:\n'
+            '  - id: "WK-T4"\n    component: "pkg==1.2.0"\n'
+            '    added_date: "2026-11-22"\n    last_verified_date: "2027-06-01"\n'
+            '    expires_date: "2027-08-30"\n    removal_test: "run probe"\n'
+        ),
+        encoding="utf-8",
+    )
+    future_errs = check_workarounds_ttl(wk_path, today=dt.date(2026, 12, 30))
+    assert any("WK-T4" in e and "in the future" in e for e in future_errs)
 
 
 def test_repository_passes_public_sanitization() -> None:
