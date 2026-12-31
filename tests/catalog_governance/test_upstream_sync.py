@@ -211,7 +211,7 @@ def test_upstream_bump_guards_partial_artifacts_downgrades_baselines_and_redirec
     assert yaml.safe_load((repo / "skills.lock").read_text(encoding="utf-8"))["layer0_baseline_lines"] == before_baselines
 
     assert find_impacted_workarounds(repo, ["agent-team"]) == []
-    assert {w["id"] for w in find_impacted_workarounds(repo, ["scion"])} == {"WK-003", "WK-004", "WK-006", "WK-008", "WK-009"}
+    assert {w["id"] for w in find_impacted_workarounds(repo, ["scion"])} == {"WK-003", "WK-004", "WK-006"}
     assert "WK-010" in {w["id"] for w in find_impacted_workarounds(repo, ["agents-cli"])}
 
     import urllib.request

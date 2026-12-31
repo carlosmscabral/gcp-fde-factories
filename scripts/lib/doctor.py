@@ -76,6 +76,26 @@ def _has_active_caps(profile: dict[str, Any] | None) -> bool:
     return int(tb.get("project_daily_tokens") or 0) > 0 or int(tb.get("project_monthly_tokens") or 0) > 0
 
 
+_HUB_SEMVER_PREFIX_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$")
+
+
+def _is_legacy_pre_v050_hub(native_doctor: dict[str, Any] | None) -> bool:
+    """Returns True only when native scion doctor reports a remote Hub version older than v0.5.0 GA."""
+    if not isinstance(native_doctor, dict):
+        return False
+    hub_obj = native_doctor.get("hub")
+    raw_version = hub_obj.get("version") if isinstance(hub_obj, dict) else None
+    if not isinstance(raw_version, str):
+        return False
+    match = _HUB_SEMVER_PREFIX_RE.match(raw_version.strip())
+    if not match:
+        return False
+    base = tuple(int(part) for part in match.groups()[:3])
+    if base != (0, 5, 0):
+        return base < (0, 5, 0)
+    return bool(match.group(4))
+
+
 def _uses_antigravity_with_deny(profile: dict[str, Any] | None) -> bool:
     """Returns True when a profile pairs antigravity-vertex with unmeasured_harness_policy=deny."""
     if not isinstance(profile, dict):
@@ -252,15 +272,6 @@ def check_hub_token_budgets_readiness(
         checks.append(make_check("post_hub_auth_mode", "fail", f"Invalid --auth-mode '{auth_mode}'. Expected 'token' or 'iap-sa'."))
         return checks
 
-    if _uses_antigravity_with_deny(profile):
-        checks.append(
-            make_check(
-                "post_hub_wk008_agy_unmeasured_policy",
-                "warn",
-                "WK-008: Antigravity on Scion v0.4.0 degrades Track 1 usage to calls_only until upstream agydecode accepts agy 1.5.20+. Set unmeasured_harness_policy to allow to avoid blocking Antigravity runs.",
-            )
-        )
-
     caps_active = _has_active_caps(profile)
     declared_quotas = _declared_agent_quotas(profile)
     iap_jwt = ""
@@ -282,8 +293,8 @@ def check_hub_token_budgets_readiness(
             return checks
         checks.append(make_check("post_hub_iap_sa_auth", "pass", f"Minted short-lived IAP JWT for {clean_sa} targeting {clean_hub}."))
 
-    if auth_mode == "iap-sa" and scion_bin and (native_doctor is not None or check_cli_auth_source):
-        doc_payload = native_doctor
+    doc_payload = native_doctor
+    if auth_mode == "iap-sa" and scion_bin and check_cli_auth_source:
         if doc_payload is None:
             _, d_out, _ = scion_run_fn([scion_bin, "doctor", "--format", "json", "--hub", effective_cli_hub])
             if d_out.strip().startswith("{"):
@@ -296,6 +307,16 @@ def check_hub_token_budgets_readiness(
         src_chk = _iap_cli_auth_source_check(doc_payload, clean_hub)
         if src_chk is not None:
             checks.append(src_chk)
+
+    # Gate the retired WK-008 warning strictly to remote Hubs verified below v0.5.0.
+    if _uses_antigravity_with_deny(profile) and _is_legacy_pre_v050_hub(doc_payload):
+        checks.append(
+            make_check(
+                "post_hub_wk008_agy_unmeasured_policy",
+                "warn",
+                "WK-008 (retired on Scion v0.5.0): This remote Hub reports Scion < v0.5.0 where Antigravity degrades Track 1 usage to calls_only. Upgrade to Scion v0.5.0 for native OTLP telemetry or set unmeasured_harness_policy to allow.",
+            )
+        )
 
     if scion_bin:
         rc, out, err = scion_run_fn([scion_bin, "hub", "experiments", "list", "--format", "json", "--hub", effective_cli_hub])
@@ -578,7 +599,7 @@ def check_shared_hub_project_limit_clamps(
                 "post_hub_shared_hub_project_limit_clamps",
                 "fail",
                 f"Project '{proj_target}' has project-level defaultMax* clamp(s) ({', '.join(clamps)}) "
-                "which override coordinator and eng-manager template limits in Scion v0.4.0 (ADR-019). "
+                "which override coordinator and eng-manager template limits in Scion v0.4.0+ (ADR-019). "
                 "Re-run Stage 03 apply or run `scion project settings unset`, then migrate pre-existing agents with `scion reincarnate`.",
             )
         ]
@@ -588,7 +609,7 @@ def check_shared_hub_project_limit_clamps(
                 "post_hub_shared_hub_project_limit_clamps",
                 "warn",
                 f"Project '{proj_target}' sets project-level Unlimited override(s) ({', '.join(unlimited_overrides)}) "
-                "which override per-template worker caps in Scion v0.4.0 (R3-L1). "
+                "which override per-template worker caps in Scion v0.4.0+ (R3-L1). "
                 "Run `scion project settings unset` so worker limits are enforced by project templates.",
             )
         ]
@@ -1456,6 +1477,7 @@ def run_doctor(
                             gcloud_config=gcloud_config,
                             sign_fn=sign_fn,
                             cli_hub_url=cli_hub_url,
+                            native_doctor=native_doctor,
                             check_cli_auth_source=False,
                         )
                     )

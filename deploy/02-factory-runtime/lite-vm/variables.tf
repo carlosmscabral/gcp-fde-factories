@@ -585,6 +585,6 @@ variable "iap_default_user_role" {
 
   validation {
     condition     = contains(["viewer", "member"], var.iap_default_user_role)
-    error_message = "iap_default_user_role must be viewer or member (Scion v0.4.0 blocks admin as default_user_role)."
+    error_message = "iap_default_user_role must be viewer or member (Scion v0.4.0+ blocks admin as default_user_role)."
   }
 }
