@@ -442,7 +442,19 @@ def test_post_hub_doctor_warns_on_wk008_antigravity_deny_policy() -> None:
     assert "pre-GA Scion v0.5.0" in pre_detail
     assert "Confirm live measured telemetry" in pre_detail
 
-    for malformed in ("v00.04.00", "v0.05.0", "v0.4.00", "v0.5.0-01", "v0.5.0-preview.01", "v0.5.0-", "v0.5.0+"):
+    for malformed in (
+        "v00.04.00",
+        "v0.05.0",
+        "v0.4.00",
+        "v0.5.0-01",
+        "v0.5.0-preview.01",
+        "v0.5.0-",
+        "v0.5.0+",
+        "v0.4.1\u0661",
+        "v0.5.0-1\u0661",
+        "v0.4.2\n",
+        "v" + ("1" * 5000) + ".0.0",
+    ):
         res_bad = check_hub_token_budgets_readiness(
             "scion", "https://hub.example", profile=deny_profile, run_fn=_run_ok, http_get_fn=_http_ok, hub_token="tok", native_doctor={"hub": {"version": malformed}}
         )

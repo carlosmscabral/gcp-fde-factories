@@ -72,6 +72,9 @@ if "project settings set" in joined:
     if state.get("fail_settings_set"):
         print("Error: forbidden project settings set", file=sys.stderr)
         raise SystemExit(1)
+    if state.get("fail_unmeasured_412") and "usageUnmeasuredPolicy" in args:
+        print("Error: Runtime Brokers are not enabled on this Hub (experiment tokenomics.token_budgets is off) (experiment_disabled, HTTP 412)", file=sys.stderr)
+        raise SystemExit(1)
     ps = dict(state.get("project_settings", {}))
     set_map = {
         "default_harness_config": "defaultHarnessConfig",
@@ -106,6 +109,9 @@ if "project settings set" in joined:
 if "project settings unset" in joined:
     if state.get("fail_settings_unset"):
         print("Error: forbidden project settings unset", file=sys.stderr)
+        raise SystemExit(1)
+    if state.get("fail_unmeasured_412") and "usageUnmeasuredPolicy" in args:
+        print("Error: experiment tokenomics.token_budgets is off (experiment_disabled, HTTP 412)", file=sys.stderr)
         raise SystemExit(1)
     ps = dict(state.get("project_settings", {}))
     key_map = {
@@ -655,7 +661,129 @@ def test_q11_n6_backup_and_rollback_restore_managed_project_settings(tmp_path: p
     (bad_bkp / "templates" / "sw-developer" / "scion-agent.yaml").write_text("schema_version: '1'\n", encoding="utf-8")
     (bad_bkp / "backup-manifest.json").write_text(json.dumps({"project_id": proj_uuid, "existing_hub": False, "project_settings_saved": True}), encoding="utf-8")
     (bad_bkp / "project_settings.json").write_text(json.dumps({"defaultHarnessConfig": "--inject"}), encoding="utf-8")
+    log_file.write_text("", encoding="utf-8")
     r_bad = _run_bs("rollback", "--project", proj_uuid, "--backup-dir", str(bad_bkp))
     assert r_bad.returncode != 0
     assert "leading hyphen" in r_bad.stderr
+    assert "templates sync" not in log_file.read_text(encoding="utf-8")
+
+    # 4. Backup records explicit --project UUID without --repo, blocking cross-project rollback and unverified slugs (F3/GPT#1).
+    assert manifest1["project_id"] == proj_uuid
+    assert stat.S_IMODE((bkp1 / "project_settings.json").stat().st_mode) == 0o600
+    other_uuid = "550e8400-e29b-41d4-a716-446655440088"
+    r_cross = _run_bs("rollback", "--project", other_uuid, "--backup-dir", str(bkp1))
+    assert r_cross.returncode != 0
+    assert "conflicts with target project" in r_cross.stderr
+
+    r_slug = _run_bs("rollback", "--project", "some-slug", "--backup-dir", str(bkp1))
+    assert r_slug.returncode != 0
+    assert "cannot verify target project UUID" in r_slug.stderr
+
+    # Backup with unresolved slug (no API auth) skips project_settings.json snapshot rather than creating an unverified one.
+    bkp_noid = tmp_path / "bkp-noid"
+    r_noid = _run_bs("backup", "--project", "some-slug", "--backup-dir", str(bkp_noid))
+    assert r_noid.returncode == 0, r_noid.stderr
+    assert not (bkp_noid / "project_settings.json").exists()
+    assert json.loads((bkp_noid / "backup-manifest.json").read_text(encoding="utf-8"))["project_settings_saved"] is False
+
+    # 5. Re-running backup into the same dir when get fails wipes stale project_settings.json, and rollback ignores
+    # stale files when project_settings_saved is false, and rejects corrupt or symlinked manifests (F1/GPT#2).
+    state_file.write_text(json.dumps({"project_settings": {"defaultMaxTurns": 77}, "fail_settings_get": True}), encoding="utf-8")
+    r_bkp_fail = _run_bs("backup", "--project", proj_uuid, "--backup-dir", str(bkp1))
+    assert r_bkp_fail.returncode == 0, r_bkp_fail.stderr
+    assert not (bkp1 / "project_settings.json").exists()
+    assert json.loads((bkp1 / "backup-manifest.json").read_text(encoding="utf-8"))["project_settings_saved"] is False
+
+    (bkp1 / "project_settings.json").write_text(json.dumps({"defaultMaxTurns": 11}), encoding="utf-8")
+    state_file.write_text(json.dumps({"project_settings": {"defaultMaxTurns": 77}}), encoding="utf-8")
+    r_stale = _run_bs("rollback", "--project", proj_uuid, "--backup-dir", str(bkp1))
+    assert r_stale.returncode == 0, r_stale.stderr
+    assert "Ignoring unrecorded or stale project_settings.json" in r_stale.stderr
+    assert json.loads(state_file.read_text(encoding="utf-8"))["project_settings"]["defaultMaxTurns"] == 77
+
+    corrupt_bkp = tmp_path / "bkp-corrupt-mf"
+    (corrupt_bkp / "templates" / "sw-developer").mkdir(parents=True)
+    (corrupt_bkp / "backup-manifest.json").write_text("{broken", encoding="utf-8")
+    r_corrupt = _run_bs("rollback", "--project", proj_uuid, "--backup-dir", str(corrupt_bkp))
+    assert r_corrupt.returncode != 0
+    assert "corrupt" in r_corrupt.stderr
+
+    # 6. Backup refuses pre-existing symlinks without mutating their target (F7/GPT#3).
+    victim = tmp_path / "victim.txt"
+    victim.write_text("keep-me", encoding="utf-8")
+    sym_dir = tmp_path / "bkp-sym-out"
+    sym_dir.mkdir()
+    (sym_dir / "project_settings.json").symlink_to(victim)
+    r_sym_bkp = _run_bs("backup", "--project", proj_uuid, "--backup-dir", str(sym_dir))
+    assert r_sym_bkp.returncode != 0
+    assert victim.read_text(encoding="utf-8") == "keep-me"
+
+    # 7. When tokenomics.token_budgets is disabled (HTTP 412), usageUnmeasuredPolicy warns and core keys still restore (F2).
+    bkp_412 = tmp_path / "bkp-412"
+    state_file.write_text(json.dumps({
+        "project_settings": {"defaultHarnessConfig": "sw-orig", "defaultMaxTurns": 5, "usageUnmeasuredPolicy": "deny"},
+    }), encoding="utf-8")
+    assert _run_bs("backup", "--project", proj_uuid, "--backup-dir", str(bkp_412)).returncode == 0
+    state_file.write_text(json.dumps({
+        "project_settings": {"defaultHarnessConfig": "sw-mut", "defaultMaxTurns": 6},
+        "fail_unmeasured_412": True,
+    }), encoding="utf-8")
+    r_412 = _run_bs("rollback", "--project", proj_uuid, "--backup-dir", str(bkp_412))
+    assert r_412.returncode == 0, r_412.stderr
+    assert "Skipped restoring usageUnmeasuredPolicy" in r_412.stderr
+    assert "settings_restored=2" in r_412.stdout
+    ps_412 = json.loads(state_file.read_text(encoding="utf-8"))["project_settings"]
+    assert ps_412["defaultHarnessConfig"] == "sw-orig" and ps_412["defaultMaxTurns"] == 5
+
+    # 8. Set failure logs only key names (not raw values) and names the completed template phase (GPT#7).
+    state_file.write_text(json.dumps({
+        "project_settings": {"defaultHarnessConfig": "sw-other", "defaultMaxTurns": 5, "usageUnmeasuredPolicy": "deny"},
+        "fail_settings_set": True,
+    }), encoding="utf-8")
+    r_sf = _run_bs("rollback", "--project", proj_uuid, "--backup-dir", str(bkp_412))
+    assert r_sf.returncode != 0
+    assert "default_harness_config" in r_sf.stderr
+    assert "sw-orig" not in r_sf.stderr
+    assert "templates restored=1" in r_sf.stderr
+
+    # 9. Noisy stderr from FDE_PYTHON does not corrupt the restore plan, and live get failure aborts before sync (F4/F6).
+    noisy_py = bin_dir / "noisy_py"
+    noisy_py.write_text(f'#!/usr/bin/env bash\necho "warning: interpreter notice" >&2\nexec "{sys.executable}" "$@"\n', encoding="utf-8")
+    noisy_py.chmod(noisy_py.stat().st_mode | stat.S_IXUSR)
+    state_file.write_text(json.dumps({
+        "project_settings": {"defaultHarnessConfig": "sw-other", "defaultMaxTurns": 5, "usageUnmeasuredPolicy": "deny"},
+    }), encoding="utf-8")
+    noisy_env = {**env, "FDE_PYTHON": str(noisy_py)}
+    r_noisy = subprocess.run(
+        [str(BOOTSTRAP_SH), "rollback", "--project", proj_uuid, "--backup-dir", str(bkp_412), "--kit", str(kit_dir), "--hub", "http://127.0.0.1:18080"],
+        env=noisy_env, capture_output=True, text=True, check=False,
+    )
+    assert r_noisy.returncode == 0, r_noisy.stderr
+    assert "settings_restored=1" in r_noisy.stdout
+    assert json.loads(state_file.read_text(encoding="utf-8"))["project_settings"]["defaultHarnessConfig"] == "sw-orig"
+
+    state_file.write_text(json.dumps({"project_settings": {}, "fail_settings_get": True}), encoding="utf-8")
+    log_file.write_text("", encoding="utf-8")
+    r_gf = _run_bs("rollback", "--project", proj_uuid, "--backup-dir", str(bkp_412))
+    assert r_gf.returncode != 0
+    assert "templates sync" not in log_file.read_text(encoding="utf-8")
+
+    # 10. Planner rejects invalid wrappers, unknown envelopes, wrong scalar types, backslashes, and conflicting aliases (F8/GPT#4/GPT#6).
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("parse_hub_project_q11n6", REPO_ROOT / "deploy/03-hub-bootstrap/parse_hub_project.py")
+    assert spec is not None and spec.loader is not None
+    php = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(php)
+    for bad_payload in (
+        {"settings": []},
+        {"settings": None},
+        {"error": "x"},
+        {"defaultMaxDuration": 1.5},
+        {"usageUnmeasuredPolicy": 12},
+        {"defaultHarnessConfig": "demo\\name"},
+        {"defaultMaxTurns": 12, "default_max_turns": 13},
+    ):
+        with pytest.raises(ValueError):
+            php.plan_project_settings_restore(json.dumps(bad_payload), "{}")
 

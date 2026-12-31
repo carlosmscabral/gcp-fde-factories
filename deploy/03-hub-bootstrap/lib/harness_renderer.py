@@ -333,10 +333,34 @@ _LIMIT_CLAMP_CLI_KEYS: frozenset[str] = frozenset({
     "default_max_turns",
     "default_max_model_calls",
 })
-_UNSAFE_SETTING_VALUE_RE = re.compile(r"[\x00-\x1f\x7f]")
+_KNOWN_PROJECT_SETTING_KEYS: frozenset[str] = frozenset({
+    "revision",
+    "defaultTemplate",
+    "default_template",
+    "defaultResources",
+    "default_resources",
+    "templateOverrides",
+    "template_overrides",
+    "defaultGCPIdentity",
+    "default_gcp_identity",
+    "defaultHarnessAuth",
+    "default_harness_auth",
+    "defaultModel",
+    "default_model",
+    "defaultThinkingLevel",
+    "default_thinking_level",
+    *(k for camel, snake, _, _ in MANAGED_PROJECT_SETTINGS for k in (camel, snake)),
+})
+_UNSAFE_SETTING_VALUE_RE = re.compile(r"[\x00-\x1f\x7f\\]")
+_ASCII_UINT_RE = re.compile(r"^[0-9]+$", re.ASCII)
 
 
-def _unwrap_project_settings(settings_json_text: str, *, allow_empty: bool = False) -> dict[str, Any]:
+def _unwrap_project_settings(
+    settings_json_text: str,
+    *,
+    allow_empty: bool = False,
+    validate_shape: bool = False,
+) -> dict[str, Any]:
     """Parses and unwraps a JSON object from `scion project settings get --format json`."""
     raw_text = (settings_json_text or "").strip()
     if not raw_text:
@@ -346,34 +370,44 @@ def _unwrap_project_settings(settings_json_text: str, *, allow_empty: bool = Fal
     parsed = json.loads(raw_text)
     if not isinstance(parsed, dict):
         raise ValueError("Expected JSON object from `scion project settings get --format json`.")
-    if isinstance(parsed.get("settings"), dict):
-        return parsed["settings"]
+    if "settings" in parsed:
+        if not isinstance(parsed["settings"], dict):
+            raise ValueError("Expected 'settings' wrapper in project settings JSON to be an object.")
+        parsed = parsed["settings"]
+    if validate_shape and parsed and not any(k in parsed for k in _KNOWN_PROJECT_SETTING_KEYS):
+        raise ValueError("Project settings JSON contains no recognized setting keys or revision field.")
     return parsed
 
 
-def _read_project_setting(parsed: dict[str, Any], camel: str, snake: str) -> Any:
-    """Reads one project setting using camelCase first and snake_case fallback, treating empty text as unset."""
-    for key in (camel, snake):
-        if key in parsed and parsed[key] not in (None, ""):
-            return parsed[key]
-    return None
-
-
 def _normalize_managed_setting(raw: Any, cli_key: str, kind: str) -> str:
-    """Validates one scalar project setting value and rejects control characters or leading hyphens."""
+    """Validates one scalar project setting value and rejects wrong types, surrogates, backslashes, or flags."""
     if isinstance(raw, (bool, dict, list)):
         raise ValueError(f"Managed project setting '{cli_key}' must be a scalar value.")
     if kind == "int":
-        try:
-            text = str(int(str(raw).strip()))
-        except ValueError as exc:
-            raise ValueError(f"Managed project setting '{cli_key}' must be an integer.") from exc
+        if isinstance(raw, int):
+            if raw < 0:
+                raise ValueError(f"Managed project setting '{cli_key}' must be a non-negative integer.")
+            text = str(raw)
+        elif isinstance(raw, str) and _ASCII_UINT_RE.fullmatch(raw.strip()):
+            text = str(int(raw.strip()))
+        else:
+            raise ValueError(f"Managed project setting '{cli_key}' must be a non-negative ASCII integer.")
     else:
-        text = str(raw).strip()
+        if not isinstance(raw, str):
+            raise ValueError(f"Managed project setting '{cli_key}' must be a string.")
+        text = raw.strip()
+        if kind == "duration" and text != "0" and _normalize_duration_seconds(text) is None:
+            raise ValueError(f"Managed project setting '{cli_key}' must be a valid Go duration or '0'.")
     if not text:
         raise ValueError(f"Managed project setting '{cli_key}' cannot be empty.")
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise ValueError(f"Managed project setting '{cli_key}' contains invalid Unicode surrogates.") from exc
     if _UNSAFE_SETTING_VALUE_RE.search(text) or text.startswith("-"):
-        raise ValueError(f"Managed project setting '{cli_key}' contains disallowed control characters or a leading hyphen.")
+        raise ValueError(
+            f"Managed project setting '{cli_key}' contains disallowed control characters, backslashes, or a leading hyphen."
+        )
     return text
 
 
@@ -382,10 +416,44 @@ def _managed_setting_matches(backup_text: str, current_text: str, kind: str) -> 
     if backup_text == current_text:
         return True
     if kind == "duration":
-        b_sec = _normalize_duration_seconds(backup_text)
-        c_sec = _normalize_duration_seconds(current_text)
+        b_sec = 0 if backup_text == "0" else _normalize_duration_seconds(backup_text)
+        c_sec = 0 if current_text == "0" else _normalize_duration_seconds(current_text)
         return b_sec is not None and c_sec is not None and b_sec == c_sec
     return False
+
+
+def _read_project_setting(
+    parsed: dict[str, Any],
+    camel: str,
+    snake: str,
+    *,
+    cli_key: str = "",
+    kind: str = "str",
+    reject_conflict: bool = False,
+) -> Any:
+    """Reads one project setting using camelCase first and snake_case fallback, rejecting conflicting aliases when asked."""
+    c_val = parsed.get(camel) if camel in parsed and parsed[camel] not in (None, "") else None
+    s_val = parsed.get(snake) if snake in parsed and parsed[snake] not in (None, "") else None
+    if isinstance(c_val, str) and not c_val.strip():
+        c_val = None
+    if isinstance(s_val, str) and not s_val.strip():
+        s_val = None
+    if reject_conflict and c_val is not None and s_val is not None:
+        c_norm = _normalize_managed_setting(c_val, cli_key or camel, kind)
+        s_norm = _normalize_managed_setting(s_val, cli_key or snake, kind)
+        if not _managed_setting_matches(c_norm, s_norm, kind):
+            raise ValueError(f"Conflicting aliases '{camel}' and '{snake}' for project setting '{cli_key or snake}'.")
+    return c_val if c_val is not None else s_val
+
+
+def validate_project_settings_json(settings_json_text: str) -> dict[str, Any]:
+    """Validates a project settings JSON payload shape, managed scalar types, and alias consistency."""
+    parsed = _unwrap_project_settings(settings_json_text, allow_empty=False, validate_shape=True)
+    for camel, snake, cli_key, kind in MANAGED_PROJECT_SETTINGS:
+        raw = _read_project_setting(parsed, camel, snake, cli_key=cli_key, kind=kind, reject_conflict=True)
+        if raw is not None:
+            _normalize_managed_setting(raw, cli_key, kind)
+    return parsed
 
 
 def plan_project_settings_restore(backup_json_text: str, current_json_text: str) -> dict[str, Any]:
@@ -395,26 +463,23 @@ def plan_project_settings_restore(backup_json_text: str, current_json_text: str)
     defaultResources or templateOverrides) and Hub-wide settings on shared Hubs remain intact.
     Preserves explicit zero values (for example defaultMaxTurns=0) as set values rather than unset.
     """
-    backup = _unwrap_project_settings(backup_json_text, allow_empty=False)
-    current = _unwrap_project_settings(current_json_text, allow_empty=False)
+    backup = validate_project_settings_json(backup_json_text)
+    current = validate_project_settings_json(current_json_text)
     set_pairs: list[dict[str, Any]] = []
     unset_keys: list[str] = []
     restored_limit_clamps: list[str] = []
 
     for camel, snake, cli_key, kind in MANAGED_PROJECT_SETTINGS:
-        b_raw = _read_project_setting(backup, camel, snake)
-        c_raw = _read_project_setting(current, camel, snake)
+        b_raw = _read_project_setting(backup, camel, snake, cli_key=cli_key, kind=kind, reject_conflict=True)
+        c_raw = _read_project_setting(current, camel, snake, cli_key=cli_key, kind=kind, reject_conflict=True)
         if b_raw is None:
             if c_raw is not None:
                 unset_keys.append(cli_key)
             continue
         b_text = _normalize_managed_setting(b_raw, cli_key, kind)
         if c_raw is not None:
-            try:
-                c_text = _normalize_managed_setting(c_raw, cli_key, kind)
-            except ValueError:
-                c_text = ""
-            if c_text and _managed_setting_matches(b_text, c_text, kind):
+            c_text = _normalize_managed_setting(c_raw, cli_key, kind)
+            if _managed_setting_matches(b_text, c_text, kind):
                 continue
         set_pairs.append({"key": cli_key, "value": b_text, "previous": None if c_raw is None else str(c_raw)})
         if cli_key in _LIMIT_CLAMP_CLI_KEYS:

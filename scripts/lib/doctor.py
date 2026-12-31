@@ -76,11 +76,13 @@ def _has_active_caps(profile: dict[str, Any] | None) -> bool:
     return int(tb.get("project_daily_tokens") or 0) > 0 or int(tb.get("project_monthly_tokens") or 0) > 0
 
 
-# Strict SemVer 2.0.0 with optional leading 'v' (rejects leading zeroes on numeric core and prerelease identifiers).
+# Strict ASCII SemVer 2.0.0 with optional leading 'v' (rejects leading zeroes on numeric core and prerelease identifiers).
+_HUB_SEMVER_MAX_LEN = 128
 _HUB_SEMVER_RE = re.compile(
-    r"^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
-    r"(-(0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?"
-    r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$"
+    r"v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
+    r"(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?"
+    r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?",
+    re.ASCII,
 )
 
 
@@ -88,15 +90,15 @@ def _wk008_hub_version_state(native_doctor: dict[str, Any] | None) -> str | None
     """Classifies the remote Hub version for the retired WK-008 Antigravity warning.
 
     Returns 'pre_0_5' below v0.5.0, 'v0_5_prerelease' for pre-GA v0.5.0 builds, or None
-    for v0.5.0 GA and newer, missing values, or malformed version strings.
+    for v0.5.0 GA and newer, missing values, overlong strings, or malformed version strings.
     """
     if not isinstance(native_doctor, dict):
         return None
     hub_obj = native_doctor.get("hub")
     raw_version = hub_obj.get("version") if isinstance(hub_obj, dict) else None
-    if not isinstance(raw_version, str):
+    if not isinstance(raw_version, str) or len(raw_version) > _HUB_SEMVER_MAX_LEN:
         return None
-    match = _HUB_SEMVER_RE.match(raw_version.strip())
+    match = _HUB_SEMVER_RE.fullmatch(raw_version)
     if not match:
         return None
     base = tuple(int(part) for part in match.groups()[:3])

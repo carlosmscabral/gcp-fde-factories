@@ -203,11 +203,19 @@ def test_qualification_status_surfaces_s1_and_s4_scope_caveats() -> None:
     assert "HA GKE / WI Substrate" in rendered
     assert "[HILLCLIMBING_CHARTER.md](HILLCLIMBING_CHARTER.md) section 3.1" in rendered
 
-    # A full-Helm S4 entry without substrate_only proof must not be labeled substrate-only.
+    # A full-Helm S4 entry without substrate_only proof must not be labeled substrate-only,
+    # explicit false booleans override legacy reason text, and negated text or string 'false' do not match.
     full_run = copy.deepcopy(q11)
     full_run["suites"]["S4"]["proofs"].pop("substrate_only_matches_q09", None)
-    full_run["suites"]["S1"]["reason"] = "All checks passed on dedicated 2-project Hub."
+    full_run["suites"]["S1"]["reason"] = "All checks passed, not on the shared 3-project Hub."
     full_matrix = {row["id"]: row for row in compute_coverage_freshness([full_run], current_scion_version="v0.5.0")}
     assert "Substrate-only" not in full_matrix["S4"]["reason"]
     assert "Shared 3-project Hub" not in full_matrix["S1"]["reason"]
+
+    override_run = copy.deepcopy(q11)
+    override_run["suites"]["S1"]["proofs"]["shared_hub_split_evidence"] = False
+    override_run["suites"]["S4"]["proofs"]["substrate_only"] = "false"
+    override_matrix = {row["id"]: row for row in compute_coverage_freshness([override_run], current_scion_version="v0.5.0")}
+    assert "Shared 3-project Hub" not in override_matrix["S1"]["reason"]
+    assert "Substrate-only" not in override_matrix["S4"]["reason"]
 

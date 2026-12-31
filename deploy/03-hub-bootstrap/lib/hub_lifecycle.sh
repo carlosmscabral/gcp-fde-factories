@@ -374,25 +374,66 @@ do_backup() {
       fi
     fi
   fi
+  if [[ -z "$bkp_proj_id" && -n "$PROJECT_SLUG" ]]; then
+    # Record explicit --project UUID even without --repo so M-3 cross-project rollback guard stays active.
+    if is_valid_uuid "$PROJECT_SLUG"; then
+      bkp_proj_id="$PROJECT_SLUG"
+    elif [[ "$ACTION" == "backup" ]] && has_hub_api_auth; then
+      ensure_fresh_iap_jwt || exit 1
+      bkp_proj_id="$(SIBLING_ROOT_SETTINGS_IGNORED="true" resolve_project_id || true)"
+    fi
+  fi
   ts="$(date -u +%Y%m%dT%H%M%SZ)"
   # Store default backups outside TARGET_REPO so apply never leaves untracked .backups/ in customer repos (HC14-F1).
   dir="${BACKUP_DIR:-${TMPDIR:-/tmp}/scion-hub-backups/$ts}"
+  if [[ -L "$dir" ]]; then
+    echo "BACKUP FAILED: refusing symlinked backup directory ${dir} (INV-17)." >&2
+    exit 1
+  fi
+  mkdir -m 0700 -p "$dir"
+  chmod 0700 "$dir"
+  if [[ -L "$dir/templates" || -L "$dir/project_settings.json" || -L "$dir/backup-manifest.json" ]]; then
+    echo "BACKUP FAILED: refusing symlinked path inside ${dir} (INV-17)." >&2
+    exit 1
+  fi
+  if [[ -d "$dir/project_settings.json" || -d "$dir/backup-manifest.json" ]]; then
+    echo "BACKUP FAILED: refusing directory at backup metadata file path inside ${dir}." >&2
+    exit 1
+  fi
   mkdir -p "$dir/templates"
   echo "=== BACKUP: Exporting Hub settings and existing templates to $dir ==="
   scion hub settings get --section gcp_iam --hub "$HUB_URL" > "$dir/gcp_iam.txt"
   scion hub settings get --section agent_defaults --hub "$HUB_URL" > "$dir/agent_defaults.txt"
-  # Snapshot project-scoped settings JSON for do_rollback (Q11-N6). Keep Hub-wide txt files audit-only.
-  local proj_settings_saved="false" ps_out="" ps_err="" ps_err_file="" ps_rc=0
-  ps_err_file="$(mktemp)"
-  ps_out="$(scion project settings get "${PROJ_FLAGS[@]}" --format json --hub "$HUB_URL" 2>"$ps_err_file")" || ps_rc=$?
-  ps_err="$(cat "$ps_err_file" 2>/dev/null || true)"
-  rm -f "$ps_err_file"
-  if [[ "$ps_rc" -eq 0 ]] && jq -e 'type == "object"' <<< "$ps_out" >/dev/null 2>&1; then
-    printf '%s\n' "$ps_out" > "$dir/project_settings.json"
-    chmod 0600 "$dir/project_settings.json"
-    proj_settings_saved="true"
+  # Snapshot project-scoped settings JSON atomically (0600 from open) when project UUID is verified (Q11-N6).
+  # Keep Hub-wide txt files audit-only. Remove any stale project_settings.json when snapshotting fails or skips.
+  local proj_settings_saved="false" ps_out="" ps_err="" ps_err_file="" ps_rc=0 ps_val_err="" ps_val_rc=0 tmp_ps=""
+  if [[ -z "$bkp_proj_id" ]]; then
+    rm -f "$dir/project_settings.json"
+    echo "WARNING: Skipping project_settings.json snapshot because Hub project UUID is unresolved (pass --project <UUID>, --repo, or Hub API auth)." >&2
   else
-    echo "WARNING: Could not snapshot project settings JSON (rollback will restore templates only): $(redact_cli_err "${ps_err:-$ps_out}")" >&2
+    ps_err_file="$(mktemp)"
+    ps_out="$(scion project settings get "${PROJ_FLAGS[@]}" --format json --hub "$HUB_URL" 2>"$ps_err_file")" || ps_rc=$?
+    ps_err="$(cat "$ps_err_file" 2>/dev/null || true)"
+    rm -f "$ps_err_file"
+    if [[ "$ps_rc" -eq 0 ]]; then
+      ps_err_file="$(mktemp)"
+      "${FDE_PYTHON:-python3}" "$SCRIPT_DIR/parse_hub_project.py" --validate-project-settings <<< "$ps_out" >/dev/null 2>"$ps_err_file" || ps_val_rc=$?
+      ps_val_err="$(cat "$ps_err_file" 2>/dev/null || true)"
+      rm -f "$ps_err_file"
+    fi
+    if [[ "$ps_rc" -eq 0 && "$ps_val_rc" -eq 0 ]]; then
+      tmp_ps="$(mktemp "$dir/.project_settings.XXXXXX")"
+      if printf '%s\n' "$ps_out" > "$tmp_ps" && mv -f "$tmp_ps" "$dir/project_settings.json"; then
+        proj_settings_saved="true"
+      else
+        rm -f "$tmp_ps" "$dir/project_settings.json"
+        echo "BACKUP FAILED: Could not atomically write ${dir}/project_settings.json." >&2
+        exit 1
+      fi
+    else
+      rm -f "$dir/project_settings.json"
+      echo "WARNING: Could not snapshot valid project settings JSON (rollback will restore templates only): $(redact_cli_err "${ps_err:-${ps_val_err:-$ps_out}}")" >&2
+    fi
   fi
   scion templates list "${PROJ_FLAGS[@]}" --hub "$HUB_URL" > "$dir/templates_list.txt"
   for tpl_dir in "$KIT_DIR"/templates/*; do
@@ -403,12 +444,18 @@ do_backup() {
       pulled=$((pulled + 1))
     fi
   done
-  jq -n --arg ts "$ts" --argjson templates_backed_up "$pulled" --arg proj_id "${bkp_proj_id:-}" \
+  local tmp_mf=""
+  tmp_mf="$(mktemp "$dir/.backup-manifest.XXXXXX")"
+  if ! jq -n --arg ts "$ts" --argjson templates_backed_up "$pulled" --arg proj_id "${bkp_proj_id:-}" \
     --arg existing_hub "$bkp_existing_hub" --arg max_dur "$bkp_max_dur" \
     --arg max_turns "$bkp_max_turns" --arg max_calls "$bkp_max_calls" \
     --arg proj_settings_saved "$proj_settings_saved" \
     '{timestamp_utc: $ts, templates_backed_up: $templates_backed_up, settings_saved: true, project_settings_saved: ($proj_settings_saved == "true"), project_id: $proj_id, existing_hub: ($existing_hub == "true"), max_duration: $max_dur, max_turns: (if $max_turns != "" then ($max_turns | tonumber) else null end), max_model_calls: (if $max_calls != "" then ($max_calls | tonumber) else null end)}' \
-    > "$dir/backup-manifest.json"
+    > "$tmp_mf" || ! mv -f "$tmp_mf" "$dir/backup-manifest.json"; then
+    rm -f "$tmp_mf"
+    echo "BACKUP FAILED: Could not write ${dir}/backup-manifest.json." >&2
+    exit 1
+  fi
   echo "BACKUP COMPLETE: $dir (templates_backed_up=$pulled, project_settings_saved=$proj_settings_saved)"
 }
 
@@ -970,19 +1017,43 @@ PYEOF
 }
 
 do_rollback() {
-  [[ -n "$BACKUP_DIR" && -d "$BACKUP_DIR/templates" ]] || { echo "--backup-dir is required for rollback" >&2; exit 2; }
+  [[ -n "$BACKUP_DIR" && ! -L "$BACKUP_DIR" && -d "$BACKUP_DIR/templates" && ! -L "$BACKUP_DIR/templates" ]] || {
+    echo "--backup-dir (non-symlink directory containing templates/) is required for rollback" >&2
+    exit 2
+  }
+  if [[ -L "$BACKUP_DIR/backup-manifest.json" || -L "$BACKUP_DIR/project_settings.json" ]]; then
+    echo "ROLLBACK FAILED: refusing symlinked metadata file inside ${BACKUP_DIR} (INV-17)." >&2
+    exit 1
+  fi
+  if [[ -d "$BACKUP_DIR/backup-manifest.json" || -d "$BACKUP_DIR/project_settings.json" ]]; then
+    echo "ROLLBACK FAILED: refusing directory at metadata file path inside ${BACKUP_DIR}." >&2
+    exit 1
+  fi
   local KIT_PACK="" KIT_PACK_PREFIX="" KIT_FULL_ROLE_TEMPLATES_JSON="[]"
   eval "$(load_manifest_env "$KIT_DIR/manifest.json" "KIT_PACK,KIT_PACK_PREFIX,KIT_FULL_ROLE_TEMPLATES_JSON")"
   local rb_proj_id="" manifest_pid="" effective_rb_pid=""
-  local rb_existing_hub="false" rb_has_existing_hub_field="false" rb_max_dur="" rb_max_turns="" rb_max_calls="" rb_exclude_json="[]" rb_proj_settings_saved="false"
+  local rb_existing_hub="false" rb_has_existing_hub_field="false" rb_max_dur="" rb_max_turns="" rb_max_calls="" rb_exclude_json="[]"
+  local rb_has_proj_settings_field="false" rb_proj_settings_saved="false"
   if [[ -f "$BACKUP_DIR/backup-manifest.json" ]]; then
-    manifest_pid="$(jq -r '.project_id // empty' "$BACKUP_DIR/backup-manifest.json" 2>/dev/null || true)"
-    rb_has_existing_hub_field="$(jq -r 'has("existing_hub")' "$BACKUP_DIR/backup-manifest.json" 2>/dev/null || echo "false")"
-    rb_existing_hub="$(jq -r 'if .existing_hub == true then "true" else "false" end' "$BACKUP_DIR/backup-manifest.json" 2>/dev/null || echo "false")"
-    rb_proj_settings_saved="$(jq -r 'if .project_settings_saved == true then "true" else "false" end' "$BACKUP_DIR/backup-manifest.json" 2>/dev/null || echo "false")"
-    rb_max_dur="$(jq -r '.max_duration // empty' "$BACKUP_DIR/backup-manifest.json" 2>/dev/null || true)"
-    rb_max_turns="$(jq -r '.max_turns // empty' "$BACKUP_DIR/backup-manifest.json" 2>/dev/null || true)"
-    rb_max_calls="$(jq -r '.max_model_calls // empty' "$BACKUP_DIR/backup-manifest.json" 2>/dev/null || true)"
+    if ! jq -e 'type == "object"' "$BACKUP_DIR/backup-manifest.json" >/dev/null 2>&1; then
+      echo "ROLLBACK FAILED: ${BACKUP_DIR}/backup-manifest.json is corrupt or not a JSON object." >&2
+      exit 1
+    fi
+    if ! jq -e '((has("project_settings_saved") | not) or (.project_settings_saved | type == "boolean")) and ((has("existing_hub") | not) or (.existing_hub | type == "boolean"))' "$BACKUP_DIR/backup-manifest.json" >/dev/null 2>&1; then
+      echo "ROLLBACK FAILED: ${BACKUP_DIR}/backup-manifest.json has non-boolean existing_hub or project_settings_saved." >&2
+      exit 1
+    fi
+    manifest_pid="$(jq -r '.project_id // empty' "$BACKUP_DIR/backup-manifest.json")" || exit 1
+    rb_has_existing_hub_field="$(jq -r 'has("existing_hub")' "$BACKUP_DIR/backup-manifest.json")" || exit 1
+    rb_existing_hub="$(jq -r 'if .existing_hub == true then "true" else "false" end' "$BACKUP_DIR/backup-manifest.json")" || exit 1
+    rb_has_proj_settings_field="$(jq -r 'has("project_settings_saved")' "$BACKUP_DIR/backup-manifest.json")" || exit 1
+    rb_proj_settings_saved="$(jq -r 'if .project_settings_saved == true then "true" else "false" end' "$BACKUP_DIR/backup-manifest.json")" || exit 1
+    rb_max_dur="$(jq -r '.max_duration // empty' "$BACKUP_DIR/backup-manifest.json")" || exit 1
+    rb_max_turns="$(jq -r '.max_turns // empty' "$BACKUP_DIR/backup-manifest.json")" || exit 1
+    rb_max_calls="$(jq -r '.max_model_calls // empty' "$BACKUP_DIR/backup-manifest.json")" || exit 1
+    if [[ -n "$manifest_pid" ]]; then
+      validate_uuid_or_fail "$manifest_pid" "do_rollback (backup-manifest.json)" || exit 1
+    fi
   fi
   if [[ -n "$TARGET_REPO" && ( -n "$CONFIG_PATH" || -f "$TARGET_REPO/.factory/factory.yaml" || -f "$TARGET_REPO/.factory/hub-project.yaml" ) ]]; then
     local rb_cfg CFG_EXISTING_HUB="false" CFG_MAX_DURATION="" CFG_MAX_TURNS="" CFG_MAX_MODEL_CALLS="" CFG_EXCLUDE_SKILLS_JSON="[]"
@@ -1030,13 +1101,78 @@ do_rollback() {
       PROJ_FLAGS=(--project "$effective_rb_pid")
     fi
   fi
-  if [[ -L "$BACKUP_DIR/project_settings.json" ]]; then
-    echo "ROLLBACK FAILED: refusing symlinked ${BACKUP_DIR}/project_settings.json (INV-17)." >&2
-    exit 1
-  fi
-  if [[ "$rb_proj_settings_saved" == "true" && ! -f "$BACKUP_DIR/project_settings.json" ]]; then
-    echo "ROLLBACK FAILED: backup-manifest.json declares project_settings_saved=true but project_settings.json is missing." >&2
-    exit 1
+  # Plan and validate project settings restore completely before running any templates sync mutation.
+  local core_set_args=() core_set_keys=() core_unset_args=() clamp_notes=()
+  local unmeasured_set_val="" unmeasured_unset="false" settings_skip_warn="" settings_changed=0
+  if [[ "$rb_proj_settings_saved" == "true" ]]; then
+    if [[ ! -f "$BACKUP_DIR/project_settings.json" ]]; then
+      echo "ROLLBACK FAILED: backup-manifest.json declares project_settings_saved=true but project_settings.json is missing." >&2
+      exit 1
+    fi
+    if [[ -z "$manifest_pid" ]]; then
+      echo "ROLLBACK FAILED: cannot restore project settings without a recorded project_id UUID in backup-manifest.json." >&2
+      exit 1
+    fi
+    if [[ -z "$effective_rb_pid" || "$effective_rb_pid" != "$manifest_pid" || "${#PROJ_FLAGS[@]}" -eq 0 ]]; then
+      echo "ROLLBACK FAILED: cannot verify target project UUID before restoring project_settings.json (pass --project <UUID>, --repo, or Hub API auth to resolve a slug)." >&2
+      exit 1
+    fi
+    local live_ps="" live_ps_err="" ps_err_file="" live_ps_rc=0 ps_plan="" ps_plan_err="" ps_plan_rc=0
+    ps_err_file="$(mktemp)"
+    live_ps="$(scion project settings get "${PROJ_FLAGS[@]}" --format json --hub "$HUB_URL" 2>"$ps_err_file")" || live_ps_rc=$?
+    live_ps_err="$(cat "$ps_err_file" 2>/dev/null || true)"
+    rm -f "$ps_err_file"
+    if [[ "$live_ps_rc" -ne 0 ]]; then
+      echo "ROLLBACK FAILED: Could not inspect live project settings before restore: $(redact_cli_err "${live_ps_err:-$live_ps}")" >&2
+      exit 1
+    fi
+    ps_err_file="$(mktemp)"
+    ps_plan="$("${FDE_PYTHON:-python3}" "$SCRIPT_DIR/parse_hub_project.py" --plan-settings-restore --backup-settings "$BACKUP_DIR/project_settings.json" <<< "$live_ps" 2>"$ps_err_file")" || ps_plan_rc=$?
+    ps_plan_err="$(cat "$ps_err_file" 2>/dev/null || true)"
+    rm -f "$ps_err_file"
+    if [[ "$ps_plan_rc" -ne 0 ]]; then
+      echo "ROLLBACK FAILED: Could not plan project settings restore: $(redact_cli_err "${ps_plan_err:-$ps_plan}")" >&2
+      exit 1
+    fi
+    local set_lines="" unset_lines="" clamp_lines="" sk="" sv="" uk="" cn=""
+    set_lines="$(jq -r '(.set_pairs // [])[] | [.key, .value] | @tsv' <<< "$ps_plan")" || {
+      echo "ROLLBACK FAILED: Could not decode set_pairs from project settings restore plan." >&2
+      exit 1
+    }
+    unset_lines="$(jq -r '(.unset_keys // [])[]' <<< "$ps_plan")" || {
+      echo "ROLLBACK FAILED: Could not decode unset_keys from project settings restore plan." >&2
+      exit 1
+    }
+    clamp_lines="$(jq -r '(.restored_limit_clamps // [])[]' <<< "$ps_plan")" || {
+      echo "ROLLBACK FAILED: Could not decode restored_limit_clamps from project settings restore plan." >&2
+      exit 1
+    }
+    while IFS=$'\t' read -r sk sv; do
+      [[ -n "$sk" ]] || continue
+      if [[ "$sk" == "usageUnmeasuredPolicy" ]]; then
+        unmeasured_set_val="$sv"
+      else
+        core_set_args+=("$sk" "$sv")
+        core_set_keys+=("$sk")
+      fi
+    done <<< "$set_lines"
+    while IFS= read -r uk; do
+      [[ -n "$uk" ]] || continue
+      if [[ "$uk" == "usageUnmeasuredPolicy" ]]; then
+        unmeasured_unset="true"
+      else
+        core_unset_args+=("$uk")
+      fi
+    done <<< "$unset_lines"
+    while IFS= read -r cn; do
+      [[ -n "$cn" ]] && clamp_notes+=("$cn")
+    done <<< "$clamp_lines"
+  elif [[ -f "$BACKUP_DIR/project_settings.json" ]]; then
+    settings_skip_warn="WARNING: Ignoring unrecorded or stale project_settings.json because backup-manifest.json does not declare project_settings_saved=true (restored templates only)."
+  elif [[ "$rb_has_proj_settings_field" == "true" ]]; then
+    settings_skip_warn="WARNING: Backup recorded project_settings_saved=false (restored templates only). Hub-wide gcp_iam.txt and agent_defaults.txt stay audit-only."
+  else
+    settings_skip_warn="WARNING: Backup lacks project_settings.json (restored templates only). Hub-wide gcp_iam.txt and agent_defaults.txt stay audit-only."
   fi
   local restored=0
   for tpl_dir in "$BACKUP_DIR"/templates/*; do
@@ -1060,56 +1196,59 @@ do_rollback() {
     exit 1
   fi
   local settings_status="skipped"
-  if [[ -f "$BACKUP_DIR/project_settings.json" ]]; then
-    local live_ps="" live_ps_err="" live_ps_err_file="" live_ps_rc=0 ps_plan="" ps_plan_rc=0
-    live_ps_err_file="$(mktemp)"
-    live_ps="$(scion project settings get "${PROJ_FLAGS[@]}" --format json --hub "$HUB_URL" 2>"$live_ps_err_file")" || live_ps_rc=$?
-    live_ps_err="$(cat "$live_ps_err_file" 2>/dev/null || true)"
-    rm -f "$live_ps_err_file"
-    if [[ "$live_ps_rc" -ne 0 ]]; then
-      echo "ROLLBACK FAILED: Could not inspect live project settings before restore: $(redact_cli_err "${live_ps_err:-$live_ps}")" >&2
-      exit 1
-    fi
-    ps_plan="$("${FDE_PYTHON:-python3}" "$SCRIPT_DIR/parse_hub_project.py" --plan-settings-restore --backup-settings "$BACKUP_DIR/project_settings.json" <<< "$live_ps" 2>&1)" || ps_plan_rc=$?
-    if [[ "$ps_plan_rc" -ne 0 ]]; then
-      echo "ROLLBACK FAILED: Could not plan project settings restore: $(redact_cli_err "$ps_plan")" >&2
-      exit 1
-    fi
-    local set_args=() unset_args=() sk="" sv="" uk="" rc_out="" rc_code=0 settings_changed=0
-    while IFS=$'\t' read -r sk sv; do
-      [[ -n "$sk" ]] || continue
-      set_args+=("$sk" "$sv")
-      settings_changed=$((settings_changed + 1))
-    done < <(jq -r '(.set_pairs // [])[] | [.key, .value] | @tsv' <<< "$ps_plan")
-    while IFS= read -r uk; do
-      [[ -n "$uk" ]] || continue
-      unset_args+=("$uk")
-      settings_changed=$((settings_changed + 1))
-    done < <(jq -r '(.unset_keys // [])[]' <<< "$ps_plan")
-    if [[ "${#set_args[@]}" -gt 0 ]]; then
+  if [[ "$rb_proj_settings_saved" == "true" ]]; then
+    local rc_out="" rc_code=0
+    if [[ "${#core_set_args[@]}" -gt 0 ]]; then
       rc_code=0
-      rc_out="$(scion project settings set "${PROJ_FLAGS[@]}" "${set_args[@]}" --hub "$HUB_URL" 2>&1)" || rc_code=$?
+      rc_out="$(scion project settings set "${PROJ_FLAGS[@]}" "${core_set_args[@]}" --hub "$HUB_URL" 2>&1)" || rc_code=$?
       if [[ "$rc_code" -ne 0 ]]; then
-        echo "ROLLBACK FAILED: Could not restore project settings (${set_args[*]}): $(redact_cli_err "$rc_out")" >&2
+        echo "ROLLBACK FAILED (templates restored=${restored}; core project settings set failed for keys: ${core_set_keys[*]}): $(redact_cli_err "$rc_out")" >&2
+        exit 1
+      fi
+      settings_changed=$((settings_changed + ${#core_set_keys[@]}))
+    fi
+    if [[ "${#core_unset_args[@]}" -gt 0 ]]; then
+      rc_code=0
+      rc_out="$(scion project settings unset "${PROJ_FLAGS[@]}" "${core_unset_args[@]}" --hub "$HUB_URL" 2>&1)" || rc_code=$?
+      if [[ "$rc_code" -ne 0 ]]; then
+        echo "ROLLBACK FAILED (templates restored=${restored}; core set done=${settings_changed}; core unset failed for keys: ${core_unset_args[*]}): $(redact_cli_err "$rc_out")" >&2
+        exit 1
+      fi
+      settings_changed=$((settings_changed + ${#core_unset_args[@]}))
+    fi
+    # Apply usageUnmeasuredPolicy separately because Scion returns HTTP 412 (experiment_disabled) when tokenomics.token_budgets is off.
+    if [[ -n "$unmeasured_set_val" ]]; then
+      rc_code=0
+      rc_out="$(scion project settings set "${PROJ_FLAGS[@]}" usageUnmeasuredPolicy "$unmeasured_set_val" --hub "$HUB_URL" 2>&1)" || rc_code=$?
+      if [[ "$rc_code" -eq 0 ]]; then
+        settings_changed=$((settings_changed + 1))
+      elif grep -qiE 'experiment_disabled|tokenomics\.token_budgets' <<< "$rc_out"; then
+        echo "WARNING: Skipped restoring usageUnmeasuredPolicy because Hub experiment tokenomics.token_budgets is disabled (HTTP 412). Templates and core settings were restored." >&2
+      else
+        echo "ROLLBACK FAILED (templates restored=${restored}; core settings done=${settings_changed}; usageUnmeasuredPolicy set failed): $(redact_cli_err "$rc_out")" >&2
+        exit 1
+      fi
+    elif [[ "$unmeasured_unset" == "true" ]]; then
+      rc_code=0
+      rc_out="$(scion project settings unset "${PROJ_FLAGS[@]}" usageUnmeasuredPolicy --hub "$HUB_URL" 2>&1)" || rc_code=$?
+      if [[ "$rc_code" -eq 0 ]]; then
+        settings_changed=$((settings_changed + 1))
+      elif grep -qiE 'experiment_disabled|tokenomics\.token_budgets' <<< "$rc_out"; then
+        echo "WARNING: Skipped unsetting usageUnmeasuredPolicy because Hub experiment tokenomics.token_budgets is disabled (HTTP 412). Templates and core settings were restored." >&2
+      else
+        echo "ROLLBACK FAILED (templates restored=${restored}; core settings done=${settings_changed}; usageUnmeasuredPolicy unset failed): $(redact_cli_err "$rc_out")" >&2
         exit 1
       fi
     fi
-    if [[ "${#unset_args[@]}" -gt 0 ]]; then
-      rc_code=0
-      rc_out="$(scion project settings unset "${PROJ_FLAGS[@]}" "${unset_args[@]}" --hub "$HUB_URL" 2>&1)" || rc_code=$?
-      if [[ "$rc_code" -ne 0 ]]; then
-        echo "ROLLBACK FAILED: Could not unset project settings (${unset_args[*]}): $(redact_cli_err "$rc_out")" >&2
-        exit 1
-      fi
+    if [[ "${#clamp_notes[@]}" -gt 0 ]]; then
+      local clamp_note=""
+      for clamp_note in "${clamp_notes[@]}"; do
+        echo "WARNING: Restored pre-backup project limit clamp ${clamp_note}. Review ADR-019 clamps before restarting the Coordinator (fde-factory doctor fails shared-Hub projects with active defaultMax* clamps)." >&2
+      done
     fi
-    local clamp_note=""
-    while IFS= read -r clamp_note; do
-      [[ -n "$clamp_note" ]] || continue
-      echo "WARNING: Restored pre-backup project limit clamp ${clamp_note}. Review ADR-019 clamps before restarting the Coordinator." >&2
-    done < <(jq -r '(.restored_limit_clamps // [])[]' <<< "$ps_plan")
     settings_status="$settings_changed"
   else
-    echo "WARNING: Backup lacks project_settings.json (restored templates only). Hub-wide gcp_iam.txt and agent_defaults.txt stay audit-only." >&2
+    echo "$settings_skip_warn" >&2
   fi
   echo "ROLLBACK COMPLETE from $BACKUP_DIR (templates_restored=$restored, settings_restored=$settings_status)."
 }

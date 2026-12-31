@@ -48,9 +48,11 @@ try:
         render_project_template_dir,
         resolve_external_managed_skills_path,
         save_managed_skills_state,
+        validate_project_settings_json,
     )
 except ImportError:  # pragma: no cover - bare python3 invoked only with --defaults
-    pass
+    plan_project_settings_restore = None  # type: ignore[assignment]
+    validate_project_settings_json = None  # type: ignore[assignment]
 
 def _sh_bool(val: Any, default: bool = False) -> str:
     """Formats a JSON boolean as lowercase 'true' or 'false' for Stage 03 Bash guards."""
@@ -463,6 +465,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--plan-limit-unset", action="store_true")
     parser.add_argument("--preserve-project-limit-clamps", action="store_true")
     parser.add_argument("--plan-settings-restore", action="store_true")
+    parser.add_argument("--validate-project-settings", action="store_true")
     parser.add_argument("--backup-settings", type=pathlib.Path, default=None)
     parser.add_argument("--derive-skill-version", type=pathlib.Path, default=None)
     parser.add_argument("--base-version", default="1.0.0")
@@ -585,7 +588,14 @@ def main(argv: list[str] | None = None) -> int:
             )
             print(json.dumps(plan))
             return 0
+        if args.validate_project_settings:
+            if validate_project_settings_json is None:
+                raise RuntimeError("PyYAML is required for --validate-project-settings.")
+            validate_project_settings_json(sys.stdin.read())
+            return 0
         if args.plan_settings_restore:
+            if plan_project_settings_restore is None:
+                raise RuntimeError("PyYAML is required for --plan-settings-restore.")
             if args.backup_settings is None:
                 raise ValueError("--backup-settings is required with --plan-settings-restore.")
             if args.backup_settings.is_symlink() or not args.backup_settings.is_file():

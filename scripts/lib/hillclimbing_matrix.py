@@ -84,10 +84,24 @@ def _suite_scope_suffix(sid: str, suite_info: dict[str, Any]) -> str:
     proofs = suite_info.get("proofs") if isinstance(suite_info.get("proofs"), dict) else {}
     reason_text = str(suite_info.get("reason") or "").lower()
     notes: list[str] = []
-    if sid == "S4" and (proofs.get("substrate_only") or proofs.get("substrate_only_matches_q09")):
-        notes.append("Substrate-only scope (no Helm Hub pod or live RWX mount).")
-    if sid == "S1" and (proofs.get("shared_hub_split_evidence") or "shared 3-project hub" in reason_text):
-        notes.append("Shared 3-project Hub split evidence.")
+    if sid == "S4":
+        if "substrate_only" in proofs:
+            is_sub = proofs["substrate_only"] is True
+        else:
+            is_sub = proofs.get("substrate_only_matches_q09") is True
+        if is_sub:
+            notes.append("Substrate-only scope (no Helm Hub pod or live RWX mount).")
+    if sid == "S1":
+        if "shared_hub_split_evidence" in proofs:
+            is_split = proofs["shared_hub_split_evidence"] is True
+        else:
+            # Narrow legacy text fallback for pre-flag ledger rows (such as Q-11) without matching negations.
+            is_split = (
+                "on the shared 3-project hub" in reason_text
+                and "not on the shared 3-project hub" not in reason_text
+            )
+        if is_split:
+            notes.append("Shared 3-project Hub split evidence.")
     if not notes:
         return ""
     return " " + " ".join(notes) + " See ledger."
