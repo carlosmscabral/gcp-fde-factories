@@ -5,6 +5,7 @@ harness-configs while rejecting placeholder or zero-digest image references.
 """
 from __future__ import annotations
 
+from decimal import Decimal, InvalidOperation
 import json
 import pathlib
 import re
@@ -300,23 +301,232 @@ def describe_template_effective_limits(
     return f"max_duration={max_duration} max_turns={max_turns} max_model_calls={max_model_calls} (hub-global)"
 
 
-_DURATION_PART_RE = re.compile(r"([0-9]+)(h|m|s)")
+_DURATION_UNITS_NS: dict[str, int] = {
+    "ns": 1,
+    "us": 1_000,
+    "µs": 1_000,
+    "μs": 1_000,
+    "ms": 1_000_000,
+    "s": 1_000_000_000,
+    "m": 60_000_000_000,
+    "h": 3_600_000_000_000,
+}
+_DURATION_PART_RE = re.compile(r"((?:[0-9]+(?:\.[0-9]*)?)|(?:\.[0-9]+))(ns|us|µs|μs|ms|s|m|h)")
+_ALLOWED_UNMEASURED_POLICIES: frozenset[str] = frozenset({"allow", "deny"})
 
 
-def _normalize_duration_seconds(raw: Any) -> int | None:
-    """Parses Go-style duration strings (for example '2h', '2h0m0s', '15m') into total seconds."""
-    text = str(raw or "").strip().lower()
+def _normalize_duration_nanos(raw: Any) -> int | None:
+    """Parses non-negative Go-style durations (including decimals and ns/us/ms) into integer nanoseconds."""
+    text = str(raw or "").strip()
     if not text:
         return None
+    if text == "0":
+        return 0
     pos = 0
-    total = 0
-    units = {"h": 3600, "m": 60, "s": 1}
+    total = Decimal(0)
     for match in _DURATION_PART_RE.finditer(text):
         if match.start() != pos:
             return None
-        total += int(match.group(1)) * units[match.group(2)]
+        try:
+            amount = Decimal(match.group(1))
+        except InvalidOperation:
+            return None
+        total += amount * _DURATION_UNITS_NS[match.group(2)]
         pos = match.end()
-    return total if pos == len(text) and pos > 0 else None
+    if pos != len(text) or pos == 0:
+        return None
+    return int(total)
+
+
+def _normalize_duration_seconds(raw: Any) -> int | None:
+    """Parses whole-second Go-style duration strings into total seconds, returning None otherwise."""
+    nanos = _normalize_duration_nanos(raw)
+    if nanos is None or nanos % 1_000_000_000 != 0:
+        return None
+    return nanos // 1_000_000_000
+
+
+# Stage 03-managed scalar project settings restored by do_rollback (Q11-N6).
+# Each entry maps (camelCase JSON key, snake_case JSON key, scion CLI key, value kind).
+MANAGED_PROJECT_SETTINGS: tuple[tuple[str, str, str, str], ...] = (
+    ("defaultHarnessConfig", "default_harness_config", "default_harness_config", "str"),
+    ("defaultMaxDuration", "default_max_duration", "default_max_duration", "duration"),
+    ("defaultMaxTurns", "default_max_turns", "default_max_turns", "int"),
+    ("defaultMaxModelCalls", "default_max_model_calls", "default_max_model_calls", "int"),
+    ("usageUnmeasuredPolicy", "usage_unmeasured_policy", "usageUnmeasuredPolicy", "str"),
+)
+_LIMIT_CLAMP_CLI_KEYS: frozenset[str] = frozenset({
+    "default_max_duration",
+    "default_max_turns",
+    "default_max_model_calls",
+})
+_KNOWN_PROJECT_SETTING_KEYS: frozenset[str] = frozenset({
+    "revision",
+    "defaultTemplate",
+    "default_template",
+    "defaultResources",
+    "default_resources",
+    "templateOverrides",
+    "template_overrides",
+    "defaultGCPIdentity",
+    "default_gcp_identity",
+    "defaultHarnessAuth",
+    "default_harness_auth",
+    "defaultModel",
+    "default_model",
+    "defaultThinkingLevel",
+    "default_thinking_level",
+    "telemetryEnabled",
+    "telemetry_enabled",
+    "agentRoles",
+    "agent_roles",
+    "autoExposePorts",
+    "auto_expose_ports",
+    *(k for camel, snake, _, _ in MANAGED_PROJECT_SETTINGS for k in (camel, snake)),
+})
+_UNSAFE_SETTING_VALUE_RE = re.compile(r"[\x00-\x1f\x7f\\]")
+_ASCII_UINT_RE = re.compile(r"^[0-9]+$", re.ASCII)
+
+
+def _unwrap_project_settings(
+    settings_json_text: str,
+    *,
+    allow_empty: bool = False,
+    validate_shape: bool = False,
+) -> dict[str, Any]:
+    """Parses and unwraps a JSON object from `scion project settings get --format json`."""
+    raw_text = (settings_json_text or "").strip()
+    if not raw_text:
+        if allow_empty:
+            return {}
+        raise ValueError("Expected JSON object from `scion project settings get --format json`, got empty input.")
+    parsed = json.loads(raw_text)
+    if not isinstance(parsed, dict):
+        raise ValueError("Expected JSON object from `scion project settings get --format json`.")
+    if "settings" in parsed:
+        if not isinstance(parsed["settings"], dict):
+            raise ValueError("Expected 'settings' wrapper in project settings JSON to be an object.")
+        parsed = parsed["settings"]
+    if validate_shape and parsed and not any(k in parsed for k in _KNOWN_PROJECT_SETTING_KEYS):
+        raise ValueError("Project settings JSON contains no recognized setting keys or revision field.")
+    return parsed
+
+
+def _normalize_managed_setting(raw: Any, cli_key: str, kind: str) -> str:
+    """Validates one scalar project setting value and rejects wrong types, surrogates, backslashes, or flags."""
+    if isinstance(raw, (bool, dict, list)):
+        raise ValueError(f"Managed project setting '{cli_key}' must be a scalar value.")
+    if kind == "int":
+        if isinstance(raw, int):
+            if raw < 0:
+                raise ValueError(f"Managed project setting '{cli_key}' must be a non-negative integer.")
+            text = str(raw)
+        elif isinstance(raw, str) and _ASCII_UINT_RE.fullmatch(raw.strip()):
+            text = str(int(raw.strip()))
+        else:
+            raise ValueError(f"Managed project setting '{cli_key}' must be a non-negative ASCII integer.")
+    else:
+        if not isinstance(raw, str):
+            raise ValueError(f"Managed project setting '{cli_key}' must be a string.")
+        text = raw.strip()
+        if kind == "duration" and _normalize_duration_nanos(text) is None:
+            raise ValueError(f"Managed project setting '{cli_key}' must be a valid non-negative Go duration or '0'.")
+        if cli_key == "usageUnmeasuredPolicy" and text not in _ALLOWED_UNMEASURED_POLICIES:
+            raise ValueError(f"Managed project setting '{cli_key}' must be one of {sorted(_ALLOWED_UNMEASURED_POLICIES)}.")
+    if not text:
+        raise ValueError(f"Managed project setting '{cli_key}' cannot be empty.")
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise ValueError(f"Managed project setting '{cli_key}' contains invalid Unicode surrogates.") from exc
+    if _UNSAFE_SETTING_VALUE_RE.search(text) or text.startswith("-"):
+        raise ValueError(
+            f"Managed project setting '{cli_key}' contains disallowed control characters, backslashes, or a leading hyphen."
+        )
+    return text
+
+
+def _managed_setting_matches(backup_text: str, current_text: str, kind: str) -> bool:
+    """Compares normalized managed project setting values, handling equivalent Go durations."""
+    if backup_text == current_text:
+        return True
+    if kind == "duration":
+        b_ns = _normalize_duration_nanos(backup_text)
+        c_ns = _normalize_duration_nanos(current_text)
+        return b_ns is not None and c_ns is not None and b_ns == c_ns
+    return False
+
+
+def _read_project_setting(
+    parsed: dict[str, Any],
+    camel: str,
+    snake: str,
+    *,
+    cli_key: str = "",
+    kind: str = "str",
+    reject_conflict: bool = False,
+) -> Any:
+    """Reads one project setting using camelCase first and snake_case fallback, rejecting conflicting aliases when asked."""
+    c_val = parsed.get(camel) if camel in parsed and parsed[camel] not in (None, "") else None
+    s_val = parsed.get(snake) if snake in parsed and parsed[snake] not in (None, "") else None
+    if reject_conflict and c_val is not None and s_val is not None:
+        c_norm = _normalize_managed_setting(c_val, cli_key or camel, kind)
+        s_norm = _normalize_managed_setting(s_val, cli_key or snake, kind)
+        if not _managed_setting_matches(c_norm, s_norm, kind):
+            raise ValueError(f"Conflicting aliases '{camel}' and '{snake}' for project setting '{cli_key or snake}'.")
+    return c_val if c_val is not None else s_val
+
+
+def validate_project_settings_json(settings_json_text: str) -> dict[str, Any]:
+    """Validates a project settings JSON payload shape, managed scalar types, and alias consistency."""
+    parsed = _unwrap_project_settings(settings_json_text, allow_empty=False, validate_shape=True)
+    for camel, snake, cli_key, kind in MANAGED_PROJECT_SETTINGS:
+        raw = _read_project_setting(parsed, camel, snake, cli_key=cli_key, kind=kind, reject_conflict=True)
+        if raw is not None:
+            _normalize_managed_setting(raw, cli_key, kind)
+    return parsed
+
+
+def plan_project_settings_restore(backup_json_text: str, current_json_text: str) -> dict[str, Any]:
+    """Plans idempotent restore of Stage 03-managed project settings during rollback (Q11-N6).
+
+    The planner touches only MANAGED_PROJECT_SETTINGS so unrelated project keys (such as
+    defaultResources or templateOverrides) and Hub-wide settings on shared Hubs remain intact.
+    Preserves explicit zero values (for example defaultMaxTurns=0) as set values rather than unset.
+    """
+    backup = validate_project_settings_json(backup_json_text)
+    current = _unwrap_project_settings(current_json_text, allow_empty=False, validate_shape=True)
+    set_pairs: list[dict[str, Any]] = []
+    unset_keys: list[str] = []
+    restored_limit_clamps: list[str] = []
+
+    for camel, snake, cli_key, kind in MANAGED_PROJECT_SETTINGS:
+        b_raw = _read_project_setting(backup, camel, snake, cli_key=cli_key, kind=kind, reject_conflict=True)
+        try:
+            c_raw = _read_project_setting(current, camel, snake, cli_key=cli_key, kind=kind, reject_conflict=True)
+        except ValueError:
+            c_raw = "__unparseable_live_value__"
+        if b_raw is None:
+            if c_raw is not None:
+                unset_keys.append(cli_key)
+            continue
+        b_text = _normalize_managed_setting(b_raw, cli_key, kind)
+        if c_raw is not None and c_raw != "__unparseable_live_value__":
+            try:
+                c_text = _normalize_managed_setting(c_raw, cli_key, kind)
+            except ValueError:
+                c_text = None
+            if c_text is not None and _managed_setting_matches(b_text, c_text, kind):
+                continue
+        set_pairs.append({"key": cli_key, "value": b_text, "previous": None if c_raw is None else str(c_raw)})
+        if cli_key in _LIMIT_CLAMP_CLI_KEYS:
+            restored_limit_clamps.append(f"{cli_key}={b_text}")
+
+    return {
+        "set_pairs": set_pairs,
+        "unset_keys": unset_keys,
+        "restored_limit_clamps": restored_limit_clamps,
+    }
 
 
 def plan_legacy_project_limit_unset(
@@ -333,26 +543,15 @@ def plan_legacy_project_limit_unset(
     orchestrators after limits are raised in factory.yaml. Preserves active clamps only when
     preserve_clamps is True (explicit --preserve-project-limit-clamps opt-in).
     """
-    raw_text = (settings_json_text or "").strip()
-    if not raw_text:
+    parsed = _unwrap_project_settings(settings_json_text, allow_empty=True)
+    if not parsed:
         return {"keys_to_unset": [], "cleared_mismatch_notes": [], "preserved_clamps": []}
-    parsed = json.loads(raw_text)
-    if not isinstance(parsed, dict):
-        raise ValueError("Expected JSON object from `scion project settings get --format json`.")
-    if isinstance(parsed.get("settings"), dict):
-        parsed = parsed["settings"]
-
-    def _read_setting(camel: str, snake: str) -> Any:
-        for k in (camel, snake):
-            if k in parsed and parsed[k] not in (None, ""):
-                return parsed[k]
-        return None
 
     keys_to_unset: list[str] = []
     cleared_mismatch_notes: list[dict[str, Any]] = []
     preserved_clamps: list[dict[str, Any]] = []
 
-    cur_dur = _read_setting("defaultMaxDuration", "default_max_duration")
+    cur_dur = _read_project_setting(parsed, "defaultMaxDuration", "default_max_duration")
     if cur_dur is not None:
         if preserve_clamps:
             preserved_clamps.append({
@@ -378,7 +577,7 @@ def plan_legacy_project_limit_unset(
         ("defaultMaxTurns", "default_max_turns", int(factory_max_turns)),
         ("defaultMaxModelCalls", "default_max_model_calls", int(factory_max_model_calls)),
     ):
-        cur_val = _read_setting(camel, snake)
+        cur_val = _read_project_setting(parsed, camel, snake)
         if cur_val is not None:
             if preserve_clamps:
                 preserved_clamps.append({

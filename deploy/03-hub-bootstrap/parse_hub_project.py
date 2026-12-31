@@ -42,14 +42,17 @@ try:
         describe_template_effective_limits,
         inject_template_overlay_skills,
         plan_legacy_project_limit_unset,
+        plan_project_settings_restore,
         plan_project_skill_reconciliation,
         render_harness_config,
         render_project_template_dir,
         resolve_external_managed_skills_path,
         save_managed_skills_state,
+        validate_project_settings_json,
     )
 except ImportError:  # pragma: no cover - bare python3 invoked only with --defaults
-    pass
+    plan_project_settings_restore = None  # type: ignore[assignment]
+    validate_project_settings_json = None  # type: ignore[assignment]
 
 def _sh_bool(val: Any, default: bool = False) -> str:
     """Formats a JSON boolean as lowercase 'true' or 'false' for Stage 03 Bash guards."""
@@ -461,6 +464,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--existing-hub", action="store_true")
     parser.add_argument("--plan-limit-unset", action="store_true")
     parser.add_argument("--preserve-project-limit-clamps", action="store_true")
+    parser.add_argument("--plan-settings-restore", action="store_true")
+    parser.add_argument("--validate-project-settings", action="store_true")
+    parser.add_argument("--backup-settings", type=pathlib.Path, default=None)
     parser.add_argument("--derive-skill-version", type=pathlib.Path, default=None)
     parser.add_argument("--base-version", default="1.0.0")
     parser.add_argument("--managed-skills-path", action="store_true")
@@ -580,6 +586,22 @@ def main(argv: list[str] | None = None) -> int:
                 factory_max_model_calls=args.max_model_calls if args.max_model_calls is not None else 150,
                 preserve_clamps=args.preserve_project_limit_clamps,
             )
+            print(json.dumps(plan))
+            return 0
+        if args.validate_project_settings:
+            if validate_project_settings_json is None:
+                raise ValueError("PyYAML is required for --validate-project-settings.")
+            validate_project_settings_json(sys.stdin.read())
+            return 0
+        if args.plan_settings_restore:
+            if plan_project_settings_restore is None:
+                raise ValueError("PyYAML is required for --plan-settings-restore.")
+            if args.backup_settings is None:
+                raise ValueError("--backup-settings is required with --plan-settings-restore.")
+            if args.backup_settings.is_symlink() or not args.backup_settings.is_file():
+                raise ValueError(f"Refusing missing or symlinked backup settings file: {args.backup_settings}")
+            backup_text = args.backup_settings.read_text(encoding="utf-8")
+            plan = plan_project_settings_restore(backup_text, sys.stdin.read())
             print(json.dumps(plan))
             return 0
         if args.plan_skill_reconcile:

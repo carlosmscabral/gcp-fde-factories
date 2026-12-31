@@ -1141,7 +1141,7 @@ clear_legacy_project_limit_clamps() {
   while IFS=$'\t' read -r pres_key pres_cur pres_fac; do
     [[ -n "$pres_key" ]] || continue
     PROJECT_LIMIT_CLAMPS_PRESERVED="true"
-    echo "WARNING: Preserved project clamp ${pres_key}=${pres_cur} on '${proj_target}' (--preserve-project-limit-clamps; factory.yaml=${pres_fac}). Scion v0.4.0 project defaults override coordinator and eng-manager template limits. Run: scion project settings unset --project=${proj_target} ${pres_key} --hub \"${CANONICAL_HUB_URL:-$HUB_URL}\"" >&2
+    echo "WARNING: Preserved project clamp ${pres_key}=${pres_cur} on '${proj_target}' (--preserve-project-limit-clamps; factory.yaml=${pres_fac}). Scion project defaults override coordinator and eng-manager template limits. Run: scion project settings unset --project=${proj_target} ${pres_key} --hub \"${CANONICAL_HUB_URL:-$HUB_URL}\"" >&2
   done < <(jq -r '(.preserved_clamps // [])[] | [.key, (.current | tostring), (.factory | tostring)] | @tsv' <<< "$plan_json")
 
   local unset_keys=()

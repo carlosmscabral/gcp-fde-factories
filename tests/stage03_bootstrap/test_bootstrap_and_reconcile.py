@@ -457,7 +457,8 @@ def test_hc14_f1_stage03_switches_cwd_to_target_repo_and_keeps_backups_out_of_re
     text = _read_stage03_shell()
     assert 'TARGET_REPO="$(cd "$TARGET_REPO" && pwd -P)"' in text
     assert 'cd "$TARGET_REPO"' in text
-    assert 'dir="${BACKUP_DIR:-${TMPDIR:-/tmp}/scion-hub-backups/$ts}"' in text
+    assert 'local bkp_root="${TMPDIR:-/tmp}/scion-hub-backups"' in text
+    assert 'dir="$(mktemp -d "${bkp_root}/${ts}-XXXXXX")"' in text
     assert "$(pwd)/.backups" not in text
 
 

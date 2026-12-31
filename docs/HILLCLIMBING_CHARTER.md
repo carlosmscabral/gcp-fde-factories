@@ -34,12 +34,17 @@ Instead of appending open-ended `additive_gates` per release, every qualificatio
 
 | Suite | Capability Target | Primary Topology & Verification Surface | Required Live Check Tokens | Freshness Check (`compat.yaml`) |
 | :--- | :--- | :--- | :--- | :--- |
-| **`S1`** | Generic / No-Sandbox | `packs/generic` + 2-project (`hub` + `inf`) + Lite VM + brownfield onboard | `ci-l1` | `FRESH` if verified on `compat.yaml` Scion pin within 3 rounds and not regressed |
+| **`S1`** | Generic / Shared-Hub | `packs/generic` (`deploy_target: none`) + Lite VM + onboard (2-project `hub` + `inf`, or shared 3-project Hub with split evidence below) | `ci-l1` | `FRESH` if verified on `compat.yaml` Scion pin within 3 rounds and not regressed |
 | **`S2`** | ADK / Agent Engine | `packs/adk` + 3-project (`hub` + `inf` + `sbx`) + Agent Engine / Cloud Run + `ge_export` | `remote-smoke`, `verdict` | `STALE` after Scion upgrade or after 3 rounds without live pass (`REGRESSED` on `FAIL`/`PARTIAL`) |
 | **`S3`** | GECX / CES | `packs/gecx` + 3-project (`hub` + `inf` + `sbx`) + `cxas` deploy + CES `runSession` | `ces` | `STALE` after Scion upgrade or after 3 rounds without live pass (`REGRESSED` on `FAIL`/`PARTIAL`) |
-| **`S4`** | HA GKE / WI | Upstream Scion GKE Helm/Terraform + Workload Identity 4-KSA + Filestore RWX | `gke` | `STALE` after Scion upgrade or after 3 rounds without live pass (`REGRESSED` on `FAIL`/`PARTIAL`) |
+| **`S4`** | HA GKE / WI Substrate | External HA GKE Standard substrate fixture: Workload Identity 4-KSA, Filestore CSI/CRD, flat-broker RBAC, CEL prefix (optional Helm Hub pod and RWX mount) | `gke` | `STALE` after Scion upgrade or after 3 rounds without live pass (`REGRESSED` on `FAIL`/`PARTIAL`) |
 | **`S5`** | Delta Watcher / Kaizen | Portable Cloud Run v2 Job Delta Watcher + Cloud Scheduler OAuth2 + Kaizen + `INV-18` audit | `delta-watcher`, `kaizen` | `FRESH` if verified on `compat.yaml` Scion pin within 3 rounds and not regressed |
 | **`S6`** | Security / 403 / PT | Negative IAM boundary probes (`403`), zero-PII custom roles, and Split-SA PT harness | `403` | `FRESH` if verified on `compat.yaml` Scion pin within 3 rounds and not regressed |
+
+### 3.1 Scope & Split-Evidence Rules
+
+- **`S1` shared-Hub split evidence:** During a multi-suite `L3` round, the operator may run `packs/generic` (`deploy_target: none`) on the shared 3-project Hub (`hub` + `inf` + `sbx`) if Stage 01 Terraform tests and the latest prior live run for those toggles cover `create_custom_vpc=false` and `enable_sandbox_project=false`. Set `proofs.shared_hub_split_evidence: true` in the `S1` ledger entry (or `false` on a dedicated 2-project run) and record the split evidence in the release notes. This split-evidence rule exempts the unchanged 2-project and BYO-VPC toggles from the 3-round live refresh requirement. If a PR changes Stage 01 `enable_sandbox_project` or `create_custom_vpc`, run a live apply that exercises the changed toggle directly (`enable_sandbox_project=false` or `create_custom_vpc=false`).
+- **`S4` substrate-only scope:** This repository maintains no Stage 02 HA GKE module. `S4` therefore qualifies an external HA GKE Standard substrate fixture (Workload Identity 4-KSA STS, Filestore CSI and CRD, flat-broker RBAC, and Secret Manager CEL prefix). A Helm-installed Scion Hub pod and a live RWX PVC mount stay optional unless a PR changes Helm or PVC integration. Set `proofs.substrate_only: true` when you omit them (matching `Q-01`, `Q-04`, `Q-09`, and `Q-11`), or `proofs.substrate_only: false` when you run a full Helm Hub pod and live RWX mount.
 
 ---
 
@@ -56,7 +61,7 @@ For Vertex AI Agent Engine, `packs/adk/scripts/adk_sandbox_gate.py` enforces `l2
 1. Every qualification entry in `docs/hillclimbing-runs.jsonl` must validate against `schemas/qualification-run.schema.json` (`schema_version: "2"`), enforced automatically by `load_ledger()` in `scripts/lib/hillclimbing_matrix.py` (using `executed_suites_count` and `not_run_suites_count`). Legacy v1 `HC-01`–`HC-16` history stays archived in GitHub Releases (`v0.8.0`).
 2. Never mark unexecuted suites as implicit passes. Record skipped suites as `NOT_RUN` (and failures as `FAIL` or `PARTIAL`) with an explicit non-empty `reason` string.
 3. Every defect discovered during an `L2` or `L3` live campaign must add an `L0` or `L1` regression test inside the matching domain package (`tests/<domain>/test_*.py`) tagged with `@pytest.mark.regression("<ID>")` before advancing.
-4. Every `L2` and `L3` campaign must pass `scripts/audit-silent-403.py` (`INV-18`), delete all ephemeral cloud projects to `$0` residual cost, and delete or archive ephemeral test repositories (`INV-07`, `INV-16`).
+4. Every `L2` and `L3` campaign must pass `scripts/audit-silent-403.py` (`INV-18`), delete all ephemeral cloud projects to `$0` residual cost, and delete or archive ephemeral test repositories (`INV-07`, `INV-16`). Never hide raw denial counts or relax the global classifier to pass a run. The sole exception to a zero-unexpected-denial exit is `S4` when transient Workload Identity propagation `k8s_container` `stderr` entries occur only in probe pods before they reach `TOKEN_OK=yes` with `0` Cloud Audit Log denials. In that case, disclose the exact raw count, the time window, and a ledger finding, and score `S4` as `PASS_WITH_FRICTION` (never `PASS`).
 
 ---
 
