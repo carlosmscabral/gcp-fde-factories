@@ -874,3 +874,17 @@ def test_q11_n6_backup_and_rollback_restore_managed_project_settings(tmp_path: p
     assert r_app_rb.returncode == 0, r_app_rb.stderr
     assert json.loads(state_file.read_text(encoding="utf-8"))["project_settings"]["defaultMaxTurns"] == 35
 
+    # 14. apply/backup with --repo and an unverified non-UUID --project slug (no API auth) must not bind the slug's
+    # settings to the linked repo's UUID (R3-B1 / L1).
+    state_file.write_text(json.dumps({"project_settings": {"defaultMaxTurns": 88}}), encoding="utf-8")
+    bkp_slug_apply = tmp_path / "bkp-slug-apply"
+    r_sa = _run_bs("apply", "--repo", str(linked_repo), "--project", "other-project", "--backup-dir", str(bkp_slug_apply), "--no-start-coordinator", "--harness-image-antigravity", PINNED_AGY)
+    assert r_sa.returncode == 0, r_sa.stdout + r_sa.stderr
+    mf_sa = json.loads((bkp_slug_apply / "backup-manifest.json").read_text(encoding="utf-8"))
+    assert mf_sa["project_settings_saved"] is False
+    assert mf_sa["project_id"] == ""
+    assert not (bkp_slug_apply / "project_settings.json").exists()
+    state_file.write_text(json.dumps({"project_settings": {"defaultMaxTurns": 35}}), encoding="utf-8")
+    assert _run_bs("rollback", "--repo", str(linked_repo), "--backup-dir", str(bkp_slug_apply)).returncode == 0
+    assert json.loads(state_file.read_text(encoding="utf-8"))["project_settings"]["defaultMaxTurns"] == 35
+

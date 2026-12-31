@@ -369,7 +369,10 @@ do_backup() {
     bkp_max_turns="$CFG_MAX_TURNS"
     bkp_max_calls="$CFG_MAX_MODEL_CALLS"
     if [[ -z "$bkp_proj_id" ]]; then
-      if [[ "$ACTION" == "backup" ]]; then
+      if [[ -n "$PROJECT_SLUG" ]] && ! is_valid_uuid "$PROJECT_SLUG" && ! has_hub_api_auth; then
+        # Without Hub API auth, a non-UUID --project slug cannot be verified against root .scion; leave bkp_proj_id empty (R3-B1/L1).
+        bkp_proj_id=""
+      elif [[ "$ACTION" == "backup" ]]; then
         ensure_fresh_iap_jwt || exit 1
         bkp_proj_id="$(resolve_project_id "$bkp_cfg")"
         if [[ -n "$bkp_proj_id" ]]; then
@@ -380,7 +383,7 @@ do_backup() {
           RESOLVED_HUB_PROJECT_ID="$bkp_proj_id"
           export SCION_HUB_PROJECT_ID="$bkp_proj_id"
           PROJ_FLAGS=(--project "$bkp_proj_id")
-          bkp_proj_flags=("${PROJ_FLAGS[@]}")
+          bkp_proj_flags=(--project "$bkp_proj_id")
         fi
       else
         if has_hub_api_auth; then
@@ -390,7 +393,8 @@ do_backup() {
         if [[ -n "$bkp_proj_id" ]] && ! is_valid_uuid "$bkp_proj_id"; then
           bkp_proj_id=""
         fi
-        if [[ -n "$bkp_proj_id" && "${#bkp_proj_flags[@]}" -eq 0 ]]; then
+        if [[ -n "$bkp_proj_id" ]]; then
+          # Always query project settings with the exact UUID recorded in backup-manifest.json without mutating caller PROJ_FLAGS (N1, R3-B1).
           bkp_proj_flags=(--project "$bkp_proj_id")
         fi
       fi
@@ -409,9 +413,25 @@ do_backup() {
       bkp_proj_id="$(SIBLING_ROOT_SETTINGS_IGNORED="true" resolve_project_id || true)"
     fi
   fi
+  if [[ -n "$bkp_proj_id" ]]; then
+    validate_uuid_or_fail "$bkp_proj_id" "do_backup" || exit 1
+    bkp_proj_flags=(--project "$bkp_proj_id")
+  fi
   ts="$(date -u +%Y%m%dT%H%M%SZ)"
-  # Store default backups outside TARGET_REPO so apply never leaves untracked .backups/ in customer repos (HC14-F1).
-  dir="${BACKUP_DIR:-${TMPDIR:-/tmp}/scion-hub-backups/$ts}"
+  # Store default backups outside TARGET_REPO in a unique per-run 0700 directory so concurrent runs never collide (HC14-F1).
+  if [[ -n "$BACKUP_DIR" ]]; then
+    dir="$BACKUP_DIR"
+  else
+    local bkp_root="${TMPDIR:-/tmp}/scion-hub-backups"
+    if [[ -L "$bkp_root" ]]; then
+      echo "BACKUP FAILED: refusing symlinked backup root ${bkp_root} (INV-17)." >&2
+      exit 1
+    fi
+    if [[ ! -d "$bkp_root" ]]; then
+      mkdir -m 0700 -p "$bkp_root"
+    fi
+    dir="$(mktemp -d "${bkp_root}/${ts}-XXXXXX")"
+  fi
   if [[ -L "$dir" ]]; then
     echo "BACKUP FAILED: refusing symlinked backup directory ${dir} (INV-17)." >&2
     exit 1
