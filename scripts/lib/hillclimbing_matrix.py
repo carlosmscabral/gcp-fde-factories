@@ -27,10 +27,10 @@ _REGRESSED_STATUSES = {"FAIL", "PARTIAL"}
 
 # Define the six permanent capability suites that govern L2/L3 GCP qualification.
 PERMANENT_SUITES: dict[str, dict[str, str]] = {
-    "S1": {"id": "S1", "short_label": "Generic / No-Sandbox", "name": "Generic Pack + 2-Project No-Sandbox + Lite VM", "pack": "generic", "topology": "2-project (hub + inf) on Lite Single-VM", "surface": "scripts/ci-l1-smoke.sh, brownfield onboard, PR gate, Janitor"},
+    "S1": {"id": "S1", "short_label": "Generic / Shared-Hub", "name": "Generic Pack + No-Sandbox or Shared 3-Project Hub + Lite VM", "pack": "generic", "topology": "2-project (hub + inf) or shared 3-project Hub on Lite Single-VM", "surface": "scripts/ci-l1-smoke.sh, onboard, PR gate, Janitor"},
     "S2": {"id": "S2", "short_label": "ADK / Agent Engine", "name": "ADK Pack + 3-Project Sandbox + Agent Engine / Cloud Run", "pack": "adk", "topology": "3-project (hub + inf + sbx) with Agent Engine & Cloud Run", "surface": "ADK deploy, remote smoke, GE register, Verdict Gate, Janitor"},
     "S3": {"id": "S3", "short_label": "GECX / CES", "name": "GECX Pack + 3-Project Sandbox + CES runSession", "pack": "gecx", "topology": "3-project (hub + inf + sbx) with CES v1beta", "surface": "cxas deploy/eval, CES runSession verdict, GECX Janitor"},
-    "S4": {"id": "S4", "short_label": "HA GKE / WI", "name": "HA GKE Standard + Workload Identity + Filestore RWX", "pack": "gecx / adk", "topology": "HA GKE Standard with 4 KSAs and HTTPS in-cluster Hub", "surface": "Upstream Scion GKE Helm/TF, WI STS, Filestore CSI"},
+    "S4": {"id": "S4", "short_label": "HA GKE / WI Substrate", "name": "External HA GKE Standard Substrate + Workload Identity + Filestore CSI", "pack": "gecx / adk", "topology": "External HA GKE Standard substrate (4 KSAs, WI, Filestore CSI/CRD)", "surface": "External GKE fixture (WI STS, Filestore CSI, flat-broker RBAC, CEL), optional Helm Hub/RWX"},
     "S5": {"id": "S5", "short_label": "Delta Watcher / Kaizen", "name": "External Delta Watcher + Kaizen + INV-18 Audit", "pack": "all", "topology": "Private Cloud Run + Cloud Scheduler OIDC + Agent Registry", "surface": "GitHub GraphQL intake, GCS CAS cursor, Kaizen metrics, INV-18"},
     "S6": {"id": "S6", "short_label": "Security / 403 / PT", "name": "Security Negative 403 + 9-SA PT Matrix + Andon", "pack": "all", "topology": "Negative IAM probes across Hub, Inference, and Sandbox SAs", "surface": "cross-project boundary 403s, zero-PII custom roles, PT harness"},
 }
@@ -79,6 +79,20 @@ def read_current_scion_pin(repo_root: pathlib.Path | None = None) -> str:
     return str(tested[0]) if tested else "unknown"
 
 
+def _suite_scope_suffix(sid: str, suite_info: dict[str, Any]) -> str:
+    """Returns a concise Markdown-safe scope suffix when a passing suite records split or substrate-only coverage."""
+    proofs = suite_info.get("proofs") if isinstance(suite_info.get("proofs"), dict) else {}
+    reason_text = str(suite_info.get("reason") or "").lower()
+    notes: list[str] = []
+    if sid == "S4" and (proofs.get("substrate_only") or proofs.get("substrate_only_matches_q09")):
+        notes.append("Substrate-only scope (no Helm Hub pod or live RWX mount).")
+    if sid == "S1" and (proofs.get("shared_hub_split_evidence") or "shared 3-project hub" in reason_text):
+        notes.append("Shared 3-project Hub split evidence.")
+    if not notes:
+        return ""
+    return " " + " ".join(notes) + " See ledger."
+
+
 def compute_coverage_freshness(
     runs: list[dict[str, Any]],
     current_scion_version: str | None = None,
@@ -111,11 +125,12 @@ def compute_coverage_freshness(
             matrix.append({**meta, "freshness": "REGRESSED", "last_status": ex_st, "last_run_id": ex_run.get("run_id"), "last_date_brt": ex_run.get("date_brt"), "last_scion_version": ex_scion, "last_commit": ex_commit, "last_release_tag": ex_tag, "target_scion_version": target_scion, "rounds_since_run": (total_runs - 1) - ex_idx, "reason": f"Latest run {ex_run.get('run_id')} reported {ex_st} on {ex_scion}."})
             continue
         p_idx, p_run, p_scion, p_st = latest_pass[sid]
+        p_info = extract_run_suites(p_run)[sid]
         p_commit = str(p_run.get("commit") or "").strip() or None
         p_tag = str(p_run.get("release_tag") or "").strip() or None
         rounds_ago = (total_runs - 1) - p_idx
         if p_scion == target_scion and rounds_ago <= _FRESHNESS_MAX_ROUNDS:
-            freshness, reason = "FRESH", f"Verified on {target_scion} ({rounds_ago} round(s) ago)."
+            freshness, reason = "FRESH", f"Verified on {target_scion} ({rounds_ago} round(s) ago).{_suite_scope_suffix(sid, p_info)}"
         elif p_scion != target_scion:
             freshness, reason = "STALE", f"Last passed on {p_scion}, behind current pin {target_scion}."
         else:
@@ -301,6 +316,8 @@ def render_qualification_markdown(
         )
 
     lines.extend([
+        "",
+        "Scope rules and `PASS_WITH_FRICTION` caveats (including `S1` split evidence, `S4` substrate-only coverage, and raw `INV-18` counts) live in [HILLCLIMBING_CHARTER.md](HILLCLIMBING_CHARTER.md) section 3.1 and `docs/hillclimbing-runs.jsonl`.",
         "",
         "## 2. Qualification Campaigns (Ledger Schema v2)",
         "",

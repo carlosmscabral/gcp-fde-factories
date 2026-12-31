@@ -76,24 +76,35 @@ def _has_active_caps(profile: dict[str, Any] | None) -> bool:
     return int(tb.get("project_daily_tokens") or 0) > 0 or int(tb.get("project_monthly_tokens") or 0) > 0
 
 
-_HUB_SEMVER_PREFIX_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$")
+# Strict SemVer 2.0.0 with optional leading 'v' (rejects leading zeroes on numeric core and prerelease identifiers).
+_HUB_SEMVER_RE = re.compile(
+    r"^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
+    r"(-(0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?"
+    r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$"
+)
 
 
-def _is_legacy_pre_v050_hub(native_doctor: dict[str, Any] | None) -> bool:
-    """Returns True only when native scion doctor reports a remote Hub version older than v0.5.0 GA."""
+def _wk008_hub_version_state(native_doctor: dict[str, Any] | None) -> str | None:
+    """Classifies the remote Hub version for the retired WK-008 Antigravity warning.
+
+    Returns 'pre_0_5' below v0.5.0, 'v0_5_prerelease' for pre-GA v0.5.0 builds, or None
+    for v0.5.0 GA and newer, missing values, or malformed version strings.
+    """
     if not isinstance(native_doctor, dict):
-        return False
+        return None
     hub_obj = native_doctor.get("hub")
     raw_version = hub_obj.get("version") if isinstance(hub_obj, dict) else None
     if not isinstance(raw_version, str):
-        return False
-    match = _HUB_SEMVER_PREFIX_RE.match(raw_version.strip())
+        return None
+    match = _HUB_SEMVER_RE.match(raw_version.strip())
     if not match:
-        return False
+        return None
     base = tuple(int(part) for part in match.groups()[:3])
-    if base != (0, 5, 0):
-        return base < (0, 5, 0)
-    return bool(match.group(4))
+    if base < (0, 5, 0):
+        return "pre_0_5"
+    if base == (0, 5, 0) and match.group(4):
+        return "v0_5_prerelease"
+    return None
 
 
 def _uses_antigravity_with_deny(profile: dict[str, Any] | None) -> bool:
@@ -308,13 +319,22 @@ def check_hub_token_budgets_readiness(
         if src_chk is not None:
             checks.append(src_chk)
 
-    # Gate the retired WK-008 warning strictly to remote Hubs verified below v0.5.0.
-    if _uses_antigravity_with_deny(profile) and _is_legacy_pre_v050_hub(doc_payload):
+    # Gate the retired WK-008 warning strictly to remote Hubs verified below v0.5.0 GA.
+    wk008_state = _wk008_hub_version_state(doc_payload) if _uses_antigravity_with_deny(profile) else None
+    if wk008_state == "pre_0_5":
         checks.append(
             make_check(
                 "post_hub_wk008_agy_unmeasured_policy",
                 "warn",
-                "WK-008 (retired on Scion v0.5.0): This remote Hub reports Scion < v0.5.0 where Antigravity degrades Track 1 usage to calls_only. Upgrade to Scion v0.5.0 for native OTLP telemetry or set unmeasured_harness_policy to allow.",
+                "WK-008 (retired on Scion v0.5.0 GA): This remote Hub reports Scion below v0.5.0, where Antigravity degrades Track 1 usage to calls_only. Upgrade to Scion v0.5.0 GA for native OTLP telemetry or set unmeasured_harness_policy to allow.",
+            )
+        )
+    elif wk008_state == "v0_5_prerelease":
+        checks.append(
+            make_check(
+                "post_hub_wk008_agy_unmeasured_policy",
+                "warn",
+                "WK-008 (retired on Scion v0.5.0 GA): This remote Hub reports a pre-GA Scion v0.5.0 build, where older previews can degrade Antigravity Track 1 usage to calls_only. Confirm live measured telemetry in scion usage, upgrade to Scion v0.5.0 GA, or set unmeasured_harness_policy to allow.",
             )
         )
 

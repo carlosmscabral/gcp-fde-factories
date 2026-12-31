@@ -68,15 +68,53 @@ if "project settings get" in joined:
         raise SystemExit(1)
     print(json.dumps(state.get("project_settings", {})))
     raise SystemExit(0)
+if "project settings set" in joined:
+    if state.get("fail_settings_set"):
+        print("Error: forbidden project settings set", file=sys.stderr)
+        raise SystemExit(1)
+    ps = dict(state.get("project_settings", {}))
+    set_map = {
+        "default_harness_config": "defaultHarnessConfig",
+        "default_max_duration": "defaultMaxDuration",
+        "default_max_turns": "defaultMaxTurns",
+        "default_max_model_calls": "defaultMaxModelCalls",
+        "usageUnmeasuredPolicy": "usageUnmeasuredPolicy",
+        "usage_unmeasured_policy": "usageUnmeasuredPolicy",
+    }
+    pos = []
+    i = args.index("set") + 1
+    while i < len(args):
+        tok = args[i]
+        if tok in ("--project", "--hub"):
+            i += 2
+            continue
+        if tok.startswith("--"):
+            i += 1
+            continue
+        pos.append(tok)
+        i += 1
+    for j in range(0, len(pos) - 1, 2):
+        k, v = pos[j], pos[j + 1]
+        canon = set_map.get(k, k)
+        if canon in ("defaultMaxTurns", "defaultMaxModelCalls") and v.isdigit():
+            ps[canon] = int(v)
+        else:
+            ps[canon] = v
+    state["project_settings"] = ps
+    state_path.write_text(json.dumps(state), encoding="utf-8")
+    raise SystemExit(0)
 if "project settings unset" in joined:
     if state.get("fail_settings_unset"):
         print("Error: forbidden project settings unset", file=sys.stderr)
         raise SystemExit(1)
     ps = dict(state.get("project_settings", {}))
     key_map = {
+        "default_harness_config": ("defaultHarnessConfig", "default_harness_config"),
         "default_max_duration": ("defaultMaxDuration", "default_max_duration"),
         "default_max_turns": ("defaultMaxTurns", "default_max_turns"),
         "default_max_model_calls": ("defaultMaxModelCalls", "default_max_model_calls"),
+        "usageUnmeasuredPolicy": ("usageUnmeasuredPolicy", "usage_unmeasured_policy"),
+        "usage_unmeasured_policy": ("usageUnmeasuredPolicy", "usage_unmeasured_policy"),
     }
     for tok in args:
         for alias in key_map.get(tok, ()):
@@ -501,4 +539,123 @@ def test_render_cfg_shell_env_resolves_prefixed_coordinator_routing_and_defaults
     proc = subprocess.run([sys.executable, str(script_path), "--defaults"], capture_output=True, text=True, check=False)
     assert proc.returncode == 0, proc.stderr
     assert json.loads(proc.stdout)["schema_version"] == "2"
+
+
+@pytest.mark.regression("Q11-N6")
+def test_q11_n6_backup_and_rollback_restore_managed_project_settings(tmp_path: pathlib.Path) -> None:
+    """Locks Q11-N6: backup snapshots project settings and rollback restores only Stage 03-managed keys."""
+    kit_dir = tmp_path / "generic-kit"
+    build_release_kit(REPO_ROOT, REPO_ROOT / "packs" / "generic", kit_dir)
+
+    proj_uuid = "550e8400-e29b-41d4-a716-446655440099"
+    state_file = tmp_path / "hub_state.json"
+    log_file = tmp_path / "scion.log"
+    captured_tpls = tmp_path / "captured-tpls"
+    seed_tpl = captured_tpls / "sw-developer"
+    seed_tpl.mkdir(parents=True)
+    (seed_tpl / "scion-agent.yaml").write_text("schema_version: '1'\ndescription: dev\n", encoding="utf-8")
+
+    bin_dir = tmp_path / "bin"
+    _write_stateful_limit_scion(bin_dir, state_file, log_file, captured_tpls)
+    fake_home = tmp_path / "home"
+    fake_home.mkdir()
+    env = {
+        **os.environ,
+        "HOME": str(fake_home),
+        "PATH": f"{bin_dir}:{pathlib.Path(sys.executable).parent}:{os.environ['PATH']}",
+        "FDE_PYTHON": sys.executable,
+    }
+    env.pop("SCION_HUB_TOKEN", None)
+    env.pop("SCION_HUB_PROJECT_ID", None)
+
+    def _run_bs(*bs_args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [str(BOOTSTRAP_SH), *bs_args, "--kit", str(kit_dir), "--hub", "http://127.0.0.1:18080"],
+            env=env, capture_output=True, text=True, check=False,
+        )
+
+    # 1. Backup records managed and unmanaged project settings; rollback unsets a mutated defaultMaxTurns=42
+    # while leaving equivalent Go durations (2h vs 2h0m0s) and unrelated defaultResources untouched.
+    state_file.write_text(json.dumps({
+        "project_settings": {
+            "defaultHarnessConfig": "sw-orig",
+            "defaultMaxDuration": "2h",
+            "defaultMaxModelCalls": 0,
+            "usageUnmeasuredPolicy": "allow",
+            "defaultResources": {"limits": {"cpu": "4"}},
+        },
+        "fail_settings_get": False,
+        "fail_settings_set": False,
+        "fail_settings_unset": False,
+    }), encoding="utf-8")
+    bkp1 = tmp_path / "bkp-1"
+    r_bkp = _run_bs("backup", "--project", proj_uuid, "--backup-dir", str(bkp1))
+    assert r_bkp.returncode == 0, r_bkp.stderr
+    assert (bkp1 / "project_settings.json").is_file()
+    manifest1 = json.loads((bkp1 / "backup-manifest.json").read_text(encoding="utf-8"))
+    assert manifest1["project_settings_saved"] is True
+
+    state_file.write_text(json.dumps({
+        "project_settings": {
+            "defaultHarnessConfig": "sw-mutated",
+            "defaultMaxDuration": "2h0m0s",
+            "defaultMaxTurns": 42,
+            "defaultMaxModelCalls": 99,
+            "usageUnmeasuredPolicy": "deny",
+            "defaultResources": {"limits": {"cpu": "8"}},
+        },
+        "fail_settings_get": False,
+        "fail_settings_set": False,
+        "fail_settings_unset": False,
+    }), encoding="utf-8")
+    log_file.write_text("", encoding="utf-8")
+    r_rb = _run_bs("rollback", "--project", proj_uuid, "--backup-dir", str(bkp1))
+    assert r_rb.returncode == 0, r_rb.stderr
+    assert "settings_restored=4" in r_rb.stdout
+    assert "Restored pre-backup project limit clamp default_max_model_calls=0" in r_rb.stderr
+    restored_ps = json.loads(state_file.read_text(encoding="utf-8"))["project_settings"]
+    assert restored_ps["defaultHarnessConfig"] == "sw-orig"
+    assert restored_ps["defaultMaxModelCalls"] == 0
+    assert restored_ps["usageUnmeasuredPolicy"] == "allow"
+    assert "defaultMaxTurns" not in restored_ps
+    assert restored_ps["defaultMaxDuration"] == "2h0m0s"
+    assert restored_ps["defaultResources"] == {"limits": {"cpu": "8"}}
+
+    # 2. Legacy backup without project_settings.json restores templates with a warning.
+    legacy_bkp = tmp_path / "bkp-legacy"
+    (legacy_bkp / "templates" / "sw-developer").mkdir(parents=True)
+    (legacy_bkp / "templates" / "sw-developer" / "scion-agent.yaml").write_text("schema_version: '1'\n", encoding="utf-8")
+    (legacy_bkp / "backup-manifest.json").write_text(json.dumps({"project_id": proj_uuid, "existing_hub": False}), encoding="utf-8")
+    r_leg = _run_bs("rollback", "--project", proj_uuid, "--backup-dir", str(legacy_bkp))
+    assert r_leg.returncode == 0, r_leg.stderr
+    assert "Backup lacks project_settings.json" in r_leg.stderr
+    assert "settings_restored=skipped" in r_leg.stdout
+
+    # 3. Missing file when manifest claims saved, symlinked file, and unsafe value all fail closed.
+    missing_bkp = tmp_path / "bkp-missing"
+    (missing_bkp / "templates" / "sw-developer").mkdir(parents=True)
+    (missing_bkp / "backup-manifest.json").write_text(json.dumps({"project_id": proj_uuid, "existing_hub": False, "project_settings_saved": True}), encoding="utf-8")
+    log_file.write_text("", encoding="utf-8")
+    r_miss = _run_bs("rollback", "--project", proj_uuid, "--backup-dir", str(missing_bkp))
+    assert r_miss.returncode != 0
+    assert "templates sync" not in log_file.read_text(encoding="utf-8")
+
+    sym_bkp = tmp_path / "bkp-sym"
+    (sym_bkp / "templates" / "sw-developer").mkdir(parents=True)
+    (sym_bkp / "backup-manifest.json").write_text(json.dumps({"project_id": proj_uuid, "existing_hub": False}), encoding="utf-8")
+    (sym_bkp / "project_settings.json").symlink_to(bkp1 / "project_settings.json")
+    log_file.write_text("", encoding="utf-8")
+    r_sym = _run_bs("rollback", "--project", proj_uuid, "--backup-dir", str(sym_bkp))
+    assert r_sym.returncode != 0
+    assert "symlinked" in r_sym.stderr
+    assert "templates sync" not in log_file.read_text(encoding="utf-8")
+
+    bad_bkp = tmp_path / "bkp-bad"
+    (bad_bkp / "templates" / "sw-developer").mkdir(parents=True)
+    (bad_bkp / "templates" / "sw-developer" / "scion-agent.yaml").write_text("schema_version: '1'\n", encoding="utf-8")
+    (bad_bkp / "backup-manifest.json").write_text(json.dumps({"project_id": proj_uuid, "existing_hub": False, "project_settings_saved": True}), encoding="utf-8")
+    (bad_bkp / "project_settings.json").write_text(json.dumps({"defaultHarnessConfig": "--inject"}), encoding="utf-8")
+    r_bad = _run_bs("rollback", "--project", proj_uuid, "--backup-dir", str(bad_bkp))
+    assert r_bad.returncode != 0
+    assert "leading hyphen" in r_bad.stderr
 

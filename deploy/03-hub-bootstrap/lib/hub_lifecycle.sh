@@ -381,6 +381,19 @@ do_backup() {
   echo "=== BACKUP: Exporting Hub settings and existing templates to $dir ==="
   scion hub settings get --section gcp_iam --hub "$HUB_URL" > "$dir/gcp_iam.txt"
   scion hub settings get --section agent_defaults --hub "$HUB_URL" > "$dir/agent_defaults.txt"
+  # Snapshot project-scoped settings JSON for do_rollback (Q11-N6). Keep Hub-wide txt files audit-only.
+  local proj_settings_saved="false" ps_out="" ps_err="" ps_err_file="" ps_rc=0
+  ps_err_file="$(mktemp)"
+  ps_out="$(scion project settings get "${PROJ_FLAGS[@]}" --format json --hub "$HUB_URL" 2>"$ps_err_file")" || ps_rc=$?
+  ps_err="$(cat "$ps_err_file" 2>/dev/null || true)"
+  rm -f "$ps_err_file"
+  if [[ "$ps_rc" -eq 0 ]] && jq -e 'type == "object"' <<< "$ps_out" >/dev/null 2>&1; then
+    printf '%s\n' "$ps_out" > "$dir/project_settings.json"
+    chmod 0600 "$dir/project_settings.json"
+    proj_settings_saved="true"
+  else
+    echo "WARNING: Could not snapshot project settings JSON (rollback will restore templates only): $(redact_cli_err "${ps_err:-$ps_out}")" >&2
+  fi
   scion templates list "${PROJ_FLAGS[@]}" --hub "$HUB_URL" > "$dir/templates_list.txt"
   for tpl_dir in "$KIT_DIR"/templates/*; do
     [[ -d "$tpl_dir" ]] || continue
@@ -393,9 +406,10 @@ do_backup() {
   jq -n --arg ts "$ts" --argjson templates_backed_up "$pulled" --arg proj_id "${bkp_proj_id:-}" \
     --arg existing_hub "$bkp_existing_hub" --arg max_dur "$bkp_max_dur" \
     --arg max_turns "$bkp_max_turns" --arg max_calls "$bkp_max_calls" \
-    '{timestamp_utc: $ts, templates_backed_up: $templates_backed_up, settings_saved: true, project_id: $proj_id, existing_hub: ($existing_hub == "true"), max_duration: $max_dur, max_turns: (if $max_turns != "" then ($max_turns | tonumber) else null end), max_model_calls: (if $max_calls != "" then ($max_calls | tonumber) else null end)}' \
+    --arg proj_settings_saved "$proj_settings_saved" \
+    '{timestamp_utc: $ts, templates_backed_up: $templates_backed_up, settings_saved: true, project_settings_saved: ($proj_settings_saved == "true"), project_id: $proj_id, existing_hub: ($existing_hub == "true"), max_duration: $max_dur, max_turns: (if $max_turns != "" then ($max_turns | tonumber) else null end), max_model_calls: (if $max_calls != "" then ($max_calls | tonumber) else null end)}' \
     > "$dir/backup-manifest.json"
-  echo "BACKUP COMPLETE: $dir (templates_backed_up=$pulled)"
+  echo "BACKUP COMPLETE: $dir (templates_backed_up=$pulled, project_settings_saved=$proj_settings_saved)"
 }
 
 
@@ -960,11 +974,12 @@ do_rollback() {
   local KIT_PACK="" KIT_PACK_PREFIX="" KIT_FULL_ROLE_TEMPLATES_JSON="[]"
   eval "$(load_manifest_env "$KIT_DIR/manifest.json" "KIT_PACK,KIT_PACK_PREFIX,KIT_FULL_ROLE_TEMPLATES_JSON")"
   local rb_proj_id="" manifest_pid="" effective_rb_pid=""
-  local rb_existing_hub="false" rb_has_existing_hub_field="false" rb_max_dur="" rb_max_turns="" rb_max_calls="" rb_exclude_json="[]"
+  local rb_existing_hub="false" rb_has_existing_hub_field="false" rb_max_dur="" rb_max_turns="" rb_max_calls="" rb_exclude_json="[]" rb_proj_settings_saved="false"
   if [[ -f "$BACKUP_DIR/backup-manifest.json" ]]; then
     manifest_pid="$(jq -r '.project_id // empty' "$BACKUP_DIR/backup-manifest.json" 2>/dev/null || true)"
     rb_has_existing_hub_field="$(jq -r 'has("existing_hub")' "$BACKUP_DIR/backup-manifest.json" 2>/dev/null || echo "false")"
     rb_existing_hub="$(jq -r 'if .existing_hub == true then "true" else "false" end' "$BACKUP_DIR/backup-manifest.json" 2>/dev/null || echo "false")"
+    rb_proj_settings_saved="$(jq -r 'if .project_settings_saved == true then "true" else "false" end' "$BACKUP_DIR/backup-manifest.json" 2>/dev/null || echo "false")"
     rb_max_dur="$(jq -r '.max_duration // empty' "$BACKUP_DIR/backup-manifest.json" 2>/dev/null || true)"
     rb_max_turns="$(jq -r '.max_turns // empty' "$BACKUP_DIR/backup-manifest.json" 2>/dev/null || true)"
     rb_max_calls="$(jq -r '.max_model_calls // empty' "$BACKUP_DIR/backup-manifest.json" 2>/dev/null || true)"
@@ -1015,6 +1030,14 @@ do_rollback() {
       PROJ_FLAGS=(--project "$effective_rb_pid")
     fi
   fi
+  if [[ -L "$BACKUP_DIR/project_settings.json" ]]; then
+    echo "ROLLBACK FAILED: refusing symlinked ${BACKUP_DIR}/project_settings.json (INV-17)." >&2
+    exit 1
+  fi
+  if [[ "$rb_proj_settings_saved" == "true" && ! -f "$BACKUP_DIR/project_settings.json" ]]; then
+    echo "ROLLBACK FAILED: backup-manifest.json declares project_settings_saved=true but project_settings.json is missing." >&2
+    exit 1
+  fi
   local restored=0
   for tpl_dir in "$BACKUP_DIR"/templates/*; do
     [[ -d "$tpl_dir" ]] || continue
@@ -1036,5 +1059,57 @@ do_rollback() {
     echo "ROLLBACK FAILED: backup at $BACKUP_DIR contains 0 backed-up templates (first-install backup cannot roll back automatically)." >&2
     exit 1
   fi
-  echo "ROLLBACK COMPLETE from $BACKUP_DIR (templates_restored=$restored)."
+  local settings_status="skipped"
+  if [[ -f "$BACKUP_DIR/project_settings.json" ]]; then
+    local live_ps="" live_ps_err="" live_ps_err_file="" live_ps_rc=0 ps_plan="" ps_plan_rc=0
+    live_ps_err_file="$(mktemp)"
+    live_ps="$(scion project settings get "${PROJ_FLAGS[@]}" --format json --hub "$HUB_URL" 2>"$live_ps_err_file")" || live_ps_rc=$?
+    live_ps_err="$(cat "$live_ps_err_file" 2>/dev/null || true)"
+    rm -f "$live_ps_err_file"
+    if [[ "$live_ps_rc" -ne 0 ]]; then
+      echo "ROLLBACK FAILED: Could not inspect live project settings before restore: $(redact_cli_err "${live_ps_err:-$live_ps}")" >&2
+      exit 1
+    fi
+    ps_plan="$("${FDE_PYTHON:-python3}" "$SCRIPT_DIR/parse_hub_project.py" --plan-settings-restore --backup-settings "$BACKUP_DIR/project_settings.json" <<< "$live_ps" 2>&1)" || ps_plan_rc=$?
+    if [[ "$ps_plan_rc" -ne 0 ]]; then
+      echo "ROLLBACK FAILED: Could not plan project settings restore: $(redact_cli_err "$ps_plan")" >&2
+      exit 1
+    fi
+    local set_args=() unset_args=() sk="" sv="" uk="" rc_out="" rc_code=0 settings_changed=0
+    while IFS=$'\t' read -r sk sv; do
+      [[ -n "$sk" ]] || continue
+      set_args+=("$sk" "$sv")
+      settings_changed=$((settings_changed + 1))
+    done < <(jq -r '(.set_pairs // [])[] | [.key, .value] | @tsv' <<< "$ps_plan")
+    while IFS= read -r uk; do
+      [[ -n "$uk" ]] || continue
+      unset_args+=("$uk")
+      settings_changed=$((settings_changed + 1))
+    done < <(jq -r '(.unset_keys // [])[]' <<< "$ps_plan")
+    if [[ "${#set_args[@]}" -gt 0 ]]; then
+      rc_code=0
+      rc_out="$(scion project settings set "${PROJ_FLAGS[@]}" "${set_args[@]}" --hub "$HUB_URL" 2>&1)" || rc_code=$?
+      if [[ "$rc_code" -ne 0 ]]; then
+        echo "ROLLBACK FAILED: Could not restore project settings (${set_args[*]}): $(redact_cli_err "$rc_out")" >&2
+        exit 1
+      fi
+    fi
+    if [[ "${#unset_args[@]}" -gt 0 ]]; then
+      rc_code=0
+      rc_out="$(scion project settings unset "${PROJ_FLAGS[@]}" "${unset_args[@]}" --hub "$HUB_URL" 2>&1)" || rc_code=$?
+      if [[ "$rc_code" -ne 0 ]]; then
+        echo "ROLLBACK FAILED: Could not unset project settings (${unset_args[*]}): $(redact_cli_err "$rc_out")" >&2
+        exit 1
+      fi
+    fi
+    local clamp_note=""
+    while IFS= read -r clamp_note; do
+      [[ -n "$clamp_note" ]] || continue
+      echo "WARNING: Restored pre-backup project limit clamp ${clamp_note}. Review ADR-019 clamps before restarting the Coordinator." >&2
+    done < <(jq -r '(.restored_limit_clamps // [])[]' <<< "$ps_plan")
+    settings_status="$settings_changed"
+  else
+    echo "WARNING: Backup lacks project_settings.json (restored templates only). Hub-wide gcp_iam.txt and agent_defaults.txt stay audit-only." >&2
+  fi
+  echo "ROLLBACK COMPLETE from $BACKUP_DIR (templates_restored=$restored, settings_restored=$settings_status)."
 }

@@ -187,3 +187,27 @@ def test_optional_commit_schema_and_live_status_cli(tmp_path: object) -> None:
     assert payload["max_commits"] == 2
     assert all(row["commits_since_last_run"] == 3 and row["commit_freshness"] == "STALE" for row in payload["suites"])
 
+
+@pytest.mark.regression("D1-01")
+def test_qualification_status_surfaces_s1_and_s4_scope_caveats() -> None:
+    """Locks rendered scope caveats for S1 shared-Hub split evidence and S4 substrate-only runs."""
+    runs, digest = load_ledger(REPO_ROOT / "docs/hillclimbing-runs.jsonl")
+    q11 = next(r for r in runs if r["run_id"] == "Q-2026-12-30-11")
+    matrix = {row["id"]: row for row in compute_coverage_freshness([q11], current_scion_version="v0.5.0")}
+    assert "Shared 3-project Hub split evidence" in matrix["S1"]["reason"]
+    assert "Substrate-only scope" in matrix["S4"]["reason"]
+    assert "Substrate-only" not in matrix["S2"]["reason"]
+
+    rendered = render_qualification_markdown([q11], digest, current_scion_version="v0.5.0")
+    assert "Generic / Shared-Hub" in rendered
+    assert "HA GKE / WI Substrate" in rendered
+    assert "[HILLCLIMBING_CHARTER.md](HILLCLIMBING_CHARTER.md) section 3.1" in rendered
+
+    # A full-Helm S4 entry without substrate_only proof must not be labeled substrate-only.
+    full_run = copy.deepcopy(q11)
+    full_run["suites"]["S4"]["proofs"].pop("substrate_only_matches_q09", None)
+    full_run["suites"]["S1"]["reason"] = "All checks passed on dedicated 2-project Hub."
+    full_matrix = {row["id"]: row for row in compute_coverage_freshness([full_run], current_scion_version="v0.5.0")}
+    assert "Substrate-only" not in full_matrix["S4"]["reason"]
+    assert "Shared 3-project Hub" not in full_matrix["S1"]["reason"]
+

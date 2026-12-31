@@ -12,12 +12,14 @@
 
 | Suite | Capability Target | Freshness | Last Status | Last Verified Run | Commit | Date (BRT) | Scion Pin | Notes |
 | :--- | :--- | :---: | :---: | :--- | :--- | :--- | :--- | :--- |
-| **`S1`** | Generic / No-Sandbox | **FRESH** | `PASS_WITH_FRICTION` | `Q-2026-12-30-11` | `ac02226` | 2026-12-30 | `v0.5.0` | Verified on v0.5.0 (0 round(s) ago). |
+| **`S1`** | Generic / Shared-Hub | **FRESH** | `PASS_WITH_FRICTION` | `Q-2026-12-30-11` | `ac02226` | 2026-12-30 | `v0.5.0` | Verified on v0.5.0 (0 round(s) ago). Shared 3-project Hub split evidence. See ledger. |
 | **`S2`** | ADK / Agent Engine | **FRESH** | `PASS` | `Q-2026-12-30-11` | `ac02226` | 2026-12-30 | `v0.5.0` | Verified on v0.5.0 (0 round(s) ago). |
 | **`S3`** | GECX / CES | **FRESH** | `PASS_WITH_FRICTION` | `Q-2026-12-30-11` | `ac02226` | 2026-12-30 | `v0.5.0` | Verified on v0.5.0 (0 round(s) ago). |
-| **`S4`** | HA GKE / WI | **FRESH** | `PASS_WITH_FRICTION` | `Q-2026-12-30-11` | `ac02226` | 2026-12-30 | `v0.5.0` | Verified on v0.5.0 (0 round(s) ago). |
+| **`S4`** | HA GKE / WI Substrate | **FRESH** | `PASS_WITH_FRICTION` | `Q-2026-12-30-11` | `ac02226` | 2026-12-30 | `v0.5.0` | Verified on v0.5.0 (0 round(s) ago). Substrate-only scope (no Helm Hub pod or live RWX mount). See ledger. |
 | **`S5`** | Delta Watcher / Kaizen | **FRESH** | `PASS` | `Q-2026-12-30-11` | `ac02226` | 2026-12-30 | `v0.5.0` | Verified on v0.5.0 (0 round(s) ago). |
 | **`S6`** | Security / 403 / PT | **FRESH** | `PASS_WITH_FRICTION` | `Q-2026-12-30-11` | `ac02226` | 2026-12-30 | `v0.5.0` | Verified on v0.5.0 (0 round(s) ago). |
+
+Scope rules and `PASS_WITH_FRICTION` caveats (including `S1` split evidence, `S4` substrate-only coverage, and raw `INV-18` counts) live in [HILLCLIMBING_CHARTER.md](HILLCLIMBING_CHARTER.md) section 3.1 and `docs/hillclimbing-runs.jsonl`.
 
 ## 2. Qualification Campaigns (Ledger Schema v2)
 
