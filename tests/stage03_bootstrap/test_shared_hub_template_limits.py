@@ -75,6 +75,9 @@ if "project settings set" in joined:
     if state.get("fail_unmeasured_412") and "usageUnmeasuredPolicy" in args:
         print("Error: Runtime Brokers are not enabled on this Hub (experiment tokenomics.token_budgets is off) (experiment_disabled, HTTP 412)", file=sys.stderr)
         raise SystemExit(1)
+    if state.get("fail_unmeasured_403") and "usageUnmeasuredPolicy" in args:
+        print("Error: permission denied for tokenomics.token_budgets (HTTP 403)", file=sys.stderr)
+        raise SystemExit(1)
     ps = dict(state.get("project_settings", {}))
     set_map = {
         "default_harness_config": "defaultHarnessConfig",
@@ -112,6 +115,9 @@ if "project settings unset" in joined:
         raise SystemExit(1)
     if state.get("fail_unmeasured_412") and "usageUnmeasuredPolicy" in args:
         print("Error: experiment tokenomics.token_budgets is off (experiment_disabled, HTTP 412)", file=sys.stderr)
+        raise SystemExit(1)
+    if state.get("fail_unmeasured_403") and "usageUnmeasuredPolicy" in args:
+        print("Error: permission denied for tokenomics.token_budgets (HTTP 403)", file=sys.stderr)
         raise SystemExit(1)
     ps = dict(state.get("project_settings", {}))
     key_map = {
@@ -768,7 +774,7 @@ def test_q11_n6_backup_and_rollback_restore_managed_project_settings(tmp_path: p
     assert r_gf.returncode != 0
     assert "templates sync" not in log_file.read_text(encoding="utf-8")
 
-    # 10. Planner rejects invalid wrappers, unknown envelopes, wrong scalar types, backslashes, and conflicting aliases (F8/GPT#4/GPT#6).
+    # 10. Planner rejects invalid wrappers, unknown envelopes, wrong scalar types, backslashes, whitespace-only, bad policy, and conflicting aliases.
     import importlib.util
 
     spec = importlib.util.spec_from_file_location("parse_hub_project_q11n6", REPO_ROOT / "deploy/03-hub-bootstrap/parse_hub_project.py")
@@ -780,10 +786,91 @@ def test_q11_n6_backup_and_rollback_restore_managed_project_settings(tmp_path: p
         {"settings": None},
         {"error": "x"},
         {"defaultMaxDuration": 1.5},
+        {"defaultMaxTurns": "   "},
         {"usageUnmeasuredPolicy": 12},
+        {"usageUnmeasuredPolicy": "unsupported"},
         {"defaultHarnessConfig": "demo\\name"},
         {"defaultMaxTurns": 12, "default_max_turns": 13},
     ):
         with pytest.raises(ValueError):
             php.plan_project_settings_restore(json.dumps(bad_payload), "{}")
+
+    # Fractional Go durations (1.5h == 5400000ms), microsecond units, telemetryEnabled, and unparseable live values (N2/GPT#F).
+    eq_plan = php.plan_project_settings_restore(
+        json.dumps({"defaultMaxDuration": "1.5h", "telemetryEnabled": True}),
+        json.dumps({"defaultMaxDuration": "5400000ms"}),
+    )
+    assert eq_plan["set_pairs"] == [] and eq_plan["unset_keys"] == []
+    assert php.plan_project_settings_restore(json.dumps({"defaultMaxDuration": "100us"}), "{}")["set_pairs"][0]["value"] == "100us"
+    live_weird = php.plan_project_settings_restore(json.dumps({"defaultMaxDuration": "2h"}), json.dumps({"defaultMaxDuration": "future-unit"}))
+    assert live_weird["set_pairs"][0]["value"] == "2h"
+
+    # 11. HTTP 403 mentioning tokenomics.token_budgets MUST fail closed (never degrade to 412 warning, GPT#C).
+    state_file.write_text(json.dumps({
+        "project_settings": {"defaultHarnessConfig": "sw-orig", "defaultMaxTurns": 5, "usageUnmeasuredPolicy": "allow"},
+        "fail_unmeasured_403": True,
+    }), encoding="utf-8")
+    r_403 = _run_bs("rollback", "--project", proj_uuid, "--backup-dir", str(bkp_412))
+    assert r_403.returncode != 0
+    assert "usageUnmeasuredPolicy set failed" in r_403.stderr
+
+    # 12. Interrupted backup marker, cross-project backup-dir reuse, multi-object manifest, and existing dir mode (GPT#A/E, N3).
+    state_file.write_text(json.dumps({"project_settings": {"defaultMaxTurns": 9}}), encoding="utf-8")
+    r_reuse = _run_bs("backup", "--project", other_uuid, "--backup-dir", str(bkp_412))
+    assert r_reuse.returncode != 0
+    assert "refusing to reuse backup directory" in r_reuse.stderr
+
+    (bkp_412 / ".backup-in-progress").write_text("20261231T000000Z\n", encoding="utf-8")
+    r_inc = _run_bs("rollback", "--project", proj_uuid, "--backup-dir", str(bkp_412))
+    assert r_inc.returncode != 0
+    assert "incomplete" in r_inc.stderr
+    (bkp_412 / ".backup-in-progress").unlink()
+
+    dbl_bkp = tmp_path / "bkp-dbl"
+    (dbl_bkp / "templates" / "sw-developer").mkdir(parents=True)
+    (dbl_bkp / "backup-manifest.json").write_text('{"project_settings_saved":true}{}\n', encoding="utf-8")
+    assert _run_bs("rollback", "--project", proj_uuid, "--backup-dir", str(dbl_bkp)).returncode != 0
+
+    pre_dir = tmp_path / "pre-0755"
+    pre_dir.mkdir(mode=0o755)
+    pre_dir.chmod(0o755)
+    assert _run_bs("backup", "--project", proj_uuid, "--backup-dir", str(pre_dir)).returncode == 0
+    assert stat.S_IMODE(pre_dir.stat().st_mode) == 0o755
+
+    # 13. apply --repo on a linked repo without --project saves project_settings.json (N1), and explicit --project UUID
+    # differing from the linked repo fails closed without a token (GPT#B).
+    linked_repo = tmp_path / "linked-repo"
+    (linked_repo / ".factory").mkdir(parents=True)
+    (linked_repo / ".scion").mkdir(parents=True)
+    (linked_repo / ".scion" / "settings.yaml").write_text(
+        yaml.safe_dump({"schema_version": "1", "hub": {"linked": True, "endpoint": "http://127.0.0.1:18080", "project_id": proj_uuid}}),
+        encoding="utf-8",
+    )
+    (linked_repo / ".factory" / "factory.yaml").write_text(
+        yaml.safe_dump({
+            "schema_version": "2", "slug": "linked-repo", "pack": "generic", "pack_version": "0.13.0",
+            "confirmed_by": "Ana Silva", "existing_hub": False, "mode": "ci-only", "deploy_target": "none",
+            "diversity_profile": "cross-model", "autonomy": "supervised",
+            "git_flow": {"base_branch": "main", "branch_pattern": "feat/<issue>-<slug>", "commit_convention": "conventional-commits", "ci_platform": "github-actions", "ci_gate": "l1-only"},
+            "commands": {"lint": "ruff check .", "test": "pytest -q"},
+            "roster": {"preset": "lean", "enabled_roles": ["coordinator", "developer"], "disabled_roles": ["architect", "investigator", "doc-writer", "researcher", "release-notes", "web-builder", "eng-manager", "qa-tester", "code-reviewer", "test-engineer", "security-auditor", "generic-deployer", "kaizen-analyst"], "reviewer_replicas": 1},
+            "limits": {"default_max_duration": "1h", "default_max_turns": 30, "default_max_model_calls": 60, "auto_suspend_idle": True},
+            "kaizen": {"enabled": False, "coordinator_agent": "sw-coordinator"},
+        }, sort_keys=False),
+        encoding="utf-8",
+    )
+    state_file.write_text(json.dumps({"project_settings": {"defaultHarnessConfig": "sw-orig", "defaultMaxTurns": 35}}), encoding="utf-8")
+    bkp_apply = tmp_path / "bkp-apply"
+    r_app = _run_bs("apply", "--repo", str(linked_repo), "--backup-dir", str(bkp_apply), "--no-start-coordinator", "--harness-image-antigravity", PINNED_AGY)
+    assert r_app.returncode == 0, r_app.stdout + r_app.stderr
+    assert json.loads((bkp_apply / "backup-manifest.json").read_text(encoding="utf-8"))["project_settings_saved"] is True
+    assert json.loads((bkp_apply / "backup-manifest.json").read_text(encoding="utf-8"))["project_id"] == proj_uuid
+
+    r_mis_rb = _run_bs("rollback", "--repo", str(linked_repo), "--project", other_uuid, "--backup-dir", str(bkp_apply))
+    assert r_mis_rb.returncode != 0
+    assert "conflicts with resolved repository project" in r_mis_rb.stderr
+
+    r_app_rb = _run_bs("rollback", "--repo", str(linked_repo), "--backup-dir", str(bkp_apply))
+    assert r_app_rb.returncode == 0, r_app_rb.stderr
+    assert json.loads(state_file.read_text(encoding="utf-8"))["project_settings"]["defaultMaxTurns"] == 35
 

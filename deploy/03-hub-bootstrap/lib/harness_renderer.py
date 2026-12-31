@@ -5,6 +5,7 @@ harness-configs while rejecting placeholder or zero-digest image references.
 """
 from __future__ import annotations
 
+from decimal import Decimal, InvalidOperation
 import json
 import pathlib
 import re
@@ -300,23 +301,49 @@ def describe_template_effective_limits(
     return f"max_duration={max_duration} max_turns={max_turns} max_model_calls={max_model_calls} (hub-global)"
 
 
-_DURATION_PART_RE = re.compile(r"([0-9]+)(h|m|s)")
+_DURATION_UNITS_NS: dict[str, int] = {
+    "ns": 1,
+    "us": 1_000,
+    "µs": 1_000,
+    "μs": 1_000,
+    "ms": 1_000_000,
+    "s": 1_000_000_000,
+    "m": 60_000_000_000,
+    "h": 3_600_000_000_000,
+}
+_DURATION_PART_RE = re.compile(r"((?:[0-9]+(?:\.[0-9]*)?)|(?:\.[0-9]+))(ns|us|µs|μs|ms|s|m|h)")
+_ALLOWED_UNMEASURED_POLICIES: frozenset[str] = frozenset({"allow", "deny"})
 
 
-def _normalize_duration_seconds(raw: Any) -> int | None:
-    """Parses Go-style duration strings (for example '2h', '2h0m0s', '15m') into total seconds."""
-    text = str(raw or "").strip().lower()
+def _normalize_duration_nanos(raw: Any) -> int | None:
+    """Parses non-negative Go-style durations (including decimals and ns/us/ms) into integer nanoseconds."""
+    text = str(raw or "").strip()
     if not text:
         return None
+    if text == "0":
+        return 0
     pos = 0
-    total = 0
-    units = {"h": 3600, "m": 60, "s": 1}
+    total = Decimal(0)
     for match in _DURATION_PART_RE.finditer(text):
         if match.start() != pos:
             return None
-        total += int(match.group(1)) * units[match.group(2)]
+        try:
+            amount = Decimal(match.group(1))
+        except InvalidOperation:
+            return None
+        total += amount * _DURATION_UNITS_NS[match.group(2)]
         pos = match.end()
-    return total if pos == len(text) and pos > 0 else None
+    if pos != len(text) or pos == 0:
+        return None
+    return int(total)
+
+
+def _normalize_duration_seconds(raw: Any) -> int | None:
+    """Parses whole-second Go-style duration strings into total seconds, returning None otherwise."""
+    nanos = _normalize_duration_nanos(raw)
+    if nanos is None or nanos % 1_000_000_000 != 0:
+        return None
+    return nanos // 1_000_000_000
 
 
 # Stage 03-managed scalar project settings restored by do_rollback (Q11-N6).
@@ -349,6 +376,12 @@ _KNOWN_PROJECT_SETTING_KEYS: frozenset[str] = frozenset({
     "default_model",
     "defaultThinkingLevel",
     "default_thinking_level",
+    "telemetryEnabled",
+    "telemetry_enabled",
+    "agentRoles",
+    "agent_roles",
+    "autoExposePorts",
+    "auto_expose_ports",
     *(k for camel, snake, _, _ in MANAGED_PROJECT_SETTINGS for k in (camel, snake)),
 })
 _UNSAFE_SETTING_VALUE_RE = re.compile(r"[\x00-\x1f\x7f\\]")
@@ -396,8 +429,10 @@ def _normalize_managed_setting(raw: Any, cli_key: str, kind: str) -> str:
         if not isinstance(raw, str):
             raise ValueError(f"Managed project setting '{cli_key}' must be a string.")
         text = raw.strip()
-        if kind == "duration" and text != "0" and _normalize_duration_seconds(text) is None:
-            raise ValueError(f"Managed project setting '{cli_key}' must be a valid Go duration or '0'.")
+        if kind == "duration" and _normalize_duration_nanos(text) is None:
+            raise ValueError(f"Managed project setting '{cli_key}' must be a valid non-negative Go duration or '0'.")
+        if cli_key == "usageUnmeasuredPolicy" and text not in _ALLOWED_UNMEASURED_POLICIES:
+            raise ValueError(f"Managed project setting '{cli_key}' must be one of {sorted(_ALLOWED_UNMEASURED_POLICIES)}.")
     if not text:
         raise ValueError(f"Managed project setting '{cli_key}' cannot be empty.")
     try:
@@ -416,9 +451,9 @@ def _managed_setting_matches(backup_text: str, current_text: str, kind: str) -> 
     if backup_text == current_text:
         return True
     if kind == "duration":
-        b_sec = 0 if backup_text == "0" else _normalize_duration_seconds(backup_text)
-        c_sec = 0 if current_text == "0" else _normalize_duration_seconds(current_text)
-        return b_sec is not None and c_sec is not None and b_sec == c_sec
+        b_ns = _normalize_duration_nanos(backup_text)
+        c_ns = _normalize_duration_nanos(current_text)
+        return b_ns is not None and c_ns is not None and b_ns == c_ns
     return False
 
 
@@ -434,10 +469,6 @@ def _read_project_setting(
     """Reads one project setting using camelCase first and snake_case fallback, rejecting conflicting aliases when asked."""
     c_val = parsed.get(camel) if camel in parsed and parsed[camel] not in (None, "") else None
     s_val = parsed.get(snake) if snake in parsed and parsed[snake] not in (None, "") else None
-    if isinstance(c_val, str) and not c_val.strip():
-        c_val = None
-    if isinstance(s_val, str) and not s_val.strip():
-        s_val = None
     if reject_conflict and c_val is not None and s_val is not None:
         c_norm = _normalize_managed_setting(c_val, cli_key or camel, kind)
         s_norm = _normalize_managed_setting(s_val, cli_key or snake, kind)
@@ -464,22 +495,28 @@ def plan_project_settings_restore(backup_json_text: str, current_json_text: str)
     Preserves explicit zero values (for example defaultMaxTurns=0) as set values rather than unset.
     """
     backup = validate_project_settings_json(backup_json_text)
-    current = validate_project_settings_json(current_json_text)
+    current = _unwrap_project_settings(current_json_text, allow_empty=False, validate_shape=True)
     set_pairs: list[dict[str, Any]] = []
     unset_keys: list[str] = []
     restored_limit_clamps: list[str] = []
 
     for camel, snake, cli_key, kind in MANAGED_PROJECT_SETTINGS:
         b_raw = _read_project_setting(backup, camel, snake, cli_key=cli_key, kind=kind, reject_conflict=True)
-        c_raw = _read_project_setting(current, camel, snake, cli_key=cli_key, kind=kind, reject_conflict=True)
+        try:
+            c_raw = _read_project_setting(current, camel, snake, cli_key=cli_key, kind=kind, reject_conflict=True)
+        except ValueError:
+            c_raw = "__unparseable_live_value__"
         if b_raw is None:
             if c_raw is not None:
                 unset_keys.append(cli_key)
             continue
         b_text = _normalize_managed_setting(b_raw, cli_key, kind)
-        if c_raw is not None:
-            c_text = _normalize_managed_setting(c_raw, cli_key, kind)
-            if _managed_setting_matches(b_text, c_text, kind):
+        if c_raw is not None and c_raw != "__unparseable_live_value__":
+            try:
+                c_text = _normalize_managed_setting(c_raw, cli_key, kind)
+            except ValueError:
+                c_text = None
+            if c_text is not None and _managed_setting_matches(b_text, c_text, kind):
                 continue
         set_pairs.append({"key": cli_key, "value": b_text, "previous": None if c_raw is None else str(c_raw)})
         if cli_key in _LIMIT_CLAMP_CLI_KEYS:

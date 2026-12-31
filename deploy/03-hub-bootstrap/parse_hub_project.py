@@ -590,12 +590,12 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.validate_project_settings:
             if validate_project_settings_json is None:
-                raise RuntimeError("PyYAML is required for --validate-project-settings.")
+                raise ValueError("PyYAML is required for --validate-project-settings.")
             validate_project_settings_json(sys.stdin.read())
             return 0
         if args.plan_settings_restore:
             if plan_project_settings_restore is None:
-                raise RuntimeError("PyYAML is required for --plan-settings-restore.")
+                raise ValueError("PyYAML is required for --plan-settings-restore.")
             if args.backup_settings is None:
                 raise ValueError("--backup-settings is required with --plan-settings-restore.")
             if args.backup_settings.is_symlink() or not args.backup_settings.is_file():

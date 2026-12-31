@@ -354,7 +354,11 @@ do_plan() {
 do_backup() {
   local ts dir pulled=0 bkp_proj_id="${RESOLVED_HUB_PROJECT_ID:-}"
   local bkp_existing_hub="false" bkp_max_dur="" bkp_max_turns="" bkp_max_calls=""
-  # Resolve project ID only on standalone `backup` so `apply` keeps operator --project authoritative (M-3, N-6).
+  local bkp_proj_flags=()
+  if [[ "${#PROJ_FLAGS[@]}" -gt 0 ]]; then
+    bkp_proj_flags=("${PROJ_FLAGS[@]}")
+  fi
+  # Resolve project ID on standalone `backup` (mutating PROJ_FLAGS) and tolerantly on `apply` without mutating caller PROJ_FLAGS (M-3, N-6, N1).
   if [[ -n "$TARGET_REPO" && ( -n "$CONFIG_PATH" || -f "$TARGET_REPO/.factory/factory.yaml" || -f "$TARGET_REPO/.factory/hub-project.yaml" ) ]]; then
     local KIT_PACK="" KIT_PACK_PREFIX="" bkp_cfg CFG_EXISTING_HUB="false" CFG_MAX_DURATION="" CFG_MAX_TURNS="" CFG_MAX_MODEL_CALLS=""
     eval "$(load_manifest_env "$KIT_DIR/manifest.json" "KIT_PACK,KIT_PACK_PREFIX")"
@@ -364,15 +368,37 @@ do_backup() {
     bkp_max_dur="$CFG_MAX_DURATION"
     bkp_max_turns="$CFG_MAX_TURNS"
     bkp_max_calls="$CFG_MAX_MODEL_CALLS"
-    if [[ "$ACTION" == "backup" && -z "$bkp_proj_id" ]]; then
-      ensure_fresh_iap_jwt || exit 1
-      bkp_proj_id="$(resolve_project_id "$bkp_cfg")"
-      if [[ -n "$bkp_proj_id" ]]; then
-        RESOLVED_HUB_PROJECT_ID="$bkp_proj_id"
-        export SCION_HUB_PROJECT_ID="$bkp_proj_id"
-        PROJ_FLAGS=(--project "$bkp_proj_id")
+    if [[ -z "$bkp_proj_id" ]]; then
+      if [[ "$ACTION" == "backup" ]]; then
+        ensure_fresh_iap_jwt || exit 1
+        bkp_proj_id="$(resolve_project_id "$bkp_cfg")"
+        if [[ -n "$bkp_proj_id" ]]; then
+          if [[ -n "$PROJECT_SLUG" ]] && is_valid_uuid "$PROJECT_SLUG" && [[ "$PROJECT_SLUG" != "$bkp_proj_id" ]]; then
+            echo "BACKUP FAILED: explicit --project UUID '${PROJECT_SLUG}' conflicts with resolved repository project '${bkp_proj_id}'." >&2
+            exit 1
+          fi
+          RESOLVED_HUB_PROJECT_ID="$bkp_proj_id"
+          export SCION_HUB_PROJECT_ID="$bkp_proj_id"
+          PROJ_FLAGS=(--project "$bkp_proj_id")
+          bkp_proj_flags=("${PROJ_FLAGS[@]}")
+        fi
+      else
+        if has_hub_api_auth; then
+          ensure_fresh_iap_jwt || exit 1
+        fi
+        bkp_proj_id="$(resolve_project_id "$bkp_cfg" 2>/dev/null || true)"
+        if [[ -n "$bkp_proj_id" ]] && ! is_valid_uuid "$bkp_proj_id"; then
+          bkp_proj_id=""
+        fi
+        if [[ -n "$bkp_proj_id" && "${#bkp_proj_flags[@]}" -eq 0 ]]; then
+          bkp_proj_flags=(--project "$bkp_proj_id")
+        fi
       fi
     fi
+  fi
+  if [[ -n "$PROJECT_SLUG" ]] && is_valid_uuid "$PROJECT_SLUG" && [[ -n "$bkp_proj_id" && "$PROJECT_SLUG" != "$bkp_proj_id" ]]; then
+    echo "BACKUP FAILED: explicit --project UUID '${PROJECT_SLUG}' conflicts with resolved repository project '${bkp_proj_id}'." >&2
+    exit 1
   fi
   if [[ -z "$bkp_proj_id" && -n "$PROJECT_SLUG" ]]; then
     # Record explicit --project UUID even without --repo so M-3 cross-project rollback guard stays active.
@@ -390,29 +416,51 @@ do_backup() {
     echo "BACKUP FAILED: refusing symlinked backup directory ${dir} (INV-17)." >&2
     exit 1
   fi
-  mkdir -m 0700 -p "$dir"
-  chmod 0700 "$dir"
-  if [[ -L "$dir/templates" || -L "$dir/project_settings.json" || -L "$dir/backup-manifest.json" ]]; then
-    echo "BACKUP FAILED: refusing symlinked path inside ${dir} (INV-17)." >&2
-    exit 1
+  if [[ ! -d "$dir" ]]; then
+    mkdir -m 0700 -p "$dir"
   fi
-  if [[ -d "$dir/project_settings.json" || -d "$dir/backup-manifest.json" ]]; then
-    echo "BACKUP FAILED: refusing directory at backup metadata file path inside ${dir}." >&2
-    exit 1
+  local meta_name=""
+  for meta_name in templates project_settings.json backup-manifest.json .backup-in-progress gcp_iam.txt agent_defaults.txt templates_list.txt; do
+    if [[ -L "$dir/$meta_name" ]]; then
+      echo "BACKUP FAILED: refusing symlinked path ${dir}/${meta_name} (INV-17)." >&2
+      exit 1
+    fi
+    if [[ "$meta_name" != "templates" && -d "$dir/$meta_name" ]]; then
+      echo "BACKUP FAILED: refusing directory at backup metadata file path ${dir}/${meta_name}." >&2
+      exit 1
+    fi
+  done
+  if [[ -f "$dir/backup-manifest.json" ]]; then
+    if ! jq -s -e 'length == 1 and (.[0] | type == "object")' "$dir/backup-manifest.json" >/dev/null 2>&1; then
+      echo "BACKUP FAILED: existing ${dir}/backup-manifest.json is corrupt or contains multiple JSON objects." >&2
+      exit 1
+    fi
+    local prev_pid=""
+    prev_pid="$(jq -r '.project_id // empty' "$dir/backup-manifest.json")" || exit 1
+    if [[ -n "$prev_pid" && -n "$bkp_proj_id" && "$prev_pid" != "$bkp_proj_id" ]]; then
+      echo "BACKUP FAILED: refusing to reuse backup directory ${dir} owned by project '${prev_pid}' for project '${bkp_proj_id}'." >&2
+      exit 1
+    fi
   fi
   mkdir -p "$dir/templates"
+  local tmp_mark=""
+  tmp_mark="$(mktemp "$dir/.backup-in-progress.XXXXXX")"
+  if ! printf '%s\n' "$ts" > "$tmp_mark" || ! mv -f "$tmp_mark" "$dir/.backup-in-progress"; then
+    rm -f "$tmp_mark"
+    echo "BACKUP FAILED: Could not create in-progress marker in ${dir}." >&2
+    exit 1
+  fi
   echo "=== BACKUP: Exporting Hub settings and existing templates to $dir ==="
   scion hub settings get --section gcp_iam --hub "$HUB_URL" > "$dir/gcp_iam.txt"
   scion hub settings get --section agent_defaults --hub "$HUB_URL" > "$dir/agent_defaults.txt"
-  # Snapshot project-scoped settings JSON atomically (0600 from open) when project UUID is verified (Q11-N6).
-  # Keep Hub-wide txt files audit-only. Remove any stale project_settings.json when snapshotting fails or skips.
+  # Stage project-scoped settings JSON in a 0600 temp file and publish it right before the manifest commit (Q11-N6).
+  # Keep Hub-wide txt files audit-only. Remove any stale project_settings.json on commit when snapshotting fails or skips.
   local proj_settings_saved="false" ps_out="" ps_err="" ps_err_file="" ps_rc=0 ps_val_err="" ps_val_rc=0 tmp_ps=""
   if [[ -z "$bkp_proj_id" ]]; then
-    rm -f "$dir/project_settings.json"
     echo "WARNING: Skipping project_settings.json snapshot because Hub project UUID is unresolved (pass --project <UUID>, --repo, or Hub API auth)." >&2
   else
     ps_err_file="$(mktemp)"
-    ps_out="$(scion project settings get "${PROJ_FLAGS[@]}" --format json --hub "$HUB_URL" 2>"$ps_err_file")" || ps_rc=$?
+    ps_out="$(scion project settings get ${bkp_proj_flags[@]+"${bkp_proj_flags[@]}"} --format json --hub "$HUB_URL" 2>"$ps_err_file")" || ps_rc=$?
     ps_err="$(cat "$ps_err_file" 2>/dev/null || true)"
     rm -f "$ps_err_file"
     if [[ "$ps_rc" -eq 0 ]]; then
@@ -423,16 +471,15 @@ do_backup() {
     fi
     if [[ "$ps_rc" -eq 0 && "$ps_val_rc" -eq 0 ]]; then
       tmp_ps="$(mktemp "$dir/.project_settings.XXXXXX")"
-      if printf '%s\n' "$ps_out" > "$tmp_ps" && mv -f "$tmp_ps" "$dir/project_settings.json"; then
+      if printf '%s\n' "$ps_out" > "$tmp_ps"; then
         proj_settings_saved="true"
       else
-        rm -f "$tmp_ps" "$dir/project_settings.json"
-        echo "BACKUP FAILED: Could not atomically write ${dir}/project_settings.json." >&2
+        rm -f "$tmp_ps"
+        echo "BACKUP FAILED: Could not stage ${dir}/project_settings.json." >&2
         exit 1
       fi
     else
-      rm -f "$dir/project_settings.json"
-      echo "WARNING: Could not snapshot valid project settings JSON (rollback will restore templates only): $(redact_cli_err "${ps_err:-${ps_val_err:-$ps_out}}")" >&2
+      echo "WARNING: Could not snapshot valid project settings JSON (rollback will restore templates only): $(redact_cli_err "${ps_err:-${ps_val_err:-invalid project settings payload}}")" >&2
     fi
   fi
   scion templates list "${PROJ_FLAGS[@]}" --hub "$HUB_URL" > "$dir/templates_list.txt"
@@ -451,11 +498,26 @@ do_backup() {
     --arg max_turns "$bkp_max_turns" --arg max_calls "$bkp_max_calls" \
     --arg proj_settings_saved "$proj_settings_saved" \
     '{timestamp_utc: $ts, templates_backed_up: $templates_backed_up, settings_saved: true, project_settings_saved: ($proj_settings_saved == "true"), project_id: $proj_id, existing_hub: ($existing_hub == "true"), max_duration: $max_dur, max_turns: (if $max_turns != "" then ($max_turns | tonumber) else null end), max_model_calls: (if $max_calls != "" then ($max_calls | tonumber) else null end)}' \
-    > "$tmp_mf" || ! mv -f "$tmp_mf" "$dir/backup-manifest.json"; then
+    > "$tmp_mf"; then
+    rm -f "$tmp_ps" "$tmp_mf"
+    echo "BACKUP FAILED: Could not stage ${dir}/backup-manifest.json." >&2
+    exit 1
+  fi
+  if [[ -n "$tmp_ps" ]]; then
+    if ! mv -f "$tmp_ps" "$dir/project_settings.json"; then
+      rm -f "$tmp_ps" "$tmp_mf"
+      echo "BACKUP FAILED: Could not publish ${dir}/project_settings.json." >&2
+      exit 1
+    fi
+  else
+    rm -f "$dir/project_settings.json"
+  fi
+  if ! mv -f "$tmp_mf" "$dir/backup-manifest.json"; then
     rm -f "$tmp_mf"
     echo "BACKUP FAILED: Could not write ${dir}/backup-manifest.json." >&2
     exit 1
   fi
+  rm -f "$dir/.backup-in-progress"
   echo "BACKUP COMPLETE: $dir (templates_backed_up=$pulled, project_settings_saved=$proj_settings_saved)"
 }
 
@@ -1016,11 +1078,40 @@ PYEOF
   fi
 }
 
+_apply_unmeasured_policy_rollback() {
+  # Restores or unsets usageUnmeasuredPolicy separately from core keys so HTTP 412 (experiment_disabled)
+  # for tokenomics.token_budgets degrades to a warning without masking HTTP 403 or other failures (F2, C).
+  local op="$1" restored="$2" core_done="$3" val="${4:-}"
+  local rc_out="" rc_code=0 verb="restoring"
+  if [[ "$op" == "set" ]]; then
+    rc_out="$(scion project settings set "${PROJ_FLAGS[@]}" usageUnmeasuredPolicy "$val" --hub "$HUB_URL" 2>&1)" || rc_code=$?
+  else
+    verb="unsetting"
+    rc_out="$(scion project settings unset "${PROJ_FLAGS[@]}" usageUnmeasuredPolicy --hub "$HUB_URL" 2>&1)" || rc_code=$?
+  fi
+  if [[ "$rc_code" -eq 0 ]]; then
+    return 0
+  fi
+  if grep -qi 'experiment_disabled' <<< "$rc_out" \
+    && grep -qi 'tokenomics\.token_budgets' <<< "$rc_out" \
+    && grep -q '412' <<< "$rc_out" \
+    && ! grep -qiE '403|permission denied|forbidden' <<< "$rc_out"; then
+    echo "WARNING: Skipped ${verb} usageUnmeasuredPolicy because Hub experiment tokenomics.token_budgets is disabled (HTTP 412). Templates and core settings were restored." >&2
+    return 2
+  fi
+  echo "ROLLBACK FAILED (templates restored=${restored}; core settings done=${core_done}; usageUnmeasuredPolicy ${op} failed): $(redact_cli_err "$rc_out")" >&2
+  return 1
+}
+
 do_rollback() {
   [[ -n "$BACKUP_DIR" && ! -L "$BACKUP_DIR" && -d "$BACKUP_DIR/templates" && ! -L "$BACKUP_DIR/templates" ]] || {
     echo "--backup-dir (non-symlink directory containing templates/) is required for rollback" >&2
     exit 2
   }
+  if [[ -e "$BACKUP_DIR/.backup-in-progress" || -L "$BACKUP_DIR/.backup-in-progress" ]]; then
+    echo "ROLLBACK FAILED: backup directory ${BACKUP_DIR} contains an incomplete or interrupted backup (.backup-in-progress)." >&2
+    exit 1
+  fi
   if [[ -L "$BACKUP_DIR/backup-manifest.json" || -L "$BACKUP_DIR/project_settings.json" ]]; then
     echo "ROLLBACK FAILED: refusing symlinked metadata file inside ${BACKUP_DIR} (INV-17)." >&2
     exit 1
@@ -1035,8 +1126,8 @@ do_rollback() {
   local rb_existing_hub="false" rb_has_existing_hub_field="false" rb_max_dur="" rb_max_turns="" rb_max_calls="" rb_exclude_json="[]"
   local rb_has_proj_settings_field="false" rb_proj_settings_saved="false"
   if [[ -f "$BACKUP_DIR/backup-manifest.json" ]]; then
-    if ! jq -e 'type == "object"' "$BACKUP_DIR/backup-manifest.json" >/dev/null 2>&1; then
-      echo "ROLLBACK FAILED: ${BACKUP_DIR}/backup-manifest.json is corrupt or not a JSON object." >&2
+    if ! jq -s -e 'length == 1 and (.[0] | type == "object")' "$BACKUP_DIR/backup-manifest.json" >/dev/null 2>&1; then
+      echo "ROLLBACK FAILED: ${BACKUP_DIR}/backup-manifest.json is corrupt or not a single JSON object." >&2
       exit 1
     fi
     if ! jq -e '((has("project_settings_saved") | not) or (.project_settings_saved | type == "boolean")) and ((has("existing_hub") | not) or (.existing_hub | type == "boolean"))' "$BACKUP_DIR/backup-manifest.json" >/dev/null 2>&1; then
@@ -1079,6 +1170,11 @@ do_rollback() {
         rb_proj_id="$(SIBLING_ROOT_SETTINGS_IGNORED="true" resolve_project_id)"
       fi
     fi
+  fi
+  # Refuse mismatch when operator supplies an explicit --project UUID differing from the resolved repo project (GPT#B).
+  if [[ -n "$PROJECT_SLUG" ]] && is_valid_uuid "$PROJECT_SLUG" && [[ -n "$rb_proj_id" && "$PROJECT_SLUG" != "$rb_proj_id" ]]; then
+    echo "ROLLBACK FAILED: explicit --project UUID '${PROJECT_SLUG}' conflicts with resolved repository project '${rb_proj_id}'." >&2
+    exit 1
   fi
   # Refuse cross-factory rollback when backup-manifest.json belongs to a different Hub project UUID (M-3).
   if [[ -n "$manifest_pid" && -n "$rb_proj_id" && "$manifest_pid" != "$rb_proj_id" ]]; then
@@ -1219,24 +1315,18 @@ do_rollback() {
     # Apply usageUnmeasuredPolicy separately because Scion returns HTTP 412 (experiment_disabled) when tokenomics.token_budgets is off.
     if [[ -n "$unmeasured_set_val" ]]; then
       rc_code=0
-      rc_out="$(scion project settings set "${PROJ_FLAGS[@]}" usageUnmeasuredPolicy "$unmeasured_set_val" --hub "$HUB_URL" 2>&1)" || rc_code=$?
+      _apply_unmeasured_policy_rollback "set" "$restored" "$settings_changed" "$unmeasured_set_val" || rc_code=$?
       if [[ "$rc_code" -eq 0 ]]; then
         settings_changed=$((settings_changed + 1))
-      elif grep -qiE 'experiment_disabled|tokenomics\.token_budgets' <<< "$rc_out"; then
-        echo "WARNING: Skipped restoring usageUnmeasuredPolicy because Hub experiment tokenomics.token_budgets is disabled (HTTP 412). Templates and core settings were restored." >&2
-      else
-        echo "ROLLBACK FAILED (templates restored=${restored}; core settings done=${settings_changed}; usageUnmeasuredPolicy set failed): $(redact_cli_err "$rc_out")" >&2
+      elif [[ "$rc_code" -ne 2 ]]; then
         exit 1
       fi
     elif [[ "$unmeasured_unset" == "true" ]]; then
       rc_code=0
-      rc_out="$(scion project settings unset "${PROJ_FLAGS[@]}" usageUnmeasuredPolicy --hub "$HUB_URL" 2>&1)" || rc_code=$?
+      _apply_unmeasured_policy_rollback "unset" "$restored" "$settings_changed" || rc_code=$?
       if [[ "$rc_code" -eq 0 ]]; then
         settings_changed=$((settings_changed + 1))
-      elif grep -qiE 'experiment_disabled|tokenomics\.token_budgets' <<< "$rc_out"; then
-        echo "WARNING: Skipped unsetting usageUnmeasuredPolicy because Hub experiment tokenomics.token_budgets is disabled (HTTP 412). Templates and core settings were restored." >&2
-      else
-        echo "ROLLBACK FAILED (templates restored=${restored}; core settings done=${settings_changed}; usageUnmeasuredPolicy unset failed): $(redact_cli_err "$rc_out")" >&2
+      elif [[ "$rc_code" -ne 2 ]]; then
         exit 1
       fi
     fi
